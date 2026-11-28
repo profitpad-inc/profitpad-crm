@@ -619,7 +619,41 @@ function recordPaths(o: ObjectDef): Record<string, Schema> {
       post: { tags: [tag], summary: 'Permanently delete', description: 'Admin only. Send {"confirm": "<record ID>"}. Wipes every value and the history; cannot be undone.', operationId: `permanently_delete_${o.api_name}`, parameters: [idParam], responses: { 204: { description: 'Deleted' }, ...errors } }
     },
     [`${base}/{id}/associations`]: {
-      get: { tags: [tag], summary: 'List associations', operationId: `associations_${o.api_name}`, parameters: [idParam, { name: 'to_object', in: 'query', schema: { type: 'string' } }], responses: { 200: json({ type: 'object' }), ...errors } }
+      get: { tags: [tag], summary: 'List associations', description: 'Every link of this record, one row per label, oldest first, up to 1000 a page (next for the rest).', operationId: `associations_${o.api_name}`, parameters: [idParam, { name: 'to_object', in: 'query', schema: { type: 'string' } }, { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 1000, default: 1000 } }, { name: 'after', in: 'query', description: 'The previous page\'s next', schema: { type: 'string' } }], responses: { 200: json({ type: 'object', properties: { results: { type: 'array', items: { type: 'object' } }, next: { type: 'string', nullable: true } } }), ...errors } }
+    },
+    [`${base}/{id}/linked`]: {
+      get: { tags: [tag], summary: 'Linked record counts', description: 'Read scope. How many active records of each object the caller may read are linked to this record (objects with none, or that the caller cannot read, are left out).', operationId: `linked_counts_${o.api_name}`, parameters: [idParam], responses: { 200: json({ type: 'object', properties: { results: { type: 'array', items: { type: 'object', properties: { object: { type: 'string' }, total: { type: 'integer' } } } } } }), ...errors } }
+    },
+    [`${base}/{id}/linked/{other}`]: {
+      get: {
+        tags: [tag], summary: 'Linked records of one object',
+        description: 'Read scope. The active records of another object linked to this one that the caller may read, in the order they were first linked, a page at a time, each with its links (label_id, label, side).',
+        operationId: `linked_${o.api_name}`,
+        parameters: [
+          idParam,
+          { name: 'other', in: 'path', required: true, description: 'The other object (api_name)', schema: { type: 'string' } },
+          { name: 'properties', in: 'query', description: 'Comma-separated property api_names (default: all the caller may see)', schema: { type: 'string' } },
+          { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 1000, default: 10 } },
+          { name: 'after', in: 'query', description: 'The previous page\'s next', schema: { type: 'string' } }
+        ],
+        responses: { 200: json({ type: 'object', properties: { total: { type: 'integer' }, results: { type: 'array', items: { type: 'object' } }, next: { type: 'string', nullable: true } } }), ...errors }
+      }
+    },
+    [`${base}/{id}/activities`]: {
+      get: {
+        tags: [tag], summary: 'Activity stream',
+        description: 'Read scope. The calls, emails, notes, tasks and form submissions linked to this record that the caller may read, merged newest first (by start, sent, due or submitted time, else created), a page at a time. Bodies are short plain-text previews (body_cut marks one that was cut); read the activity itself for the whole body. counts has every linked activity of each type, whatever the filters; thread_sizes how many linked emails each thread on this page has.',
+        operationId: `activities_${o.api_name}`,
+        parameters: [
+          idParam,
+          { name: 'types', in: 'query', description: 'Comma-separated activity objects (default: all)', schema: { type: 'string' } },
+          { name: 'q', in: 'query', description: 'Words that must all appear (title, subject, body, addresses, answers)', schema: { type: 'string' } },
+          { name: 'since', in: 'query', description: 'Only activities at or after this date and time', schema: { type: 'string', format: 'date-time' } },
+          { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 200, default: 25 } },
+          { name: 'after', in: 'query', description: 'The previous page\'s next', schema: { type: 'string' } }
+        ],
+        responses: { 200: json({ type: 'object', properties: { results: { type: 'array', items: { type: 'object', properties: { object: { type: 'string' }, at: { type: 'string' }, record: { type: 'object' }, body_cut: { type: 'boolean' } } } }, next: { type: 'string', nullable: true }, counts: { type: 'object' }, thread_sizes: { type: 'object' } } }), ...errors }
+      }
     },
     [`${base}/{id}/associations/{toObject}/{toId}`]: {
       put: { tags: [tag], summary: 'Associate', description: 'Links this record to another. Optional body {"label_id"}; without it the default unlabeled type is used.', operationId: `associate_${o.api_name}`, parameters: [idParam, toObjectParam, toIdParam], requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { label_id: { type: 'string' } } } } } }, responses: { 200: json({ type: 'object' }), ...errors } },

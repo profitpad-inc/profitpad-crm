@@ -12,6 +12,7 @@ import {
 } from '../mailbox/providers.js';
 import { fromHeader, loadEmailSettings } from '../email/settings.js';
 import { PostmarkError, sendOne } from '../email/postmark.js';
+import { isReservedAddress } from '../email/reserved.js';
 
 // Internal notification emails (migration 0099): sent to CRM users from one
 // system address (Settings → Notification emails) through the Google or
@@ -460,6 +461,12 @@ export async function deliver(id: string, opts: { retry: boolean }): Promise<{ o
   );
   const row = rows[0];
   if (!row) throw notFound('notification email not found');
+  // sample data and test users: these domains cannot receive mail, so sending only makes bounces
+  if (isReservedAddress(row.to_address)) {
+    const error = 'reserved example or test domain, which cannot receive mail';
+    await finish(id, { status: 'skipped', error });
+    return { ok: false, status: 'skipped', error };
+  }
   const sender = await loadSender();
   if (!sender?.enabled && row.kind !== 'test') {
     await finish(id, { status: 'skipped', error: 'notification emails are turned off in Settings > Notification emails' });

@@ -12,6 +12,11 @@ The API must be running (cd api && npm run dev). Set PCRM_API_URL to point
 somewhere other than http://127.0.0.1:3000. Every run adds a fresh set of
 records; unique values (emails, domains, SKUs, numbers) carry a per-run tag so
 runs never collide.
+
+Notification emails (Settings > Notification emails) are turned off while it
+runs, so creating sample users and assigning them tasks sends nobody an
+invite or task email, and turned back on at the end, even if it stops early.
+That needs an admin key, or a key whose user has the Integrations permission.
 """
 
 import getpass
@@ -464,6 +469,41 @@ class Generator:
             print("  failed:", e)
 
 
+def pause_notifications(api_key):
+    """Turns notification emails off for the run. While they are off the CRM
+    queues none, so nothing is sent later either. Returns whether it turned
+    them off (and so must turn them back on)."""
+    try:
+        sender = (request(api_key, "GET", "/v1/notifications/settings") or {}).get("sender")
+    except ApiError as err:
+        return ask_to_continue("Cannot read the notification email settings (%s)." % err)
+    if not sender or not sender.get("enabled"):
+        print("Notification emails are already off.")
+        return False
+    try:
+        request(api_key, "PUT", "/v1/notifications/settings", {"enabled": False})
+    except ApiError as err:
+        return ask_to_continue("Cannot turn notification emails off (%s)." % err)
+    print("Notification emails turned off for this run.")
+    return True
+
+
+def resume_notifications(api_key):
+    try:
+        request(api_key, "PUT", "/v1/notifications/settings", {"enabled": True})
+        print("Notification emails turned back on.")
+    except ApiError as err:
+        print("Could not turn notification emails back on (%s). Turn them on in Settings > Notification emails." % err)
+
+
+def ask_to_continue(problem):
+    print(problem)
+    print("Sample users would get invite and task emails.")
+    if input("Continue anyway? [y/N] ").strip().lower() != "y":
+        sys.exit(1)
+    return False
+
+
 def main():
     print("ProfitPad CRM sample data -> %s" % BASE_URL)
     api_key = getpass.getpass("API key (input hidden): ").strip()
@@ -472,11 +512,19 @@ def main():
         sys.exit(1)
     try:
         request(api_key, "GET", "/v1/schema")
+    except ApiError as err:
+        print("\nStopped: %s" % err)
+        sys.exit(1)
+    paused = pause_notifications(api_key)
+    try:
         gen = Generator(api_key)
         gen.run()
     except ApiError as err:
         print("\nStopped: %s" % err)
         sys.exit(1)
+    finally:
+        if paused:
+            resume_notifications(api_key)
     total = sum(len(v) for v in gen.ids.values())
     print("\nDone: %d records across %d objects (run tag %s)." % (total, len(gen.ids), RUN))
 

@@ -8,6 +8,8 @@ import {
 } from '../records.js';
 import type { SearchRequest } from '../search.js';
 import { applyBulk } from '../bulk-jobs.js';
+import { listActivities } from '../activities.js';
+import { decodeOffset, encodeOffset, LINKED_DEFAULT, LINKED_MAX, linkedPage, linkedSummary, pageLimit } from '../linked.js';
 
 type ObjParams = { object: string };
 type RecParams = { object: string; id: string };
@@ -382,20 +384,65 @@ export async function recordRoutes(app: FastifyInstance) {
     return { results: rows, facets: facets.rows[0] };
   });
 
-  app.get<{ Params: RecParams; Querystring: { to_object?: string } }>('/v1/objects/:object/:id/associations', async (req) => {
+  // Every link of the record (one row per label), oldest first, up to 1000 a page.
+  app.get<{ Params: RecParams; Querystring: { to_object?: string; limit?: string; after?: string } }>('/v1/objects/:object/:id/associations', async (req) => {
     const p = req.principal!;
     requireScope(p, 'read');
     const obj = await objectForWrite(req.params.object);
     requireObjectPermission(p, obj, 'read');
     await assertAccessible(pool, obj, p, [req.params.id]);
     const to = req.query.to_object ? await objectForWrite(req.query.to_object) : null;
+    const limit = pageLimit(req.query.limit, LINKED_MAX);
+    const offset = decodeOffset(req.query.after);
     const { rows } = await pool.query(
       `select association_id, label_id, label, side, other_object_type_id as object_type_id, other_record_id as record_id, created_at
        from crm.associations_both where object_type_id = $1 and record_id = $2 and ($3::text is null or other_object_type_id = $3)
-       order by created_at`,
+       order by created_at, association_id limit ${limit + 1} offset ${offset}`,
       [obj.object_type_id, req.params.id, to?.object_type_id ?? null]
     );
-    return { results: rows };
+    return { results: rows.slice(0, limit), next: rows.length > limit ? encodeOffset(offset + limit) : null };
+  });
+
+  // How many active records of each object the caller may read are linked to this one (linked.ts).
+  app.get<{ Params: RecParams }>('/v1/objects/:object/:id/linked', async (req) => {
+    const p = req.principal!;
+    requireScope(p, 'read');
+    const obj = await objectForWrite(req.params.object);
+    requireObjectPermission(p, obj, 'read');
+    await assertAccessible(pool, obj, p, [req.params.id]);
+    return { results: await linkedSummary(obj, req.params.id, p) };
+  });
+
+  // One object's records linked to this one, a page at a time, in the order they were first linked:
+  // ?properties=name,email&limit=10&after=<cursor>
+  app.get<{ Params: RecParams & { other: string }; Querystring: { properties?: string; limit?: string; after?: string } }>(
+    '/v1/objects/:object/:id/linked/:other',
+    async (req) => {
+      const p = req.principal!;
+      requireScope(p, 'read');
+      const obj = await objectForWrite(req.params.object);
+      requireObjectPermission(p, obj, 'read');
+      await assertAccessible(pool, obj, p, [req.params.id]);
+      const other = await objectForWrite(req.params.other);
+      return linkedPage(obj, req.params.id, other, p, { properties: props(req.query), limit: pageLimit(req.query.limit, LINKED_DEFAULT), after: req.query.after });
+    }
+  );
+
+  // The record's activity stream a page at a time, newest first (activities.ts):
+  // ?types=calls,emails&q=words&since=<date>&limit=25&after=<cursor>
+  app.get<{ Params: RecParams; Querystring: { types?: string; q?: string; since?: string; limit?: string; after?: string } }>('/v1/objects/:object/:id/activities', async (req) => {
+    const p = req.principal!;
+    requireScope(p, 'read');
+    const obj = await objectForWrite(req.params.object);
+    requireObjectPermission(p, obj, 'read');
+    await assertAccessible(pool, obj, p, [req.params.id]);
+    return listActivities(obj, req.params.id, p, {
+      types: req.query.types ? req.query.types.split(',').map((s) => s.trim()).filter(Boolean) : undefined,
+      q: req.query.q,
+      since: req.query.since || undefined,
+      limit: req.query.limit ? Number(req.query.limit) : undefined,
+      after: req.query.after || undefined
+    });
   });
 
   app.put<{ Params: RecParams & { toObject: string; toId: string }; Body: { label_id?: string } }>(

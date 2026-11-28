@@ -57,24 +57,36 @@ import { HIDDEN_PROPS } from '../lib/hidden-props';
 
 // a contact's additional emails, as stored ("a@x.com; b@y.com")
 
-interface Link_ {
-  association_id: string;
-  label_id: string;
-  label: string | null;
-  // which end of the link this record is (a label reads from its "from" end)
-  side: 'from' | 'to';
-  object_type_id: string;
-  record_id: string;
-}
-
+// one label of a link; side: which end of the link this record is (a label reads from its "from" end)
 interface LinkLabel { label_id: string; label: string | null; side: 'from' | 'to' }
 
 export interface Associated {
   object: string;
   records: { record: CrmRecord; labels: (string | null)[]; links: LinkLabel[] }[];
+  // every linked record of the object, loaded or not, and the cursor to the next page
+  total?: number;
+  next?: string | null;
 }
 
 const ACTIVITY_OBJECTS = ['calls', 'emails', 'notes', 'tasks', 'form_submissions'] as const;
+// the activity stream's page (GET /v1/objects/:object/:id/activities, api/src/activities.ts)
+const STREAM_PAGE = 25;
+interface ActivityPageResponse {
+  // record.properties.body is a short plain-text preview (body_cut when cut); opening an activity reads it whole
+  results: { object: string; at: string; record: CrmRecord; body_cut?: boolean }[];
+  next: string | null;
+  counts: Record<string, number>;
+  thread_sizes: Record<string, number>;
+}
+// The activities a page shows as cards rather than in its stream (everywhere
+// else the stream pages them in itself and loadLinked skips them).
+function activityCards(object: string): string[] {
+  if (object === 'comments') return [...ACTIVITY_OBJECTS];
+  if (object === 'forms') return ['form_submissions'];
+  if (object === 'booking_pages' || object === 'form_submissions') return ['calls'];
+  if (object === 'email_campaigns') return ['emails'];
+  return [];
+}
 const DEFAULT_CARDS = ['contacts', 'companies', 'deals', 'tickets'];
 // objects whose pages show other cards by default
 const DEFAULT_CARDS_FOR: Record<string, string[]> = {
@@ -179,42 +191,64 @@ function recordLock(object: string, record: CrmRecord, associated: Associated[])
   return null;
 }
 
-// Every active record linked to one record, grouped by object, with the
-// name properties (and, for activities, the stream's properties).
-export async function loadLinked(object: string, id: string, codeToName: Map<string, string>): Promise<Associated[]> {
-  const res = await api<{ results: Link_[] }>('GET', `/v1/objects/${object}/${id}/associations`);
-  const byObject = new Map<string, Map<string, LinkLabel[]>>();
-  for (const l of res.results) {
-    const name = codeToName.get(l.object_type_id);
-    // comments show in their own thread (components/Comments.tsx), not as links
-    if (!name || name === 'comments') continue;
-    const m = byObject.get(name) ?? new Map();
-    m.set(l.record_id, [...(m.get(l.record_id) ?? []), { label_id: l.label_id, label: l.label, side: l.side }]);
-    byObject.set(name, m);
-  }
-  const groups = await Promise.all(
-    [...byObject].map(async ([name, ids]) => {
-      // an object the role cannot read is left out, not the whole list
-      try {
-        const s = await getSchema(name);
-        const wanted = new Set([...nameProperties(s.properties), ...(ACTIVITY_PROPS[name] ?? []), ...(LINK_PROPS[name] ?? [])]);
-        const props = s.properties.filter((p) => wanted.has(p.api_name)).map((p) => p.api_name);
-        const all = [...ids.keys()];
-        const records: CrmRecord[] = [];
-        for (let i = 0; i < all.length; i += 100) {
-          const r = await api<{ results: CrmRecord[] }>('POST', `/v1/objects/${name}/batch/read`, { ids: all.slice(i, i + 100), properties: props });
-          records.push(...r.results);
-        }
-        return { object: name, records: records.filter((r) => r.record_status === 'active').map((r) => {
-          const links = ids.get(r.requested_id ?? r.id) ?? [];
-          return { record: r, labels: links.map((l) => l.label), links };
-        }) };
-      } catch {
-        return null;
-      }
-    })
+// How many records of an object a card loads at first, and how many more each
+// "Show more" adds (GET .../linked/:other, api/src/linked.ts)
+const LINKED_PAGE = 10;
+const LINKED_MORE = 25;
+const LINKED_MAX = 1000;
+// read whole (up to LINKED_MAX): the line card lists every line, quote
+// responses show in the stream, and a line's lock reads its quotes
+const LINKED_FULL = ['lines', 'quotes'];
+
+// One page of one object's records linked to a record, with the name
+// properties (and the few more some objects show).
+export async function loadLinkedPage(object: string, id: string, other: string, limit: number, after?: string | null): Promise<Required<Associated>> {
+  const s = await getSchema(other);
+  const wanted = new Set([...nameProperties(s.properties), ...(ACTIVITY_PROPS[other] ?? []), ...(LINK_PROPS[other] ?? [])]);
+  const props = s.properties.filter((p) => wanted.has(p.api_name)).map((p) => p.api_name);
+  const q = new URLSearchParams({ properties: (props.length ? props : ['created_at']).join(','), limit: String(Math.min(LINKED_MAX, Math.max(1, limit))) });
+  if (after) q.set('after', after);
+  const res = await api<{ total: number; next: string | null; results: { record: CrmRecord; links: LinkLabel[] }[] }>(
+    'GET', `/v1/objects/${object}/${encodeURIComponent(id)}/linked/${other}?${q.toString()}`
   );
-  return groups.filter((g): g is Associated => g !== null);
+  return {
+    object: other,
+    total: res.total,
+    next: res.next,
+    records: res.results.map((r) => ({ record: r.record, labels: r.links.map((l) => l.label), links: r.links }))
+  };
+}
+
+// The active records linked to one record that the caller may read, grouped
+// by object: each object's first page (sizes[object], else LINKED_PAGE; the
+// LINKED_FULL objects whole), with its total. Objects in skip are not read
+// (the stream pages its own activities); comments never are (their own thread).
+// size, when given, is every object's page size.
+export async function loadLinked(object: string, id: string, opts: { skip?: readonly string[]; sizes?: Record<string, number>; size?: number } = {}): Promise<Associated[]> {
+  const summary = await api<{ results: { object: string; total: number }[] }>('GET', `/v1/objects/${object}/${encodeURIComponent(id)}/linked`);
+  const groups = await Promise.all(summary.results
+    .filter((s) => s.object !== 'comments' && !(opts.skip ?? []).includes(s.object))
+    .map(async (s) => {
+      const size = opts.size ?? (LINKED_FULL.includes(s.object) ? LINKED_MAX : opts.sizes?.[s.object] ?? LINKED_PAGE);
+      // an object whose read fails is left out, not the whole list
+      return loadLinkedPage(object, id, s.object, size).catch(() => null);
+    }));
+  return groups.filter((g): g is Required<Associated> => g !== null);
+}
+
+// Every linked record of every object, all pages (cloning; an activity's links).
+export async function loadAllLinked(object: string, id: string): Promise<Associated[]> {
+  const groups = await loadLinked(object, id, { size: LINKED_MAX });
+  return Promise.all(groups.map(async (g) => {
+    let next = g.next ?? null;
+    const records = [...g.records];
+    while (next) {
+      const page = await loadLinkedPage(object, id, g.object, LINKED_MAX, next);
+      records.push(...page.records);
+      next = page.next;
+    }
+    return { ...g, records, next: null };
+  }));
 }
 
 interface CloneLinkGroup {
@@ -274,7 +308,7 @@ export function RecordPage() {
   const given = (location.state as RecordBack | null)?.back;
   if (given && typeof given.to === 'string' && given.to.startsWith('/')) backFor.current = { record: `${object}/${id}`, back: given };
   const back = backFor.current?.record === `${object}/${id}` ? backFor.current.back : null;
-  const { objects, objectByName, toast, me } = useApp();
+  const { objectByName, toast, me } = useApp();
   const [schema, setSchema] = useState<ObjectDef | null>(null);
   const [record, setRecord] = useState<CrmRecord | null>(null);
   const [associated, setAssociated] = useState<Associated[]>([]);
@@ -306,16 +340,41 @@ export function RecordPage() {
   const onComposeDirty = useCallback((d: boolean) => { composeDirty.current = d; }, []);
 
   const labelOf = useCallback((o: string) => objectByName.get(o)?.label_singular ?? o, [objectByName]);
-  const codeToName = useMemo(() => new Map(objects.map((o) => [o.object_type_id, o.api_name])), [objects]);
 
-  // whether the links have come back once (the stream pins an opened activity it cannot list)
-  const [linksLoaded, setLinksLoaded] = useState(false);
   // the comment count on an activity's Comments tab, for the record it was counted on
   const [comments, setComments] = useState<{ of: string; n: number } | null>(null);
+  // the activities the stream has loaded (object:id, newest first), watched for live updates
+  const [streamKeys, setStreamKeys] = useState<string[]>([]);
+  const onStreamLoaded = useCallback((keys: string[]) => {
+    setStreamKeys((prev) => (prev.join(',') === keys.join(',') ? prev : keys));
+  }, []);
+  // how many of each object the cards hold, so a reload (a link added, a live
+  // update) keeps what "Show more" opened
+  const linkedSizes = useRef<{ of: string; sizes: Record<string, number> }>({ of: '', sizes: {} });
+  // the cards' linked records, a page per object; the stream pages its own activities
   const loadAssociations = useCallback(async () => {
-    setAssociated(await loadLinked(object, id, codeToName));
-    setLinksLoaded(true);
-  }, [object, id, codeToName]);
+    const of = `${object}/${id}`;
+    if (linkedSizes.current.of !== of) linkedSizes.current = { of, sizes: {} };
+    const streamed = ACTIVITY_OBJECTS.filter((o) => !activityCards(object).includes(o));
+    const groups = await loadLinked(object, id, { skip: streamed, sizes: linkedSizes.current.sizes });
+    if (linkedSizes.current.of !== of) return;
+    setAssociated(groups);
+  }, [object, id]);
+  // the next page of one card's records
+  const loadMoreLinked = useCallback(async (other: string) => {
+    const of = `${object}/${id}`;
+    const group = associated.find((a) => a.object === other);
+    if (!group?.next) return;
+    const page = await loadLinkedPage(object, id, other, LINKED_MORE, group.next);
+    if (linkedSizes.current.of !== of) return;
+    setAssociated((prev) => prev.map((a) => {
+      if (a.object !== other) return a;
+      const have = new Set(a.records.map((r) => r.record.id));
+      const records = [...a.records, ...page.records.filter((r) => !have.has(r.record.id))];
+      linkedSizes.current.sizes[other] = records.length;
+      return { ...a, records, total: page.total, next: page.next };
+    }));
+  }, [object, id, associated]);
 
 
   useEffect(() => {
@@ -323,7 +382,6 @@ export function RecordPage() {
     setRecord(null);
     setError(null);
     setMentioned(null);
-    setLinksLoaded(false);
     setVersions(new Map());
     setFlash(null);
     setChangedBy({});
@@ -392,7 +450,9 @@ export function RecordPage() {
       && formatValue(p, record.properties[p.api_name]) !== '');
     const singular = schema.label_singular.toLowerCase();
     const systemLinks = objectByName.get(object)?.system_links ?? [];
-    const groups: CloneLinkGroup[] = associated
+    // read in full here: the page holds a page of each card's records and none of the stream's activities
+    const everyLink = await loadAllLinked(object, id).catch(() => associated);
+    const groups: CloneLinkGroup[] = everyLink
       .filter((g) => g.records.length > 0 && !systemLinks.includes(g.object))
       .map((g) => ({ object: g.object, label: objectByName.get(g.object)?.label_plural ?? g.object, records: g.records.map((r) => ({ id: r.record.id, name: recordName(r.record) })) }));
     const kept = new Set<string>();
@@ -459,11 +519,19 @@ export function RecordPage() {
       return rid ? [`${o}:${rid}`] : [];
     });
   }, [location.search, objectByName]);
+  // What is on screen, most likely seen first, up to the API's 200
+  // (MAX_WATCH in api/src/live.ts): the record, an opened activity, the
+  // stream's newest loaded activities, the cards' records, then the rest of
+  // the stream. A new link writes this record's own history, so a record
+  // linked by someone else still reloads the page.
   const watch = useMemo(() => {
     if (!recordId_) return [];
-    const keys = [`${object}:${recordId_}`, ...openedActivity, ...associated.flatMap((a) => a.records.map((r) => `${a.object}:${r.record.id}`))];
+    const cardKeys = (full: boolean) => associated
+      .filter((a) => LINKED_FULL.includes(a.object) === full)
+      .flatMap((a) => a.records.map((r) => `${a.object}:${r.record.id}`));
+    const keys = [`${object}:${recordId_}`, ...openedActivity, ...streamKeys.slice(0, 100), ...cardKeys(false), ...cardKeys(true), ...streamKeys.slice(100)];
     return [...new Set(keys)].slice(0, 200);
-  }, [object, recordId_, associated, openedActivity]);
+  }, [object, recordId_, associated, openedActivity, streamKeys]);
   const onLive = useCallback(async (events: LiveEvents) => {
     setVersions((prev) => bumpVersions(prev, events, watch));
     setStamp((n) => n + 1);
@@ -534,7 +602,8 @@ export function RecordPage() {
     .filter((o) => object !== 'lines' || o === 'products')
     // a quote's template is picked in its Template card
     .filter((o) => o !== 'document_templates');
-  const lineCount = associated.find((a) => a.object === 'lines')?.records.length ?? 0;
+  const groupOf = (o: string) => associated.find((a) => a.object === o);
+  const lineCount = groupOf('lines')?.total ?? groupOf('lines')?.records.length ?? 0;
   const isUser = object === 'users';
   // an accepted or signed quote is archived by Super Admins only (migration 0084; the API refuses others)
   const quoteStatus = Array.isArray(record.properties.status) ? record.properties.status[0] : record.properties.status;
@@ -601,7 +670,7 @@ export function RecordPage() {
     : object === 'email_templates'
       ? <EmailTemplateCard record={record} canEdit={schema.permissions.edit && record.can_edit !== false && record.record_status !== 'archived'} onChanged={setRecord} />
     : object === 'quotes' ? <QuotePreview record={record} /> : undefined;
-  const streamProps = { preview, linksLoaded, object, id, record, associated, onChanged: loadAssociations, schema, compose, onComposeDirty, canSend, onCompose: (o: ComposeObject | null, mode?: 'send') => { if (o) void startCompose(o, mode); else { composeDirty.current = false; setCompose(null); } } };
+  const streamProps = { preview, object, id, record, associated, onChanged: loadAssociations, onLoaded: onStreamLoaded, schema, compose, onComposeDirty, canSend, onCompose: (o: ComposeObject | null, mode?: 'send') => { if (o) void startCompose(o, mode); else { composeDirty.current = false; setCompose(null); } } };
   const propertyList = <PropertyList schema={schema} record={record} lock={recordLock(object, record, associated)} onSaved={saved} flash={flash} changedBy={changedBy} />;
   // the right column: this object's own cards (public link, signing, file, ...), then the linked records
   const ownCards = (
@@ -619,7 +688,7 @@ export function RecordPage() {
       {/* with the linked records: the Associations tab on phones and tablets */}
       {object === 'lines' && <LineParentCard selfId={id} associated={associated} saves={lineSaves} onChanged={loadAssociations} />}
       {cards.map((o) => (
-        <AssociationCard key={o} self={object} selfId={id} selfRecord={record} other={o} items={associated.find((a) => a.object === o)?.records ?? []} lineCount={lineCount} linked={associated} onChanged={refresh} />
+        <AssociationCard key={o} self={object} selfId={id} selfRecord={record} other={o} items={groupOf(o)?.records ?? []} total={groupOf(o)?.total} hasMore={!!groupOf(o)?.next} onMore={() => loadMoreLinked(o)} lineCount={lineCount} linked={associated} onChanged={refresh} />
       ))}
     </>
   );
@@ -634,7 +703,7 @@ export function RecordPage() {
   // Associations tab beside the preview on every screen, so the preview gets the room
   const assocAlways = object === 'email_templates';
   const assocTab = (narrow || assocAlways) && streamOnly;
-  const linkedCount = cards.reduce((n, o) => n + (associated.find((a) => a.object === o)?.records.length ?? 0), 0);
+  const linkedCount = cards.reduce((n, o) => n + (groupOf(o)?.total ?? groupOf(o)?.records.length ?? 0), 0);
   const associationsPanel: StreamPanel = { key: 'associations', label: 'Associations', count: linkedCount, content: <div className="record-right record-tab-panel">{linkCards}</div> };
   // an activity's comment thread is the stream's first tab, open by default
   // (form submissions keep theirs under the answers)
@@ -1298,12 +1367,14 @@ function activitySearch(params: URLSearchParams, tab: Tab, open: { code: string;
   return q ? `?${q}` : '';
 }
 
-function ActivityStream({ preview, linksLoaded, object, id, record, associated, onChanged, schema, compose, onCompose, onComposeDirty, canSend, panels = [], bare = false }: {
+function ActivityStream({ preview, object, id, record, associated, onChanged, onLoaded, schema, compose, onCompose, onComposeDirty, canSend, panels = [], bare = false }: {
   // the Preview tab's content (landing pages, quotes); files show the file
   preview?: ReactNode;
-  linksLoaded: boolean; object: string; id: string; record: CrmRecord; associated: Associated[]; onChanged: () => Promise<void>; schema: ObjectDef;
+  object: string; id: string; record: CrmRecord; associated: Associated[]; onChanged: () => Promise<void>; schema: ObjectDef;
   compose: { object: ComposeObject; key: number; mode?: 'send' } | null; onCompose: (o: ComposeObject | null, mode?: 'send') => void; onComposeDirty: (dirty: boolean) => void;
   canSend: boolean; panels?: StreamPanel[];
+  // told which activities are loaded (object:id, newest first), for live updates
+  onLoaded?: (keys: string[]) => void;
   // only the panels and Changes: no activity tabs (custom views)
   bare?: boolean;
 }) {
@@ -1368,35 +1439,163 @@ function ActivityStream({ preview, linksLoaded, object, id, record, associated, 
     quoteResponse: false
   }));
 
-  const allItems = [
-    ...associated
-      .filter((a) => (ACTIVITY_OBJECTS as readonly string[]).includes(a.object) && (tab === 'activity' || tab === a.object))
-      .flatMap((a) => a.records.map((r) => ({ object: a.object, record: r.record, at: activityTime(a.object, r.record), quoteResponse: false }))),
-    ...quoteEvents,
-    ...visitEvents
-  ].sort((x, y) => y.at.localeCompare(x.at));
-
+  // The calls, emails, notes, tasks and submissions come a page at a time from
+  // the server (GET .../activities, api/src/activities.ts), filtered there:
+  // the tab's type (or the Activity tab's type filter), the search words and
+  // the time. Quote responses and visits are few and stay here.
+  type StreamItem = { object: string; record: CrmRecord; at: string; quoteResponse: boolean };
+  const isStreamTab = tab === 'activity' || (ACTIVITY_OBJECTS as readonly string[]).includes(tab);
   // the type filter is for the Activity tab; the other tabs are one type already
   const kindFilter = tab === 'activity' ? kind : '';
+  // a search waits for typing to pause before asking the server
+  const [typed, setTyped] = useState(search);
+  useEffect(() => {
+    const t = window.setTimeout(() => setTyped(search), 300);
+    return () => window.clearTimeout(t);
+  }, [search]);
+  // the server's types: this tab's, or the type filter's; none when the filter
+  // is quote responses or visits (the counts still come back); off the stream
+  // tabs every type, for the tab counts
+  const serverTypes = !isStreamTab ? '' : tab !== 'activity' ? tab : kindFilter === 'quotes' || kindFilter === 'page_views' ? 'none' : kindFilter;
+  const serverQ = isStreamTab ? typed.trim() : '';
+  const serverDays = isStreamTab ? days : '';
+  const feedKey = `${object}/${id}|${serverTypes}|${serverQ}|${serverDays}`;
+  const [feed, setFeed] = useState<{ key: string; items: StreamItem[]; next: string | null; loading: boolean; error: string | null }>(
+    { key: '', items: [], next: null, loading: true, error: null }
+  );
+  const [counts, setCounts] = useState<Record<string, number>>({});
+  const [threadSizeMap, setThreadSizeMap] = useState<Record<string, number>>({});
+  const [loadingMore, setLoadingMore] = useState(false);
+  // bumped after this page adds or changes an activity
+  const [reloadKey, setReloadKey] = useState(0);
+  const changed = useCallback(async () => {
+    await onChanged();
+    setReloadKey((n) => n + 1);
+  }, [onChanged]);
+  // how many the feed holds, so a live update reloads as many
+  const loaded = useRef({ key: '', n: 0 });
+  const fetchActivities = (after: string | null, limit: number) => {
+    const q = new URLSearchParams({ limit: String(limit) });
+    if (serverTypes && serverTypes !== 'none') q.set('types', serverTypes);
+    if (serverQ) q.set('q', serverQ);
+    if (serverDays) q.set('since', new Date(Date.now() - Number(serverDays) * 86400000).toISOString());
+    if (after) q.set('after', after);
+    return api<ActivityPageResponse>('GET', `/v1/objects/${object}/${encodeURIComponent(id)}/activities?${q.toString()}`);
+  };
+  const toItems = (r: ActivityPageResponse): StreamItem[] => (serverTypes === 'none' ? [] : r.results.map((x) => ({ object: x.object, record: x.record, at: x.at, quoteResponse: false })));
+  useEffect(() => {
+    let live = true;
+    const same = loaded.current.key === feedKey;
+    const limit = same ? Math.min(200, Math.max(STREAM_PAGE, loaded.current.n)) : STREAM_PAGE;
+    if (!same) setFeed({ key: feedKey, items: [], next: null, loading: true, error: null });
+    fetchActivities(null, limit)
+      .then((r) => {
+        if (!live) return;
+        const items = toItems(r);
+        loaded.current = { key: feedKey, n: items.length };
+        setFeed({ key: feedKey, items, next: serverTypes === 'none' ? null : r.next, loading: false, error: null });
+        setCounts(r.counts);
+        setThreadSizeMap(r.thread_sizes);
+      })
+      .catch((err) => { if (live) setFeed((f) => ({ ...f, key: feedKey, loading: false, error: (err as Error).message })); });
+    return () => { live = false; };
+    // fetchActivities reads what feedKey is made of
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [feedKey, liveStamp, reloadKey]);
+  async function loadMore() {
+    const { key, next } = feed;
+    if (!next || loadingMore || key !== feedKey) return;
+    setLoadingMore(true);
+    try {
+      const r = await fetchActivities(next, STREAM_PAGE);
+      setFeed((f) => {
+        if (f.key !== key) return f;
+        const have = new Set(f.items.map((x) => `${x.object}-${x.record.id}`));
+        const items = [...f.items, ...toItems(r).filter((x) => !have.has(`${x.object}-${x.record.id}`))];
+        loaded.current = { key, n: items.length };
+        return { ...f, items, next: r.next };
+      });
+      setThreadSizeMap((m) => ({ ...m, ...r.thread_sizes }));
+    } catch (err) {
+      toast((err as Error).message);
+    } finally {
+      setLoadingMore(false);
+    }
+  }
+  const feedItems = feed.key === feedKey ? feed.items : [];
+  const feedLoading = feed.key !== feedKey || feed.loading;
+  const loadedKeys = feedItems.map((x) => `${x.object}:${x.record.id}`).join(',');
+  useEffect(() => { onLoaded?.(loadedKeys ? loadedKeys.split(',') : []); }, [loadedKeys, onLoaded]);
+  // the next page loads as the end of the stream scrolls into view
+  const moreRef = useRef<HTMLDivElement>(null);
+  const loadMoreRef = useRef(loadMore);
+  loadMoreRef.current = loadMore;
+  useEffect(() => {
+    const el = moreRef.current;
+    if (!el || !feed.next || typeof IntersectionObserver === 'undefined') return;
+    const io = new IntersectionObserver((entries) => { if (entries.some((e) => e.isIntersecting)) void loadMoreRef.current(); }, { rootMargin: '400px 0px' });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [feed.next, tab, feedLoading]);
+
   const filtered = !!(search.trim() || kindFilter || days);
   const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const since = days ? Date.now() - Number(days) * 86400000 : null;
-  const items = allItems.filter((x) => {
+  // quote responses and visits: filtered here, and only down to the oldest
+  // activity loaded while more are still to come (so they fall in order)
+  const oldestLoaded = feed.next ? feedItems[feedItems.length - 1]?.at ?? null : null;
+  const localItems = [...quoteEvents, ...visitEvents].filter((x) => {
     if (kindFilter && (x.quoteResponse ? 'quotes' : x.object) !== kindFilter) return false;
+    if (oldestLoaded && x.at < oldestLoaded) return false;
     if (since !== null && !(x.at && localDate(x.at).getTime() >= since)) return false;
     if (words.length === 0) return true;
     const text = searchText(x.object, x.record).toLowerCase();
     return words.every((w) => text.includes(w));
   });
-  const kinds = [...new Set(allItems.map((x) => (x.quoteResponse ? 'quotes' : x.object)))];
+  // how many there are on this tab, whatever the filters (empty states, the filter row)
+  const tabTotal = tab === 'activity'
+    ? Object.values(counts).reduce((n, c) => n + c, 0) + quoteEvents.length + visitEvents.length
+    : counts[tab] ?? 0;
+  const hasAny = tabTotal > 0;
+  const kinds = [
+    ...ACTIVITY_OBJECTS.filter((o) => (counts[o] ?? 0) > 0),
+    ...(quoteEvents.length ? ['quotes'] : []),
+    ...(visitEvents.length ? ['page_views'] : [])
+  ];
   const clearFilters = () => { setSearch(''); setKind(''); setDays(''); };
+
+  // An activity opened from a link that is not on the loaded pages: read on
+  // its own and pinned above the stream (kept out of the list while pinned).
+  // One the role cannot read (an @mention opened it) shows restricted.
+  const [pinned, setPinned] = useState<{ key: string; item: StreamItem | null } | null>(null);
+  const openedKey = opened ? `${opened.object}-${opened.id}` : null;
+  const openedOnTab = !!opened && (tab === 'activity' || tab === opened.object);
+  const openedLoaded = !!openedKey && feedItems.some((x) => `${x.object}-${x.record.id}` === openedKey);
+  const pinnedNow = pinned && pinned.key === openedKey ? pinned : null;
+  useEffect(() => {
+    if (!opened || !openedKey || !openedOnTab || feedLoading || openedLoaded || pinned?.key === openedKey) return;
+    let live = true;
+    const key = openedKey;
+    api<CrmRecord>('GET', `/v1/objects/${opened.object}/${encodeURIComponent(opened.id)}`)
+      .then((r) => {
+        if (!live) return;
+        setPinned({ key, item: r.via_mention ? null : { object: opened.object, record: r, at: activityTime(opened.object, r), quoteResponse: false } });
+      })
+      .catch(() => { if (live) setPinned({ key, item: null }); });
+    return () => { live = false; };
+    // opened is a new object every render; openedKey stands for it
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [openedKey, openedOnTab, feedLoading, openedLoaded, pinned?.key]);
+  const openedHidden = !!pinnedNow && openedOnTab && !pinnedNow.item;
+
+  const items: StreamItem[] = [...feedItems.filter((x) => !pinnedNow || `${x.object}-${x.record.id}` !== pinnedNow.key), ...localItems]
+    .sort((x, y) => y.at.localeCompare(x.at));
 
   // Email threads: emails sharing thread_id (the id of the thread's first
   // email, which has none of its own). The Emails tab groups them (or lists
   // them, the viewer's choice, kept in localStorage); elsewhere each email
-  // says how many its thread has here.
-  const threadSizes = new Map<string, number>();
-  for (const x of allItems) if (x.object === 'emails' && !x.quoteResponse) threadSizes.set(threadOf(x.record), (threadSizes.get(threadOf(x.record)) ?? 0) + 1);
+  // says how many its thread has here (the server counts each loaded thread).
+  const threadSizes = new Map(Object.entries(threadSizeMap));
   const [emailView, setEmailViewState] = useState<'threads' | 'list'>(() => {
     try {
       return localStorage.getItem('pc.emails.view') === 'list' ? 'list' : 'threads';
@@ -1414,7 +1613,7 @@ function ActivityStream({ preview, linksLoaded, object, id, record, associated, 
   };
   const [openThreads, setOpenThreads] = useState<Set<string>>(new Set());
   const grouped = tab === 'emails' && emailView === 'threads';
-  const openedEmail = opened?.object === 'emails' ? allItems.find((x) => x.object === 'emails' && x.record.id === opened.id) : undefined;
+  const openedEmail = opened?.object === 'emails' ? [...feedItems, ...(pinnedNow?.item ? [pinnedNow.item] : [])].find((x) => x.object === 'emails' && x.record.id === opened.id) : undefined;
   const openedThread = openedEmail ? threadOf(openedEmail.record) : null;
   const threadOpen = (t: string) => openThreads.has(t) || t === openedThread;
   const toggleThread = (t: string) => {
@@ -1469,19 +1668,23 @@ function ActivityStream({ preview, linksLoaded, object, id, record, associated, 
     id: r.record.id, name: displayName(r.record.properties, r.record.id), size_bytes: typeof r.record.properties.size_bytes === 'number' ? r.record.properties.size_bytes : null
   }));
 
-  const countOf = (o: string) => associated.find((a) => a.object === o)?.records.length ?? 0;
   const tabCount = (t: Tab) => {
     const p = panels.find((x) => x.key === t);
     if (p) return p.count ?? 0;
     if (t === 'page_views') return pageViewTotal;
-    return t === 'preview' || t === 'activity' || t === 'changes' ? 0 : countOf(t);
+    return t === 'preview' || t === 'activity' || t === 'changes' ? 0 : counts[t] ?? 0;
   };
 
-  // comments on each listed activity, for the count on collapsed entries
+  // comments on each loaded activity, for the count on collapsed entries
   const [commentCounts, setCommentCounts] = useState<Record<string, number>>({});
-  const activityIds = associated
-    .filter((a) => (ACTIVITY_OBJECTS as readonly string[]).includes(a.object) && COMMENT_TARGETS.includes(a.object))
-    .map((a) => `${a.object}:${a.records.map((r) => r.record.id).join(',')}`).join('|');
+  const activityIds = (() => {
+    const byObject = new Map<string, string[]>();
+    for (const x of [...feedItems, ...(pinnedNow?.item ? [pinnedNow.item] : [])]) {
+      if (!COMMENT_TARGETS.includes(x.object)) continue;
+      byObject.set(x.object, [...(byObject.get(x.object) ?? []), x.record.id]);
+    }
+    return [...byObject].map(([o, ids]) => `${o}:${ids.join(',')}`).join('|');
+  })();
   useEffect(() => {
     let cancelled = false;
     const next: Record<string, number> = {};
@@ -1500,14 +1703,7 @@ function ActivityStream({ preview, linksLoaded, object, id, record, associated, 
 
   // a link to an activity scrolls to it once it has loaded
   const scrolledTo = useRef<string | null>(null);
-  const openedKey = opened ? `${opened.object}-${opened.id}` : null;
   const openedListed = items.some((x) => !x.quoteResponse && `${x.object}-${x.record.id}` === openedKey);
-  // a linked activity the stream cannot list (the role cannot read it, but an
-  // @mention opens it): shown on its own above the stream, on the Activity tab
-  // and its own type's tab only (checked against every linked activity, not
-  // just this tab's, so a listed note is not pinned on the Tasks tab)
-  const openedHidden = !!opened && linksLoaded && (tab === 'activity' || tab === opened.object)
-    && !associated.some((a) => a.object === opened.object && a.records.some((r) => r.record.id === opened.id));
   useEffect(() => {
     if (!openedKey || !openedListed || scrolledTo.current === openedKey) return;
     scrolledTo.current = openedKey;
@@ -1537,7 +1733,6 @@ function ActivityStream({ preview, linksLoaded, object, id, record, associated, 
     }
   }
 
-  type StreamItem = (typeof allItems)[number];
   const renderItem = ({ object: o, record: r, at, quoteResponse }: StreamItem) => {
     const visit = o === 'page_views' ? visitById.get(r.id) : undefined;
     if (visit) return <VisitItem key={visit.id} visit={visit} />;
@@ -1613,12 +1808,12 @@ function ActivityStream({ preview, linksLoaded, object, id, record, associated, 
             {at && <time className="ledger-time" dateTime={at}>{open ? when(at) : timeOf(at)}</time>}
           </div>
           {open ? (
-            <ActivityExpanded object={o} id={r.id} initial={r} page={{ object, id }} onPageLinkChanged={onChanged}
+            <ActivityExpanded object={o} id={r.id} initial={r} page={{ object, id }} onPageLinkChanged={changed}
               onCommentCount={(n) => setCommentCounts((m) => ({ ...m, [key]: n }))} highlightComment={params.get('comment')} />
           ) : (
             <>
               {o === 'tasks' && p.status ? <div className="activity-status"><StatusPill tone={TASK_TONES[String(p.status)] ?? 'off'}>{String(p.status).replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase())}</StatusPill></div> : null}
-              {o === 'emails' && EMAIL_SEND_STATES.includes(String(p.status)) && <EmailSendState emailId={r.id} status={String(p.status)} scheduledAt={p.scheduled_at as string | null} onChanged={onChanged} />}
+              {o === 'emails' && EMAIL_SEND_STATES.includes(String(p.status)) && <EmailSendState emailId={r.id} status={String(p.status)} scheduledAt={p.scheduled_at as string | null} onChanged={changed} />}
               {body && <div className="activity-text"><MentionText text={body.length > 400 ? `${body.slice(0, 400)}…` : body} /></div>}
               {o === 'form_submissions' && <Answers record={r} limit={6} />}
               {o === 'emails' && <EmailTracking p={p} />}
@@ -1646,11 +1841,11 @@ function ActivityStream({ preview, linksLoaded, object, id, record, associated, 
         <Suspense fallback={<div className="composer email-composer muted small" hidden={!composing}>Opening the email…</div>}>
           <EmailComposer key="send" hidden={!composing} page={{ object, id }} pageLabel={schema.label_singular} focusKey={compose.key} onDirty={onComposeDirty}
             recipients={recipients} prefill={pageContact ? [pageContact.email] : []} attachable={attachable}
-            onSent={async () => { onCompose(null); await onChanged(); }} onCancel={() => onCompose(null)} />
+            onSent={async () => { onCompose(null); await changed(); }} onCancel={() => onCompose(null)} />
         </Suspense>
       ) : (
         <ActivityComposer key={compose.object} hidden={!composing} object={compose.object} page={{ object, id }} pageLabel={schema.label_singular} focusKey={compose.key} onDirty={onComposeDirty}
-          onSaved={async () => { onCompose(null); await onChanged(); }} onCancel={() => onCompose(null)} />
+          onSaved={async () => { onCompose(null); await changed(); }} onCancel={() => onCompose(null)} />
       ))}
       {openedHidden && opened && tab !== 'changes' && tab !== 'page_views' && tab !== 'preview' && !panel && (
         <MentionedActivity object={opened.object} id={opened.id} highlight={params.get('comment')} quiet pinned />
@@ -1665,8 +1860,8 @@ function ActivityStream({ preview, linksLoaded, object, id, record, associated, 
         <ChangeHistory object={object} id={id} schema={schema} />
       ) : (
         <div className="timeline">
-          {allItems.length === 0 && createButton && <div className="field-row history-filters">{createButton}</div>}
-          {allItems.length > 0 && (
+          {!hasAny && createButton && <div className="field-row history-filters">{createButton}</div>}
+          {hasAny && (
             <div className="field-row history-filters">
               <input type="search" className="activity-search" placeholder="Search…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search activity" />
               {tab === 'activity' && kinds.length > 1 && (
@@ -1692,20 +1887,23 @@ function ActivityStream({ preview, linksLoaded, object, id, record, associated, 
               {createButton}
             </div>
           )}
-          {items.length === 0 && filtered && allItems.length > 0 && (
+          {pinnedNow?.item && openedOnTab && renderItem(pinnedNow.item)}
+          {feed.error && feed.key === feedKey && <div className="error">{feed.error}</div>}
+          {feedLoading && items.length === 0 && !feed.error && <Loading />}
+          {!feedLoading && items.length === 0 && filtered && hasAny && (
             <EmptyState icon={<Inbox size={18} />} title="Nothing matches these filters" action={<button className="btn small" onClick={clearFilters}>Clear filters</button>}>
               Try other words, another type or a longer time.
             </EmptyState>
           )}
           {/* under a pinned activity the big empty state would contradict it */}
-          {allItems.length === 0 && openedHidden && (
+          {!feedLoading && !hasAny && openedHidden && (
             <p className="stream-none-else">
               {tab === 'activity'
                 ? `No other activity on this ${schema.label_singular.toLowerCase()} that you can see.`
                 : `No other ${(objectByName.get(tab)?.label_plural ?? '').toLowerCase()} on this ${schema.label_singular.toLowerCase()} that you can see.`}
             </p>
           )}
-          {allItems.length === 0 && !openedHidden && (
+          {!feedLoading && !hasAny && !openedHidden && !feed.error && (
             <EmptyState icon={<Inbox size={18} />} title={tab === 'activity' ? 'No activity yet' : `No ${(objectByName.get(tab)?.label_plural ?? '').toLowerCase()} yet`}>
               {tab === 'activity'
                 ? `Calls, emails, notes and tasks linked to this ${schema.label_singular.toLowerCase()} show here, newest first.`
@@ -1723,6 +1921,12 @@ function ActivityStream({ preview, linksLoaded, object, id, record, associated, 
               {rows.map(renderItem)}
             </LedgerDay>
           ))}
+          {/* the next page loads when this comes near the screen; the button is for keyboards and old browsers */}
+          {feed.next && !feedLoading && (
+            <div ref={moreRef} className="stream-more">
+              {loadingMore ? <Loading /> : <button className="btn small" onClick={() => void loadMore()}>Show older activity</button>}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -2305,8 +2509,7 @@ function BodyEditor({ initial, mentions, placeholder, onSave, onCancel }: {
 // Selected shows the current links; each object searches its records, and a
 // checkbox links or unlinks one. Links the system makes cannot be changed here.
 function ActivityLinks({ object, id, page, onPageLinkChanged }: { object: string; id: string; page: { object: string; id: string }; onPageLinkChanged: () => Promise<void> }) {
-  const { objects, objectByName } = useApp();
-  const codeToName = useMemo(() => new Map(objects.map((o) => [o.object_type_id, o.api_name])), [objects]);
+  const { objectByName } = useApp();
   const [groups, setGroups] = useState<Associated[] | null>(null);
   const [open, setOpen] = useState(false);
   // opens upward when the room below the trigger can't fit it (the last activity on the page)
@@ -2318,7 +2521,7 @@ function ActivityLinks({ object, id, page, onPageLinkChanged }: { object: string
   const [error, setError] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
 
-  const reload = useCallback(() => loadLinked(object, id, codeToName).then(setGroups), [object, id, codeToName]);
+  const reload = useCallback(() => loadAllLinked(object, id).then(setGroups), [object, id]);
   useEffect(() => {
     reload().catch(() => setGroups([]));
   }, [reload]);
@@ -3016,8 +3219,10 @@ function appliedChoices(links: LinkLabel[], labels: AssociationLabel[], sameObje
   return out;
 }
 
-export function AssociationCard({ self, selfId, selfRecord, other, items, lineCount, linked, onChanged }: {
+export function AssociationCard({ self, selfId, selfRecord, other, items, total, hasMore = false, onMore, lineCount, linked, onChanged }: {
   self: string; selfId: string; selfRecord: CrmRecord; other: string; items: { record: CrmRecord; labels: (string | null)[]; links: LinkLabel[] }[]; lineCount: number;
+  // every linked record (items is the loaded part), and the next page's loader
+  total?: number; hasMore?: boolean; onMore?: () => Promise<void>;
   // everything the page's record is linked to (a deal's companies and contacts, offered to a new quote)
   linked: Associated[];
   onChanged: () => Promise<void>;
@@ -3053,11 +3258,21 @@ export function AssociationCard({ self, selfId, selfRecord, other, items, lineCo
   const otherCode = meta?.object_type_id ?? '';
   const choices = useMemo(() => labelChoices(labels, selfCode, otherCode), [labels, selfCode, otherCode]);
 
-  // a campaign's emails all share its subject: each row names its recipient and status
-  // instead, a page at a time (a campaign can send thousands)
+  // a campaign's emails all share its subject: each row names its recipient and status instead
   const campaignEmails = self === 'email_campaigns' && other === 'emails';
-  const [shown, setShown] = useState(CAMPAIGN_EMAILS_PAGE);
-  const visible = campaignEmails ? items.slice(0, shown) : items;
+  const count = total ?? items.length;
+  const [loadingMore, setLoadingMore] = useState(false);
+  async function more() {
+    if (!onMore || loadingMore) return;
+    setLoadingMore(true);
+    try {
+      await onMore();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setLoadingMore(false);
+    }
+  }
   const statusProp = campaignEmails ? otherSchema?.properties.find((p) => p.api_name === 'status') : undefined;
 
   useEffect(() => {
@@ -3167,7 +3382,7 @@ export function AssociationCard({ self, selfId, selfRecord, other, items, lineCo
       <div className="card-head">
         <span className="card-icon"><Icon size={15} strokeWidth={1.75} /></span>
         <h3>{meta.label_plural}</h3>
-        <span className="card-count" aria-label={`${items.length} linked`}>{items.length}</span>
+        <span className="card-count" aria-label={`${count} linked`}>{count}</span>
         {/* the table cannot filter on links to its own object (companies to companies) */}
         {items.length > 0 && selfCode && other !== self && (
           <Link className="icon-btn assoc-open" to={associatedTableUrl(other, self, selfCode, selfId)}
@@ -3267,7 +3482,7 @@ export function AssociationCard({ self, selfId, selfRecord, other, items, lineCo
           No {meta.label_plural.toLowerCase()} yet.
         </div>
       )}
-      {visible.map(({ record, labels: names, links }) => {
+      {items.map(({ record, labels: names, links }) => {
         const applied = appliedChoices(links, labels, self === other);
         const to = campaignEmails && typeof record.properties.to_addresses === 'string' ? record.properties.to_addresses : null;
         return (
@@ -3319,18 +3534,19 @@ export function AssociationCard({ self, selfId, selfRecord, other, items, lineCo
         </div>
         );
       })}
-      {visible.length < items.length && (
+      {/* the rest a page at a time; the table icon above opens them all */}
+      {hasMore && onMore && count > items.length && (
         <div className="card-empty">
-          <button className="link-btn" onClick={() => setShown((n) => n + CAMPAIGN_EMAILS_PAGE)}>
-            Show {Math.min(CAMPAIGN_EMAILS_PAGE, items.length - visible.length)} more of {items.length - visible.length}
-          </button>
+          {loadingMore ? <Loading inline /> : (
+            <button className="link-btn" onClick={() => void more()}>
+              Show {Math.min(LINKED_MORE, count - items.length)} more of {count - items.length}
+            </button>
+          )}
         </div>
       )}
     </div>
   );
 }
-
-const CAMPAIGN_EMAILS_PAGE = 25;
 
 // The other object's table, filtered to the records linked to this one: a
 // condition on the linked records' Record ID (each object's id property is
