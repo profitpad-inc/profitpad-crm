@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { EllipsisVertical, Plus, ShieldCheck, Table2, Trash2, Users, X } from 'lucide-react';
+import { ChevronLeft, EllipsisVertical, Plus, ShieldCheck, Table2, Trash2, Users, X } from 'lucide-react';
 import { API_BASE, api, can, type RolePermission, type SearchResult } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { displayName } from '../lib/display';
@@ -14,6 +14,7 @@ import { confirmDialog } from '../components/confirm';
 import { SaveHint } from '../components/SaveHint';
 import { CreateUserModal, preloadCreateUser } from '../components/CreateUserModal';
 import { CALENDAR_ERRORS } from './CalendarSettings';
+import { useIsMobile } from '../lib/use-mobile';
 
 // Admin pages for who can see what: users get roles (directly; team
 // assignments made through the API are shown too), roles get object access
@@ -72,12 +73,13 @@ type PermissionKey = keyof Omit<ObjectPermission, 'object_type_id'>;
 // the table's columns, grouped under Read, Create, Edit and Delete
 const PERMISSION_GROUPS: { label: string; columns: { key: PermissionKey; label: string }[] }[] = [
   { label: 'Read', columns: [{ key: 'can_read', label: 'Own' }, { key: 'can_read_all', label: 'All' }] },
-  { label: 'Create', columns: [{ key: 'can_create', label: '' }] },
+  { label: 'Create', columns: [{ key: 'can_create', label: 'All' }] },
   { label: 'Edit', columns: [{ key: 'can_edit', label: 'Own' }, { key: 'can_edit_all', label: 'All' }] },
   { label: 'Delete', columns: [{ key: 'can_delete', label: 'Own' }, { key: 'can_delete_all', label: 'All' }] }
 ];
 const PERMISSION_COLUMNS = PERMISSION_GROUPS.flatMap((g) => g.columns.map((c) => ({ ...c, group: g.label })));
-const columnName = (c: { group: string; label: string }) => (c.label ? `${c.group} ${c.label === 'Own' ? 'own records' : 'all records'}` : c.group);
+// Create has no Own and All split (its one column is headed All so it lines up with the others), so its name is just Create
+const columnName = (c: { key: PermissionKey; group: string; label: string }) => (c.key === 'can_create' ? c.group : `${c.group} ${c.label === 'Own' ? 'own records' : 'all records'}`);
 
 const NO_ACCESS = { can_read: false, can_create: false, can_edit: false, can_delete: false, can_read_all: false, can_edit_all: false, can_delete_all: false };
 
@@ -117,7 +119,7 @@ const ROLE_PERMISSIONS: { key: RolePermission; label: string; hint: string }[] =
 function ColumnCheck({ label, name, checked, partial, onChange }: { label: string; name?: string; checked: boolean; partial: boolean; onChange: (value: boolean) => void }) {
   return (
     <label className="column-check">
-      {label}
+      <span className="column-check-label">{label}</span>
       <input
         type="checkbox"
         aria-label={`${name ?? label}: every object`}
@@ -176,6 +178,7 @@ export function UserSettings() {
   const { roles, users, loaded, error, setError, reloadRoles, reloadUsers } = useAccessData();
   const [show, setShow] = useState<'active' | 'deactivated'>('active');
   const [creating, setCreating] = useState(false);
+  const isMobile = useIsMobile();
   const shown = users.filter((u) => (show === 'active') === !u.deactivated);
   // giving roles (and so adding users): the Users or Roles permission; invites,
   // deactivating and sign-outs: Users. Super Admin roles, and the roles of a
@@ -293,6 +296,140 @@ export function UserSettings() {
     }
   }
 
+  // one user: a table row, or on phones a card like the record tables (name and actions, then label and value)
+  function userRow(u: UserRow) {
+    const assigned = rolesOf(u.id);
+    const userIsSuperAdmin = assigned.some((a) => a.role.is_admin);
+    const canChange = (roleIsAdmin: boolean) => canAssign && (me.is_admin || (!roleIsAdmin && !userIsSuperAdmin));
+    const available = roles.filter((r) => canChange(r.is_admin) && !assigned.some((a) => a.role.id === r.id));
+    const isMe = me.user?.id === u.id;
+    const canSignInAs = me.is_admin && !me.signed_in_as_by && !isMe && !u.deactivated && !userIsSuperAdmin;
+    const canSetStatus = canManage && !isMe && (me.is_admin || !userIsSuperAdmin);
+    const canInvite = canManage && !u.deactivated && !!u.email;
+    const conn = connections?.get(u.id);
+    const linkable = canConnect && !u.deactivated ? conn?.linkable ?? [] : [];
+    const linked = canConnect ? (conn?.mailboxes ?? []).filter((m) => m.linked_id) : [];
+    const ownCalendars = canConnect ? (conn?.calendars ?? []).filter((c) => !c.via_service) : [];
+    const calendarProviders = canConnect && !isMe && !u.deactivated ? (['google', 'microsoft'] as const).filter((p) => calendarConfig[p]) : [];
+    const connectItems = linkable.length + linked.length + ownCalendars.length + calendarProviders.length > 0;
+    const name = (
+      <span className="person">
+        <UserAvatar userId={u.id} name={u.name} className="person-avatar" />
+        <Link to={`/objects/users/${u.id}`}>{u.name}</Link>
+        {isMe && <span className="muted small">You</span>}
+      </span>
+    );
+    const email = u.email ?? <span className="muted">No email</span>;
+    const status = u.deactivated ? <StatusPill tone="off">Deactivated</StatusPill> : <StatusPill tone="on">Active</StatusPill>;
+    const connected = (
+      <>
+        {conn && !u.deactivated && (
+          <span className="connection-pills">
+            <span title={conn.mailboxes?.length ? conn.mailboxes.map((m) => `${m.address}${m.provider ? '' : ' (no mailbox service account for this domain)'}${m.linked_id ? ', connected by an admin' : ''}`).join('\n') : conn.email ? undefined : 'Not connected: they have not signed in with Google or Microsoft in a domain set up in Settings > Mailboxes'}>
+              <StatusPill tone={conn.email ? 'on' : 'off'}>{conn.email ? 'Email' : 'No email'}</StatusPill>
+            </span>
+            <span title={conn.calendars?.length ? conn.calendars.map((c) => `${c.email ?? CALENDAR_PROVIDER[c.provider]}${c.via_service ? ' (through the organization)' : ''}${c.status !== 'active' ? `, ${c.status.replace(/_/g, ' ')}` : ''}`).join('\n') : conn.calendar ? undefined : 'No connected calendar'}>
+              <StatusPill tone={conn.calendar ? 'on' : conn.calendars?.length ? 'warn' : 'off'}>{conn.calendar ? 'Calendar' : 'No calendar'}</StatusPill>
+            </span>
+          </span>
+        )}
+      </>
+    );
+    const roleChips = (
+      <div className="role-chips">
+        {assigned.length === 0 && <span className="muted small">No role</span>}
+        {assigned.map(({ role, assignmentId }) => (
+          <span key={assignmentId} className={`role-chip${role.is_admin ? ' admin' : ''}`}>
+            {role.name}
+            {canChange(role.is_admin) && (
+              <button
+                className="icon-btn"
+                aria-label={`Remove ${role.name}`}
+                onClick={() => run(() => api('DELETE', `/v1/roles/${role.id}/assignments/${assignmentId}`))}
+              >
+                <X size={12} />
+              </button>
+            )}
+          </span>
+        ))}
+      </div>
+    );
+    const actions = (
+      <>
+        {(available.length > 0 || canSignInAs || canInvite || canSetStatus || connectItems) && (
+          <Menu
+            align="right"
+            trigger={(toggle) => (
+              <button className="icon-btn" onClick={toggle} aria-label={`Actions for ${u.name}`}>
+                <EllipsisVertical size={16} />
+              </button>
+            )}
+          >
+            {(close) => (
+              <>
+                {available.length > 0 && (
+                  <>
+                    <div className="menu-label">Add role</div>
+                    {available.map((r) => (
+                      <button key={r.id} onClick={() => { close(); run(() => api('POST', `/v1/roles/${r.id}/assignments`, { user_id: u.id })); }}>
+                        <Plus size={14} /> {r.name}
+                      </button>
+                    ))}
+                    {(canSignInAs || canInvite || canSetStatus || connectItems) && <div className="menu-sep" />}
+                  </>
+                )}
+                {connectItems && (
+                  <>
+                    <div className="menu-label">Email and calendar</div>
+                    {linkable.map((a) => (
+                      <button key={a} onClick={() => { close(); linkMailbox(u, a); }}><Plus size={14} /> Connect {a} through the organization</button>
+                    ))}
+                    {calendarProviders.map((p) => (
+                      <button key={p} onClick={() => { close(); connectCalendar(u, p); }}><Plus size={14} /> Connect a {CALENDAR_PROVIDER[p]} for them</button>
+                    ))}
+                    {linked.map((m) => (
+                      <button key={m.address} className="danger" onClick={() => { close(); removeConnection(u, m.address, `/v1/users/${u.id}/linked-mailboxes/${m.linked_id}`); }}>Remove {m.address}</button>
+                    ))}
+                    {ownCalendars.map((c) => (
+                      <button key={c.id} className="danger" onClick={() => { close(); removeConnection(u, `the calendar ${c.email ?? CALENDAR_PROVIDER[c.provider]}`, `/v1/users/${u.id}/calendar-connections/${c.id}`); }}>Remove calendar {c.email ?? CALENDAR_PROVIDER[c.provider]}</button>
+                    ))}
+                    {(canSignInAs || canInvite || canSetStatus) && <div className="menu-sep" />}
+                  </>
+                )}
+                {canSignInAs &&<button onClick={() => { close(); signInAs(u); }}>Sign in as {u.name}</button>}
+                {canInvite && <button onClick={() => { close(); sendInvite(u); }}>Send invite</button>}
+                {canSetStatus && (u.deactivated
+                  ? <button onClick={() => { close(); setStatus(u, 'active'); }}>Reactivate</button>
+                  : <button className="danger" onClick={() => { close(); setStatus(u, 'deactivated'); }}>Deactivate</button>)}
+              </>
+            )}
+          </Menu>
+        )}
+      </>
+    );
+    if (isMobile) {
+      return (
+        <li key={u.id} className="user-card">
+          <div className="user-card-head">{name}<span className="user-card-actions">{actions}</span></div>
+          <div className="user-card-field"><span className="user-card-label">Email</span><span className="user-card-value">{email}</span></div>
+          <div className="user-card-field"><span className="user-card-label">Status</span><span className="user-card-value">{status}</span></div>
+          {conn && !u.deactivated && <div className="user-card-field"><span className="user-card-label">Connected</span><span className="user-card-value">{connected}</span></div>}
+          <div className="user-card-field"><span className="user-card-label">Roles</span><span className="user-card-value">{roleChips}</span></div>
+        </li>
+      );
+    }
+    return (
+      <tr key={u.id}>
+        <td className="primary-cell">{name}</td>
+        <td>{email}</td>
+        <td>{status}</td>
+        <td>{connected}</td>
+        <td>{roleChips}</td>
+        <td className="row-actions">{actions}</td>
+      </tr>
+    );
+  }
+
   return (
     <SettingsPage
       title="Users"
@@ -328,124 +465,16 @@ export function UserSettings() {
       )}
       {loaded && shown.length > 0 && (
         <div className="access-table">
-          <table className="grid">
-            <thead>
-              <tr><th>Name</th><th>Email</th><th>Status</th><th>Connected</th><th>Roles</th><th aria-label="Actions" /></tr>
-            </thead>
-            <tbody>
-              {shown.map((u) => {
-                const assigned = rolesOf(u.id);
-                const userIsSuperAdmin = assigned.some((a) => a.role.is_admin);
-                const canChange = (roleIsAdmin: boolean) => canAssign && (me.is_admin || (!roleIsAdmin && !userIsSuperAdmin));
-                const available = roles.filter((r) => canChange(r.is_admin) && !assigned.some((a) => a.role.id === r.id));
-                const isMe = me.user?.id === u.id;
-                const canSignInAs = me.is_admin && !me.signed_in_as_by && !isMe && !u.deactivated && !userIsSuperAdmin;
-                const canSetStatus = canManage && !isMe && (me.is_admin || !userIsSuperAdmin);
-                const canInvite = canManage && !u.deactivated && !!u.email;
-                const conn = connections?.get(u.id);
-                const linkable = canConnect && !u.deactivated ? conn?.linkable ?? [] : [];
-                const linked = canConnect ? (conn?.mailboxes ?? []).filter((m) => m.linked_id) : [];
-                const ownCalendars = canConnect ? (conn?.calendars ?? []).filter((c) => !c.via_service) : [];
-                const calendarProviders = canConnect && !isMe && !u.deactivated ? (['google', 'microsoft'] as const).filter((p) => calendarConfig[p]) : [];
-                const connectItems = linkable.length + linked.length + ownCalendars.length + calendarProviders.length > 0;
-                return (
-                  <tr key={u.id}>
-                    <td className="primary-cell">
-                      <span className="person">
-                        <UserAvatar userId={u.id} name={u.name} className="person-avatar" />
-                        <Link to={`/objects/users/${u.id}`}>{u.name}</Link>
-                        {isMe && <span className="muted small">You</span>}
-                      </span>
-                    </td>
-                    <td>{u.email ?? <span className="muted">No email</span>}</td>
-                    <td>{u.deactivated ? <StatusPill tone="off">Deactivated</StatusPill> : <StatusPill tone="on">Active</StatusPill>}</td>
-                    <td>
-                      {conn && !u.deactivated && (
-                        <span className="connection-pills">
-                          <span title={conn.mailboxes?.length ? conn.mailboxes.map((m) => `${m.address}${m.provider ? '' : ' (no mailbox service account for this domain)'}${m.linked_id ? ', connected by an admin' : ''}`).join('\n') : conn.email ? undefined : 'Not connected: they have not signed in with Google or Microsoft in a domain set up in Settings > Mailboxes'}>
-                            <StatusPill tone={conn.email ? 'on' : 'off'}>{conn.email ? 'Email' : 'No email'}</StatusPill>
-                          </span>
-                          <span title={conn.calendars?.length ? conn.calendars.map((c) => `${c.email ?? CALENDAR_PROVIDER[c.provider]}${c.via_service ? ' (through the organization)' : ''}${c.status !== 'active' ? `, ${c.status.replace(/_/g, ' ')}` : ''}`).join('\n') : conn.calendar ? undefined : 'No connected calendar'}>
-                            <StatusPill tone={conn.calendar ? 'on' : conn.calendars?.length ? 'warn' : 'off'}>{conn.calendar ? 'Calendar' : 'No calendar'}</StatusPill>
-                          </span>
-                        </span>
-                      )}
-                    </td>
-                    <td>
-                      <div className="role-chips">
-                        {assigned.length === 0 && <span className="muted small">No role</span>}
-                        {assigned.map(({ role, assignmentId }) => (
-                          <span key={assignmentId} className={`role-chip${role.is_admin ? ' admin' : ''}`}>
-                            {role.name}
-                            {canChange(role.is_admin) && (
-                              <button
-                                className="icon-btn"
-                                aria-label={`Remove ${role.name}`}
-                                onClick={() => run(() => api('DELETE', `/v1/roles/${role.id}/assignments/${assignmentId}`))}
-                              >
-                                <X size={12} />
-                              </button>
-                            )}
-                          </span>
-                        ))}
-                      </div>
-                    </td>
-                    <td className="row-actions">
-                      {(available.length > 0 || canSignInAs || canInvite || canSetStatus || connectItems) && (
-                        <Menu
-                          align="right"
-                          trigger={(toggle) => (
-                            <button className="icon-btn" onClick={toggle} aria-label={`Actions for ${u.name}`}>
-                              <EllipsisVertical size={16} />
-                            </button>
-                          )}
-                        >
-                          {(close) => (
-                            <>
-                              {available.length > 0 && (
-                                <>
-                                  <div className="menu-label">Add role</div>
-                                  {available.map((r) => (
-                                    <button key={r.id} onClick={() => { close(); run(() => api('POST', `/v1/roles/${r.id}/assignments`, { user_id: u.id })); }}>
-                                      <Plus size={14} /> {r.name}
-                                    </button>
-                                  ))}
-                                  {(canSignInAs || canInvite || canSetStatus || connectItems) && <div className="menu-sep" />}
-                                </>
-                              )}
-                              {connectItems && (
-                                <>
-                                  <div className="menu-label">Email and calendar</div>
-                                  {linkable.map((a) => (
-                                    <button key={a} onClick={() => { close(); linkMailbox(u, a); }}><Plus size={14} /> Connect {a} through the organization</button>
-                                  ))}
-                                  {calendarProviders.map((p) => (
-                                    <button key={p} onClick={() => { close(); connectCalendar(u, p); }}><Plus size={14} /> Connect a {CALENDAR_PROVIDER[p]} for them</button>
-                                  ))}
-                                  {linked.map((m) => (
-                                    <button key={m.address} className="danger" onClick={() => { close(); removeConnection(u, m.address, `/v1/users/${u.id}/linked-mailboxes/${m.linked_id}`); }}>Remove {m.address}</button>
-                                  ))}
-                                  {ownCalendars.map((c) => (
-                                    <button key={c.id} className="danger" onClick={() => { close(); removeConnection(u, `the calendar ${c.email ?? CALENDAR_PROVIDER[c.provider]}`, `/v1/users/${u.id}/calendar-connections/${c.id}`); }}>Remove calendar {c.email ?? CALENDAR_PROVIDER[c.provider]}</button>
-                                  ))}
-                                  {(canSignInAs || canInvite || canSetStatus) && <div className="menu-sep" />}
-                                </>
-                              )}
-                              {canSignInAs &&<button onClick={() => { close(); signInAs(u); }}>Sign in as {u.name}</button>}
-                              {canInvite && <button onClick={() => { close(); sendInvite(u); }}>Send invite</button>}
-                              {canSetStatus && (u.deactivated
-                                ? <button onClick={() => { close(); setStatus(u, 'active'); }}>Reactivate</button>
-                                : <button className="danger" onClick={() => { close(); setStatus(u, 'deactivated'); }}>Deactivate</button>)}
-                            </>
-                          )}
-                        </Menu>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
+          {isMobile ? (
+            <ul className="user-cards">{shown.map(userRow)}</ul>
+          ) : (
+            <table className="grid">
+              <thead>
+                <tr><th>Name</th><th>Email</th><th>Status</th><th>Connected</th><th>Roles</th><th aria-label="Actions" /></tr>
+              </thead>
+              <tbody>{shown.map(userRow)}</tbody>
+            </table>
+          )}
         </div>
       )}
       {creating && (
@@ -475,6 +504,8 @@ export function RoleSettings() {
   const [selected, setSelected] = useState<string | null>(null);
   const [draft, setDraft] = useState<RoleDraft>(EMPTY_DRAFT);
   const [message, setMessage] = useState<string | null>(null);
+  // phones: the roles are cards like the record tables; picking one opens it in place of the list
+  const isMobile = useIsMobile();
 
   const role = selected && selected !== 'new' ? roles.find((r) => r.id === selected) ?? null : null;
   // Super Admin roles are changed by Super Admins only (the API refuses others)
@@ -487,8 +518,9 @@ export function RoleSettings() {
       || draft.knowledge_access !== role.knowledge_access || draft.phi_files !== (role.phi_files ?? 'none') || !samePermissions(draft.permissions, role.permissions ?? []));
 
   // id is a role id or 'new'
-  async function pick(id: string, list = roles) {
+  async function pick(id: string | null, list = roles) {
     if (id !== selected && dirty && !(await confirmDialog('Your unsaved changes to this role are lost.', { title: 'Discard changes?', confirmLabel: 'Discard', danger: true }))) return;
+    if (id === null) { setSelected(null); setMessage(null); setError(null); return; }
     load(id, list);
   }
 
@@ -501,8 +533,8 @@ export function RoleSettings() {
   }
 
   useEffect(() => {
-    if (loaded && selected === null && roles.length) pick(roles[0].id);
-  }, [loaded, roles]); // eslint-disable-line react-hooks/exhaustive-deps
+    if (loaded && selected === null && roles.length && !isMobile) pick(roles[0].id);
+  }, [loaded, roles, isMobile]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function run(fn: () => Promise<unknown>, done?: string) {
     setError(null);
@@ -545,7 +577,7 @@ export function RoleSettings() {
     const list = (await run(() => api('DELETE', `/v1/roles/${role.id}`).then(reloadRoles))) as Role[] | undefined;
     if (list) {
       setSelected(null);
-      if (list.length) load(list[0].id, list);
+      if (list.length && !isMobile) load(list[0].id, list);
     }
   }
 
@@ -579,18 +611,37 @@ export function RoleSettings() {
     : [];
   const accessLabel = (r: Role) => (r.is_admin ? 'Super Admin' : r.description || `${r.object_permissions.filter((x) => x.can_read).length} objects`);
   // a column's header switch: turns the column on or off for every object
-  function columnHead(column: { key: PermissionKey; label: string; group: string }, rowSpan?: number) {
-    const ticked = objects.filter((o) => permissionOf(o.object_type_id)[column.key]).length;
+  function columnState(key: PermissionKey) {
+    const ticked = objects.filter((o) => permissionOf(o.object_type_id)[key]).length;
+    return { checked: objects.length > 0 && ticked === objects.length, partial: ticked > 0 && ticked < objects.length };
+  }
+  function columnHead(column: { key: PermissionKey; label: string; group: string }) {
     return (
-      <th key={column.key} className="cell-check" rowSpan={rowSpan}>
+      <th key={column.key} className="cell-check">
         <ColumnCheck
-          label={column.label || column.group}
+          label={column.label}
           name={columnName(column)}
-          checked={objects.length > 0 && ticked === objects.length}
-          partial={ticked > 0 && ticked < objects.length}
+          {...columnState(column.key)}
           onChange={(v) => setColumn(column.key, v)}
         />
       </th>
+    );
+  }
+  // one card per object on narrow screens: each permission is a row of its Own and All switches, the first card
+  // sets every object at once like the table's header switches
+  function accessCard(key: string, title: string, switchFor: (c: (typeof PERMISSION_COLUMNS)[number]) => ReactNode) {
+    return (
+      <li key={key} className="access-card">
+        <div className="access-card-title">{title}</div>
+        {PERMISSION_GROUPS.map((g) => (
+          <div key={g.label} className="access-card-row">
+            <span className="access-card-label">{g.label}</span>
+            {PERMISSION_COLUMNS.filter((c) => c.group === g.label).map((c) => (
+              <label key={c.key} className="check">{switchFor(c)}{c.label}</label>
+            ))}
+          </div>
+        ))}
+      </li>
     );
   }
   const togglePermission = (key: RolePermission, on: boolean) =>
@@ -609,7 +660,24 @@ export function RoleSettings() {
     >
       {!loaded ? <TableSkeleton rows={4} /> : (
         <div className="roles-layout">
-          <div className="role-list" role="list" aria-label="Roles">
+          {isMobile && selected === null && (
+            <ul className="access-table role-cards" aria-label="Roles">
+              {roles.map((r) => (
+                <li key={r.id}>
+                  <button type="button" className="role-card" onClick={() => pick(r.id)}>
+                    <span className="role-card-title">{r.name}</span>
+                    <span className="role-card-field"><span className="role-card-label">Access</span><span className="role-card-value">{accessLabel(r)}</span></span>
+                    <span className="role-card-field"><span className="role-card-label">Users</span><span className="role-card-value">{r.assignments.length}</span></span>
+                  </button>
+                </li>
+              ))}
+              {roles.length === 0 && <li className="muted small role-cards-empty">No roles yet.</li>}
+            </ul>
+          )}
+          {isMobile && selected !== null && (
+            <button type="button" className="btn role-back" onClick={() => pick(null)}><ChevronLeft size={14} /> All roles</button>
+          )}
+          {!isMobile && <div className="role-list" role="list" aria-label="Roles">
             {roles.map((r) => (
               <button key={r.id} role="listitem" className={selected === r.id ? 'active' : ''} onClick={() => pick(r.id)} aria-current={selected === r.id}>
                 {r.name}
@@ -618,11 +686,11 @@ export function RoleSettings() {
             ))}
             {selected === 'new' && <button role="listitem" className="active" aria-current>New role<span>Not saved yet</span></button>}
             {roles.length === 0 && selected !== 'new' && <span className="muted small">No roles yet.</span>}
-          </div>
+          </div>}
 
           <div className="role-editor">
             {error && <div className="error">{error}</div>}
-            {!role && selected !== 'new' && (
+            {!role && selected !== 'new' && !isMobile && (
               <EmptyState icon={<ShieldCheck size={18} />} title="No role chosen" action={<button className="btn primary" onClick={() => pick('new')}>New role</button>}>
                 Pick a role on the left, or create one.
               </EmptyState>
@@ -728,17 +796,42 @@ export function RoleSettings() {
                     <div className="callout warn">This role cannot read any object yet, so its users see nothing. Turn on Read for the objects they should use.</div>
                   )}
                   {!role.is_admin && (
-                    <div className="access-table">
+                    <ul className="access-table access-cards">
+                      {accessCard('every', 'Every object', (c) => {
+                        const { checked, partial } = columnState(c.key);
+                        return (
+                          <input
+                            type="checkbox"
+                            aria-label={`${columnName(c)}: every object`}
+                            checked={checked}
+                            ref={(el) => { if (el) el.indeterminate = partial; }}
+                            onChange={(e) => setColumn(c.key, e.target.checked)}
+                          />
+                        );
+                      })}
+                      {objects.map((o) => {
+                        const p = permissionOf(o.object_type_id);
+                        return accessCard(o.object_type_id, o.label_plural, (c) => (
+                          <input
+                            type="checkbox"
+                            aria-label={`${o.label_plural}: ${columnName(c)}`}
+                            checked={p[c.key]}
+                            onChange={(e) => setPermission(o.object_type_id, o.api_name, c.key, e.target.checked)}
+                          />
+                        ));
+                      })}
+                    </ul>
+                  )}
+                  {!role.is_admin && (
+                    <div className="access-table object-access-frame">
                       <table className="grid object-access">
                         <thead>
                           <tr>
                             <th rowSpan={2}>Object</th>
-                            {PERMISSION_GROUPS.map((g) => (g.columns.length > 1
-                              ? <th key={g.label} colSpan={g.columns.length} className="cell-group">{g.label}</th>
-                              : columnHead({ ...g.columns[0], group: g.label }, 2)))}
+                            {PERMISSION_GROUPS.map((g) => <th key={g.label} colSpan={g.columns.length} className="cell-group">{g.label}</th>)}
                           </tr>
                           <tr>
-                            {PERMISSION_COLUMNS.filter((c) => c.label).map((c) => columnHead(c))}
+                            {PERMISSION_COLUMNS.map((c) => columnHead(c))}
                           </tr>
                         </thead>
                         <tbody>
@@ -775,7 +868,7 @@ export function RoleSettings() {
       {loaded && (role || selected === 'new') && !locked && (
         <SaveBar dirty={dirty} message={message}>
           <button className="btn" disabled={!dirty} onClick={() => {
-            if (selected === 'new') { setSelected(null); if (roles.length) load(roles[0].id); return; }
+            if (selected === 'new') { setSelected(null); if (roles.length && !isMobile) load(roles[0].id); return; }
             if (role) setDraft(draftOf(role));
           }}>{selected === 'new' ? 'Cancel' : 'Discard'}</button>
           {selected === 'new' && dirty && <SaveHint missing={[!draft.name.trim() && 'a name']} />}

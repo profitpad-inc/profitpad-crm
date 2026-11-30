@@ -65,6 +65,8 @@
   background: var(--page-background); font-size: 12px; font-weight: 500; color: var(--muted-text);
   height: 38px; border-bottom-color: var(--border);
 }
+/* settings tables cannot resize columns, so no column edge on header hover (that is for record tables) */
+.settings .access-table .grid th:hover { box-shadow: none; }
 .settings .access-table .grid td { height: 48px; border-bottom-color: var(--hairline); vertical-align: middle; }
 .settings .access-table .grid tbody tr:last-child td { border-bottom: 0; }
 .settings .access-table .grid tbody tr:hover td { background: color-mix(in srgb, var(--surface) 55%, transparent); }
@@ -256,6 +258,59 @@
 /* object access: Read, Edit and Delete span their Own and All columns */
 .settings .grid.object-access th.cell-group { text-align: center; border-bottom: 1px solid var(--hairline); height: 30px; }
 .settings .grid.object-access td.cell-check, .settings .grid.object-access th.cell-check { width: 64px; }
+/* the header rows stay in view while the page scrolls: the frame clips instead of scrolling,
+   so it is not the sticky container, and separate borders let the header lines move with it */
+.settings .access-table.object-access-frame { overflow: clip; }
+.settings .grid.object-access { border-collapse: separate; border-spacing: 0; }
+.settings .grid.object-access thead { position: sticky; top: 0; z-index: 3; }
+/* Settings > Users on phones: each user is a card like the record tables, name and actions on top, then label and
+   value */
+.settings .user-cards { list-style: none; margin: 0; padding: 0; }
+.user-cards .user-card { display: flex; flex-direction: column; gap: 6px; padding: 12px 14px; }
+.user-cards .user-card + .user-card { border-top: 1px solid var(--hairline); }
+.user-cards .user-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; margin-bottom: 2px; }
+.user-cards .user-card-head .person { flex: 1; min-width: 0; font-size: 15px; font-weight: 600; }
+.user-cards .user-card-head .person a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); }
+.user-cards .user-card-actions { flex: none; margin-left: auto; }
+.user-cards .user-card-field { display: flex; align-items: baseline; gap: 10px; min-width: 0; font-size: 13px; line-height: 1.4; }
+.user-cards .user-card-label { flex: none; width: 36%; max-width: 140px; color: var(--muted-text); }
+.user-cards .user-card-value { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+
+/* Settings > Roles on phones: the roles are cards (name, access, how many users); tapping one opens it, and
+   All roles goes back to the list */
+.settings .role-cards { list-style: none; margin: 0; padding: 0; }
+.role-cards li + li { border-top: 1px solid var(--hairline); }
+.role-cards .role-card {
+  display: flex; flex-direction: column; gap: 3px; width: 100%; padding: 12px 14px; border: 0; border-radius: 0;
+  background: none; color: var(--text); font: inherit; text-align: left; -webkit-tap-highlight-color: transparent;
+}
+.role-cards .role-card:active { background: var(--surface); }
+.role-cards .role-card:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }
+.role-cards .role-card-title { margin-bottom: 1px; font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.role-cards .role-card-field { display: flex; gap: 10px; min-width: 0; font-size: 13px; line-height: 1.4; }
+.role-cards .role-card-label { flex: none; width: 36%; max-width: 140px; color: var(--muted-text); }
+.role-cards .role-card-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.role-cards .role-cards-empty { padding: 12px 14px; }
+.roles-layout .role-back { justify-self: start; }
+
+/* when the role editor is too narrow for the table (it needs about 700px, whatever the window size, since the
+   settings menu and role list take their share), each object is a card instead: its name, then a row per
+   permission with the Own and All switches lined up in columns; Create has a single switch. Both are rendered and
+   the editor's own width picks one. */
+.role-editor { container: role-editor / inline-size; }
+.settings .access-cards { display: none; list-style: none; margin: 0; padding: 0; }
+@container role-editor (max-width: 699px) {
+  .settings .access-table.object-access-frame { display: none; }
+  .settings .access-cards { display: block; }
+}
+/* long object names wrap rather than push the table wider */
+.settings .grid.object-access td:first-child { white-space: normal; overflow-wrap: anywhere; }
+.access-cards .access-card { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; }
+.access-cards .access-card + .access-card { border-top: 1px solid var(--hairline); }
+.access-cards .access-card-title { font-size: 15px; font-weight: 600; }
+.access-cards .access-card-row { display: grid; grid-template-columns: 64px 88px 88px; align-items: center; gap: 8px; font-size: 13px; }
+.access-cards .access-card-label { color: var(--muted-text); }
+.access-cards .access-card-row label.check { font-weight: 400; color: var(--muted-text); }
 .member-list { display: flex; flex-wrap: wrap; gap: 8px; }
 .member-list .person { padding: 3px 10px 3px 3px; border: 1px solid var(--border); border-radius: 999px; }
 .member-list .person-avatar { width: 24px; height: 24px; font-size: 10px; }
