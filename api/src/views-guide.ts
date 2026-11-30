@@ -343,7 +343,8 @@ When a view lists records as cards, a board, a list or a Table, clicking one ope
 ## Phones
 Every view must look right on phones as well as on desktop, unless the person building it said it is desktop only (then say so when handing it over).
 - CHECK SIZES: render at all of ${CHECK_SIZES_TEXT} before every handover. The tablet sits just above the 720px breakpoint, where Grid columns are still side by side in little room; the small phone is the narrowest common one.
-- Grid becomes one column below 720px; keep Stat tiles to 4; Table becomes cards; boards scroll sideways with 260 to 300px columns.
+- Grid becomes one column below 720px, except a Grid of only Stat tiles: those stay side by side, smaller (up to 3 a row), so the numbers do not push the list off the first screen. Keep Stat tiles to 4; Table becomes cards; boards scroll sideways with 260 to 300px columns.
+- Keep the top of the page short on phones, as the CRM's own list and record pages do, so the records start on the first screen: the title, the count and the page's actions on one row (the main button shortened to "+" with its words in a span hidden below 720px; let the count cut off first), the search as an icon button at the left of the Select and Sort line Table draws above its cards (as the CRM's own list has it), opening the search box when tapped (and stays open while it holds text; the box shows as usual on wider screens), and no stack of full-width cards above the list. The object_table example does all of this.
 - No fixed widths wider than a phone: a box's inline minWidth beats the kit's max-width: 100%, so write minWidth: 'min(320px, 100%)', not minWidth: 320. Same for width on anything that is not inside a sideways scroller.
 - Rows of buttons, filters and inputs go in Row (it wraps), never a nowrap flex row.
 - Long names in narrow spots: let them wrap, or cut them with an ellipsis (overflow hidden, text-overflow ellipsis, minWidth: 0 on the flex child).

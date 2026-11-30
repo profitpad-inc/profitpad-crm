@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import {
   Row, Badge, Button, Table, Select, TextInput, MultiValueInput, PropertyList, PropertyField, Loading, ErrorBox, SplitView, SidePanel, FieldGrid, Field,
   useQuery, useParams, setParams, useDirty, useDebounced, createRecord, updateRecord, openRecord, bulkEdit, bulkDelete, formatPhone, type Column
@@ -22,6 +22,8 @@ import {
 //   phones the table becomes cards showing the first five with a value). format shows dates, phones,
 //   emails, money and numbers the CRM's way; render draws anything else (badges, links).
 //   For email and phone columns also select <name>__all so the cell shows "+2" for more.
+// - Phones: keep the top short, as the CRM's list does: actions stay on the title
+//   row (Create becomes +); search is an icon on the left of Table's Select line that opens the box. See CSS.
 // - Add a filter: a param in "rows" and "total" (and :p is null or ... in the where),
 //   a Select or TextInput in the toolbar that calls setParams.
 // - Bulk actions: picked holds the selected ids; Edit all and Delete all open the
@@ -64,7 +66,29 @@ const CSS = `
 .ot-title h1 { margin: 0; font-size: 24px; font-weight: 700; }
 .ot-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .ot-split { padding-bottom: 20px; }
-@media (max-width: 720px) { .ot-root { padding: 16px 16px 0; } }
+/* phones, like the CRM's list: the title row keeps its actions (Create shortened to +, the count
+   gives way first) and the search shares a row with the selection buttons */
+.ot-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.ot-head .ot-title { flex-wrap: nowrap; min-width: 0; overflow: hidden; }
+.ot-head .ot-title .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.ot-head .v-btn { flex: none; }
+.ot-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.ot-search-btn { display: none; width: 28px; height: 28px; padding: 0; justify-content: center; color: var(--muted-text); }
+.ot-search-btn svg { width: 14px; height: 14px; flex: none; }
+.ot-toolbar > .v-search { flex: 1 1 220px; min-width: 0; max-width: 360px; }
+@media (max-width: 720px) {
+  .ot-root { padding: 16px 16px 0; gap: 10px; }
+  .ot-title h1 { font-size: 20px; }
+  .ot-create-label { display: none; }
+  .ot-toolbar > .v-search { max-width: none; }
+  /* search is an icon on the left of the Select line until tapped, as in the CRM's list;
+     it stays open while it holds text (the -38px is its 28px height plus the root's 10px gap) */
+  .ot-search-btn { display: inline-flex; }
+  /* kept in the page (not display: none) so the icon's tap can focus it straight away: iOS only opens
+     the keyboard for a focus made inside the tap itself */
+  .ot-toolbar:not(.search-open) > .v-search { position: absolute; left: 0; top: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; overflow: hidden; pointer-events: none; }
+  .ot-toolbar.collapsed { align-self: flex-start; position: relative; z-index: 3; margin-bottom: -38px; }
+}
 `
 
 // ?edit=new: the Create form. ?edit=<id>: the record's fields as on its record
@@ -176,6 +200,15 @@ export default function ObjectTable() {
   const [limit, setLimit] = useState(PAGE)
   const [picked, setPicked] = useState([])
   const editing = params.edit || null
+  // phones: search is an icon until tapped (always open on wider screens, where the icon is hidden)
+  const [searchOpen, setSearchOpen] = useState(false)
+  const searchShown = searchOpen || !!search
+  const toolbarRef = useRef(null)
+  function openSearch() {
+    // focus first, inside the tap, so phones open the keyboard
+    toolbarRef.current?.querySelector('input')?.focus()
+    setSearchOpen(true)
+  }
 
   useEffect(() => { setParams({ s: s || undefined }); setLimit(PAGE) }, [s])
 
@@ -198,15 +231,23 @@ export default function ObjectTable() {
   return (
     <div className="ot-root">
       <style>{CSS}</style>
-      <Row gap={8} style={{ justifyContent: 'space-between' }}>
+      <div className="ot-head">
         <div className="ot-title">
           <h1>{LABEL_PLURAL}</h1>
           <span className="muted">{count == null ? '' : `${count} record${count === 1 ? '' : 's'}`}</span>
         </div>
-        <Button variant="primary" onClick={() => setParams({ edit: 'new' })}>+ Create {LABEL}</Button>
-      </Row>
+        <div className="ot-actions">
+          <Button variant="primary" onClick={() => setParams({ edit: 'new' })}>+<span className="ot-create-label"> Create {LABEL}</span></Button>
+        </div>
+      </div>
 
-      <div className="ot-toolbar">
+      <div className={`ot-toolbar${searchShown ? ' search-open' : picked.length > 0 ? '' : ' collapsed'}`} ref={toolbarRef}
+        onBlur={(e) => { if (!search && !e.currentTarget.contains(e.relatedTarget)) setSearchOpen(false) }}>
+        {!searchShown && (
+          <button type="button" className="v-btn small ot-search-btn" aria-label={`Search ${LABEL_PLURAL.toLowerCase()}`} title={`Search ${LABEL_PLURAL.toLowerCase()}`} onClick={openSearch}>
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8" /><path d="m21 21-4.3-4.3" /></svg>
+          </button>
+        )}
         <TextInput type="search" value={search} onChange={setSearch} placeholder={`Search ${LABEL_PLURAL.toLowerCase()}`} />
         {picked.length > 0 && (
           <Row gap={8}>

@@ -53,6 +53,13 @@ a:hover, .v-link:hover { text-decoration: underline; }
 @media (max-width: 720px) {
   .v-hide-mobile { display: none; }
   .v-grid { grid-template-columns: minmax(0, 1fr); }
+  /* iOS zooms into any focused field under 16px */
+  input:not([type=checkbox]):not([type=radio]), textarea, select, [contenteditable=true] { font-size: 16px !important; }
+  /* a row of KPI tiles stays a row on phones, smaller, instead of a tall stack */
+  .v-grid:not(:has(> :not(.v-stat))) { grid-template-columns: repeat(min(var(--v-cols, 2), 3), minmax(0, 1fr)); gap: 8px !important; }
+  .v-grid > .v-stat { padding: 8px 10px; gap: 2px; }
+  .v-grid > .v-stat .v-stat-value { font-size: 18px; }
+  .v-grid > .v-stat .v-stat-label { overflow-wrap: anywhere; }
   .v-page { padding: 12px 12px 20px; }
 }
 
@@ -316,6 +323,8 @@ input[type='checkbox']:disabled { opacity: 0.5; cursor: default; }
 .v-card-row.picked .v-card-check { background: var(--primary); border-color: var(--primary); }
 .v-cards-outer { display: flex; flex-direction: column; gap: 8px; }
 .v-cards-bar { display: flex; justify-content: flex-end; gap: 6px; }
+/* Select and Sort stay put while the cards scroll under them (in a view that scrolls its own list) */
+.v-cards-bar { position: sticky; top: 0; z-index: 2; background: var(--page-background); padding-bottom: 8px; margin-bottom: -8px; }
 .v-card-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
 .v-card-title { margin-bottom: 1px; font-size: 15px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .v-card-title b { font-weight: 600; }
@@ -400,6 +409,8 @@ input[type='checkbox']:disabled { opacity: 0.5; cursor: default; }
 .v-prop.editing .v-multi .mv-table td { padding-block: 0; }
 .v-prop.editing .v-multi .mv-label { width: 1%; min-width: 0; padding-right: 8px; }
 .v-prop.editing .v-multi .mv-label :is(.select-face, input) { width: auto; max-width: 100%; color: var(--muted-text); padding-right: 18px; }
+/* the chevron sits in the padding, clear of the label's text */
+.v-prop.editing .v-multi .mv-label .select-face { padding-right: 22px; background-position: right 4px center; }
 .v-prop.editing .v-multi .mv-add { margin-left: -8px; margin-top: 6px; color: var(--muted-text); font-size: 12px; }
 .v-prop.editing .v-multi .mv-add:hover { color: var(--text); }
 .v-btn-ghost { border-color: transparent; background: none; color: var(--muted-text); }

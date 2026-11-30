@@ -108,6 +108,7 @@ function ObjectTableFor({ object }: { object: string }) {
   const [query, setQuery, debounced] = useUrlSearch();
   // phones: search is an icon until tapped, and stays open while it holds text
   const [searchOpen, setSearchOpen] = useState(false);
+  const searchInput = useRef<HTMLInputElement>(null);
   // quick filters (QUICK_FILTERS): property -> picked value, from the URL
   const quickProps = useMemo(
     () => (QUICK_FILTERS[object] ?? []).map((n) => schema?.properties.find((p) => p.api_name === n && p.record_status === 'active')).filter((p): p is Property => !!p),
@@ -1109,17 +1110,20 @@ function ObjectTableFor({ object }: { object: string }) {
         </div>
       ) : (
         <div className="table-toolbar">
-          {isMobile && !searchOpen && !query ? (
-            <button type="button" className="btn icon-only table-search-btn" onClick={() => setSearchOpen(true)}
+          {/* phones: an icon until tapped. The box stays in the page, hidden, so the tap can focus it
+              straight away: iOS only opens the keyboard for a focus made inside the tap itself */}
+          {isMobile && !searchOpen && !query && (
+            <button type="button" className="btn icon-only table-search-btn"
+              onClick={() => { searchInput.current?.focus(); setSearchOpen(true); }}
               aria-label={`Search ${plural}`}>
               <Search size={14} />
             </button>
-          ) : (
-            <div className="table-search">
+          )}
+          <div className={`table-search${isMobile && !searchOpen && !query ? ' collapsed' : ''}`}>
               <Search size={15} aria-hidden />
-              <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={`Search ${plural}`}
+              <input ref={searchInput} value={query} onChange={(e) => setQuery(e.target.value)} placeholder={`Search ${plural}`}
                 aria-label={`Search ${plural}`} title={`Searches ${searchedFields}`}
-                autoFocus={isMobile && searchOpen}
+                onFocus={() => { if (isMobile) setSearchOpen(true); }}
                 onBlur={() => { if (!query) setSearchOpen(false); }} />
               {(query || (isMobile && searchOpen)) && (
                 <button className="icon-btn" onMouseDown={(e) => e.preventDefault()}
@@ -1128,7 +1132,6 @@ function ObjectTableFor({ object }: { object: string }) {
                 </button>
               )}
             </div>
-          )}
           {quickProps.map((p) => {
             const picked = searchParams.get(p.api_name) ?? '';
             const textValues = quickTextValues[p.api_name];

@@ -1,3 +1,4 @@
+import { useIsMobile } from '../lib/use-mobile';
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type InputHTMLAttributes, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Boxes, Calendar, CalendarClock, ChevronLeft, ChevronRight, Copy, Hash, Link2, ListChecks, Mail, Paperclip, Phone, Plus, Search, SlidersHorizontal, Trash2, Type, X } from 'lucide-react';
@@ -495,6 +496,9 @@ function PropertyPicker({ anchor, button, fields: allFields, placeholder: basePl
   const popRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  // phones: no keyboard until the search is tapped
+  const isMobile = useIsMobile();
+  const focusSearch = () => { if (!isMobile) inputRef.current?.focus(); };
 
   const q = query.trim().toLowerCase();
   const matches = (f: FilterField) => (type === ALL || f.type === type) && (!q || f.label.toLowerCase().includes(q) || f.key.toLowerCase().includes(q));
@@ -530,7 +534,7 @@ function PropertyPicker({ anchor, button, fields: allFields, placeholder: basePl
     setObject(group);
     setQuery('');
     setType(ALL);
-    inputRef.current?.focus();
+    focusSearch();
   }
   function choose(row: PickerRow | undefined) {
     if (row?.kind === 'field') onPick(row.field);
@@ -591,7 +595,7 @@ function PropertyPicker({ anchor, button, fields: allFields, placeholder: basePl
         }
       }}>
       <div className="af-picker-search">
-        <input ref={inputRef} autoFocus value={query} placeholder={placeholder} aria-label={placeholder} onChange={(e) => setQuery(e.target.value)}
+        <input ref={inputRef} autoFocus={!isMobile} value={query} placeholder={placeholder} aria-label={placeholder} onChange={(e) => setQuery(e.target.value)}
           onKeyDown={(e) => {
             if (e.key === 'ArrowDown') { e.preventDefault(); setActive((a) => Math.min(a + 1, pickable.length - 1)); }
             else if (e.key === 'ArrowUp') { e.preventDefault(); setActive((a) => Math.max(a - 1, 0)); }
@@ -602,10 +606,10 @@ function PropertyPicker({ anchor, button, fields: allFields, placeholder: basePl
       </div>
       {showTabs && (
         <div className="af-picker-tabs" role="tablist">
-          <button type="button" role="tab" aria-selected={tab === 'own'} className={tab === 'own' ? 'on' : undefined} onClick={() => { setTab('own'); inputRef.current?.focus(); }}>
+          <button type="button" role="tab" aria-selected={tab === 'own'} className={tab === 'own' ? 'on' : undefined} onClick={() => { setTab('own'); focusSearch(); }}>
             {objectLabel} properties
           </button>
-          <button type="button" role="tab" aria-selected={tab === 'associated'} className={tab === 'associated' ? 'on' : undefined} onClick={() => { setTab('associated'); setType(ALL); inputRef.current?.focus(); }}>
+          <button type="button" role="tab" aria-selected={tab === 'associated'} className={tab === 'associated' ? 'on' : undefined} onClick={() => { setTab('associated'); setType(ALL); focusSearch(); }}>
             Associated objects
           </button>
         </div>
