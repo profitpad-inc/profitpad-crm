@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { NavLink, Navigate, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Menu as MenuIcon, Search, Copy, ArrowDown, ArrowUp, Boxes, Cable, CalendarDays, Coins, CreditCard, Globe, GripVertical, IdCard, KeyRound, Palette, PanelLeft, Plug, Plus, ScrollText,
@@ -1158,6 +1158,12 @@ function NavSettings() {
     setPicker(where);
   }
 
+  // the + Add form opens under the list: bring it into view (on a phone it starts below the screen)
+  useEffect(() => {
+    if (!picker) return;
+    requestAnimationFrame(() => document.querySelector('.nav-add')?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }));
+  }, [picker]);
+
   const listOf = (key: ListKey): NavItem[] => {
     const root = isHotbar(key) ? bottom : items;
     const at = treeKey(key);
@@ -1176,22 +1182,93 @@ function NavSettings() {
     return !(treeKey(to) !== 'top' && listOf(from.list)[from.index]?.type === 'section');
   }
 
+  // where a row dragged to clientY over this row would land (null: not here)
+  function spotAtRow(rowEl: HTMLElement, list: ListKey, i: number, it: NavItem, clientY: number): Spot | null {
+    // measure against the row's own line, not a section's links under it
+    const head = (rowEl.querySelector('.nav-edit-label') as HTMLElement).getBoundingClientRect();
+    const below = clientY >= head.top + head.height / 2;
+    // the lower half of a section's heading drops into the section, at its top
+    if (it.type === 'section' && (list === 'top' || list === 'bottom') && below && canDrop(sectionKey(list, i))) {
+      return { list: sectionKey(list, i), index: 0 };
+    }
+    if (!canDrop(list)) return null;
+    // nothing goes before the hotbar's fixed Menu or Home
+    return { list, index: Math.max(below ? i + 1 : i, list === 'bottom' ? 1 : 0) };
+  }
+
   function dragOverRow(e: DragEvent<HTMLDivElement>, list: ListKey, i: number, it: NavItem) {
     if (!dragFrom.current) return;
     e.stopPropagation();
-    // measure against the row's own line, not a section's links under it
-    const head = (e.currentTarget.querySelector('.nav-edit-label') as HTMLElement).getBoundingClientRect();
-    const below = e.clientY >= head.top + head.height / 2;
-    // the lower half of a section's heading drops into the section, at its top
-    if (it.type === 'section' && (list === 'top' || list === 'bottom') && below && canDrop(sectionKey(list, i))) {
-      e.preventDefault();
-      setDropAt({ list: sectionKey(list, i), index: 0 });
-      return;
-    }
-    if (!canDrop(list)) return;
+    const spot = spotAtRow(e.currentTarget, list, i, it, e.clientY);
+    if (!spot) return;
     e.preventDefault();
-    // nothing goes before the hotbar's fixed Menu or Home
-    setDropAt({ list, index: Math.max(below ? i + 1 : i, list === 'bottom' ? 1 : 0) });
+    setDropAt(spot);
+  }
+
+  // Touch screens have no drag and drop: the grip follows the finger instead. Rows and sections carry their
+  // list key and index (data-nav-spot) so the row under the finger can be found; the page scrolls near its edges.
+  const touchDrop = useRef<Spot | null>(null);
+  const touchScroll = useRef<number | null>(null);
+  function touchSpot(x: number, y: number): Spot | null {
+    const el = document.elementFromPoint(x, y) as HTMLElement | null;
+    const rowEl = el?.closest<HTMLElement>('[data-nav-row]');
+    if (rowEl) {
+      const { list, index } = JSON.parse(rowEl.dataset.navRow!) as { list: ListKey; index: number };
+      const it = listOf(list)[index];
+      return it ? spotAtRow(rowEl, list, index, it, y) : null;
+    }
+    const kids = el?.closest<HTMLElement>('[data-nav-children]');
+    if (kids) {
+      const list = JSON.parse(kids.dataset.navChildren!) as ListKey;
+      return canDrop(list) ? { list, index: listOf(list).length } : null;
+    }
+    return null;
+  }
+  function touchGrip(list: ListKey, i: number) {
+    return {
+      onPointerDown: (e: ReactPointerEvent<HTMLSpanElement>) => {
+        if (e.pointerType === 'mouse') return; // a mouse uses the browser's drag and drop
+        e.preventDefault();
+        try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* the move and up events still reach the grip */ }
+        dragFrom.current = { list, index: i };
+        touchDrop.current = null;
+      },
+      onPointerMove: (e: ReactPointerEvent<HTMLSpanElement>) => {
+        if (e.pointerType === 'mouse' || !dragFrom.current) return;
+        const spot = touchSpot(e.clientX, e.clientY);
+        touchDrop.current = spot;
+        setDropAt(spot);
+        // near the top or bottom of the scroller, keep scrolling while the finger rests there
+        const page = e.currentTarget.closest<HTMLElement>('.main') ?? document.scrollingElement as HTMLElement;
+        const box = page.getBoundingClientRect();
+        const edge = 60;
+        const speed = e.clientY < box.top + edge ? -8 : e.clientY > Math.min(box.bottom, window.innerHeight) - edge - 70 ? 8 : 0;
+        if (touchScroll.current) cancelAnimationFrame(touchScroll.current);
+        touchScroll.current = null;
+        if (speed) {
+          const tick = () => { page.scrollBy(0, speed); touchScroll.current = requestAnimationFrame(tick); };
+          touchScroll.current = requestAnimationFrame(tick);
+        }
+      },
+      onPointerUp: (e: ReactPointerEvent<HTMLSpanElement>) => {
+        if (e.pointerType === 'mouse') return;
+        if (touchScroll.current) cancelAnimationFrame(touchScroll.current);
+        touchScroll.current = null;
+        const from = dragFrom.current;
+        const to = touchDrop.current;
+        dragFrom.current = null;
+        touchDrop.current = null;
+        setDropAt(null);
+        if (from && to) (isHotbar(from.list) ? setBottom : setItems)((all) => moveNav(all, treeSpot(from), treeSpot(to)));
+      },
+      onPointerCancel: () => {
+        if (touchScroll.current) cancelAnimationFrame(touchScroll.current);
+        touchScroll.current = null;
+        dragFrom.current = null;
+        touchDrop.current = null;
+        setDropAt(null);
+      }
+    };
   }
 
   function drop() {
@@ -1309,10 +1386,12 @@ function NavSettings() {
         className={`nav-edit-row is-${it.type}${child ? ' child' : ''}${dropHere && dropAt.index === i ? ' drop-before' : ''}${dropHere && dropAt.index === list.length && i === list.length - 1 ? ' drop-after' : ''}`}
         onDragOver={(e) => dragOverRow(e, listKey, i, it)}
         onDrop={(e) => { e.preventDefault(); e.stopPropagation(); drop(); }}
+        data-nav-row={JSON.stringify({ list: listKey, index: i })}
       >
         {lead ? <span className="nav-grip fixed" aria-hidden="true"><GripVertical size={14} /></span> : <span
           className="nav-grip"
           draggable
+          {...touchGrip(listKey, i)}
           title="Drag to reorder"
           onDragStart={(e) => {
             e.stopPropagation();
@@ -1371,6 +1450,7 @@ function NavSettings() {
         childKey !== null && it.type === 'section' ? (
           <div
             className={`nav-edit-children${dropAt?.list === childKey && it.items.length === 0 ? ' drop-into' : ''}`}
+            data-nav-children={JSON.stringify(childKey)}
             // over the gaps or an empty section (rows inside handle their own)
             onDragOver={(e) => {
               if (!dragFrom.current) return;

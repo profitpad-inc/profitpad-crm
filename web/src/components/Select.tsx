@@ -128,7 +128,8 @@ export function Select({ value: raw, onChange, options, children, id, className,
 
   useEffect(() => {
     if (!open) return;
-    if (searchable) searchRef.current?.focus();
+    // on touch screens the search box waits for a tap: focusing it would open the keyboard over the list
+    if (searchable && !window.matchMedia('(hover: none)').matches) searchRef.current?.focus();
     // Closing the list removes the search box; if focus was in it, it vanishes
     // without a blur event, so `leave` never runs. Hand focus back to the button
     // instead, or, for a click outside, treat it as leaving the whole dropdown.
