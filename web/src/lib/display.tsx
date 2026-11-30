@@ -4,8 +4,8 @@ import {
   Ticket, User, Users, Wrench, Zap, BarChart3, LayoutDashboard, MessageSquare, Globe, type LucideIcon, type LucideProps
 } from 'lucide-react';
 import { List, Send } from 'lucide-react';
-import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
-import { phiHoverEnd, phiHoverStart, usePhiReveal } from './phi-reveal';
+import { useState, type ComponentType, type ReactNode } from 'react';
+import { phiHoverHandlers, usePhiReveal } from './phi-reveal';
 import { useAppMaybe } from './app-context';
 import { ViewIcon } from './lucide-icons';
 import type { CrmRecord, Property } from './api';
@@ -250,18 +250,16 @@ const NO_HOVER = typeof window !== 'undefined' && typeof window.matchMedia === '
 export function PhiValue({ children }: { children: ReactNode }) {
   const [focused, setFocused] = useState(false);
   const reveal = usePhiReveal();
-  const hovered = useRef(false);
-  // a value that leaves the page while pointed at must not keep the others shown
-  useEffect(() => () => { if (hovered.current) phiHoverEnd(); }, []);
   if (NO_HOVER) return <>{children}</>;
   const shown = focused || reveal.hover || reveal.until > Date.now();
   return (
     <span
       className={`phi-value${shown ? ' shown' : ''}`}
       tabIndex={0}
-      onMouseEnter={() => { if (!hovered.current) { hovered.current = true; phiHoverStart(); } }}
-      onMouseLeave={() => { if (hovered.current) { hovered.current = false; phiHoverEnd(); } }}
-      onFocus={() => setFocused(true)}
+      {...phiHoverHandlers}
+      // keyboard focus shows it (Tab); a click's focus does not, or the value
+      // would stay shown after the pointer moved away
+      onFocus={(e) => setFocused(e.currentTarget.matches(':focus-visible'))}
       onBlur={() => setFocused(false)}
       aria-label={shown ? undefined : 'Health information, point at it to show'}
       title={shown ? undefined : 'Point at it to show'}

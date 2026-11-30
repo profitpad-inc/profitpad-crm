@@ -34,6 +34,7 @@ import { useIsMobile } from '../lib/use-mobile';
 import { confirmPrimaryChange } from '../components/confirm-primary';
 import { HIDDEN_PROPS } from '../lib/hidden-props';
 import { PhiRevealButton } from '../components/PhiRevealButton';
+import { phiHoverHandlers } from '../lib/phi-reveal';
 
 const PAGE = 100;
 const BULK_CHUNK = 500; // the API's limit per bulk call
@@ -1323,7 +1324,7 @@ function ObjectTableFor({ object }: { object: string }) {
                       );
                     }
                     return (
-                      <td key={i} {...cellProps(ri, i, c, extra)}>
+                      <td key={i} {...cellProps(ri, i, c, extra)} {...(prop.options.phi === true ? phiHoverHandlers : {})}>
                         {displayValue(prop, r.properties[prop.api_name]) || <span className="muted empty-value">--</span>}
                         {editable && editButton(r, prop)}
                       </td>
