@@ -56,6 +56,8 @@ a:hover, .v-link:hover { text-decoration: underline; }
   /* the field being edited is pinned at the top and its scroller holds still (lib/pin-editor.ts);
      the room at the end lets the last one reach the top */
   .pin-editing { overflow: hidden !important; padding-bottom: 100dvh !important; }
+  /* an email or phone list keeps its trash buttons clear of Save and Cancel on the label line */
+  .v-prop.editing:has(.v-prop-edit.multi) > .v-prop-label { margin-bottom: 14px; }
   /* iOS zooms into any focused field under 16px */
   input:not([type=checkbox]):not([type=radio]), textarea, select, [contenteditable=true] { font-size: 16px !important; }
   /* a row of KPI tiles stays a row on phones, smaller, instead of a tall stack */

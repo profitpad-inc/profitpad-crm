@@ -91,6 +91,8 @@ const CSS = `
   .ot-split .v-split-main { overflow: hidden; display: flex; flex-direction: column; }
   .ot-split .v-cards-outer { flex: 1; min-height: 0; }
   .ot-split .v-cards-wrap { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+  /* more cards load by themselves near the bottom of the frame, so no Load more button */
+  .ot-more { display: none !important; }
   .ot-search-btn { display: inline-flex; }
   /* kept in the page (not display: none) so the icon's tap can focus it straight away: iOS only opens
      the keyboard for a focus made inside the tap itself */
@@ -225,6 +227,20 @@ export default function ObjectTable() {
   const options = useQuery('options')
   const owners = useQuery('owners')
   const count = total.data[0]?.n
+  const hasMore = !!(rows.truncated || (count != null && rows.data.length < count && rows.data.length >= limit))
+  // phones: the cards scroll inside their own frame; nearing its bottom loads the next page, as in the CRM's list
+  const moreRef = useRef({ hasMore, loading: rows.loading })
+  moreRef.current = { hasMore, loading: rows.loading }
+  useEffect(() => {
+    const wrap = document.querySelector('.ot-split .v-cards-wrap')
+    if (!wrap) return
+    const onScroll = () => {
+      const { hasMore, loading } = moreRef.current
+      if (hasMore && !loading && wrap.scrollTop + wrap.clientHeight >= wrap.scrollHeight - 300) setLimit((l) => l + PAGE)
+    }
+    wrap.addEventListener('scroll', onScroll, { passive: true })
+    return () => wrap.removeEventListener('scroll', onScroll)
+  }, [rows.data.length > 0])
   const close = () => setParams({ edit: '' })
 
   async function editAll() {
@@ -281,8 +297,8 @@ export default function ObjectTable() {
             defaultSort={{ key: 'created_at', direction: 'desc' }}
             empty={s ? `No ${LABEL_PLURAL.toLowerCase()} match "${s}".` : `No ${LABEL_PLURAL.toLowerCase()} yet.`} />
         )}
-        {rows.truncated || (count != null && rows.data.length < count && rows.data.length >= limit) ? (
-          <Row style={{ justifyContent: 'center', padding: 12 }}>
+        {hasMore ? (
+          <Row className="ot-more" style={{ justifyContent: 'center', padding: 12 }}>
             <Button small disabled={rows.loading} onClick={() => setLimit((l) => l + PAGE)}>{rows.loading ? <Loading label="Loading" /> : 'Load more'}</Button>
           </Row>
         ) : null}

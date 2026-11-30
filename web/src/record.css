@@ -99,6 +99,8 @@
 :is(.record-page, .list-props) .prop-row.editing .prop-edit:has(> .mv-editor) { position: relative; }
 :is(.record-page, .list-props) .prop-row.editing .mv-add { height: 28px; padding-block: 0; margin-top: 6px; }
 :is(.record-page, .list-props) .prop-label > .prop-edit-actions { flex: none; margin: -4px 0 -4px auto; }
+/* phones: an email or phone list keeps its trash buttons clear of Save and Cancel on the label line */
+@media (max-width: 767px) { :is(.record-page, .list-props) .prop-row.editing:has(.mv-editor) > .prop-label { margin-bottom: 14px; } }
 :is(.record-page, .list-props) .prop-row.editing .mv-editor + .prop-edit-actions { position: absolute; right: 0; bottom: 0; height: 28px; margin: 0; align-items: center; }
 /* live updates (lib/live.ts): a property someone else just changed fades from
    a light tint of the brand colour; a value changed while it is being edited
