@@ -50,8 +50,8 @@ WORDS = ["follow up", "pricing", "renewal", "onboarding", "demo", "contract", "s
 
 COUNTS = {
     "users": 8, "teams": 3, "companies": 25, "contacts": 100, "deals": 40, "tickets": 25, "services": 10,
-    "products": 15, "quotes": 15, "invoices": 20, "payments": 20, "carts": 10, "orders": 15, "lines": 60,
-    "calls": 60, "emails": 80, "notes": 50, "tasks": 50, "files": 10, "email_templates": 5, "forms": 4,
+    "products": 15, "quotes": 15, "invoices": 20, "payments": 20, "carts": 10, "orders": 15,
+    "calls": 60, "emails": 80, "notes": 50, "tasks": 50, "files": 10, "forms": 4,
     "form_submissions": 30, "marketing_events": 6, "marketing_event_participations": 50, "object_events": 5,
     "object_event_occurrences": 40,
 }
@@ -76,6 +76,50 @@ AREA_CODES = [212, 312, 415, 416, 512, 604, 617, 647, 720, 905]
 def phone_number():
     exchange = random.choice([x for x in range(201, 999) if x != 555 and x % 100 != 11])
     return "+1 %d %03d %04d" % (random.choice(AREA_CODES), exchange, random.randint(0, 9999))
+
+
+# Email and phone properties hold a list of {value, label} entries (the first is
+# the primary). Half the entries get one of the preset labels, and a quarter of
+# the contacts get two or three emails and phones instead of one.
+EMAIL_LABELS = ["work", "personal"]
+PHONE_LABELS = ["cell", "landline", "work"]
+
+
+def labelled(value, labels):
+    return {"value": value, "label": random.choice(labels)} if random.random() < 0.5 else {"value": value}
+
+
+def entries(make, labels, many=False):
+    """make(n) returns the n-th value; values that repeat are dropped."""
+    values = []
+    for n in range(random.randint(2, 3) if many else 1):
+        v = make(n)
+        if v not in values:
+            values.append(v)
+    return [labelled(v, labels) for v in values]
+
+
+def many_of(count, share=0.25):
+    """The indexes (out of count) of the records that get several emails and phones."""
+    return set(random.sample(range(count), round(count * share)))
+
+
+def gaps_of(count, several):
+    """Some of the other contacts have no email, no phone, or neither:
+    6% email only missing, 6% phone only, 4% both. Returns (no_email, no_phone)."""
+    rest = [i for i in range(count) if i not in several]
+    random.shuffle(rest)
+    a, b, c = round(count * 0.06), round(count * 0.06), round(count * 0.04)
+    both = set(rest[:c])
+    return both | set(rest[c:c + a]), both | set(rest[c + a:c + a + b])
+
+
+def leave_gaps(row, i, no_email, no_phone):
+    if i in no_email:
+        del row["email"]
+    if i in no_phone:
+        del row["phone"]
+    return row
 
 
 class ApiError(Exception):
@@ -156,6 +200,7 @@ class Generator:
         self.key = api_key
         self.ids = {}
         self.links = []  # (from_object, from_id, to_object, to_id, label_id)
+        self.accept_later = []  # quotes accepted after their line items are linked
 
     def call(self, method, path, body=None):
         return request(self.key, method, path, body)
@@ -229,45 +274,116 @@ class Generator:
             companies.append({"name": name, "domain": "%s-%s%d.example.com" % (name.lower().replace(" ", ""), RUN, i),
                               "industry": random.choice(INDUSTRIES), "address_city": city, "address_province": state, "address_country": country,
                               "employee_count": random.randint(5, 5000), "annual_revenue": money(2e5, 5e7),
-                              "phone": phone_number(),
+                              "phone": entries(lambda n: phone_number(), PHONE_LABELS),
                               "owner": owner(), "created_at": iso(past(900))})
         self.create("companies", companies)
 
-        contacts = []
+        # every contact belongs to one company, owned by that company's owner;
+        # the work email is at the company's domain
+        company_ids = self.ids["companies"]
+        company_owner = {cid: row["owner"] for cid, row in zip(company_ids, companies)}
+        company_domain = {cid: row["domain"] for cid, row in zip(company_ids, companies)}
+        user_email = {uid: row["email"] for uid, row in zip(self.ids["users"], users)}
+        contacts, contact_company = [], []
+        several = many_of(COUNTS["contacts"])
+        no_email, no_phone = gaps_of(COUNTS["contacts"], several)
         for i in range(COUNTS["contacts"]):
             f, l = person()
+            co = company_ids[i] if i < len(company_ids) else random.choice(company_ids)
+            contact_company.append(co)
             city, state, country = random.choice(CITIES)
+            local = "%s.%s.%s%d" % (f.lower(), l.lower().replace("-", ""), RUN, i)
             # the contact's name is worked out from first and last name (read-only)
-            contacts.append({"first_name": f, "last_name": l,
-                             "email": "%s.%s.%s%d@example.org" % (f.lower(), l.lower().replace("-", ""), RUN, i),
-                             "phone": phone_number(),
+            contacts.append(leave_gaps({"first_name": f, "last_name": l,
+                             "email": entries(lambda n: "%s@%s" % (local, company_domain[co]) if n == 0 else "%s.%d@example.org" % (local, n),
+                                              EMAIL_LABELS, i in several),
+                             "phone": entries(lambda n: phone_number(), PHONE_LABELS, i in several),
                              "job_title": random.choice(TITLES), "address_city": city, "address_province": state, "address_country": country,
                              "lifecycle_stage": random.choice(["lead", "mql", "sql", "opportunity", "customer", "other"]),
-                             "owner": owner(), "created_at": iso(past(700))})
-        self.create("contacts", contacts)
-        for cid in self.ids["contacts"]:
-            self.link("contacts", cid, "companies", random.choice(self.ids["companies"]))
-        for a, b in zip(self.ids["contacts"][0:10:2], self.ids["contacts"][1:10:2]):
+                             "owner": company_owner[co], "created_at": iso(past(700))}, i, no_email, no_phone))
+        contact_ids = self.create("contacts", contacts)
+        company_of = dict(zip(contact_ids, contact_company))
+        contact_row = dict(zip(contact_ids, contacts))
+        contact_email = {cid: row["email"][0]["value"] for cid, row in contact_row.items() if "email" in row}
+        with_email = [cid for cid in contact_ids if cid in contact_email]
+        people_at = {co: [] for co in company_ids}
+        for cid in contact_ids:
+            people_at[company_of[cid]].append(cid)
+            self.link("contacts", cid, "companies", company_of[cid])
+        # a few colleagues linked to each other
+        pairs = [p[:2] for p in people_at.values() if len(p) >= 2][:5]
+        for a, b in pairs:
             self.link("contacts", a, "contacts", b)
 
-        # sales pipeline
-        deals = [{"name": "%s %s deal" % (random.choice(COMPANY_WORDS), random.choice(PRODUCTS)),
-                  "amount": money(1e3, 2.5e5), "currency": "USD", "pipeline": "sales",
-                  "stage": random.choice(["appointment_scheduled", "qualified", "proposal", "closed_won", "closed_lost"]),
-                  "close_date": day(future(180) if random.random() < 0.6 else past(180)), "owner": owner(),
-                  "created_at": iso(past(400))} for _ in range(COUNTS["deals"])]
-        self.create("deals", deals)
-        for did in self.ids["deals"]:
-            self.link("deals", did, "companies", random.choice(self.ids["companies"]))
-        self.link_some("deals", "contacts", 1, 3)
+        def colleagues(cid, lo, hi):
+            """cid plus up to hi - 1 others at the same company (at least lo in all when there are enough)."""
+            others = [c for c in people_at[company_of[cid]] if c != cid]
+            return [cid] + random.sample(others, min(len(others), random.randint(lo, hi) - 1))
 
+        def contact_of(cid):
+            """the contact's first name and owner"""
+            return contact_row[cid]["first_name"], contact_row[cid]["owner"]
+
+        # products: line items copy a product's name, SKU and price
+        products = [{"name": "%s %s" % (p, random.choice(["Pro", "Mini", "XL", "Classic", "Plus"])),
+                     "sku": "SKU-%s-%03d" % (RUN.upper(), i), "description": sentence(6),
+                     "unit_price": money(5, 900), "active": random.choice(["true", "true", "false"])}
+                    for i, p in enumerate(PRODUCTS[:COUNTS["products"]])]
+        self.create("products", products)
+        active_products = [(pid, p) for pid, p in zip(self.ids["products"], products) if p["active"] == "true"]
+        line_rows, line_links = [], []  # line_links[i] = (product id, parent object, parent index)
+
+        def pick_lines():
+            """1 to 4 (product id, product, quantity, discount) for a deal, order or cart"""
+            chosen = random.sample(active_products, min(len(active_products), random.randint(1, 4)))
+            return [(pid, p, random.randint(1, 20), random.choice([0, 0, 0, money(5, 50)])) for pid, p in chosen]
+
+        def add_lines(parent, index, picked):
+            """queues line items for a parent record and returns their total"""
+            total = 0
+            for pid, p, qty, discount in picked:
+                line_rows.append({"name": p["name"], "sku": p["sku"], "quantity": qty, "unit_price": p["unit_price"], "discount": discount})
+                line_links.append((pid, parent, index))
+                total += qty * p["unit_price"] - discount
+            return round(total, 2)
+
+        # sales pipeline: one company each, 1 to 3 of its people, amount = its line items
+        deals, deal_company, deal_contacts, deal_lines = [], [], [], []
+        for n in range(COUNTS["deals"]):
+            first = random.choice(contact_ids)
+            picked = pick_lines()
+            co = company_of[first]
+            deal_company.append(co)
+            deal_contacts.append(colleagues(first, 1, 3))
+            deal_lines.append(picked)
+            pname = picked[0][1]["name"]
+            deals.append({"name": "%s %s deal" % (companies[company_ids.index(co)]["name"], pname),
+                          "amount": add_lines("deals", n, picked), "currency": "USD", "pipeline": "sales",
+                          "stage": random.choice(["appointment_scheduled", "qualified", "proposal", "closed_won", "closed_lost"]),
+                          "close_date": day(future(180) if random.random() < 0.6 else past(180)), "owner": company_owner[co],
+                          "created_at": iso(past(400))})
+        deal_ids = self.create("deals", deals)
+        deals_of = {cid: [] for cid in contact_ids}
+        for did, co, people in zip(deal_ids, deal_company, deal_contacts):
+            self.link("deals", did, "companies", co)
+            for cid in people:
+                self.link("deals", did, "contacts", cid)
+                deals_of[cid].append(did)
+
+        def maybe_deal(cid):
+            """one of the contact's deals, half the time (None when it has none)"""
+            return random.choice(deals_of[cid]) if deals_of[cid] and random.random() < 0.5 else None
+
+        ticket_contacts = [colleagues(random.choice(contact_ids), 1, 2) for _ in range(COUNTS["tickets"])]
         self.create("tickets", [{"name": "Issue with %s" % random.choice(PRODUCTS).lower(), "description": sentence(),
                                  "pipeline": "support",
                                  "stage": random.choice(["new", "waiting_on_contact", "waiting_on_us", "closed"]),
-                                 "priority": random.choice(["low", "medium", "high"]), "owner": owner(),
-                                 "created_at": iso(past(200))} for _ in range(COUNTS["tickets"])])
-        self.link_some("tickets", "contacts", 1, 2)
-        self.link_some("tickets", "companies", 1, 1)
+                                 "priority": random.choice(["low", "medium", "high"]), "owner": contact_of(people[0])[1],
+                                 "created_at": iso(past(200))} for people in ticket_contacts])
+        for tid, people in zip(self.ids["tickets"], ticket_contacts):
+            for cid in people:
+                self.link("tickets", tid, "contacts", cid)
+            self.link("tickets", tid, "companies", company_of[people[0]])
 
         services = []
         for _ in range(COUNTS["services"]):
@@ -278,111 +394,150 @@ class Generator:
         self.create("services", services)
         self.link_some("services", "companies", 1, 1)
 
-        # commerce
-        self.create("products", [{"name": "%s %s" % (p, random.choice(["Pro", "Mini", "XL", "Classic", "Plus"])),
-                                  "sku": "SKU-%s-%03d" % (RUN.upper(), i), "description": sentence(6),
-                                  "unit_price": money(5, 900), "active": random.choice(["true", "true", "false"])}
-                                 for i, p in enumerate(PRODUCTS[:COUNTS["products"]])])
+        # quotes: one per deal that got as far as a proposal, with the deal's line
+        # items; the status follows the deal's stage
+        quote_for = {"proposal": ["draft", "sent"], "closed_won": ["accepted"], "closed_lost": ["rejected", "expired"]}
+        quoted = [n for n, d in enumerate(deals) if d["stage"] in quote_for][:COUNTS["quotes"]]
+        quotes, quote_status = [], []
+        for q, n in enumerate(quoted):
+            status = random.choice(quote_for[deals[n]["stage"]])
+            quote_status.append(status)
+            row = {"name": "Quote Q-%s-%03d" % (RUN.upper(), q), "expiration_date": day(future(60)),
+                   "amount": add_lines("quotes", q, deal_lines[n]), "currency": "USD"}
+            # an accepted quote takes no new line items: it is accepted after they are linked
+            if status != "accepted":
+                row["status"] = status
+            quotes.append(row)
+        quote_ids = self.create("quotes", quotes)
+        self.accept_later = [qid for qid, st in zip(quote_ids, quote_status) if st == "accepted"]
+        for qid, n in zip(quote_ids, quoted):
+            self.link("quotes", qid, "deals", deal_ids[n])
+            self.link("quotes", qid, "contacts", deal_contacts[n][0])
 
-        quote_status = [random.choice(["draft", "sent", "accepted", "rejected", "expired"]) for _ in range(COUNTS["quotes"])]
-        self.create("quotes", [{"name": "Quote Q-%s-%03d" % (RUN.upper(), i), "status": quote_status[i],
-                                "expiration_date": day(future(60)), "amount": money(500, 1e5), "currency": "USD"}
-                               for i in range(COUNTS["quotes"])])
-        # an accepted quote takes no new line items
-        open_quotes = [q for q, st in zip(self.ids["quotes"], quote_status) if st != "accepted"]
-        self.link_some("quotes", "deals", 1, 1)
-        self.link_some("quotes", "contacts", 1, 1)
+        # invoices: for won deals (any deal when none was won), same lines and amount
+        won = [n for n, d in enumerate(deals) if d["stage"] == "closed_won"] or list(range(len(deals)))
+        invoiced = [won[i % len(won)] for i in range(COUNTS["invoices"])]
+        invoice_status = [random.choice(["draft", "open", "paid", "paid", "void", "uncollectible"]) for _ in invoiced]
+        invoices = [{"name": "Invoice %d" % (1000 + i), "invoice_number": "INV-%s-%04d" % (RUN.upper(), i),
+                     "status": invoice_status[i], "due_date": day(future(45)),
+                     "amount": add_lines("invoices", i, deal_lines[n]), "currency": "USD"}
+                    for i, n in enumerate(invoiced)]
+        self.create("invoices", invoices)
+        invoice_ids = self.ids["invoices"]
+        for iid, n in zip(invoice_ids, invoiced):
+            self.link("invoices", iid, "deals", deal_ids[n])
+            self.link("invoices", iid, "companies", deal_company[n])
+            self.link("invoices", iid, "contacts", deal_contacts[n][0])
 
-        self.create("invoices", [{"name": "Invoice %d" % (1000 + i), "invoice_number": "INV-%s-%04d" % (RUN.upper(), i),
-                                  "status": random.choice(["draft", "open", "paid", "void", "uncollectible"]),
-                                  "due_date": day(future(45)), "amount": money(200, 8e4), "currency": "USD"}
-                                 for i in range(COUNTS["invoices"])])
-        self.link_some("invoices", "deals", 1, 1)
-        self.link_some("invoices", "companies", 1, 1)
-        self.link_some("invoices", "contacts", 1, 1)
-
-        self.create("payments", [{"name": "Payment %d" % (5000 + i), "amount": money(100, 5e4), "currency": "USD",
-                                  "status": random.choice(["pending", "succeeded", "succeeded", "failed", "refunded"]),
+        # payments: one per open or paid invoice, for its amount, from its contact
+        paid = [i for i, st in enumerate(invoice_status) if st in ("open", "paid")][:COUNTS["payments"]]
+        self.create("payments", [{"name": "Payment %d" % (5000 + k), "amount": invoices[i]["amount"], "currency": "USD",
+                                  "status": "succeeded" if invoice_status[i] == "paid" else random.choice(["pending", "failed"]),
                                   "method": random.choice(["card", "ach", "check", "cash", "other"]), "paid_at": iso(past(120))}
-                                 for i in range(COUNTS["payments"])])
-        for pid, iid in zip(self.ids["payments"], random.sample(self.ids["invoices"], COUNTS["payments"])):
-            self.link("payments", pid, "invoices", iid)
-        self.link_some("payments", "contacts", 1, 1)
+                                 for k, i in enumerate(paid)])
+        for pid, i in zip(self.ids["payments"], paid):
+            self.link("payments", pid, "invoices", invoice_ids[i])
+            self.link("payments", pid, "contacts", deal_contacts[invoiced[i]][0])
 
+        cart_people = [random.choice(contact_ids) for _ in range(COUNTS["carts"])]
         self.create("carts", [{"name": "Cart %d" % i, "status": random.choice(["open", "abandoned", "converted"]),
-                               "amount": money(20, 3000), "currency": "USD"} for i in range(COUNTS["carts"])])
-        self.link_some("carts", "contacts", 1, 1)
+                               "amount": add_lines("carts", i, pick_lines()), "currency": "USD"} for i in range(COUNTS["carts"])])
+        for cart, cid in zip(self.ids["carts"], cart_people):
+            self.link("carts", cart, "contacts", cid)
 
+        order_people = [random.choice(contact_ids) for _ in range(COUNTS["orders"])]
         self.create("orders", [{"name": "Order %d" % (7000 + i), "order_number": "ORD-%s-%04d" % (RUN.upper(), i),
                                 "status": random.choice(["pending", "processing", "fulfilled", "cancelled"]),
-                                "amount": money(50, 2e4), "currency": "USD"} for i in range(COUNTS["orders"])])
-        self.link_some("orders", "contacts", 1, 1)
-        self.link_some("orders", "companies", 1, 1)
+                                "amount": add_lines("orders", i, pick_lines()), "currency": "USD"} for i in range(COUNTS["orders"])])
+        for oid, cid in zip(self.ids["orders"], order_people):
+            self.link("orders", oid, "contacts", cid)
+            self.link("orders", oid, "companies", company_of[cid])
 
-        lines = []
-        for _ in range(COUNTS["lines"]):
-            qty = random.randint(1, 50)
-            lines.append({"name": random.choice(PRODUCTS), "sku": "SKU-%s" % RUN.upper(), "quantity": qty,
-                          "unit_price": money(5, 900), "discount": random.choice([0, 0, 0, money(5, 100)])})
-        self.create("lines", lines)
-        parents = ["deals", "quotes", "invoices", "orders", "carts"]
-        for lid in self.ids["lines"]:
-            self.link("lines", lid, "products", random.choice(self.ids["products"]))
-            parent = random.choice(parents)
-            choices = open_quotes if parent == "quotes" else self.ids[parent]
-            if choices:
-                self.link("lines", lid, parent, random.choice(choices))
+        self.create("lines", line_rows)
+        for lid, (pid, parent, index) in zip(self.ids["lines"], line_links):
+            self.link("lines", lid, "products", pid)
+            self.link("lines", lid, parent, self.ids[parent][index])
 
-        # activities
-        calls = []
+        # activities: each about one contact (sometimes a colleague too), owned by
+        # the contact's owner, and about one of that contact's deals now and then
+        calls, call_about = [], []
         for _ in range(COUNTS["calls"]):
+            cid = random.choice(contact_ids)
+            call_about.append((colleagues(cid, 1, 2), maybe_deal(cid)))
             start = past(150)
             secs = random.randint(60, 3600)
-            calls.append({"name": "%s call" % random.choice(WORDS).capitalize(),
+            calls.append({"name": "%s call with %s" % (random.choice(WORDS).capitalize(), contact_of(cid)[0]),
                           "call_type": random.choice(["call", "call", "meeting"]),
                           "direction": random.choice(["inbound", "outbound"]),
                           "status": random.choice(["completed", "completed", "scheduled", "no_show", "cancelled"]),
                           "started_at": iso(start), "ended_at": iso(start + timedelta(seconds=secs)),
-                          "duration_seconds": secs, "body": sentence(12), "owner": owner()})
+                          "duration_seconds": secs, "body": sentence(12), "owner": contact_of(cid)[1]})
         self.create("calls", calls)
-        self.link_some("calls", "contacts", 1, 2)
-        self.link_some("calls", "deals", 0, 1)
+        for call, (people, did) in zip(self.ids["calls"], call_about):
+            for cid in people:
+                self.link("calls", call, "contacts", cid)
+            if did:
+                self.link("calls", call, "deals", did)
 
+        # emails: threads between a contact and the contact's owner; the addresses
+        # are theirs, and the email is linked to the people on it and their company
+        threads = []
+        for t in range(30):
+            cid = random.choice(with_email)
+            cc = [c for c in colleagues(cid, 1, 2)[1:] if c in contact_email] if random.random() < 0.25 else []
+            threads.append((cid, cc, "Re: %s" % random.choice(WORDS)))
         emails = []
         for i in range(COUNTS["emails"]):
-            f, l = person()
-            emails.append({"name": "Re: %s" % random.choice(WORDS), "subject": "Re: %s" % random.choice(WORDS),
-                           "body": "<p>%s</p>" % sentence(20), "direction": random.choice(["inbound", "outbound"]),
-                           "status": random.choice(["sent", "received", "received", "bounced"]),
-                           "from_address": "%s@example.org" % f.lower(), "to_addresses": "%s@example.com" % l.lower(),
-                           "sent_at": iso(past(150)), "thread_id": "thread-%s-%d" % (RUN, i % 30), "owner": owner()})
+            cid, cc, subject = threads[i % len(threads)]
+            them, me = contact_email[cid], user_email[contact_of(cid)[1][0]]
+            inbound = random.random() < 0.5
+            row = {"name": subject, "subject": subject, "body": "<p>Hi %s,</p><p>%s</p>" % (
+                       "there" if inbound else contact_of(cid)[0], sentence(20)),
+                   "direction": "inbound" if inbound else "outbound",
+                   "status": "received" if inbound else random.choice(["sent", "sent", "sent", "bounced"]),
+                   "from_address": them if inbound else me, "to_addresses": me if inbound else them,
+                   "sent_at": iso(past(150)), "thread_id": "thread-%s-%d" % (RUN, i % len(threads)),
+                   "owner": contact_of(cid)[1]}
+            if cc:
+                row["cc_addresses"] = ", ".join(contact_email[c] for c in cc)
+            emails.append(row)
         self.create("emails", emails)
-        self.link_some("emails", "contacts", 1, 2)
-        self.link_some("emails", "companies", 0, 1)
+        for i, eid in enumerate(self.ids["emails"]):
+            cid, cc, _ = threads[i % len(threads)]
+            for c in [cid] + cc:
+                self.link("emails", eid, "contacts", c)
+            self.link("emails", eid, "companies", company_of[cid])
 
-        self.create("notes", [{"name": "Note", "body": "**%s**\n\n%s" % (random.choice(WORDS).capitalize(), sentence(15)),
-                               "owner": owner(), "created_at": iso(past(200))} for _ in range(COUNTS["notes"])])
-        self.link_some("notes", "contacts", 1, 1)
-        self.link_some("notes", "deals", 0, 1)
+        def about_contacts(obj, rows_for):
+            """creates obj rows, each about one contact (and maybe one of their deals)"""
+            about = [random.choice(contact_ids) for _ in range(COUNTS[obj])]
+            self.create(obj, [rows_for(cid) for cid in about])
+            for rid, cid in zip(self.ids[obj], about):
+                self.link(obj, rid, "contacts", cid)
+                did = maybe_deal(cid)
+                if did:
+                    self.link(obj, rid, "deals", did)
 
-        self.create("tasks", [{"name": "%s with client" % random.choice(WORDS).capitalize(),
-                               "task_type": random.choice(["todo", "call", "email"]),
-                               "status": random.choice(["not_started", "in_progress", "waiting", "completed"]),
-                               "priority": random.choice(["low", "medium", "high"]), "due_at": iso(future(30)),
-                               "body": sentence(10), "owner": owner()} for _ in range(COUNTS["tasks"])])
-        self.link_some("tasks", "contacts", 1, 1)
-        self.link_some("tasks", "deals", 0, 1)
+        about_contacts("notes", lambda cid: {"name": "Note", "body": "**%s**\n\n%s" % (random.choice(WORDS).capitalize(), sentence(15)),
+                                             "owner": contact_of(cid)[1], "created_at": iso(past(200))})
+        about_contacts("tasks", lambda cid: {"name": "%s with %s" % (random.choice(WORDS).capitalize(), contact_of(cid)[0]),
+                                             "task_type": random.choice(["todo", "call", "email"]),
+                                             "status": random.choice(["not_started", "in_progress", "waiting", "completed"]),
+                                             "priority": random.choice(["low", "medium", "high"]), "due_at": iso(future(30)),
+                                             "body": sentence(10), "owner": contact_of(cid)[1]})
 
         # files and marketing
         # files are made by uploading (their size, type and storage are read-only)
         self.ids["files"] = [self.upload("document-%d.pdf" % i, sample_pdf("Sample document %d" % i)) for i in range(COUNTS["files"])]
         print("  %-32s %4d records" % ("files", len(self.ids["files"])))
-        self.link_some("files", "contacts", 1, 1)
-        self.link_some("files", "deals", 0, 1)
+        for fid in self.ids["files"]:
+            cid = random.choice(contact_ids)
+            self.link("files", fid, "contacts", cid)
+            did = maybe_deal(cid)
+            if did:
+                self.link("files", fid, "deals", did)
 
-        self.create("email_templates", [{"name": "%s template" % w.capitalize(), "subject": "About your %s" % w,
-                                         "body": "<p>Hi {{first_name}},</p><p>%s</p>" % sentence(12)}
-                                        for w in random.sample(WORDS, COUNTS["email_templates"])])
+        self.email_marketing(contact_ids, contact_row, contact_email)
 
         forms = []
         for name in ["Contact us", "Request a demo", "Newsletter signup", "Event registration"][:COUNTS["forms"]]:
@@ -390,17 +545,20 @@ class Generator:
                           "definition": json.dumps({"fields": ["first_name", "last_name", "email"]})})
         self.create("forms", forms)
 
+        # a submission carries the name and email of the contact it is linked to
+        submitters = [random.choice(with_email) for _ in range(COUNTS["form_submissions"])]
         subs = []
-        for i in range(COUNTS["form_submissions"]):
-            f, l = person()
+        for i, cid in enumerate(submitters):
+            row = contact_row[cid]
             subs.append({"name": "Submission %d" % i, "form_id": random.choice(self.ids["forms"]),
                          "submitted_at": iso(past(90)), "page_url": "https://example.com/contact",
-                         "submission_values": json.dumps({"first_name": f, "last_name": l, "email": "%s@example.org" % f.lower()})})
+                         "submission_values": json.dumps({"first_name": row["first_name"], "last_name": row["last_name"],
+                                                          "email": contact_email[cid]})})
         self.create("form_submissions", subs)
         # only the system links submissions to their forms (on a real submission),
         # so these keep just their form_id
-        for sid in self.ids["form_submissions"]:
-            self.link("form_submissions", sid, "contacts", random.choice(self.ids["contacts"]))
+        for sid, cid in zip(self.ids["form_submissions"], submitters):
+            self.link("form_submissions", sid, "contacts", cid)
 
         events = []
         for i in range(COUNTS["marketing_events"]):
@@ -433,6 +591,93 @@ class Generator:
 
         self.landing_pages()
         self.associate_all()
+        self.accept_quotes()
+
+    def email_marketing(self, contact_ids, contact_row, contact_email):
+        """Email templates, two contact lists and draft campaigns that use them
+        (none is sent: sending is an admin's call on the campaign's page)."""
+        def html(*paragraphs):
+            cells = "".join('<p style="margin:0 0 16px;font:16px/1.5 Arial,Helvetica,sans-serif;color:#1f2937">%s</p>' % p
+                            for p in paragraphs)
+            return ('<table role="presentation" width="100%%" cellpadding="0" cellspacing="0"><tr><td align="center">'
+                    '<table role="presentation" width="600" cellpadding="24" cellspacing="0"><tr><td>%s</td></tr></table>'
+                    '</td></tr></table>' % cells)
+
+        hi = 'Hi {{ contact.first_name | default: "there" }},'
+        sign = "{{ owner.first_name | default: \"The team\" }}"
+        templates = [
+            {"name": "Welcome", "subject": "Welcome aboard, {{ contact.first_name | default: \"friend\" }}",
+             "body": html(hi, "Thanks for getting in touch. Here is what happens next: we will set up a short call to learn "
+                          "what you need, then send a plan with pricing.", "Talk soon,<br>" + sign)},
+            {"name": "Monthly newsletter", "subject": "What's new this month",
+             "body": html(hi, "This month: faster reports, a new mobile layout and two customer stories worth reading.",
+                          "As always, reply to this email if you have questions.", sign)},
+            {"name": "Product update", "subject": "New: shared dashboards",
+             "body": html(hi, "Shared dashboards are here. Build a view once and share it with your whole team, "
+                          "{{ company.name | default: \"your team\" }} included.", sign)},
+            {"name": "Webinar invite", "subject": "Join our live demo next week",
+             "body": html(hi, "We are running a 30 minute live demo next Thursday, with time for questions at the end.",
+                          "Save your seat by replying to this email.", sign)},
+            {"name": "Renewal reminder", "subject": "Your plan renews soon",
+             "body": html(hi, "Your plan renews at the end of next month. Nothing to do if you are happy; "
+                          "reply if you would like to change anything first.", sign)},
+        ]
+        tids = dict(zip([t["name"] for t in templates], self.create("email_templates", templates)))
+
+        customers = [c for c in contact_ids if contact_row[c]["lifecycle_stage"] == "customer" and c in contact_email]
+        lists = [{"name": "Customers", "list_object": "contacts", "list_type": "static",
+                  "description": "Contacts who are customers (added by the sample data)"},
+                 {"name": "Leads and MQLs", "list_object": "contacts", "list_type": "dynamic", "refresh_schedule": "hourly",
+                  "description": "Every lead or marketing qualified lead",
+                  "definition": json.dumps({"match": "all", "groups": [{"conditions": [
+                      {"property": "lifecycle_stage", "operator": "in", "values": ["lead", "mql"]}]}]})}]
+        customers_list, leads_list = self.create("lists", lists)
+        if customers:
+            self.call("POST", "/v1/lists/%s/members" % customers_list, {"ids": customers})
+
+        campaigns = [{"name": "Customer newsletter, %s" % NOW.strftime("%B"), "preheader": "Faster reports and two customer stories"},
+                     {"name": "Lead nurture", "preheader": "What happens after you get in touch"},
+                     {"name": "Shared dashboards launch", "preheader": "Build a view once, share it with everyone"},
+                     {"name": "Live demo invite", "preheader": "30 minutes, next Thursday"}]
+        newsletter, nurture, launch, demo = self.create("email_campaigns", campaigns)
+        self.link("email_templates", tids["Monthly newsletter"], "email_campaigns", newsletter)
+        self.link("email_campaigns", newsletter, "lists", customers_list)
+        self.link("email_templates", tids["Welcome"], "email_campaigns", nurture)
+        self.link("email_campaigns", nurture, "lists", leads_list)
+        self.link("email_templates", tids["Product update"], "email_campaigns", launch)
+        self.link("email_campaigns", launch, "lists", customers_list)
+        self.link("email_templates", tids["Webinar invite"], "email_campaigns", demo)
+        self.link("email_campaigns", demo, "lists", leads_list)
+        self.link("email_campaigns", demo, "lists", customers_list)
+
+        def first_step(cid):
+            step = self.call("GET", "/v1/email/campaigns/%s/steps" % cid)["steps"][0]
+            return step["id"], step["variants"][0]["id"]
+
+        try:
+            # lead nurture: a webinar invite two weeks later to those who did not open the welcome
+            step1, _ = first_step(nurture)
+            self.call("POST", "/v1/email/campaigns/%s/steps" % nurture,
+                      {"scheduled_at": iso(NOW + timedelta(days=14)), "audience": "not_opened", "audience_step_id": step1,
+                       "variants": [{"template_id": tids["Webinar invite"]}]})
+            # launch: an A/B test of two subject lines on the first email
+            step1, variant_a = first_step(launch)
+            self.call("PATCH", "/v1/email/campaigns/%s/steps/%s" % (launch, step1),
+                      {"test_percent": 20, "test_wait_minutes": 240, "win_metric": "opens",
+                       "variants": [{"id": variant_a, "subject": "New: shared dashboards"},
+                                    {"subject": "Share one view with your whole team"}]})
+            print("  %-32s %4s" % ("campaign emails", "ok"))
+        except ApiError as err:
+            print("  could not set up the campaign emails: %s" % err)
+
+    def accept_quotes(self):
+        """Quotes for won deals are accepted once their line items are linked."""
+        for qid in self.accept_later:
+            try:
+                self.call("PATCH", "/v1/objects/quotes/%s" % qid, {"properties": {"status": "accepted"}})
+            except ApiError as err:
+                print("  could not accept quote %s: %s" % (qid, err))
+        print("  %-32s %4d accepted" % ("quotes", len(self.accept_later)))
 
     def landing_pages(self):
         existing = {p["slug"] for p in self.call("GET", "/v1/landing-pages")["results"]}

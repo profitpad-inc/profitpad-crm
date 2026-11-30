@@ -26,6 +26,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 os.environ.setdefault("PCRM_API_URL", "https://crm.defense.profitpad.com")
 import generate_sample_data as base  # noqa: E402  (reads PCRM_API_URL on import)
 from generate_sample_data import ApiError, request, iso, past, future, day, money  # noqa: E402
+from generate_sample_data import EMAIL_LABELS, PHONE_LABELS, entries, many_of, gaps_of, leave_gaps  # noqa: E402
 
 RUN = base.RUN
 NOW = base.NOW
@@ -185,7 +186,7 @@ class Seeder(base.Generator):
             row = {"name": name, "domain": "%s-%s.example.com" % (slug(name)[:24], RUN),
                    "customer_type": ctype, "address_city": city, "address_country": country,
                    "cage_code": "%s%03d" % (RUN.upper()[:2], i), "uei": "%s%08d" % (RUN.upper(), random.randrange(10 ** 8)),
-                   "phone": phone(), "created_at": iso(past(700))}
+                   "phone": entries(lambda n: phone(), PHONE_LABELS), "created_at": iso(past(700))}
             if state:
                 row["address_province"] = state
             companies.append(self.with_owner(row))
@@ -202,13 +203,18 @@ class Seeder(base.Generator):
             else:
                 company_of.append(None)
         contacts = []
+        several = many_of(n_contacts)
+        no_email, no_phone = gaps_of(n_contacts, several)
         for i, ci in enumerate(company_of):
             f, l = random.choice(FIRST), random.choice(LAST)
             ctype = COMPANIES[ci][1] if ci is not None else random.choice(["defense", "oem", "public_safety", "fed_civ", "state_local"])
             titles = DEFENSE_TITLES if ctype == "defense" else OEM_TITLES if ctype == "oem" else CIVIL_TITLES
             title, rank = random.choice(titles)
             row = {"first_name": f, "last_name": l,
-                   "email": "%s.%s.%s%d@example.org" % (f.lower(), l.lower(), RUN, i), "phone": phone(),
+                   "email": entries(lambda n: "%s.%s.%s%d%s@example.%s" % (f.lower(), l.lower(), RUN, i, ".%d" % n if n else "",
+                                                                           "org" if n == 0 else "com"),
+                                    EMAIL_LABELS, i in several),
+                   "phone": entries(lambda n: phone(), PHONE_LABELS, i in several),
                    "job_title": title, "customer_type": ctype, "department": random.choice(DEPARTMENTS),
                    "linkedin_url": "https://www.linkedin.com/in/%s-%s-%s%d" % (f.lower(), l.lower(), RUN, i),
                    "created_at": iso(past(600))}
@@ -221,8 +227,9 @@ class Seeder(base.Generator):
                         row["branch"] = branch
                 if ctype == "defense" and random.random() < 0.5:
                     row["command_unit"] = random.choice(UNITS)
-            contacts.append(self.with_owner(row))
+            contacts.append(self.with_owner(leave_gaps(row, i, no_email, no_phone)))
         contact_ids = self.create("contacts", contacts)
+        contact_row = dict(zip(contact_ids, contacts))
         contacts_by_company = {i: [] for i in range(len(COMPANIES))}
         for cid, ci in zip(contact_ids, company_of):
             if ci is not None:
@@ -366,18 +373,21 @@ class Seeder(base.Generator):
         oem_cos = random.sample([i for i, c in enumerate(COMPANIES) if c[1] == "oem"], 5)
         oems = []
         for did, ci in zip(oem_deals, oem_cos):
-            f, l = random.choice(FIRST), random.choice(LAST)
+            # the contact is someone at that company (every company has at least one)
+            person = contact_row[contacts_by_company[ci][0]]
             itype = random.choice(["software", "hardware", "data", "api", "manufacturing"])
             oems.append(self.with_owner({
                 "name": "%s %s integration" % (COMPANIES[ci][0], itype), "integration_type": itype,
                 "status": random.choice(["scoping", "in_development", "testing", "active", "on_hold"]),
                 "priority": random.choice(["high", "medium", "low"]),
                 "target_completion": day(future(150)), "go_live_date": day(future(220)),
-                "contact_name": "%s %s" % (f, l), "contact_email": "%s.%s.%s@example.com" % (f.lower(), l.lower(), RUN),
+                "contact_name": "%s %s" % (person["first_name"], person["last_name"]),
                 "description": "Integrate our detection feed into their command and control stack.",
                 "value_proposition": "One operator picture for detection and defeat.",
                 "next_steps": "Exchange ICDs and schedule a lab integration week.",
                 "notes": "Export review needed before sharing source data."}))
+            if "email" in person:
+                oems[-1]["contact_email"] = person["email"][0]["value"]
         oem_ids = self.create("oem_integrations", oems)
         for oid, did, ci in zip(oem_ids, oem_deals, oem_cos):
             self.link("oem_integrations", oid, "deals", did)

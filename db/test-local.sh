@@ -23,7 +23,8 @@ su -d postgres -c "drop database if exists profitpad_crm_db" -c "create database
 # roles and settings, as on a server (db/entrypoint.sh); no API login needed here
 su -d profitpad_crm_db -v ON_ERROR_STOP=1 -f "$root/db/bootstrap/000_superuser.sql" >/dev/null
 
-PGHOST=127.0.0.1 PGPORT="$port" PGUSER=pc_migrator PGDATABASE=profitpad_crm_db "$root/db/migrate.sh" | grep -v '^applying'
+# the tests need an empty database: skip the example records (migration 0169)
+PGOPTIONS="-c pcrm.skip_example_records=on" PGHOST=127.0.0.1 PGPORT="$port" PGUSER=pc_migrator PGDATABASE=profitpad_crm_db "$root/db/migrate.sh" | grep -v '^applying'
 for t in "$root"/db/tests/*.sql; do
   PGHOST=127.0.0.1 PGPORT="$port" PGUSER=pc_migrator PGDATABASE=profitpad_crm_db psql -X -v ON_ERROR_STOP=1 -f "$t" 2>&1 | grep -v '^NOTICE:  ok'
 done
