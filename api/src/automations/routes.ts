@@ -15,6 +15,7 @@ import { createConnection, deleteConnection, listConnections, setConnectionSecre
 import { createSource, deleteSource, listSources, setSourceSecret, updateSource, type SourceInput } from './webhook-sources.js';
 import { auditEvent } from './audit.js';
 import { loadRun } from './runtime.js';
+import { enrollRecords, type EnrollInput } from './enroll.js';
 
 type KeyParams = { key: string };
 
@@ -128,6 +129,18 @@ export async function automationRoutes(app: FastifyInstance) {
       return automationOut(a);
     });
   }
+
+  // Enroll records by hand: those meeting the trigger now, a list's members or
+  // picked records (automations/enroll.ts); preview: true only counts them
+  app.post<{ Params: KeyParams; Body: EnrollInput }>('/v1/automations/:key/enroll', async (req) => {
+    const r = await enrollRecords(req.principal!, req.params.key, req.body ?? {});
+    if (r.enrolled) {
+      const a = await loadAutomation(req.params.key);
+      await auditEvent(req.principal!, 'automation.records_enrolled', { type: 'automation', id: a.id },
+        { key: a.key, mode: req.body?.mode, object: r.object, enrolled: r.enrolled, list: req.body?.list ?? null }, req);
+    }
+    return r;
+  });
 
   app.get<{ Params: KeyParams }>('/v1/automations/:key/versions', async (req) => listVersions(req.principal!, req.params.key));
   app.get<{ Params: KeyParams & { version: string } }>('/v1/automations/:key/versions/:version', async (req) => getVersion(req.principal!, req.params.key, req.params.version));

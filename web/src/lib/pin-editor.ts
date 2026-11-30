@@ -23,8 +23,12 @@ function scrollerOf(el: HTMLElement): HTMLElement {
 function innerScroll(target: EventTarget | null, page: HTMLElement): boolean {
   for (let el = target instanceof Element ? target : null; el && el !== page; el = el.parentElement) {
     if (!(el instanceof HTMLElement)) continue;
-    const y = getComputedStyle(el).overflowY;
+    const cs = getComputedStyle(el);
+    const y = cs.overflowY;
+    const x = cs.overflowX;
     if ((y === 'auto' || y === 'scroll') && el.scrollHeight > el.clientHeight) return true;
+    // sideways too (a wide diagram that fits top to bottom)
+    if ((x === 'auto' || x === 'scroll') && el.scrollWidth > el.clientWidth) return true;
   }
   return false;
 }

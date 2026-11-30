@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { ChevronDown, ChevronRight, Pencil, Play, Power, Workflow } from 'lucide-react';
+import { ChevronDown, ChevronRight, Pencil, Play, Power, UserPlus, Workflow } from 'lucide-react';
+import { EnrollDialog, PublishDialog, type EnrollTrigger } from './AutomationEnroll';
 import { CodeTextarea } from './CodeTextarea';
-import { api, type CrmRecord } from '../lib/api';
+import { api, getSchema, type CrmRecord, type SearchResult } from '../lib/api';
+import { nameProperties, recordName } from '../lib/display';
+import { Select } from './Select';
 import { useApp } from '../lib/app-context';
 import { CodeBlock } from './CodeBlock';
 import { confirmDialog } from './confirm';
@@ -17,6 +20,7 @@ import { StatusPill, type Tone } from './settings';
 // the MCP; here people read them, publish, turn them on or off and test.
 
 import { AutomationFlow, AutomationFlowModal, type FlowNode } from './AutomationFlow';
+import { useMediaQuery } from '../lib/use-mobile';
 
 interface AutomationOut {
   id: string;
@@ -107,6 +111,14 @@ export function AutomationCard({ record, onChanged }: { record: CrmRecord; onCha
   const [picked, setPicked] = useState<[number, number] | null>(null);
   // the diagram opened full size (a click on the one in the card)
   const [flowOpen, setFlowOpen] = useState(false);
+  // Publish on an automation that is not on asks whether to turn it on; Enroll records
+  const [publishOpen, setPublishOpen] = useState(false);
+  const [enrollOpen, setEnrollOpen] = useState(false);
+  // bumped after enrolling, so the Runs tab loads the new runs
+  const [runsKey, setRunsKey] = useState(0);
+  // above tablet width a click on a step opens its code and only the corner
+  // button opens the diagram full size; on phones and tablets a click anywhere does
+  const wide = !useMediaQuery('(max-width: 1024px)');
 
   useEffect(() => {
     let live = true;
@@ -148,6 +160,24 @@ export function AutomationCard({ record, onChanged }: { record: CrmRecord; onCha
       toast(done);
     } catch (e) {
       setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function publish(turnOn: boolean) {
+    setBusy(true);
+    setError(null);
+    try {
+      let out = await api<AutomationOut>('POST', `/v1/automations/${record.id}/publish`);
+      if (turnOn) out = await api<AutomationOut>('POST', `/v1/automations/${record.id}/on`);
+      setA(out);
+      setPublishOpen(false);
+      onChanged(await api<CrmRecord>('GET', `/v1/objects/automations/${record.id}`));
+      toast(turnOn ? 'Published and turned on' : 'Published (still off)');
+    } catch (e) {
+      setError((e as Error).message);
+      setPublishOpen(false);
     } finally {
       setBusy(false);
     }
@@ -207,6 +237,11 @@ export function AutomationCard({ record, onChanged }: { record: CrmRecord; onCha
   const published = !!a.published_source;
   const added = a.scopes_added_by_draft;
   const draft = which === 'draft';
+  // the published triggers that enroll records (record and criteria triggers)
+  const enrollTriggers: EnrollTrigger[] = ((a.published_config?.triggers ?? []) as { type?: string; object?: string }[])
+    .map((t, index) => ({ index, type: t.type, object: String(t.object ?? ''), label: a.published_triggers[index] ?? `Trigger ${index + 1}` }))
+    .filter((t) => (t.type === 'record' || t.type === 'criteria') && t.object)
+    .map(({ index, object, label }) => ({ index, object, label }));
   const stateLabel = a.state === 'on' ? 'On' : a.state === 'paused' ? 'Paused' : 'Off';
   return (
     <div className="card automation-card">
@@ -225,7 +260,11 @@ export function AutomationCard({ record, onChanged }: { record: CrmRecord; onCha
           <button className="btn small" disabled={busy} onClick={() => void act('on', 'Turned on', {
             title: 'Turn this automation on?', label: 'Turn on',
             body: `Its triggers start runs from now on: ${(a.published_triggers.length ? a.published_triggers : ['only when called']).join('; ')}.`
+              + (enrollTriggers.length ? '\n\nIt enrolls only records that start meeting a trigger after you turn it on. Records that already meet it are not enrolled: use Enroll records for those.' : '')
           })}><Power size={12} /> Turn on</button>
+        )}
+        {published && a.state === 'on' && enrollTriggers.length > 0 && (
+          <button className="btn small" disabled={busy} onClick={() => setEnrollOpen(true)}><UserPlus size={12} /> Enroll records</button>
         )}
         {a.state !== 'off' && (
           <button className="btn small" disabled={busy} onClick={() => void act('off', 'Turned off', {
@@ -234,13 +273,28 @@ export function AutomationCard({ record, onChanged }: { record: CrmRecord; onCha
           })}><Power size={12} /> Turn off</button>
         )}
         {(a.has_unpublished_changes || !published) && a.source && (
-          <button className="btn small primary" disabled={busy} onClick={() => void act('publish', 'Published', {
-            title: 'Publish the draft?', label: 'Publish',
-            body: `The draft becomes the running version${a.state === 'on' ? ' at once' : ''}.${added.length ? ` It adds these scopes: ${added.join(', ')}.` : ''}`
-          })}>Publish</button>
+          <button className="btn small primary" disabled={busy} onClick={() => a.state === 'on'
+            ? void act('publish', 'Published', {
+              title: 'Publish the draft?', label: 'Publish',
+              body: `The draft becomes the running version at once.${added.length ? ` It adds these scopes: ${added.join(', ')}.` : ''}`
+            })
+            : setPublishOpen(true)}>Publish</button>
         )}
       </div>
       <McpNotice kind="automations" />
+      {publishOpen && (
+        <PublishDialog scopesAdded={added} triggers={a.draft_triggers} busy={busy} onPublish={(on) => void publish(on)} onClose={() => setPublishOpen(false)}
+          enrolls={((a.config.triggers ?? []) as { type?: string }[]).some((t) => t.type === 'record' || t.type === 'criteria')} />
+      )}
+      {enrollOpen && (
+        <EnrollDialog automation={record.id} triggers={enrollTriggers} onClose={() => setEnrollOpen(false)}
+          onEnrolled={(n, what) => {
+            setEnrollOpen(false);
+            toast(n ? `Enrolled ${n.toLocaleString()} ${what}` : 'Nothing to enroll');
+            setRunsKey((k) => k + 1);
+            setTab('runs');
+          }} />
+      )}
       {a.state === 'paused' && a.paused_reason && <div className="error">Paused: {a.paused_reason}</div>}
       {error && <div className="error">{error}</div>}
       <div className="tabs" ref={tabsRef}>
@@ -259,7 +313,8 @@ export function AutomationCard({ record, onChanged }: { record: CrmRecord; onCha
       </div>
       {tab === 'flow' && (
         <>
-          <AutomationFlow triggers={draft ? a.draft_triggers : a.published_triggers} nodes={draft ? a.flow : a.published_flow} onExpand={() => setFlowOpen(true)} />
+          <AutomationFlow triggers={draft ? a.draft_triggers : a.published_triggers} nodes={draft ? a.flow : a.published_flow} onExpand={() => setFlowOpen(true)} expandAnywhere={!wide}
+            onPick={wide ? (lines) => { setPicked(lines); setTab('code'); } : undefined} />
           {flowOpen && (
             <AutomationFlowModal triggers={draft ? a.draft_triggers : a.published_triggers} nodes={draft ? a.flow : a.published_flow}
               onPick={(lines) => { setPicked(lines); setTab('code'); }} onClose={() => setFlowOpen(false)} />
@@ -319,7 +374,7 @@ export function AutomationCard({ record, onChanged }: { record: CrmRecord; onCha
         );
       })()}
       {tab === 'settings' && <SettingsTab config={draft ? a.config : a.published_config} />}
-      {tab === 'runs' && <RunList automation={a.id} openRun={runParam} onOpen={openRun} />}
+      {tab === 'runs' && <RunList key={runsKey} automation={a.id} objects={triggerObjects(a)} openRun={runParam} onOpen={openRun} />}
       {tab === 'versions' && <Versions automation={a.id} />}
     </div>
   );
@@ -347,7 +402,7 @@ function SettingsTab({ config }: { config: Record<string, unknown> | null }) {
   const scopes = (config.scopes as string[] | undefined) ?? [];
   return (
     <div className="automation-settings">
-      <div className="field-row">
+      <div className="automation-scopes">
         <span className="muted small">Scopes</span>
         {scopes.length ? scopes.map((s) => <code key={s} className="scope-pill">{s}</code>) : <span className="muted small">None</span>}
       </div>
@@ -358,23 +413,90 @@ function SettingsTab({ config }: { config: Record<string, unknown> | null }) {
 
 // ---- runs ---------------------------------------------------------------------------
 
-function RunList({ automation, openRun, onOpen }: { automation: string; openRun: string | null; onOpen: (id: string | null) => void }) {
+// The objects an automation's triggers watch (deals for "a deal is updated"),
+// draft and published, for the Runs filter
+function triggerObjects(a: AutomationOut): string[] {
+  const out = new Set<string>();
+  for (const c of [a.config, a.published_config]) {
+    const triggers = (c?.triggers ?? []) as { object?: unknown }[];
+    for (const t of triggers) if (typeof t.object === 'string') out.add(t.object);
+  }
+  return [...out];
+}
+
+type RunFilterValue = { object: string; id: string; name: string } | null;
+
+// Runs for one record of a trigger object: a searchable menu of its records
+// (and, when the triggers watch several objects, which object first)
+function RunFilter({ objects, value, onChange }: { objects: string[]; value: RunFilterValue; onChange: (v: RunFilterValue) => void }) {
+  const { objectByName } = useApp();
+  const usable = objects.filter((o) => objectByName.has(o));
+  const [object, setObject] = useState(value?.object ?? usable[0] ?? '');
+  const [query, setQuery] = useState('');
+  const [choices, setChoices] = useState<CrmRecord[] | null>(null);
+  const schema = objectByName.get(object);
+  useEffect(() => {
+    if (!schema) return;
+    let cancelled = false;
+    setChoices(null);
+    const t = window.setTimeout(() => {
+      // the full definition (cached) names the properties that make up a record's name
+      getSchema(object)
+        .then((def) => api<SearchResult>('QUERY', `/v1/objects/${object}/search`, { query: query.trim() || undefined, limit: 20, properties: nameProperties(def.properties) }))
+        .then((r) => { if (!cancelled) setChoices(r.results); })
+        .catch(() => { if (!cancelled) setChoices([]); });
+    }, 200);
+    return () => { cancelled = true; window.clearTimeout(t); };
+  }, [object, query, schema]);
+  if (!schema) return null;
+  const singular = schema.label_singular.toLowerCase();
+  const options = [
+    { value: '', label: `Any ${singular}` },
+    ...(value && value.object === object && !(choices ?? []).some((r) => r.id === value.id) ? [{ value: value.id, label: value.name }] : []),
+    ...(choices ?? []).map((r) => ({ value: r.id, label: recordName(r) }))
+  ];
+  return (
+    <div className="run-filter">
+      {usable.length > 1 && (
+        <Select value={object} onChange={(o) => { setObject(o); setQuery(''); onChange(null); }} aria-label="Trigger object"
+          options={usable.map((o) => ({ value: o, label: objectByName.get(o)!.label_singular }))} />
+      )}
+      <Select value={value?.object === object ? value.id : ''} options={options} loading={choices === null} onSearch={setQuery}
+        aria-label={`Runs for one ${singular}`}
+        onChange={(id) => {
+          if (!id) return onChange(null);
+          const r = (choices ?? []).find((c) => c.id === id);
+          onChange({ object, id, name: r ? recordName(r) : value?.name ?? id });
+        }} />
+      {value && <button type="button" className="btn small ghost" onClick={() => onChange(null)}>Clear</button>}
+    </div>
+  );
+}
+
+function RunList({ automation, objects, openRun, onOpen }: { automation: string; objects: string[]; openRun: string | null; onOpen: (id: string | null) => void }) {
   const [runs, setRuns] = useState<RunRow[] | null>(null);
   const [next, setNext] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const load = (before?: string) => api<{ results: RunRow[]; next_before: string | null }>('GET', `/v1/automation-runs?automation=${automation}&limit=50${before ? `&before=${before}` : ''}`)
+  const [filter, setFilter] = useState<RunFilterValue>(null);
+  const forRecord = filter ? `&object=${encodeURIComponent(filter.object)}&record_id=${encodeURIComponent(filter.id)}` : '';
+  const load = (before?: string) => api<{ results: RunRow[]; next_before: string | null }>('GET', `/v1/automation-runs?automation=${automation}&limit=50${forRecord}${before ? `&before=${before}` : ''}`)
     .then((r) => {
       setRuns((cur) => (before ? [...(cur ?? []), ...r.results] : r.results));
       setNext(r.next_before);
     })
     .catch((e: Error) => setError(e.message));
   useEffect(() => {
+    setRuns(null);
+    setError(null);
     void load();
-  }, [automation]);
-  if (error) return <div className="error">{error}</div>;
-  if (!runs) return <Loading />;
-  if (!runs.length) return <p className="muted">No runs yet.</p>;
+  }, [automation, forRecord]);
+  const filterBar = objects.length > 0 && <RunFilter objects={objects} value={filter} onChange={setFilter} />;
+  if (error) return <>{filterBar}<div className="error">{error}</div></>;
+  if (!runs) return <>{filterBar}<Loading /></>;
+  if (!runs.length) return <>{filterBar}<p className="muted">{filter ? `No runs for ${filter.name}.` : 'No runs yet.'}</p></>;
   return (
+    <>
+    {filterBar}
     <div className="automation-runs">
       {runs.map((r) => (
         <div key={r.id} className={`run-row${openRun === r.id ? ' open' : ''}`}>
@@ -394,6 +516,7 @@ function RunList({ automation, openRun, onOpen }: { automation: string; openRun:
       ))}
       {next && <button className="btn small" onClick={() => void load(next)}>Older runs</button>}
     </div>
+    </>
   );
 }
 

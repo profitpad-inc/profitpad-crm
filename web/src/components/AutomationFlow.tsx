@@ -113,10 +113,11 @@ const MIN_ZOOM = ZOOMS[0];
 const MAX_ZOOM = ZOOMS[ZOOMS.length - 1];
 const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
 
-// onExpand: the diagram in the card, where a click anywhere but the zoom
-// buttons opens it full size (AutomationFlowModal); onPick: a click on a box
-// with code lines picks them
-export function AutomationFlow({ triggers, nodes, onPick, onExpand }: { triggers: string[]; nodes: FlowNode[]; onPick?: (lines: [number, number]) => void; onExpand?: () => void }) {
+// onExpand: the diagram in the card, with a button in its corner that opens
+// it full size (AutomationFlowModal); with expandAnywhere (phones and
+// tablets) a click anywhere but the zoom buttons does too. onPick: a click on
+// a box with code lines picks them
+export function AutomationFlow({ triggers, nodes, onPick, onExpand, expandAnywhere = false }: { triggers: string[]; nodes: FlowNode[]; onPick?: (lines: [number, number]) => void; onExpand?: () => void; expandAnywhere?: boolean }) {
   const { boxes, edges, width, height } = useMemo(() => layout(triggers, nodes), [triggers, nodes]);
   const wrap = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(1);
@@ -177,16 +178,53 @@ export function AutomationFlow({ triggers, nodes, onPick, onExpand }: { triggers
     return () => el.removeEventListener('wheel', onWheel);
   }, []);
 
+  // two fingers pinch-zoom around the point between them (phones and
+  // tablets); one finger still scrolls the diagram as usual
+  useEffect(() => {
+    const el = wrap.current;
+    if (!el) return;
+    let pinch: { dist: number; zoom: number } | null = null;
+    const gap = (t: TouchList) => Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    const onStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) pinch = { dist: gap(e.touches) || 1, zoom: zoomRef.current };
+    };
+    const onMove = (e: TouchEvent) => {
+      if (!pinch || e.touches.length !== 2) return;
+      e.preventDefault(); // the diagram zooms, not the page
+      const r = el.getBoundingClientRect();
+      const vx = (e.touches[0].clientX + e.touches[1].clientX) / 2 - r.left;
+      const vy = (e.touches[0].clientY + e.touches[1].clientY) / 2 - r.top;
+      zoomTo(pinch.zoom * (gap(e.touches) / pinch.dist), { vx, vy });
+    };
+    const onEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2) pinch = null;
+    };
+    el.addEventListener('touchstart', onStart, { passive: true });
+    el.addEventListener('touchmove', onMove, { passive: false });
+    el.addEventListener('touchend', onEnd);
+    el.addEventListener('touchcancel', onEnd);
+    return () => {
+      el.removeEventListener('touchstart', onStart);
+      el.removeEventListener('touchmove', onMove);
+      el.removeEventListener('touchend', onEnd);
+      el.removeEventListener('touchcancel', onEnd);
+    };
+  }, []);
+
   const step = (d: 1 | -1) => {
     const z = zoomRef.current;
     const next = d > 0 ? ZOOMS.find((x) => x > z + 0.001) : [...ZOOMS].reverse().find((x) => x < z - 0.001);
     zoomTo(next ?? z);
   };
   return (
-    <div className={`flow-frame${onExpand ? ' expandable' : ''}`}
-      onClick={onExpand ? (e) => { if (!(e.target as HTMLElement).closest('.flow-zoom')) onExpand(); } : undefined}
-      title={onExpand ? 'Open full size' : undefined}>
-      {onExpand && <span className="flow-expand" aria-hidden="true"><Maximize2 size={14} /></span>}
+    <div className={`flow-frame${onExpand && expandAnywhere ? ' expandable' : ''}`}
+      onClick={onExpand && expandAnywhere ? (e) => { if (!(e.target as HTMLElement).closest('.flow-zoom')) onExpand(); } : undefined}
+      title={onExpand && expandAnywhere ? 'Open full size' : undefined}>
+      {onExpand && (
+        <button type="button" className="flow-expand" onClick={(e) => { e.stopPropagation(); onExpand(); }} aria-label="Open full size" title="Open full size">
+          <Maximize2 size={14} />
+        </button>
+      )}
       <div className="flow-wrap" ref={wrap}>
         <div className="flow-stage" style={{ width: width * zoom, height: height * zoom }}>
           <div className="flow-canvas" style={{ width, height, transform: `scale(${zoom})` }}>

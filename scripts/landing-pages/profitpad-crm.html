@@ -16,6 +16,7 @@
 }
 *{box-sizing:border-box}
 html{scroll-behavior:smooth}
+section[id]{scroll-margin-top:72px}
 body{margin:0;background:#fff;color:#333;font-family:Inter,"Trebuchet MS",sans-serif;font-size:16px;line-height:1.55;-webkit-font-smoothing:antialiased}
 img,svg{display:block;max-width:100%}
 a{color:var(--link)}
@@ -161,7 +162,7 @@ footer .logo img{height:60px;margin:-13px 0 -13px -19px}
 footer nav{display:flex;gap:24px;flex-wrap:wrap}
 footer a{color:var(--ceramic);text-decoration:none}
 footer a:hover{color:#fff}
-.copy{width:100%;border-top:1px solid var(--dark-line);padding-top:20px;margin-top:8px}
+.copy{width:100%;border-top:1px solid var(--dark-line);padding-top:20px;margin-top:8px;text-align:center}
 
 @media (max-width:960px){
   .nav-links a.hide-sm{display:none}
@@ -193,7 +194,24 @@ footer a:hover{color:#fff}
   .stat{grid-template-columns:1fr;gap:20px;padding:24px}
   .money{grid-template-columns:1fr;gap:12px;padding:24px}
   .trust{padding:18px 16px}
-  .trust ul{justify-content:flex-start;flex-direction:column}
+  .trust ul{display:grid;grid-template-columns:1fr 1fr;gap:12px 16px}
+  .trust li{font-size:13.5px;align-items:flex-start;line-height:1.35}
+  .trust li::before{flex:none;margin-top:6px}
+  .src{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+  .src .chip{padding:10px 12px;font-size:12.5px}
+  .src .chip b{font-size:13px}
+  .src .chip:last-child{grid-column:1/-1}
+  .mock{gap:14px}
+  .rec{padding:18px}
+  .grid .card{display:grid;grid-template-columns:36px 1fr;column-gap:14px;align-items:center;padding:20px}
+  .grid .ico{margin:0}
+  .grid .card h3{margin:0}
+  .grid .card p{grid-column:1/-1;margin-top:12px}
+  .steps{gap:28px}
+  .step{display:grid;grid-template-columns:40px 1fr;column-gap:12px;padding-top:18px}
+  .step .n{font-size:32px;grid-row:1/4}
+  .step .tag{margin:2px 0 4px}
+  .guar{margin-top:32px;padding:20px}
   footer{padding:44px 16px 32px}
 }
 </style>
@@ -488,7 +506,8 @@ footer a:hover{color:#fff}
       <a href="https://github.com/profitpad-inc/profitpad-crm" target="_blank" rel="noopener">GitHub</a>
       <a href="https://profitpad.com/contact">Contact</a>
     </nav>
-    <div class="copy">© 2026 ProfitPad. All rights reserved.</div>
+    <div class="copy">© <span id="year"></span> ProfitPad. All rights reserved.</div>
+    <script>document.getElementById('year').textContent = new Date().getFullYear();</script>
   </div>
 </footer>
 

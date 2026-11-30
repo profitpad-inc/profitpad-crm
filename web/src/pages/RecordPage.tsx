@@ -1378,6 +1378,9 @@ function activitySearch(params: URLSearchParams, tab: Tab, open: { code: string;
   const next = new URLSearchParams(params);
   if (tab === (lead && !open ? lead : 'activity')) next.delete('tab');
   else next.set('tab', tab);
+  // an automation's open run (?run=) belongs to its Automation tab: left
+  // behind, a ?run= with no tab would send phones straight back there
+  if (tab !== 'editor' && tab !== 'preview') next.delete('run');
   for (const c of codes) next.delete(c);
   if (open) next.set(open.code, open.id);
   const q = next.toString();

@@ -388,6 +388,40 @@
         "--strictPort"
       ],
       "port": 5225
+    },
+    {
+      "name": "api-enroll-preview",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "PGHOST=127.0.0.1",
+        "PGPORT=5486",
+        "PGUSER=pc_migrator",
+        "PGDATABASE=profitpad_crm_db",
+        "PORT=3072",
+        "UI_URL=http://localhost:5227",
+        "npm",
+        "--prefix",
+        "api",
+        "start"
+      ],
+      "port": 3072
+    },
+    {
+      "name": "web-enroll-preview",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "API_URL=http://127.0.0.1:3072",
+        "npm",
+        "--prefix",
+        "web",
+        "run",
+        "dev",
+        "--",
+        "--port",
+        "5227",
+        "--strictPort"
+      ],
+      "port": 5227
     }
   ]
 }

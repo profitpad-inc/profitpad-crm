@@ -27,30 +27,27 @@ Triggers on every object table:
 
 | Code | Object | Code | Object |
 |---|---|---|---|
-| pc_0000 | users | pc_0024 | payments |
-| pc_0001 | objects (registry) | pc_0025 | carts |
-| pc_0002 | properties (registry) | pc_0026 | orders |
-| pc_0003 | property_options (registry) | pc_0030 | calls (includes meetings) |
-| pc_0004 | association_labels (registry) | pc_0031 | emails |
-| pc_0005 | associations | pc_0032 | notes |
-| pc_0006 | teams | pc_0033 | tasks |
-| pc_0007 | currencies (registry) | pc_0050 | files |
-| pc_0010 | contacts | pc_0051 | email_templates |
-| pc_0011 | companies | pc_0052 | forms |
-| pc_0012 | deals | pc_0053 | form_submissions |
-| pc_0013 | tickets | pc_0060 | marketing_events |
-| pc_0014 | services | pc_0061 | marketing_event_participations |
-| pc_0020 | lines | pc_0062 | object_events |
-| pc_0021 | products | pc_0063 | object_event_occurrences |
-| pc_0022 | quotes | pc_2001+ | custom objects |
-| pc_0023 | invoices | pc_0054 | booking_pages |
-| | | pc_0055 | views (custom views) |
-| | | pc_0056 | card_scans |
-| | | pc_0057 | document_templates |
-| | | pc_0058 | email_campaigns |
-| | | pc_0059 | landing_pages (public HTML pages) |
-| | | pc_0064 | lists (static or dynamic sets of records; members in meta.list_members) |
-| | | pc_0034 | comments (on activities, participations and occurrences) |
+| pc_0000 | users | pc_0031 | emails |
+| pc_0001 | objects (registry) | pc_0032 | notes |
+| pc_0002 | properties (registry) | pc_0033 | tasks |
+| pc_0003 | property_options (registry) | pc_0034 | comments (on activities, form submissions, participations and occurrences) |
+| pc_0004 | association_labels (registry) | pc_0050 | files |
+| pc_0005 | associations | pc_0051 | email_templates |
+| pc_0006 | teams | pc_0052 | forms |
+| pc_0007 | currencies (registry) | pc_0053 | form_submissions |
+| pc_0010 | contacts | pc_0054 | booking_pages |
+| pc_0011 | companies | pc_0055 | views (custom views) |
+| pc_0012 | deals | pc_0056 | card_scans |
+| pc_0013 | tickets | pc_0057 | document_templates |
+| pc_0014 | services | pc_0058 | email_campaigns |
+| pc_0020 | lines | pc_0059 | landing_pages (public HTML pages) |
+| pc_0021 | products | pc_0060 | marketing_events |
+| pc_0022 | quotes | pc_0061 | marketing_event_participations |
+| pc_0023 | invoices | pc_0062 | object_events |
+| pc_0024 | payments | pc_0063 | object_event_occurrences |
+| pc_0025 | carts | pc_0064 | lists (static or dynamic sets of records; members in meta.list_members) |
+| pc_0026 | orders | pc_0065 | automations (see "Automations") |
+| pc_0030 | calls (includes meetings) | pc_2001+ | custom objects |
 
 ### Associations
 
@@ -58,7 +55,7 @@ One row per association in `crm.pc_0005` (`label_id`, `from_object_type`, `from_
 
 Two covering indexes, one per end. `crm.associations_both` is a `union all` of each row as-is and flipped; filtering on `(object_type_id, record_id)` uses a separate index in each branch. Cardinality limits (`max_to_per_from`, `max_from_per_to`) are checked on insert. The one native label left is users -> teams ("Team" / "Member"); the lines -> products "Product" label was removed in migration 0127 (one product per line is the `line_associations` trigger's job, see "Line items"). Custom labels are made and changed in Settings -> Association labels (`meta.create_association_label`, `meta.update_association_label`, migration 0126).
 
-Which objects may be associated at all is fixed by `meta.association_allowed(a, b)` (migration 0016), checked by `check_allowed` triggers when a label is created (so blocked pairs never get a default label) and when an association is inserted. Every pair is allowed except: users associate only with teams; email templates associate with nothing; lines associate only with products and with line parents (deals, quotes, invoices, payments, carts, orders and custom objects; migration 0028, see "Line items"); calls, emails, notes and tasks are not associated with each other, nor with lines, forms, marketing events and participations, object events and occurrences, carts, quotes, payments or invoices. Quotes and form submissions are never associated (migration 0081). `meta.association_system_only(a, b)` names allowed pairs only the system associates: forms and form submissions (associated when a form is submitted), and calls and booking pages (associated when a meeting is booked, migration 0022). The API refuses to create or delete those associations for callers (`assertUserAssociable` in `api/src/records.ts`, on the association PUT/DELETE routes and on record create with `associations`); the public submission path calls `createRecord` directly. `GET /v1/schema` returns `associates_with` and `system_associations` (api names) per object; the UI uses them for association cards, association columns, activity tabs and the note box.
+Which objects may be associated at all is fixed by `meta.association_allowed(a, b)` (migration 0016), checked by `check_allowed` triggers when a label is created (so blocked pairs never get a default label) and when an association is inserted. Every pair is allowed except: users associate only with teams; views, landing pages and automations associate with nothing; email templates and lists associate only with email campaigns, and email campaigns otherwise only with emails; card scans associate only with contacts, companies, marketing events and participations; document templates associate only with quotes; comments associate only with calls, emails, notes, tasks, form submissions, participations and occurrences; lines associate only with products and with line parents (deals, quotes, invoices, payments, carts, orders and custom objects; migration 0028, see "Line items"); calls, emails, notes and tasks are not associated with each other, nor with lines, forms, marketing events and participations, object events and occurrences, carts, quotes, payments or invoices. Quotes and form submissions are never associated (migration 0081). `meta.association_system_only(a, b)` names allowed pairs only the system associates: forms and form submissions (associated when a form is submitted), and calls and booking pages (associated when a meeting is booked, migration 0022). The API refuses to create or delete those associations for callers (`assertUserAssociable` in `api/src/records.ts`, on the association PUT/DELETE routes and on record create with `associations`); the public submission path calls `createRecord` directly. `GET /v1/schema` returns `associates_with` and `system_associations` (api names) per object; the UI uses them for association cards, association columns, activity tabs and the note box.
 
 ### Line items
 

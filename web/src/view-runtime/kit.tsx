@@ -1002,7 +1002,9 @@ export function Table<Row extends Record<string, any>>({
   const tableRef = useRef<HTMLTableElement>(null);
   const headRef = useRef<HTMLTableSectionElement>(null);
   const { scrollTop } = useViewport();
-  const follow = stickyHeader && !maxHeight;
+  // a fill view scrolls inside itself, never the page this measures, so CSS sticky does it there
+  // (following would shift the header by the table's own scroll each time it redraws)
+  const follow = stickyHeader && !maxHeight && !isFill();
   const [shift, setShift] = useState(0);
   const [, setSize] = useState(0);
   useLayoutEffect(() => {

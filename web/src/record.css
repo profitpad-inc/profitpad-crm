@@ -1095,7 +1095,13 @@ a.comment-author:hover { color: var(--primary); }
 .automation-card .tabs { margin-top: 8px; }
 .automation-handoff, .automation-code, .automation-settings { margin-top: 12px; }
 .automation-code h4, .run-detail h4 { margin: 12px 0 4px; }
-.scope-pill { display: inline-block; margin: 0 4px 4px 0; padding: 1px 8px; border-radius: 999px; background: var(--surface); font-size: 12px; }
+.scope-pill { display: inline-block; padding: 2px 8px; border-radius: 999px; background: var(--surface); font-size: 12px; line-height: 18px; }
+/* the scopes: label and pills centred on one line, wrapping on narrow screens */
+.automation-scopes { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.automation-scopes > .muted:first-child { margin-right: 4px; }
+/* code, settings and run details run to the bottom of the page (the page
+   scrolls) instead of stopping at the code block's usual 520px */
+.automation-card .view-code { max-height: none; }
 /* the Code tab's Edit bar and editor (AutomationCard) */
 .automation-code-bar { display: flex; align-items: flex-start; gap: 8px; margin-top: 12px; }
 .automation-note { flex: 1 1 auto; display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; border-radius: var(--radius); font-size: 13px;
@@ -1109,10 +1115,11 @@ a.comment-author:hover { color: var(--primary); }
 
 /* the flowchart (components/AutomationFlow.tsx): a zoomable canvas of boxes over SVG lines */
 .flow-frame { position: relative; margin-top: 12px; border: 1px solid var(--border); border-radius: var(--radius-lg, 10px); background: color-mix(in srgb, var(--surface) 45%, var(--page-background)); }
-.flow-wrap { overflow: auto; max-height: 70vh; min-height: 160px; padding-bottom: 40px; } /* room under the last step for the zoom buttons */
+.flow-wrap { overflow: auto; max-height: 70vh; min-height: 160px; padding-bottom: 40px; overscroll-behavior: contain; touch-action: pan-x pan-y; } /* room under the last step for the zoom buttons */
 .flow-frame.expandable { cursor: zoom-in; }
 .flow-frame.expandable:hover { border-color: color-mix(in srgb, var(--primary) 40%, var(--border)); }
-.flow-expand { position: absolute; top: 8px; right: 8px; z-index: 1; display: grid; place-items: center; width: 28px; height: 28px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--page-background); color: var(--muted-text); pointer-events: none; }
+.flow-expand { position: absolute; top: 8px; right: 8px; z-index: 1; display: grid; place-items: center; width: 28px; height: 28px; padding: 0; border: 1px solid var(--border); border-radius: var(--radius); background: var(--page-background); color: var(--muted-text); cursor: pointer; }
+.flow-expand:hover { color: var(--text); background: var(--surface); }
 /* the diagram full size: nearly the whole window, the diagram fills the body */
 .overlay.flow-overlay { padding: 24px; place-items: stretch; grid-template-columns: minmax(0, 1fr); }
 .modal.flow-modal { width: auto; min-width: 0; max-height: none; height: 100%; min-height: 0; overflow: hidden; }
@@ -1146,6 +1153,8 @@ a.comment-author:hover { color: var(--primary); }
 .flow-zoom button:nth-child(2) { font-size: 11px; min-width: 46px; border-left: 1px solid var(--border); border-right: 1px solid var(--border); }
 .flow-zoom button:hover:not(:disabled) { background: var(--surface); }
 .flow-zoom button:disabled { color: var(--border); cursor: default; }
+.run-filter { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.run-filter .select-face { flex: 1 1 200px; min-width: 0; max-width: 320px; }
 .automation-runs { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; }
 .run-row { border: 1px solid var(--border); border-radius: var(--radius); }
 .run-row.open { border-color: color-mix(in srgb, var(--primary) 40%, var(--border)); }
@@ -1184,3 +1193,26 @@ a.comment-author:hover { color: var(--primary); }
 .automation-table th { text-align: left; font-weight: 500; color: var(--muted-text); padding: 6px 10px; border-bottom: 1px solid var(--border); }
 .automation-table td { padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
 .automation-table tr:last-child td { border-bottom: 0; }
+
+/* Publish on an automation that is off: the "turn it on now?" part */
+.publish-live { margin-top: 14px; padding: 12px 14px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); font-size: 14px; line-height: 1.5; }
+.publish-live h4 { margin: 0 0 6px; font-size: 14px; }
+.publish-live p { margin: 0 0 8px; }
+.publish-live p:last-child { margin-bottom: 0; }
+.publish-live ul { margin: 0 0 8px; padding-left: 18px; }
+.publish-dialog .modal-foot { flex-wrap: wrap; }
+
+/* Enroll records */
+.enroll-dialog .modal-body { display: flex; flex-direction: column; gap: 14px; }
+.enroll-modes { display: flex; flex-direction: column; gap: 6px; }
+.enroll-mode { display: flex; flex-direction: column; gap: 2px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--page-background); text-align: left; cursor: pointer; color: var(--text); font: inherit; }
+.enroll-mode:hover { border-color: color-mix(in srgb, var(--primary) 40%, var(--border)); }
+.enroll-mode.on { border-color: var(--primary); box-shadow: inset 0 0 0 1px var(--primary); background: color-mix(in srgb, var(--primary) 5%, var(--page-background)); }
+.enroll-mode-title { font-weight: 600; font-size: 14px; }
+.enroll-field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 600; }
+.enroll-field > .select-face { font-weight: 400; }
+.enroll-picked { list-style: none; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius); font-weight: 400; }
+.enroll-picked li { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 6px 4px 10px; font-size: 14px; }
+.enroll-picked li + li { border-top: 1px solid var(--border); }
+.enroll-summary { min-height: 24px; }
+.enroll-summary p { margin: 0; }

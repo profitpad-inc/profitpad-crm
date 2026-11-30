@@ -66,6 +66,7 @@ export type SecurityEvent =
   | 'file.phi_changed'
   | 'automation.published'
   | 'automation.state_changed'
+  | 'automation.records_enrolled'
   | 'automation.settings_changed'
   | 'automation.history_exported'
   | 'connection.created'
