@@ -1,6 +1,7 @@
 import {
   Component, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ErrorInfo, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type TouchEvent as ReactTouchEvent, type ReactNode
 } from 'react';
+import { createPortal } from 'react-dom';
 import { call, getInit, getParams, getViewport, post, report, subscribeParams, subscribeViewport } from './bridge';
 import type { Params, ViewFile, Viewport } from './protocol';
 import { Select as Dropdown } from '../components/Select';
@@ -16,6 +17,7 @@ import { PhoneInput as BasePhoneInput, type PhoneResult, type PhoneSource } from
 import { decorateRegions, type PhoneRegions, type RawPhoneRegions } from '../public/phone-regions';
 import { dateTimeFmt, friendlyDate } from '../lib/date-format';
 import { displayPhone } from '../lib/phone-display';
+import { usePinElement } from '../lib/pin-editor';
 import { ArrowDown, ArrowUp, ArrowUpDown, Check, Copy, Lock, Pencil, Search, X } from 'lucide-react';
 
 // What views import from '@pcrm/view': data hooks, actions, layout and UI
@@ -864,8 +866,11 @@ function compareValues(a: unknown, b: unknown): number {
 // sort controlled, to keep it in address params.
 export function Table<Row extends Record<string, any>>({
   columns, rows, loading, error, onRowClick, selected, empty = 'Nothing to show', maxHeight, sortable = true, sort, defaultSort, onSortChange,
-  stickyHeader = true, picked, onPickedChange, freezeFirst = true, cards = true, cardFields = 5, style, className
+  stickyHeader = true, picked, onPickedChange, freezeFirst = true, cards = true, cardFields = 5, cardsBarIn, style, className
 }: Styled & {
+  // phones: draw the cards' Select and Sort buttons inside this element instead of above the cards
+  // (a view's own toolbar, so they share a row with its search and stay put while the cards scroll)
+  cardsBarIn?: HTMLElement | null;
   columns: Column<Row>[];
   rows: Row[];
   loading?: boolean;
@@ -1062,21 +1067,22 @@ export function Table<Row extends Record<string, any>>({
       onTouchCancel: () => clearTimeout(press.current.timer),
       onContextMenu: (e: ReactMouseEvent) => e.preventDefault()
     } : {});
+    const cardsBar = (picking || sortableCols.length > 0) && shown.length > 0 ? (
+      <div className={cx('v-cards-bar', cardsBarIn && 'in-toolbar')}>
+        {!picking ? null : selecting ? (
+          <>
+            <Button small onClick={() => onPickedChange?.(allPicked ? (picked ?? []).filter((x) => !ids.includes(String(x))) : [...new Set([...(picked ?? []).map(String), ...ids])])}>
+              {allPicked ? 'Unselect all' : 'Select all'}
+            </Button>
+            <Button small onClick={done}>Done</Button>
+          </>
+        ) : <Button small onClick={() => setSelectMode(true)}>Select</Button>}
+        {sortableCols.length > 0 && <SortMenu columns={sortableCols} current={current} onPick={sortBy} />}
+      </div>
+    ) : null;
     return (
       <div className={cx('v-cards-outer', className)} style={style}>
-        {(picking || sortableCols.length > 0) && shown.length > 0 && (
-          <div className="v-cards-bar">
-            {!picking ? null : selecting ? (
-              <>
-                <Button small onClick={() => onPickedChange?.(allPicked ? (picked ?? []).filter((x) => !ids.includes(String(x))) : [...new Set([...(picked ?? []).map(String), ...ids])])}>
-                  {allPicked ? 'Unselect all' : 'Select all'}
-                </Button>
-                <Button small onClick={done}>Done</Button>
-              </>
-            ) : <Button small onClick={() => setSelectMode(true)}>Select</Button>}
-            {sortableCols.length > 0 && <SortMenu columns={sortableCols} current={current} onPick={sortBy} />}
-          </div>
-        )}
+        {cardsBarIn && cardsBar ? createPortal(cardsBar, cardsBarIn) : cardsBar}
         <div className="v-table-wrap v-cards-wrap">
           {loading ? <div className="v-cards-note"><Loading /></div>
             : shown.length === 0 ? <div className="v-cards-note muted">{empty}</div> : (
@@ -1284,8 +1290,10 @@ export function TextArea({ value, onChange, placeholder, rows = 4, snippets = tr
     data-snippets={snippets ? undefined : 'off'} onChange={(e) => onChange(e.target.value)} />;
 }
 
-export function Select({ value, onChange, options, placeholder, small, style, className }: {
+export function Select({ value, onChange, options, placeholder, small, openOnMount, style, className }: {
   value: string; onChange: (v: string) => void; options: { value: string; label: string }[]; placeholder?: string; small?: boolean;
+  // open the list as soon as it shows (PropertyField: the tap that started the edit was the tap on the dropdown)
+  openOnMount?: boolean;
 } & Styled) {
   return (
     <Dropdown
@@ -1293,6 +1301,7 @@ export function Select({ value, onChange, options, placeholder, small, style, cl
       style={style}
       value={value}
       onChange={onChange}
+      openOnMount={openOnMount}
       // the placeholder is the empty choice, unless the view lists its own ("All regions")
       options={placeholder !== undefined && !options.some((o) => o.value === '') ? [{ value: '', label: placeholder }, ...options] : options}
     />
@@ -1415,6 +1424,8 @@ export function PropertyField({ label, description, type = 'text', value, option
   // a phone (the CRM's own breakpoint): every field saves with its button,
   // Cancel and Save sit on the label line, and taps outside do nothing
   const phone = useMediaMatch(PHONE);
+  // on a phone the field being edited moves to the top of its panel and the panel holds still, as on a record page
+  usePinElement(phone && editing, boxRef);
   const [draft, setDraft] = useState<unknown>(start);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -1506,7 +1517,7 @@ export function PropertyField({ label, description, type = 'text', value, option
       {editing ? (
         <div className={cx('v-prop-edit', multi && 'multi')} onKeyDown={keys}>
           {multi ? <MultiValueInput type={type as 'email' | 'phone'} value={draft} onChange={setDraft} />
-            : type === 'dropdown' ? <Select value={String(draft ?? '')} onChange={(v) => { setDraft(v); if (!phone) void save(v); }} options={options} placeholder="--" />
+            : type === 'dropdown' ? <Select value={String(draft ?? '')} onChange={(v) => { setDraft(v); if (!phone) void save(v); }} options={options} placeholder="--" openOnMount />
               : type === 'date' || type === 'datetime' ? <DateInput value={String(draft ?? '')} onChange={setDraft} withTime={type === 'datetime'} />
                 : type === 'longtext' ? <TextArea value={String(draft ?? '')} onChange={setDraft} rows={4} />
                   : <TextInput value={String(draft ?? '')} onChange={setDraft} type={type === 'number' ? 'number' : 'text'} />}

@@ -36,6 +36,20 @@ export function usePinWhileEditing(active: boolean, key: string | null, containe
     if (!active || !key) return;
     const row = container.current?.querySelector<HTMLElement>(selector);
     if (!row) return;
+    return pinRow(row);
+  }, [active, key, container, selector]);
+}
+
+// the same for one element (a custom view's PropertyField pins itself)
+export function usePinElement(active: boolean, el: RefObject<HTMLElement | null>): void {
+  useEffect(() => {
+    if (!active || !el.current) return;
+    return pinRow(el.current);
+  }, [active, el]);
+}
+
+function pinRow(row: HTMLElement): () => void {
+  {
     const page = scrollerOf(row);
     page.classList.add('pin-editing');
 
@@ -60,7 +74,7 @@ export function usePinWhileEditing(active: boolean, key: string | null, containe
       vv?.removeEventListener('resize', again);
       document.removeEventListener('touchmove', onTouch);
     };
-  }, [active, key, container, selector]);
+  }
 }
 
 // On a phone, while an editor is open (key set), taps outside it do nothing:

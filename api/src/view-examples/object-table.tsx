@@ -23,7 +23,7 @@ import {
 //   emails, money and numbers the CRM's way; render draws anything else (badges, links).
 //   For email and phone columns also select <name>__all so the cell shows "+2" for more.
 // - Phones: keep the top short, as the CRM's list does: actions stay on the title
-//   row (Create becomes +); search is an icon on the left of Table's Select line that opens the box. See CSS.
+//   row (Create becomes +); one toolbar row holds the search (an icon that opens the box) and Table's Select and Sort (cardsBarIn). See CSS.
 // - Add a filter: a param in "rows" and "total" (and :p is null or ... in the where),
 //   a Select or TextInput in the toolbar that calls setParams.
 // - Bulk actions: picked holds the selected ids; Edit all and Delete all open the
@@ -76,18 +76,25 @@ const CSS = `
 .ot-search-btn { display: none; width: 28px; height: 28px; padding: 0; justify-content: center; color: var(--muted-text); }
 .ot-search-btn svg { width: 14px; height: 14px; flex: none; }
 .ot-toolbar > .v-search { flex: 1 1 220px; min-width: 0; max-width: 360px; }
+.ot-cards-bar { display: contents; }
 @media (max-width: 720px) {
   .ot-root { padding: 16px 16px 0; gap: 10px; }
   .ot-title h1 { font-size: 20px; }
   .ot-create-label { display: none; }
   .ot-toolbar > .v-search { max-width: none; }
-  /* search is an icon on the left of the Select line until tapped, as in the CRM's list;
-     it stays open while it holds text (the -38px is its 28px height plus the root's 10px gap) */
+  /* one row, as in the CRM's list: the search (an icon until tapped, open while it holds text) on the
+     left, Table's Select and Sort on the right (drawn into .ot-cards-bar with cardsBarIn) */
+  .ot-toolbar { flex-wrap: nowrap; }
+  .ot-toolbar.has-picked { flex-wrap: wrap; }
+  .ot-toolbar > .v-search { flex: 1 1 0; }
+  /* the cards scroll inside their own frame, so its rounded top edge stays put, as in the CRM's list */
+  .ot-split .v-split-main { overflow: hidden; display: flex; flex-direction: column; }
+  .ot-split .v-cards-outer { flex: 1; min-height: 0; }
+  .ot-split .v-cards-wrap { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
   .ot-search-btn { display: inline-flex; }
   /* kept in the page (not display: none) so the icon's tap can focus it straight away: iOS only opens
      the keyboard for a focus made inside the tap itself */
   .ot-toolbar:not(.search-open) > .v-search { position: absolute; left: 0; top: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; overflow: hidden; pointer-events: none; }
-  .ot-toolbar.collapsed { align-self: flex-start; position: relative; z-index: 3; margin-bottom: -38px; }
 }
 `
 
@@ -204,6 +211,7 @@ export default function ObjectTable() {
   const [searchOpen, setSearchOpen] = useState(false)
   const searchShown = searchOpen || !!search
   const toolbarRef = useRef(null)
+  const [cardsBar, setCardsBar] = useState(null)
   function openSearch() {
     // focus first, inside the tap, so phones open the keyboard
     toolbarRef.current?.querySelector('input')?.focus()
@@ -241,7 +249,7 @@ export default function ObjectTable() {
         </div>
       </div>
 
-      <div className={`ot-toolbar${searchShown ? ' search-open' : picked.length > 0 ? '' : ' collapsed'}`} ref={toolbarRef}
+      <div className={`ot-toolbar${searchShown ? ' search-open' : ''}${picked.length > 0 ? ' has-picked' : ''}`} ref={toolbarRef}
         onBlur={(e) => { if (!search && !e.currentTarget.contains(e.relatedTarget)) setSearchOpen(false) }}>
         {!searchShown && (
           <button type="button" className="v-btn small ot-search-btn" aria-label={`Search ${LABEL_PLURAL.toLowerCase()}`} title={`Search ${LABEL_PLURAL.toLowerCase()}`} onClick={openSearch}>
@@ -249,6 +257,8 @@ export default function ObjectTable() {
           </button>
         )}
         <TextInput type="search" value={search} onChange={setSearch} placeholder={`Search ${LABEL_PLURAL.toLowerCase()}`} />
+        {/* phones: the cards' Select and Sort, beside the search */}
+        <div className="ot-cards-bar" ref={setCardsBar} />
         {picked.length > 0 && (
           <Row gap={8}>
             <span className="small">{picked.length} selected</span>
@@ -266,7 +276,7 @@ export default function ObjectTable() {
       ) : null}>
         {rows.error ? <ErrorBox error={rows.error} /> : (
           <Table columns={COLUMNS} rows={rows.data} loading={rows.loading && !rows.data.length}
-            picked={picked} onPickedChange={setPicked}
+            picked={picked} onPickedChange={setPicked} cardsBarIn={cardsBar}
             onRowClick={(r) => setParams({ edit: r.id })} selected={(r) => r.id === editing}
             defaultSort={{ key: 'created_at', direction: 'desc' }}
             empty={s ? `No ${LABEL_PLURAL.toLowerCase()} match "${s}".` : `No ${LABEL_PLURAL.toLowerCase()} yet.`} />
