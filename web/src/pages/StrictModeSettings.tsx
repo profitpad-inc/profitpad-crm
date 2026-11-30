@@ -139,6 +139,7 @@ export function StrictModeSettings() {
         title="Outside services"
         description="Confirm an agreement only when your organization has signed one with that company. Whether a company offers one, and for which products, is for you to check with them."
       >
+        <div className="access-table">
         <table className="grid">
           <thead>
             <tr><th>Service</th><th>Used for</th><th>Agreement</th><th aria-label="Actions" /></tr>
@@ -165,6 +166,7 @@ export function StrictModeSettings() {
             ))}
           </tbody>
         </table>
+        </div>
       </SettingsSection>
 
       <SettingsSection
@@ -174,6 +176,7 @@ export function StrictModeSettings() {
         {state.outbound_domains.length === 0
           ? <EmptyState compact title="No domains">Webhooks and view integrations send nothing while Strict mode is on.</EmptyState>
           : (
+            <div className="access-table">
             <table className="grid">
               <thead><tr><th>Domain</th><th>Added</th><th aria-label="Actions" /></tr></thead>
               <tbody>
@@ -186,6 +189,7 @@ export function StrictModeSettings() {
                 ))}
               </tbody>
             </table>
+            </div>
           )}
         {canEdit && (
           <form

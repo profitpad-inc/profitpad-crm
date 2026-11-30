@@ -587,10 +587,10 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
   position: relative; z-index: 31; display: flex; flex-shrink: 0; background: var(--page-background); border-top: 1px solid var(--border);
   padding-bottom: env(safe-area-inset-bottom);
 }
-/* as a home screen app on iOS: a little more room above the home indicator, so its swipe is not caught
-   by the bottom bar's buttons */
+/* as a home screen app on iOS the full home indicator inset (34px) left too big a gap under the labels:
+   about 20px keeps the swipe clear of the buttons without the empty band */
 @media (display-mode: standalone) {
-  .bottom-bar { padding-bottom: calc(env(safe-area-inset-bottom) + 6px); }
+  .bottom-bar { padding-bottom: max(calc(env(safe-area-inset-bottom) - 14px), 8px); }
 }
 .bottom-item {
   flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px;
@@ -967,6 +967,8 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
 
 /* Show more / less (components/ShowMore.tsx): long values cut to --clamp-lines */
 .show-more { display: inline-flex; flex-direction: column; align-items: flex-start; gap: 2px; max-width: 100%; min-width: 0; }
+/* what it holds never gets wider than it (a code block or long line scrolls or wraps inside instead) */
+.show-more > :not(.show-more-toggle) { max-width: 100%; min-width: 0; }
 .prop-value > .show-more { display: flex; }
 .show-more > .clamped { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: var(--clamp-lines); line-clamp: var(--clamp-lines); overflow: hidden; }
 .show-more-toggle {

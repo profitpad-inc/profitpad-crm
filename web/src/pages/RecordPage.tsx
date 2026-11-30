@@ -1416,7 +1416,9 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   const tabParam = params.get('tab') as Tab | null;
   // a bare stream has no preview tab (its preview is one of the panels): it opens on its first panel
   const lead: Tab | null = previewFirst && !bare ? 'preview' : panels[0]?.key ?? null;
-  const tab: Tab = tabParam && tabs.includes(tabParam) ? tabParam : lead && (!opened || bare) ? lead : 'activity';
+  // a link to an automation run (?run=, from a record's Automations tab) opens on the Automation tab on phones
+  const runLink: Tab | null = object === 'automations' && params.has('run') && tabs.includes('editor') ? 'editor' : null;
+  const tab: Tab = tabParam && tabs.includes(tabParam) ? tabParam : runLink ?? (lead && (!opened || bare) ? lead : 'activity');
   const panel = panels.find((p) => p.key === tab);
   const searchFor = (t: Tab, o: string | null, rid?: string) => activitySearch(params, t, o ? { code: codeOf(o), id: rid ?? '' } : null, codes, lead);
   // opening/closing an activity replaces the history entry; tab clicks push one

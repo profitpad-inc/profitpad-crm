@@ -1,5 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Clock, Flag, GitBranch, Zap } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Clock, Flag, GitBranch, Maximize2, X, Zap } from 'lucide-react';
+import { useIsMobile } from '../lib/use-mobile';
+import { useLockPageScroll } from '../lib/pin-editor';
 
 // An automation's flowchart (docs/automations.md): its triggers, then the
 // code's step(), delay() and branch() calls as the API parsed them (flowOf in
@@ -110,7 +113,10 @@ const MIN_ZOOM = ZOOMS[0];
 const MAX_ZOOM = ZOOMS[ZOOMS.length - 1];
 const clampZoom = (z: number) => Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
 
-export function AutomationFlow({ triggers, nodes, onPick }: { triggers: string[]; nodes: FlowNode[]; onPick?: (lines: [number, number]) => void }) {
+// onExpand: the diagram in the card, where a click anywhere but the zoom
+// buttons opens it full size (AutomationFlowModal); onPick: a click on a box
+// with code lines picks them
+export function AutomationFlow({ triggers, nodes, onPick, onExpand }: { triggers: string[]; nodes: FlowNode[]; onPick?: (lines: [number, number]) => void; onExpand?: () => void }) {
   const { boxes, edges, width, height } = useMemo(() => layout(triggers, nodes), [triggers, nodes]);
   const wrap = useRef<HTMLDivElement>(null);
   const [zoom, setZoom] = useState(1);
@@ -177,7 +183,10 @@ export function AutomationFlow({ triggers, nodes, onPick }: { triggers: string[]
     zoomTo(next ?? z);
   };
   return (
-    <div className="flow-frame">
+    <div className={`flow-frame${onExpand ? ' expandable' : ''}`}
+      onClick={onExpand ? (e) => { if (!(e.target as HTMLElement).closest('.flow-zoom')) onExpand(); } : undefined}
+      title={onExpand ? 'Open full size' : undefined}>
+      {onExpand && <span className="flow-expand" aria-hidden="true"><Maximize2 size={14} /></span>}
       <div className="flow-wrap" ref={wrap}>
         <div className="flow-stage" style={{ width: width * zoom, height: height * zoom }}>
           <div className="flow-canvas" style={{ width, height, transform: `scale(${zoom})` }}>
@@ -228,5 +237,33 @@ export function AutomationFlow({ triggers, nodes, onPick }: { triggers: string[]
         <button type="button" onClick={() => step(1)} disabled={zoom >= MAX_ZOOM - 0.001} aria-label="Zoom in">+</button>
       </div>
     </div>
+  );
+}
+
+// The diagram nearly full screen. A click on a box with code closes it and
+// picks those lines (the card then shows them on the Code tab); Escape, the
+// close button or a click on the backdrop just closes it.
+export function AutomationFlowModal({ triggers, nodes, onPick, onClose }: { triggers: string[]; nodes: FlowNode[]; onPick: (lines: [number, number]) => void; onClose: () => void }) {
+  const mobile = useIsMobile();
+  useLockPageScroll(mobile);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
+  return createPortal(
+    <div className="overlay flow-overlay" onMouseDown={onClose} onClick={(e) => e.stopPropagation()}>
+      <div className="modal flow-modal" role="dialog" aria-modal="true" aria-label="How it works" onMouseDown={(e) => e.stopPropagation()}>
+        <div className="modal-head">
+          <div>
+            <h3>How it works</h3>
+            {nodes.length > 0 && <p className="muted small">{mobile ? 'Tap' : 'Click'} a step to see its code.</p>}
+          </div>
+          <button className="btn small ghost icon" onClick={onClose} aria-label="Close"><X size={16} /></button>
+        </div>
+        <AutomationFlow triggers={triggers} nodes={nodes} onPick={(lines) => { onClose(); onPick(lines); }} />
+      </div>
+    </div>,
+    document.body
   );
 }

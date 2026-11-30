@@ -1109,7 +1109,18 @@ a.comment-author:hover { color: var(--primary); }
 
 /* the flowchart (components/AutomationFlow.tsx): a zoomable canvas of boxes over SVG lines */
 .flow-frame { position: relative; margin-top: 12px; border: 1px solid var(--border); border-radius: var(--radius-lg, 10px); background: color-mix(in srgb, var(--surface) 45%, var(--page-background)); }
-.flow-wrap { overflow: auto; max-height: 70vh; min-height: 160px; }
+.flow-wrap { overflow: auto; max-height: 70vh; min-height: 160px; padding-bottom: 40px; } /* room under the last step for the zoom buttons */
+.flow-frame.expandable { cursor: zoom-in; }
+.flow-frame.expandable:hover { border-color: color-mix(in srgb, var(--primary) 40%, var(--border)); }
+.flow-expand { position: absolute; top: 8px; right: 8px; z-index: 1; display: grid; place-items: center; width: 28px; height: 28px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--page-background); color: var(--muted-text); pointer-events: none; }
+/* the diagram full size: nearly the whole window, the diagram fills the body */
+.overlay.flow-overlay { padding: 24px; place-items: stretch; grid-template-columns: minmax(0, 1fr); }
+.modal.flow-modal { width: auto; min-width: 0; max-height: none; height: 100%; min-height: 0; overflow: hidden; }
+.flow-modal .modal-head h3 { margin: 0; }
+.flow-modal .modal-head p { margin: 2px 0 0; }
+.flow-modal .flow-frame { flex: 1; min-height: 0; margin: 0; border: 0; border-radius: 0 0 var(--radius-lg) var(--radius-lg); display: flex; }
+.flow-modal .flow-wrap { flex: 1; max-height: none; }
+@media (max-width: 767px) { .overlay.flow-overlay { padding: 12px; } }
 .flow-stage { position: relative; margin: 0 auto; }
 .flow-canvas { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
 .flow-lines { position: absolute; inset: 0; overflow: visible; pointer-events: none; }
@@ -1150,7 +1161,26 @@ a.comment-author:hover { color: var(--primary); }
 .record-automations { padding-top: 4px; }
 .change-tag.change-automation a { color: inherit; text-decoration: underline; }
 .automation-card .tabs { flex-wrap: wrap; row-gap: 6px; }
+.automation-head-gap, .run-head-gap { flex: 1; }
+.automation-table-wrap { overflow-x: auto; }
 .automation-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
+/* phones: the head's buttons on a row of their own (Publish ran off the screen),
+   the six tabs in one row that scrolls sideways, the versions table scrolls
+   sideways instead of squeezing the date onto three lines */
+@media (max-width: 767px) {
+  .automation-card .card-head { flex-wrap: wrap; row-gap: 10px; }
+  .automation-card .card-head .muted.small { white-space: nowrap; }
+  .automation-head-gap { flex-basis: 100%; height: 0; }
+  .automation-card .tabs { flex-wrap: nowrap; scrollbar-width: none; }
+  .automation-card .tabs::-webkit-scrollbar { display: none; }
+  .automation-card .tab > button:first-child { padding: 9px 10px; }
+  .automation-table th, .automation-table td { white-space: nowrap; }
+  /* a run's row: status, number, kind and time on the first line, the date under it */
+  .run-head { flex-wrap: wrap; row-gap: 2px; }
+  .run-head > * { white-space: nowrap; }
+  .run-head-gap { display: none; }
+  .run-head > time { flex-basis: 100%; padding-left: 21px; }
+}
 .automation-table th { text-align: left; font-weight: 500; color: var(--muted-text); padding: 6px 10px; border-bottom: 1px solid var(--border); }
 .automation-table td { padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
 .automation-table tr:last-child td { border-bottom: 0; }

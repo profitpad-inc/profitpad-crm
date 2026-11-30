@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { ChevronDown, ChevronRight, Pencil, Play, Power, Workflow } from 'lucide-react';
 import { CodeTextarea } from './CodeTextarea';
@@ -16,7 +16,7 @@ import { StatusPill, type Tone } from './settings';
 // with every step, and its versions. Automations are written by AI through
 // the MCP; here people read them, publish, turn them on or off and test.
 
-import { AutomationFlow, type FlowNode } from './AutomationFlow';
+import { AutomationFlow, AutomationFlowModal, type FlowNode } from './AutomationFlow';
 
 interface AutomationOut {
   id: string;
@@ -92,10 +92,21 @@ export function AutomationCard({ record, onChanged }: { record: CrmRecord; onCha
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const runParam = params.get('run');
+  // opens or closes a run in ?run=, keeping the other parameters (on phones
+  // ?tab=editor, so the page stays on the Automation tab)
+  const openRun = (id: string | null) => {
+    const next = new URLSearchParams(params);
+    if (id) next.set('run', id);
+    else next.delete('run');
+    const q = next.toString();
+    navigate({ search: q ? `?${q}` : '' });
+  };
   const [tab, setTab] = useState<Tab>(runParam ? 'runs' : 'flow');
   const [which, setWhich] = useState<'draft' | 'published'>('published');
   // the line of the step last clicked on the flowchart, marked in Code
   const [picked, setPicked] = useState<[number, number] | null>(null);
+  // the diagram opened full size (a click on the one in the card)
+  const [flowOpen, setFlowOpen] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -114,6 +125,18 @@ export function AutomationCard({ record, onChanged }: { record: CrmRecord; onCha
   useEffect(() => {
     if (runParam) setTab('runs');
   }, [runParam]);
+  // on phones the tab strip scrolls sideways: keep the open tab in view (a
+  // dry run opens Runs, which starts off the right edge)
+  const tabsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const strip = tabsRef.current;
+    const active = strip?.querySelector<HTMLElement>('.tab.active');
+    if (!strip || !active) return;
+    const s = strip.getBoundingClientRect();
+    const t = active.getBoundingClientRect();
+    if (t.left < s.left) strip.scrollLeft += t.left - s.left - 12;
+    else if (t.right > s.right) strip.scrollLeft += t.right - s.right + 12;
+  }, [tab, a === null]); // the strip is drawn once the automation has loaded
 
   async function act(path: string, done: string, confirm?: { title: string; body: string; label: string; danger?: boolean }) {
     if (confirm && !(await confirmDialog(confirm.body, { title: confirm.title, confirmLabel: confirm.label, danger: confirm.danger }))) return;
@@ -168,8 +191,10 @@ export function AutomationCard({ record, onChanged }: { record: CrmRecord; onCha
     setError(null);
     try {
       const r = await api<{ run_id: string; status: string; error: string | null }>('POST', `/v1/automations/${record.id}/test`, { dry_run: true });
-      toast(r.status === 'succeeded' ? 'Test run finished (dry run)' : `Test run ${r.status}${r.error ? `: ${r.error}` : ''}`);
-      navigate({ search: `?run=${r.run_id}` });
+      // a failed run is an error, not a toast with a tick; its details open below either way
+      if (r.status === 'succeeded') toast('Test run finished (dry run)');
+      else setError(`Test run ${r.status}${r.error ? `: ${r.error}` : ''}`);
+      openRun(r.run_id);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -191,7 +216,8 @@ export function AutomationCard({ record, onChanged }: { record: CrmRecord; onCha
         <span className="muted small">
           {published ? (a.has_unpublished_changes ? 'Published, draft has changes' : 'Published') : 'Draft, not published yet'}
         </span>
-        <span style={{ flex: 1 }} />
+        {/* on phones this breaks the line, so the buttons get a row of their own */}
+        <span className="automation-head-gap" />
         <button className="btn small" disabled={busy || !a.source} title={a.source ? 'Runs the draft as you; writes are only reported' : 'The draft has no code yet'} onClick={() => void test()}>
           <Play size={12} /> Test (dry run)
         </button>
@@ -217,7 +243,7 @@ export function AutomationCard({ record, onChanged }: { record: CrmRecord; onCha
       <McpNotice kind="automations" />
       {a.state === 'paused' && a.paused_reason && <div className="error">Paused: {a.paused_reason}</div>}
       {error && <div className="error">{error}</div>}
-      <div className="tabs">
+      <div className="tabs" ref={tabsRef}>
         {(['flow', 'handoff', 'code', 'settings', 'runs', 'versions'] as const).map((t) => (
           <div key={t} className={`tab${tab === t ? ' active' : ''}`}>
             <button onClick={() => setTab(t)}>{{ flow: 'How it works', handoff: 'Handoff', code: 'Code', settings: 'Settings', runs: 'Runs', versions: 'Versions' }[t]}</button>
@@ -233,7 +259,11 @@ export function AutomationCard({ record, onChanged }: { record: CrmRecord; onCha
       </div>
       {tab === 'flow' && (
         <>
-          <AutomationFlow triggers={draft ? a.draft_triggers : a.published_triggers} nodes={draft ? a.flow : a.published_flow} onPick={(lines) => { setPicked(lines); setTab('code'); }} />
+          <AutomationFlow triggers={draft ? a.draft_triggers : a.published_triggers} nodes={draft ? a.flow : a.published_flow} onExpand={() => setFlowOpen(true)} />
+          {flowOpen && (
+            <AutomationFlowModal triggers={draft ? a.draft_triggers : a.published_triggers} nodes={draft ? a.flow : a.published_flow}
+              onPick={(lines) => { setPicked(lines); setTab('code'); }} onClose={() => setFlowOpen(false)} />
+          )}
           {!(draft ? a.flow : a.published_flow).length && <p className="muted small">No steps yet: the code has no step(), delay() or branch() calls.</p>}
         </>
       )}
@@ -289,7 +319,7 @@ export function AutomationCard({ record, onChanged }: { record: CrmRecord; onCha
         );
       })()}
       {tab === 'settings' && <SettingsTab config={draft ? a.config : a.published_config} />}
-      {tab === 'runs' && <RunList automation={a.id} openRun={runParam} onOpen={(id) => navigate({ search: id ? `?run=${id}` : '' })} />}
+      {tab === 'runs' && <RunList automation={a.id} openRun={runParam} onOpen={openRun} />}
       {tab === 'versions' && <Versions automation={a.id} />}
     </div>
   );
@@ -355,7 +385,7 @@ function RunList({ automation, openRun, onOpen }: { automation: string; openRun:
             <span className="muted small">{r.trigger}{r.draft ? ', draft' : ''}{r.dry_run ? ', dry run' : ''}</span>
             {r.ms !== null && r.ms !== undefined && <span className="muted small">{r.ms} ms</span>}
             {r.ai_cost_usd > 0 && <span className="muted small">AI ${r.ai_cost_usd.toFixed(4)}</span>}
-            <span style={{ flex: 1 }} />
+            <span className="run-head-gap" />
             <time className="muted small" dateTime={r.created_at}>{new Date(r.created_at).toLocaleString()}</time>
           </button>
           {r.error && openRun !== r.id && <div className="error small">{r.error}</div>}
@@ -435,19 +465,21 @@ function Versions({ automation }: { automation: string }) {
   if (!rows) return <Loading />;
   if (!rows.length) return <p className="muted">No versions yet.</p>;
   return (
-    <table className="automation-table">
-      <thead><tr><th>Version</th><th>Kind</th><th>By</th><th>When</th><th>Runs</th></tr></thead>
-      <tbody>
-        {rows.map((v) => (
-          <tr key={v.id}>
-            <td>{v.id}</td>
-            <td>{v.kind === 'published' ? <StatusPill tone="on">published</StatusPill> : 'draft'}</td>
-            <td>{v.created_by_name ?? 'Unknown'}</td>
-            <td>{new Date(v.created_at).toLocaleString()}</td>
-            <td>{v.runs}</td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
+    <div className="automation-table-wrap">
+      <table className="automation-table">
+        <thead><tr><th>Version</th><th>Kind</th><th>By</th><th>When</th><th>Runs</th></tr></thead>
+        <tbody>
+          {rows.map((v) => (
+            <tr key={v.id}>
+              <td>{v.id}</td>
+              <td>{v.kind === 'published' ? <StatusPill tone="on">published</StatusPill> : 'draft'}</td>
+              <td>{v.created_by_name ?? 'Unknown'}</td>
+              <td>{new Date(v.created_at).toLocaleString()}</td>
+              <td>{v.runs}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }

@@ -397,7 +397,7 @@
   .settings-rail a svg { display: none; }
   .settings-body { padding: 20px 16px 0; }
   .settings-head { flex-direction: column; gap: 14px; }
-  .settings-head-actions { justify-content: flex-start; }
+  .settings-head-actions { justify-content: flex-start; flex: initial; max-width: 100%; }
   .settings-head h1 { font-size: 22px; }
   .swatch-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .settings .facts { grid-template-columns: 110px minmax(0, 1fr); }
@@ -495,6 +495,7 @@
 .knowledge-card .card-head { flex-wrap: wrap; }
 .knowledge-card .push-right { margin-left: auto; }
 .knowledge-body { overflow-wrap: anywhere; line-height: 1.5; }
+.knowledge-card > .show-more { display: flex; }
 .knowledge-body > :first-child { margin-top: 0; }
 .knowledge-body > :last-child { margin-bottom: 0; }
 .knowledge-body p, .knowledge-body ul, .knowledge-body ol, .knowledge-body pre, .knowledge-body blockquote { margin: 0 0 10px; }

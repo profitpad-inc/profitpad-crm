@@ -114,13 +114,28 @@ export function Settings() {
   const [listOpen, setListOpen] = useState(false);
   const location = useLocation();
   useEffect(() => setListOpen(false), [location.pathname]);
+  // a page picked from the list: scroll the tab strip so its tab is the first one beside the list button
+  const pickedFromList = useRef(false);
+  const railRef = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!pickedFromList.current) return;
+    pickedFromList.current = false;
+    // after the new page has drawn its active tab
+    window.setTimeout(() => {
+      const rail = railRef.current;
+      const active = rail?.querySelector<HTMLElement>('a.active');
+      const toggle = rail?.querySelector<HTMLElement>('.settings-rail-toggle');
+      if (!rail || !active) return;
+      rail.scrollTo({ left: active.offsetLeft - (toggle?.offsetWidth ?? 0) - 4, behavior: 'smooth' });
+    }, 0);
+  }, [location.pathname]);
   const groups = GROUPS.map((g) => ({ ...g, links: g.links.filter((l) => allowed(l.gate)) })).filter((g) => g.links.length > 0);
   return (
     <div className="page settings">
       <div className="settings-layout">
         {listOpen && <div className="settings-list-backdrop" onClick={() => setListOpen(false)} />}
         <div className="settings-top">
-        <nav className="settings-rail" aria-label="Settings">
+        <nav className="settings-rail" aria-label="Settings" ref={railRef}>
           <button type="button" className="settings-rail-toggle" aria-label="All settings" aria-expanded={listOpen} onClick={() => setListOpen((o) => !o)}>
             {listOpen ? <X size={16} /> : <List size={16} />}
           </button>
@@ -146,7 +161,7 @@ export function Settings() {
                 <div key={g.label} className="settings-list-group">
                   <div className="settings-group-label">{g.label}</div>
                   {g.links.map((l) => (
-                    <NavLink key={l.path} to={l.path ? `/settings/${l.path}` : '/settings'} end={!l.path} onClick={() => setListOpen(false)}>
+                    <NavLink key={l.path} to={l.path ? `/settings/${l.path}` : '/settings'} end={!l.path} onClick={() => { pickedFromList.current = true; setListOpen(false); }}>
                       {l.icon}{l.label}
                     </NavLink>
                   ))}
