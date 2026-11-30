@@ -5,7 +5,7 @@ import {
 } from 'lucide-react';
 import { List, Send } from 'lucide-react';
 import { useState, type ComponentType, type ReactNode } from 'react';
-import { phiHoverHandlers, usePhiReveal } from './phi-reveal';
+import { PHI_HOVER, usePhiReveal } from './phi-reveal';
 import { useAppMaybe } from './app-context';
 import { ViewIcon } from './lucide-icons';
 import type { CrmRecord, Property } from './api';
@@ -256,7 +256,7 @@ export function PhiValue({ children }: { children: ReactNode }) {
     <span
       className={`phi-value${shown ? ' shown' : ''}`}
       tabIndex={0}
-      {...phiHoverHandlers}
+      {...PHI_HOVER}
       // keyboard focus shows it (Tab); a click's focus does not, or the value
       // would stay shown after the pointer moved away
       onFocus={(e) => setFocused(e.currentTarget.matches(':focus-visible'))}

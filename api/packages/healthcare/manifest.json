@@ -1,7 +1,7 @@
 {
   "name": "healthcare",
   "label": "Healthcare",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "For clinics and practices: patient details on contacts (date of birth, medications, medical conditions, allergies, emergency contact, consent), services delivered to patients, insurance policies and a patient journey pipeline. Health fields are marked PHI, so they show hidden until pointed at. Turn on Strict mode (docs/hipaa.md) before storing patient data.",
   "objects": [
     {
@@ -85,7 +85,20 @@
         "allow_user_add": true,
         "phi": true
       },
-      "dropdown_options": [],
+      "dropdown_options": [
+        {
+          "api_value": "lisinopril",
+          "label": "Lisinopril"
+        },
+        {
+          "api_value": "metformin",
+          "label": "Metformin"
+        },
+        {
+          "api_value": "atorvastatin",
+          "label": "Atorvastatin"
+        }
+      ],
       "description": "Medications the patient takes. Anyone can add a medication that is not on the list yet. Health information."
     },
     {

@@ -48,7 +48,35 @@ export function DatePicker({ value, onChange, withTime, autoFocus, onCommit, ari
     host.appendChild(input);
     // flatpickr places the calendar against the page, so follow scrolling containers
     const follow = (e: Event) => {
-      if (!instance.calendarContainer.contains(e.target as Node)) instance._positionCalendar();
+      if (instance.calendarContainer.contains(e.target as Node)) return;
+      instance._positionCalendar();
+      keepClear();
+    };
+    // The calendar must never cover the box being typed in. flatpickr sizes
+    // the calendar from its parts, without the calendar's own padding and
+    // border, and places it once on opening, before an editor row has settled
+    // (it grows as it opens), so a calendar opened above the box could end up
+    // over it. Checked after it opens and whenever it moves: covering the box,
+    // it goes just above it, or just below when there is no room above.
+    const GAP = 4;
+    const keepClear = () => {
+      const cal = instance.calendarContainer;
+      const box = instance.altInput ?? instance.input;
+      if (!instance.isOpen || !box) return;
+      const b = box.getBoundingClientRect();
+      const c = cal.getBoundingClientRect();
+      if (c.bottom <= b.top || c.top >= b.bottom) return;
+      const roomAbove = b.top - GAP >= c.height;
+      const top = cal.classList.contains('arrowBottom') && roomAbove ? b.top - c.height - GAP : b.bottom + GAP;
+      cal.style.top = `${window.scrollY + top}px`;
+    };
+    const settle = () => {
+      requestAnimationFrame(() => {
+        instance._positionCalendar();
+        keepClear();
+        // once more after the row's own layout (editor buttons, scroll into view)
+        requestAnimationFrame(() => { instance._positionCalendar(); keepClear(); });
+      });
     };
     const opened = value.slice(0, 10);
     const instance = flatpickr(input, {
@@ -64,7 +92,10 @@ export function DatePicker({ value, onChange, withTime, autoFocus, onCommit, ari
       disableMobile: true,
       defaultDate: value || undefined,
       onChange: (_dates, dateStr) => latest.current.onChange(dateStr),
-      onOpen: () => window.addEventListener('scroll', follow, true),
+      onOpen: () => {
+        window.addEventListener('scroll', follow, true);
+        settle();
+      },
       onClose: (_dates, dateStr) => {
         window.removeEventListener('scroll', follow, true);
         latest.current.onCommit?.(dateStr);

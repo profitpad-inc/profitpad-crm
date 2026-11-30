@@ -2,90 +2,97 @@ import { useSyncExternalStore } from 'react';
 
 // Shared state for health information values (property option phi,
 // lib/display.tsx PhiValue). On a computer every PHI value on the page shows
-// while the pointer is over any one of them, and the Show PHI button
-// (components/PhiRevealButton.tsx) shows them all for a minute.
+// while the pointer is anywhere over a PHI property (its whole row on a
+// record page, its cell in a table, or the value itself), and the Show PHI
+// button (components/PhiRevealButton.tsx) shows them all for a minute.
+//
+// Hovering is worked out from where the pointer is, not from enter and leave
+// events: on every pointer move (and scroll) the element under the pointer is
+// checked for a [data-phi-hover] ancestor. Enter and leave events depended on
+// which way the pointer came in and could be missed when an element was
+// redrawn, so values either did not show or stayed shown.
 
 export const REVEAL_MS = 60_000;
-// a short grace period when the pointer leaves, so a value that changes width
-// as it shows does not flicker under the pointer
+// a short grace period when the pointer leaves, so moving between two PHI rows
+// (or a value that changes width as it shows) does not flicker
 const LEAVE_MS = 200;
 
-let hovering = 0;
+// Spread on anything that counts as pointing at health information.
+export const PHI_HOVER = { 'data-phi-hover': '' } as const;
+
+let hover = false;
 let until = 0;
 let revealTimer: number | null = null;
+let leaveTimer: number | null = null;
 const listeners = new Set<() => void>();
 let snapshot = { hover: false, until: 0 };
 
 function emit() {
-  snapshot = { hover: hovering > 0, until };
+  snapshot = { hover, until };
   for (const l of listeners) l();
 }
 
-export function phiHoverStart() {
-  hovering += 1;
-  emit();
-}
-
-// The elements the pointer is over that count as pointing at health
-// information: a PHI value, or a whole property row or table cell holding
-// one (the value alone is a small target). Kept in a set so a hover is never
-// counted twice, and checked on every pointer move: an element the pointer
-// has left without a mouseleave (it was re-drawn or removed, an editor opened
-// over it) is let go there, so values never stay shown by mistake.
-const active = new Set<Element>();
-
-function enter(el: Element) {
-  if (active.has(el)) return;
-  active.add(el);
-  phiHoverStart();
-}
-
-function leave(el: Element) {
-  if (!active.delete(el)) return;
-  phiHoverEnd();
-}
-
-export const phiHoverHandlers = {
-  onMouseEnter: (e: { currentTarget: Element }) => enter(e.currentTarget),
-  onMouseLeave: (e: { currentTarget: Element }) => leave(e.currentTarget)
-};
-
-let checking = false;
-function checkPointer(e: MouseEvent) {
-  if (active.size === 0 || checking) return;
-  checking = true;
-  const target = e.target as Node | null;
-  requestAnimationFrame(() => {
-    checking = false;
-    for (const el of [...active]) {
-      if (!el.isConnected || !target || !el.contains(target)) leave(el);
+function setHover(on: boolean) {
+  if (on) {
+    if (leaveTimer !== null) {
+      window.clearTimeout(leaveTimer);
+      leaveTimer = null;
     }
-  });
-}
-
-// Every leave takes its own enter back after the grace period. (One shared
-// timer, cancelled by the next enter, lost a leave when the pointer moved
-// from one value to another quickly, and the values then stayed shown.)
-export function phiHoverEnd() {
-  window.setTimeout(() => {
-    hovering = Math.max(0, hovering - 1);
+    if (!hover) {
+      hover = true;
+      emit();
+    }
+    return;
+  }
+  if (!hover || leaveTimer !== null) return;
+  leaveTimer = window.setTimeout(() => {
+    leaveTimer = null;
+    hover = false;
     emit();
   }, LEAVE_MS);
 }
 
-// The pointer can leave the window, or the tab can be switched, without a
-// mouseleave on the value: hide everything then.
-function resetHover() {
-  active.clear();
-  if (hovering === 0) return;
-  hovering = 0;
+const overPhi = (el: Element | null) => !!el?.closest('[data-phi-hover]');
+
+let lastX = -1;
+let lastY = -1;
+let queued = false;
+
+function check() {
+  queued = false;
+  if (lastX < 0) return;
+  setHover(overPhi(document.elementFromPoint(lastX, lastY)));
+}
+
+function queueCheck() {
+  if (queued) return;
+  queued = true;
+  requestAnimationFrame(check);
+}
+
+function onMove(e: MouseEvent) {
+  lastX = e.clientX;
+  lastY = e.clientY;
+  queueCheck();
+}
+
+// The pointer left the window, or the tab was switched: hide at once.
+function reset() {
+  lastX = lastY = -1;
+  if (leaveTimer !== null) window.clearTimeout(leaveTimer);
+  leaveTimer = null;
+  if (!hover) return;
+  hover = false;
   emit();
 }
+
 if (typeof window !== 'undefined') {
-  document.addEventListener('mousemove', checkPointer, { passive: true });
-  window.addEventListener('blur', resetHover);
-  document.addEventListener('visibilitychange', () => { if (document.hidden) resetHover(); });
-  document.documentElement.addEventListener('mouseleave', resetHover);
+  document.addEventListener('mousemove', onMove, { passive: true });
+  // the page moves under a still pointer
+  document.addEventListener('scroll', queueCheck, { passive: true, capture: true });
+  document.documentElement.addEventListener('mouseleave', reset);
+  window.addEventListener('blur', reset);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) reset(); });
 }
 
 // Shows every PHI value for a minute (again from now when already on).
@@ -108,7 +115,7 @@ function subscribe(l: () => void) {
   return () => listeners.delete(l);
 }
 
-// { hover: some PHI value is pointed at, until: shown for everyone until then (0: not) }
+// { hover: the pointer is over a PHI property, until: all shown until then (0: not) }
 export function usePhiReveal(): { hover: boolean; until: number } {
   return useSyncExternalStore(subscribe, () => snapshot);
 }

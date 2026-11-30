@@ -56,7 +56,7 @@ import { Loading, Spinner } from '../components/Loading';
 import { HIDDEN_PROPS } from '../lib/hidden-props';
 import { RecordAccessLog } from '../components/RecordAccessLog';
 import { PhiRevealButton } from '../components/PhiRevealButton';
-import { phiHoverHandlers } from '../lib/phi-reveal';
+import { PHI_HOVER } from '../lib/phi-reveal';
 
 // a contact's additional emails, as stored ("a@x.com; b@y.com")
 
@@ -1207,7 +1207,7 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
   // in the main section only; System is all set by the CRM
   const row = (p: Property, showLock: boolean) => (
     <div key={p.api_name} className={`prop-row${editable(p) ? ' editable' : ''}${editing === p.api_name ? ' editing' : ''}${isHtml(p) ? ' html' : ''}${flash?.has(p.api_name) && editing !== p.api_name ? ' live-changed' : ''}`} onMouseDown={press(p)}
-      {...(p.options.phi === true ? phiHoverHandlers : {})}>
+      {...(p.options.phi === true ? PHI_HOVER : {})}>
       <div className="prop-label">
         <span title={p.description || undefined}>{p.label}</span>
         {editing !== p.api_name && (
@@ -2966,7 +2966,8 @@ export function ChangeHistory({ object, id, schema, fixedProperty, renderValue, 
                     const r = e.row;
                     const prop = schema.properties.find((p) => p.api_name === r.property);
                     return (
-                      <div key={i} className="ledger-entry">
+                      // a PHI property's whole change line counts as pointing at it
+                      <div key={i} className="ledger-entry" {...(prop?.options.phi === true ? PHI_HOVER : {})}>
                         <span className="change-dot" aria-hidden="true" />
                         <div className="change-body">
                           <strong className="change-what">{propLabel(r.property)}</strong>
