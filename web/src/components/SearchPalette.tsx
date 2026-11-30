@@ -8,6 +8,8 @@ import { api, getSchema, type SearchResult } from '../lib/api';
 import { nameProperties, objectIcon, recordName } from '../lib/display';
 
 // Searches the objects people look things up in most, five results each.
+// a chip picked: this many of that object's matches
+const ONLY_LIMIT = 50;
 const SEARCHED = ['contacts', 'companies', 'deals', 'tickets', 'products', 'orders', 'invoices', 'quotes', 'services'];
 
 export function SearchPalette({ onClose }: { onClose: () => void }) {
@@ -18,6 +20,9 @@ export function SearchPalette({ onClose }: { onClose: () => void }) {
   const [q, setQ] = useState('');
   const [results, setResults] = useState<{ object: string; result: SearchResult }[]>([]);
   const [busy, setBusy] = useState(false);
+  // a chip under the search box: only that object's matches, more of them
+  const [only, setOnly] = useState<string | null>(null);
+  const [onlyResult, setOnlyResult] = useState<SearchResult | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => inputRef.current?.focus(), []);
@@ -62,6 +67,34 @@ export function SearchPalette({ onClose }: { onClose: () => void }) {
     };
   }, [q, objects, objectByName]);
 
+  // the chosen object no longer has matches (the query changed): back to all
+  useEffect(() => {
+    if (only && !results.some((r) => r.object === only)) setOnly(null);
+  }, [results, only]);
+
+  useEffect(() => {
+    setOnlyResult(null);
+    const query = q.trim();
+    if (!only || query.length < 2) return;
+    let cancelled = false;
+    void (async () => {
+      try {
+        const schema = await getSchema(only);
+        const result = await api<SearchResult>('QUERY', `/v1/objects/${only}/search`, {
+          query, limit: ONLY_LIMIT, properties: nameProperties(schema.properties)
+        });
+        if (!cancelled) setOnlyResult(result);
+      } catch {
+        // the five from the all-objects search stay on screen
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [only, q]);
+
+  const shown = only
+    ? results.filter((r) => r.object === only).map((r) => ({ ...r, result: onlyResult ?? r.result }))
+    : results;
+
   function go(path: string) {
     onClose();
     navigate(path);
@@ -75,10 +108,22 @@ export function SearchPalette({ onClose }: { onClose: () => void }) {
           <input ref={inputRef} value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search records" />
           <button className="palette-cancel" onClick={onClose}>Cancel</button>
         </div>
+        {/* one chip per object that has matches (none for a single object: nothing to choose) */}
+        {results.length > 1 && (
+          <div className="palette-chips" role="tablist" aria-label="Search in">
+            <button type="button" role="tab" aria-selected={!only} className={`palette-chip${!only ? ' on' : ''}`} onClick={() => setOnly(null)}>All</button>
+            {results.map(({ object, result }) => (
+              <button key={object} type="button" role="tab" aria-selected={only === object} className={`palette-chip${only === object ? ' on' : ''}`}
+                onClick={() => setOnly(only === object ? null : object)}>
+                {objectByName.get(object)?.label_plural ?? object} <span className="palette-chip-count">{result.total.toLocaleString()}</span>
+              </button>
+            ))}
+          </div>
+        )}
         <div className="palette-results">
           {q.trim().length < 2 && <div className="muted pad">Type at least 2 characters.</div>}
           {q.trim().length >= 2 && !busy && results.length === 0 && <div className="muted pad">No matches.</div>}
-          {results.map(({ object, result }) => {
+          {shown.map(({ object, result }) => {
             const Icon = objectIcon(object);
             return (
               <div key={object} className="palette-group">

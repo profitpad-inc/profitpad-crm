@@ -311,6 +311,14 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
 .palette-row:hover, .palette-more:hover { background: var(--surface); }
 .palette-more { color: var(--primary); font-size: 13px; }
 .palette-cancel { display: none; border: 0; background: none; color: var(--primary); padding: 4px 0 4px 6px; }
+/* object chips under the search box (only objects with matches) */
+.palette-chips { display: flex; gap: 6px; padding: 10px 16px; border-bottom: 1px solid var(--border); overflow-x: auto; scrollbar-width: none; flex: none; }
+.palette-chips::-webkit-scrollbar { display: none; }
+.palette-chip { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 12px; border: 1px solid var(--border); border-radius: 999px; background: var(--page-background); color: var(--text); font-size: 13px; font-weight: 500; white-space: nowrap; cursor: pointer; }
+.palette-chip:hover { background: var(--surface); }
+.palette-chip.on { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); }
+.palette-chip-count { color: var(--muted-text); font-weight: 400; }
+.palette-chip.on .palette-chip-count { color: inherit; }
 
 /* menus */
 .menu-anchor { position: relative; display: inline-flex; }
