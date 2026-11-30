@@ -610,6 +610,10 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
 
 @media (max-width: 767px) {
   .app.mobile { flex-direction: column; height: 100dvh; }
+  /* the CRM scrolls inside .main, never the page, so the page itself cannot be scrolled away; a drag that
+     starts on the bottom bar does nothing. The page still bounces, so Safari's pull down to refresh works */
+  html:has(.app.mobile), body:has(.app.mobile) { overflow: hidden; }
+  .app.mobile .bottom-bar { touch-action: none; }
   input, .select-face, textarea, .rich-box { font-size: 16px; } /* stops iOS zooming into fields */
   /* iOS zooms into any focused field under 16px, so no class may shrink one (the filter picker's search did,
      and the zoom's resize then closed the picker) */
