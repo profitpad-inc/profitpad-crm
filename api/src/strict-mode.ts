@@ -10,12 +10,9 @@ import { ApiError } from './errors.js';
 //   - webhooks and view integrations only reach allowed domains
 //     (requireAllowedHost)
 //   - the MCP server and campaign tracking are off unless turned on
-//   - sessions end after 30 idle minutes unless an admin picks another time
 // Never call this "HIPAA compliant" in the UI: that depends on the whole setup.
 
 export const STRICT_MODE = /^(1|true|yes|on)$/i.test((process.env.PCRM_STRICT_MODE ?? '').trim());
-
-export const STRICT_IDLE_MINUTES = 30;
 
 export const VENDORS = {
   postmark: { name: 'Postmark', usedFor: 'Marketing and one-off emails' },
@@ -35,6 +32,7 @@ export interface SecuritySettings {
   mcpEnabled: boolean;
   campaignTracking: boolean;
   idleMinutes: number | null;
+  maxSessionHours: number | null;
   accessLogDays: number;
 }
 
@@ -53,7 +51,7 @@ export function forgetSecuritySettings(): void {
 
 export async function securitySettings(): Promise<SecuritySettings> {
   if (settingsCache && Date.now() - settingsCache.at < TTL_MS) return settingsCache.value;
-  const { rows } = await pool.query('select strict_mode_since, mcp_enabled, campaign_tracking, idle_minutes, access_log_days from auth.security_settings');
+  const { rows } = await pool.query('select strict_mode_since, mcp_enabled, campaign_tracking, idle_minutes, max_session_hours, access_log_days from auth.security_settings');
   const r = rows[0];
   const value: SecuritySettings = {
     strictMode: STRICT_MODE,
@@ -63,17 +61,29 @@ export async function securitySettings(): Promise<SecuritySettings> {
     mcpEnabled: r ? r.mcp_enabled : !STRICT_MODE,
     campaignTracking: r ? r.campaign_tracking : !STRICT_MODE,
     idleMinutes: r?.idle_minutes ?? null,
+    maxSessionHours: r?.max_session_hours ?? null,
     accessLogDays: r?.access_log_days ?? 2190
   };
   settingsCache = { at: Date.now(), value };
   return value;
 }
 
-// Minutes without a request before a session ends, or null for the built-in
-// policy (auth.ts SESSION_POLICY).
-export async function idleMinutesOverride(): Promise<number | null> {
+// How often people sign in, set by Super Admins in Settings > Security
+// (migration 0178): minutes without use before a session ends, and hours
+// after signing in before signing in again. null keeps the built-in policy
+// (auth.ts SESSION_POLICY). Strict mode does not change them.
+export interface SessionLimits {
+  idleMinutes: number | null;
+  maxHours: number | null;
+}
+
+export async function sessionLimits(): Promise<SessionLimits> {
   const s = await securitySettings();
-  return s.idleMinutes ?? (STRICT_MODE ? STRICT_IDLE_MINUTES : null);
+  return { idleMinutes: s.idleMinutes, maxHours: s.maxSessionHours };
+}
+
+export async function idleMinutesOverride(): Promise<number | null> {
+  return (await sessionLimits()).idleMinutes;
 }
 
 async function agreements(): Promise<Set<Vendor>> {

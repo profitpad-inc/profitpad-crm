@@ -4,7 +4,7 @@ import { pool, quoteIdent, type Db } from './db.js';
 import { ApiError, forbidden } from './errors.js';
 import { cachedObject, getRegistry, type ObjectDef, type PropertyDef } from './registry.js';
 import { compileFilterGroups, type FilterGroup } from './search.js';
-import { idleMinutesOverride, securitySettings } from './strict-mode.js';
+import { securitySettings, sessionLimits, type SessionLimits } from './strict-mode.js';
 import { shouldLogFailure } from './rate-limit.js';
 import { logEvent } from './audit.js';
 
@@ -127,14 +127,16 @@ export const REAUTH_HOURS = 4;
 const HOUR = 3600_000;
 
 // When a session stops working, given when it signed in and was last used.
-// idleMinutes: the idle limit set in Settings > Security (Strict mode makes it
-// 30 minutes by default), replacing the policy's for everyone.
-export function sessionEndsAt(isAdmin: boolean, createdAt: Date, lastSeenAt: Date | null, expiresAt: Date, idleMinutes: number | null = null): Date {
+// limits: what Super Admins set in Settings > Security (migration 0178); a set
+// value replaces the policy's for everyone, admins included.
+export function sessionEndsAt(isAdmin: boolean, createdAt: Date, lastSeenAt: Date | null, expiresAt: Date,
+  limits: SessionLimits = { idleMinutes: null, maxHours: null }): Date {
   const policy = isAdmin ? SESSION_POLICY.admin : SESSION_POLICY.user;
-  const idleMs = idleMinutes !== null ? idleMinutes * 60_000 : policy.idleHours * HOUR;
+  const idleMs = limits.idleMinutes !== null ? limits.idleMinutes * 60_000 : policy.idleHours * HOUR;
+  const maxMs = (limits.maxHours ?? policy.maxHours) * HOUR;
   return new Date(Math.min(
     expiresAt.getTime(),
-    createdAt.getTime() + policy.maxHours * HOUR,
+    createdAt.getTime() + maxMs,
     (lastSeenAt ?? createdAt).getTime() + idleMs
   ));
 }
@@ -229,8 +231,8 @@ async function authenticateSession(req: FastifyRequest, token: string): Promise<
   const signedInUser: string = s.user_id;
   const ownPermissions = await loadPermissions(pool, signedInUser);
   // the session's limits are those of the person who signed in
-  const idleMinutes = await idleMinutesOverride();
-  if (sessionEndsAt(ownPermissions === null, s.created_at, s.last_seen_at, s.expires_at, idleMinutes).getTime() <= Date.now()) {
+  const limits = await sessionLimits();
+  if (sessionEndsAt(ownPermissions === null, s.created_at, s.last_seen_at, s.expires_at, limits).getTime() <= Date.now()) {
     // idle too long or past its maximum: end it for good, so the history shows it
     await pool.query('update auth.sessions set expires_at = least(expires_at, now()) where id = $1', [s.id]);
     throw new ApiError(401, 'session expired, sign in again', 'unauthorized');

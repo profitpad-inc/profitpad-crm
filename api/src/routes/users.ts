@@ -8,6 +8,7 @@ import { isAdmin } from './ui.js';
 import { cleanSignature } from '../signature.js';
 import { onCreate, onWrite } from '../records.js';
 import { queueSignInAs } from '../notifications/emails.js';
+import { sessionLimits } from '../strict-mode.js';
 
 // Asked when a user is created, and never cleared afterwards.
 const REQUIRED: { key: string; label: string }[] = [
@@ -127,11 +128,12 @@ export async function userRoutes(app: FastifyInstance) {
       userIsAdmin(req.params.id)
     ]);
     const now = Date.now();
+    const limits = await sessionLimits();
     return {
       identities: identities.rows,
       sessions: sessions.rows.map((s) => {
         // expires_at is the most a session can last; idle and admin limits end it sooner
-        const ends = sessionEndsAt(admin, s.created_at, s.last_seen_at, s.expires_at);
+        const ends = sessionEndsAt(admin, s.created_at, s.last_seen_at, s.expires_at, limits);
         const status = s.revoked_at ? 'signed_out' : ends.getTime() <= now ? 'expired' : 'active';
         return { ...s, expires_at: ends, status, current: p.session?.id === String(s.id) };
       })

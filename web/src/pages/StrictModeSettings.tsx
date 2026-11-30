@@ -8,7 +8,7 @@ import { Select } from '../components/Select';
 // Settings > Security (api/src/routes/security.ts, migration 0172): Strict mode,
 // data protection agreements with outside services, the domains webhooks and
 // view integrations may reach, connected AI apps, campaign tracking and the
-// idle sign-out. Strict mode itself is turned on in the install's .env, so it
+// how often people sign in (Super Admins). Strict mode itself is turned on in the install's .env, so it
 // is shown here but not switched.
 
 interface Vendor {
@@ -26,15 +26,19 @@ interface State {
   mcp_enabled: boolean;
   campaign_tracking: boolean;
   idle_minutes: number | null;
+  max_session_hours: number | null;
   access_log_days: number;
-  idle_minutes_effective: number | null;
   vendors: Vendor[];
   locked: string[];
   outbound_domains: { domain: string; added_by: string; added_at: string }[];
   reporting_login: boolean;
 }
 
-const IDLE_CHOICES = [15, 30, 60, 120, 240, 480];
+// minutes without use, and hours after signing in (migration 0178)
+const IDLE_CHOICES = [15, 30, 60, 120, 240, 480, 1440, 4320, 10080, 20160, 43200];
+const MAX_CHOICES = [8, 12, 24, 72, 168, 336, 720];
+const minutesLabel = (m: number) => (m < 60 ? `${m} minutes` : m < 1440 ? `${m / 60} ${m === 60 ? 'hour' : 'hours'}` : `${m / 1440} ${m === 1440 ? 'day' : 'days'}`);
+const hoursLabel = (h: number) => minutesLabel(h * 60);
 const RETENTION_YEARS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 const when = (iso: string) => new Date(iso).toLocaleString();
 
@@ -43,6 +47,7 @@ export function StrictModeSettings() {
   const canEdit = me.is_admin;
   const [state, setState] = useState<State | null>(null);
   const [idle, setIdle] = useState<string>('');
+  const [maxHours, setMaxHours] = useState<string>('');
   const [retention, setRetention] = useState<string>('');
   const [domain, setDomain] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -51,6 +56,7 @@ export function StrictModeSettings() {
   const load = useCallback((s: State) => {
     setState(s);
     setIdle(s.idle_minutes === null ? 'default' : String(s.idle_minutes));
+    setMaxHours(s.max_session_hours === null ? 'default' : String(s.max_session_hours));
     setRetention(String(s.access_log_days));
   }, []);
 
@@ -95,13 +101,14 @@ export function StrictModeSettings() {
     }
   }
 
-  const description = 'Settings for CRMs that hold sensitive data, such as health records. Strict mode is turned on by whoever runs the server, in the install settings.';
+  const description = 'How often people sign in, and settings for CRMs that hold sensitive data, such as health records. Strict mode is turned on by whoever runs the server, in the install settings.';
   if (!state) {
     return <SettingsPage title="Security" description={description}>{error ? <div className="error">{error}</div> : <TableSkeleton rows={4} />}</SettingsPage>;
   }
   const idleSaved = state.idle_minutes === null ? 'default' : String(state.idle_minutes);
-  const dirty = idle !== idleSaved || retention !== String(state.access_log_days);
-  const defaultIdle = state.strict_mode ? 'Default (30 minutes in Strict mode)' : 'Default (7 days, 24 hours for admins)';
+  const maxSaved = state.max_session_hours === null ? 'default' : String(state.max_session_hours);
+  const dirty = idle !== idleSaved || maxHours !== maxSaved || retention !== String(state.access_log_days);
+  const withCurrent = (choices: number[], saved: number | null) => (saved === null || choices.includes(saved) ? choices : [...choices, saved].sort((a, b) => a - b));
 
   return (
     <SettingsPage title="Security" description={description}>
@@ -218,7 +225,19 @@ export function StrictModeSettings() {
         </SettingRow>
       </SettingsSection>
 
-      <SettingsSection title="Sign-out">
+      <SettingsSection title="Sign-in" description="How often people sign in again with Google or Microsoft. Applies to everyone, admins included. Only Super Admins can change it.">
+        <SettingRow label="Sign in again every" htmlFor="max-session" hint="However active they are, people sign in again this long after they last signed in.">
+          <Select
+            id="max-session"
+            value={maxHours}
+            disabled={!canEdit}
+            onChange={setMaxHours}
+            options={[
+              { value: 'default', label: 'Default (30 days, 7 days for admins)' },
+              ...withCurrent(MAX_CHOICES, state.max_session_hours).map((h) => ({ value: String(h), label: hoursLabel(h) }))
+            ]}
+          />
+        </SettingRow>
         <SettingRow label="Sign out after no use for" htmlFor="idle-minutes" hint="Applies to everyone signed in with a browser. Two minutes before, they are asked whether to stay signed in.">
           <Select
             id="idle-minutes"
@@ -226,8 +245,8 @@ export function StrictModeSettings() {
             disabled={!canEdit}
             onChange={setIdle}
             options={[
-              { value: 'default', label: defaultIdle },
-              ...IDLE_CHOICES.map((m) => ({ value: String(m), label: m < 60 ? `${m} minutes` : `${m / 60} ${m === 60 ? 'hour' : 'hours'}` }))
+              { value: 'default', label: 'Default (7 days, 24 hours for admins)' },
+              ...withCurrent(IDLE_CHOICES, state.idle_minutes).map((m) => ({ value: String(m), label: minutesLabel(m) }))
             ]}
           />
         </SettingRow>
@@ -252,9 +271,9 @@ export function StrictModeSettings() {
 
       {canEdit && (
         <SaveBar dirty={dirty} error={error}>
-          <button className="btn" disabled={!dirty || busy} onClick={() => { setIdle(idleSaved); setRetention(String(state.access_log_days)); }}>Discard</button>
+          <button className="btn" disabled={!dirty || busy} onClick={() => { setIdle(idleSaved); setMaxHours(maxSaved); setRetention(String(state.access_log_days)); }}>Discard</button>
           <button className="btn primary" disabled={!dirty || busy}
-            onClick={() => call('PUT', '/v1/security/settings', { idle_minutes: idle === 'default' ? null : Number(idle), access_log_days: Number(retention) }, 'Security settings saved.')}>Save</button>
+            onClick={() => call('PUT', '/v1/security/settings', { idle_minutes: idle === 'default' ? null : Number(idle), max_session_hours: maxHours === 'default' ? null : Number(maxHours), access_log_days: Number(retention) }, 'Security settings saved.')}>Save</button>
         </SaveBar>
       )}
       {!canEdit && error && <div className="error">{error}</div>}

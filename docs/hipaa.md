@@ -34,7 +34,7 @@ Strict mode makes the CRM refuse to send data out until an admin confirms an agr
 - nothing is sent to an outside service until an admin confirms a data protection agreement (such as a BAA) with it, in Settings > Security;
 - webhooks and view integrations only reach domains an admin allowed;
 - the MCP server and campaign tracking are off unless an admin turns them on;
-- sessions end after 30 idle minutes unless an admin picks another time.
+- (how often people sign in is set separately, by Super Admins in Settings > Security > Sign-in; Strict mode does not change it).
 
 It lives in the server's `.env`, so nobody in the CRM can turn it off.
 

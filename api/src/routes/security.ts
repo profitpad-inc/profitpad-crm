@@ -4,7 +4,7 @@ import { badRequest, forbidden } from '../errors.js';
 import { hasPermission, isSuperAdmin, requireRecentSignIn, type Principal } from '../auth.js';
 import { logEvent } from '../audit.js';
 import {
-  STRICT_IDLE_MINUTES, STRICT_MODE, VENDORS, forgetSecuritySettings, isVendor, securitySettings, vendorsInUse, type Vendor
+  STRICT_MODE, VENDORS, forgetSecuritySettings, isVendor, securitySettings, vendorsInUse, type Vendor
 } from '../strict-mode.js';
 
 // Settings > Security: Strict mode, agreements with outside services, allowed
@@ -44,8 +44,8 @@ async function overview() {
     mcp_enabled: s.mcpEnabled,
     campaign_tracking: s.campaignTracking,
     idle_minutes: s.idleMinutes,
+    max_session_hours: s.maxSessionHours,
     access_log_days: s.accessLogDays,
-    idle_minutes_effective: s.idleMinutes ?? (STRICT_MODE ? STRICT_IDLE_MINUTES : null),
     vendors,
     // services set up and in use that Strict mode stops sending to
     locked: vendors.filter((v) => v.locked && v.in_use).map((v) => v.id),
@@ -63,7 +63,7 @@ export async function strictModeRoutes(app: FastifyInstance) {
     return overview();
   });
 
-  app.put<{ Body: { mcp_enabled?: unknown; campaign_tracking?: unknown; idle_minutes?: unknown; access_log_days?: unknown } }>('/v1/security/settings', async (req) => {
+  app.put<{ Body: { mcp_enabled?: unknown; campaign_tracking?: unknown; idle_minutes?: unknown; max_session_hours?: unknown; access_log_days?: unknown } }>('/v1/security/settings', async (req) => {
     const p = req.principal!;
     requireSecurityAdmin(p);
     const b = req.body ?? {};
@@ -79,10 +79,17 @@ export async function strictModeRoutes(app: FastifyInstance) {
     }
     if (b.idle_minutes !== undefined) {
       const m = b.idle_minutes;
-      if (m !== null && !(Number.isInteger(m) && (m as number) >= 5 && (m as number) <= 1440)) throw badRequest('idle_minutes must be a whole number from 5 to 1440, or null for the default');
+      if (m !== null && !(Number.isInteger(m) && (m as number) >= 5 && (m as number) <= 43200)) throw badRequest('idle_minutes must be a whole number from 5 to 43200 (30 days), or null for the default');
       params.push(m);
       sets.push(`idle_minutes = $${params.length}`);
       details.idle_minutes = m;
+    }
+    if (b.max_session_hours !== undefined) {
+      const h = b.max_session_hours;
+      if (h !== null && !(Number.isInteger(h) && (h as number) >= 1 && (h as number) <= 720)) throw badRequest('max_session_hours must be a whole number from 1 to 720 (30 days), or null for the default');
+      params.push(h);
+      sets.push(`max_session_hours = $${params.length}`);
+      details.max_session_hours = h;
     }
     if (b.access_log_days !== undefined) {
       const d = b.access_log_days;

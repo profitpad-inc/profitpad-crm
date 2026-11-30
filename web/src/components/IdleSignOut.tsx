@@ -3,7 +3,7 @@ import { useApp } from '../lib/app-context';
 import { confirmDialog } from './confirm';
 
 // Signs the browser out after the idle time set in Settings > Security
-// (Strict mode makes it 30 minutes by default). Activity in any tab of the CRM
+// by a Super Admin (Settings > Security > Sign-in). Activity in any tab of the CRM
 // counts: the last one is shared through localStorage. Two minutes before the
 // end it asks whether to stay signed in. The server ends the session on its
 // own as well (auth.ts sessionEndsAt), this just does it on screen.

@@ -25,6 +25,15 @@ begin
   exception when check_violation then v_failed := true;
   end;
   if not v_failed then raise exception 'idle_minutes below 5 accepted'; end if;
+  -- how often people sign in (0178): idle up to 30 days, sign in again within 1 hour to 30 days
+  update auth.security_settings set idle_minutes = 43200, max_session_hours = 720;
+  update auth.security_settings set idle_minutes = null, max_session_hours = null;
+  v_failed := false;
+  begin
+    update auth.security_settings set max_session_hours = 721;
+  exception when check_violation then v_failed := true;
+  end;
+  if not v_failed then raise exception 'max_session_hours over 30 days accepted'; end if;
   v_failed := false;
   begin
     update auth.security_settings set access_log_days = 30;

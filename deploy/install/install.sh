@@ -209,7 +209,7 @@ if [[ ! -f .env ]]; then
   echo "data (docs/hipaa.md). While it is on, nothing is sent to an outside service"
   echo "until an admin confirms an agreement (such as a BAA) with it, webhooks and"
   echo "view integrations reach only allowed domains, the MCP server and campaign"
-  echo "tracking start off, and idle sessions end after 30 minutes. Only this"
+  echo "tracking start off, and record views are logged. Only this"
   echo "server's .env can turn it off, not an admin in the CRM."
   strict=""
   yes_no "$(ask 'Turn on Strict mode? [y/N]: ')" && strict=1

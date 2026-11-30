@@ -7,9 +7,12 @@
 #   ./scripts/deploy.sh defense  the defense CRM, crm.defense.profitpad.com
 #                                (/opt/profitpad-defense-crm, :latest): after
 #                                tagging a release
+#   ./scripts/deploy.sh health   the health CRM, crm.health.profitpad.com
+#                                (/opt/profitpad-health-crm, Strict mode on):
+#                                after tagging a release
 #
 # 1. picks the commit: origin/main (checking your main has nothing unpushed),
-#    or the newest release's tag for defense
+#    or the newest release's tag for defense and health
 # 2. waits for the GitHub Actions runs on it (CI and Images; Images on the
 #    tag for defense) to finish, and stops if any of them failed
 # 3. runs install.sh in that install's folder on the server (pulls the new
@@ -31,7 +34,8 @@ target=${1:-live}
 case "$target" in
   live) dir=/opt/profitpad-crm; prefix=pc ;;
   defense) dir=/opt/profitpad-defense-crm; prefix=pc-defense ;;
-  *) die "usage: deploy.sh [live|defense]" ;;
+  health) dir=/opt/profitpad-health-crm; prefix=pc-health ;;
+  *) die "usage: deploy.sh [live|defense|health]" ;;
 esac
 
 cd "$(dirname "$0")/.."
