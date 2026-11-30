@@ -2,6 +2,8 @@
 
 How to run your own copy of ProfitPad on one Linux server, from published images: nothing to clone or build. Any server with Docker works (a Google Cloud, AWS or other VM, or your own machine).
 
+Storing health records (PHI)? Work through [hipaa.md](hipaa.md) as well: it is the checklist for the cloud account, the server, sign-in, Strict mode and integrations.
+
 ## What runs where
 
 Everything runs in Docker, from `docker-compose.yml`:
@@ -13,8 +15,9 @@ Everything runs in Docker, from `docker-compose.yml`:
 | `migrate` | sets up the database and applies new migrations on every start, then exits; the API waits for it |
 | `db` | Postgres 15, reachable only inside Docker |
 | `renderer` | headless Chromium; prints quote PDFs and renders custom views, with no internet access |
+| `backup`, `backup-bucket`, `restore` | nightly encrypted backups to your bucket, and restoring them ([Backups](#backups)); never started by `up`, the backup timer runs them |
 
-Images come from `ghcr.io/profitpad-inc/profitpad-crm-*`. Data lives in Docker volumes: `pcrm_db_data` (the database), `pcrm_files` (uploads) and `pcrm_caddy_data` (certificates).
+Images come from `ghcr.io/profitpad-inc/profitpad-crm-*`. Data lives in Docker volumes: `pcrm_db_data` (the database), `pcrm_files` (uploads), `pcrm_caddy_data` (certificates), `pcrm_backup` (backups on their way to or from your bucket) and `pcrm_backup_status` (the last backup's result).
 
 There is no password sign-in. People sign in with Google or Microsoft, and only people who already have a user record with that email get in. The installer creates the first one; after that, admins add users in the app.
 
@@ -47,13 +50,14 @@ sudo bash install.sh
 The installer:
 
 1. downloads the release's `docker-compose.yml`;
-2. asks for your address and sign-in keys, and writes `.env` and `db.env` with new random passwords and keys (both `chmod 600`);
+2. asks for your address, sign-in keys, whether to turn on [Strict mode](hipaa.md#3-strict-mode) and a bucket for [backups](#backups) (blank to set them up later), and writes `.env` and `db.env` with new random passwords and keys (both `chmod 600`);
 3. pulls the images and starts everything on `127.0.0.1:8080` (or the next free port; it says which); the database is set up on first start;
-4. asks for the first admin's email and name.
+4. installs the nightly backup timer, if you gave a bucket;
+5. asks for the first admin's email and name.
 
 Point your reverse proxy at that port ([HTTPS and ports](#https-and-ports)), open `https://crm.example.com` and sign in with the Google or Microsoft account that uses the admin's email. Add everyone else under Settings > Users, and give each a role (Settings > Roles); a user with no role can sign in but sees nothing.
 
-**Back up `.env` and `db.env` somewhere safe.** The database password and the two keys in `.env` cannot be recovered from the server's data. Changing `FILES_URL_KEY` breaks file links already shared; changing `MASTER_ENCRYPTION_KEY` makes every stored secret unreadable (calendar connections, integration and webhook secrets, API keys saved in Settings).
+**Back up `.env` and `db.env` somewhere safe.** The database password, the two keys and the backup passphrase in `.env` cannot be recovered from the server's data. Changing `FILES_URL_KEY` breaks file links already shared; changing `MASTER_ENCRYPTION_KEY` makes every stored secret unreadable (calendar connections, integration and webhook secrets, API keys saved in Settings).
 
 More admins later:
 
@@ -74,6 +78,9 @@ sudo docker compose run --rm migrate add-admin you@example.com Your Name
 | `PGPASSWORD` | the API's database password |
 | `FILES_URL_KEY`, `MASTER_ENCRYPTION_KEY` | keys; never change them |
 | `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `MICROSOFT_CLIENT_ID`, `MICROSOFT_CLIENT_SECRET` | sign-in |
+| `PCRM_CADDY_TLS` | `on` when Caddy does HTTPS itself: TLS 1.2 and 1.3 only, strong ciphers. Always `off` with `PCRM_SITE_ADDRESS=:80` (Caddy would not start) |
+| `PCRM_STRICT_MODE` | `1` turns on Strict mode, for health records and other sensitive data ([hipaa.md](hipaa.md#3-strict-mode)); empty is off |
+| `PCRM_BACKUP_PASSPHRASE` | encrypts every backup; keep a copy away from the server |
 
 Optional:
 
@@ -93,8 +100,9 @@ Optional:
 | `LOG_LEVEL` | API log level (default `info`) |
 | `PCRM_PG_SHARED_BUFFERS`, `PCRM_PG_EFFECTIVE_CACHE_SIZE`, `PCRM_PG_WORK_MEM`, `PCRM_PG_MAINTENANCE_WORK_MEM`, `PCRM_PG_RANDOM_PAGE_COST` | Postgres memory and planner settings, each set outright. Leave them out and the database works them out at every start from the server's memory, split evenly between the ProfitPad installs on it ([the table](../README.md#server-size) lists them per memory size); `PCRM_PG_RANDOM_PAGE_COST` defaults to `1.1` |
 | `PCRM_PG_MEMORY_MB` | memory (MB) Postgres plans on instead of its share of the server's, e.g. when other apps run on the server |
+| `PCRM_BACKUP_TARGET` and the other `PCRM_BACKUP_*` settings | nightly backups, see [Backups](#backups) |
 
-After changing `.env`: `sudo docker compose up -d`.
+After changing `.env`: `sudo docker compose up -d` (not `docker compose restart`, which keeps the old settings). After changing a `PCRM_BACKUP_*` setting: `sudo bash install.sh`, which also updates the backup timer.
 
 ## Updating
 
@@ -117,29 +125,160 @@ Always update through compose (or the installer), never by restarting single con
 
 ## Backups
 
-The database and the uploads are separate; back up both, plus `.env` and `db.env`.
+The database and the stored files are backed up together, every night, encrypted, to a bucket you own. Keep `.env` and `db.env` safe as well: a backup cannot be restored without `PCRM_BACKUP_PASSPHRASE`.
+
+### How it works
+
+`install.sh` installs a systemd timer, `profitpad-crm-backup.timer` (`profitpad-crm-<name>-backup.timer` for a [named install](#several-installs-on-one-server)), while `PCRM_BACKUP_TARGET` is set in `.env`. Every night at `PCRM_BACKUP_TIME` (UTC, within 10 minutes after it), and on the next boot if the server was off then, it runs two services from `docker-compose.yml`:
+
+1. `backup`: `pg_dump -Fc` of the database (Postgres 15's own `pg_dump`) and a tar of the `pcrm_files` volume, each encrypted with gpg (AES-256, the passphrase in `.env`), staged on the `pcrm_backup` volume. Nothing unencrypted is written there.
+2. `backup-bucket`: uploads both with rclone, deletes backups in the bucket older than `PCRM_BACKUP_RETENTION_DAYS`, and empties the staging folder.
+
+Each night makes two files, named by the time it started (UTC): `profitpad_crm_db_20261130T023000Z.dump.gpg` and `profitpad_crm_files_20261130T023000Z.tar.gpg`. Only files named like that are ever deleted from the bucket, so the bucket folder can hold other things.
+
+The staging volume needs free disk space about the size of one backup.
+
+### Setting up
+
+The installer asks for the bucket on first setup. Later, set these in `.env` and run `sudo bash install.sh`:
+
+| Setting | What it does |
+|---|---|
+| `PCRM_BACKUP_TARGET` | `s3://bucket/folder` (AWS S3 or S3-compatible storage) or `gs://bucket/folder` (Google Cloud Storage). Empty turns backups off and removes the timer |
+| `PCRM_BACKUP_PASSPHRASE` | encrypts the backups; the installer makes one. Keep a copy in a password manager, away from the server. Changing it does not re-encrypt older backups: keep the old one for as long as they are kept |
+| `PCRM_BACKUP_RETENTION_DAYS` | days to keep backups in the bucket (default 30; `0` keeps everything) |
+| `PCRM_BACKUP_TIME` | when the backup runs, UTC (default `02:30`) |
+| `PCRM_BACKUP_S3_ENDPOINT` | S3-compatible storage only: its endpoint, e.g. `https://s3.example.com`. Empty is AWS |
+| `PCRM_BACKUP_S3_REGION` | the bucket's region, e.g. `us-east-1` |
+| `PCRM_BACKUP_S3_ACCESS_KEY_ID`, `PCRM_BACKUP_S3_SECRET_ACCESS_KEY` | keys for the bucket. Empty uses the server's own role (an EC2 instance profile) |
+| `PCRM_BACKUP_S3_PROVIDER` | rclone's S3 provider name, if the guess (`AWS` without an endpoint, `Other` with one) is wrong |
+| `PCRM_BACKUP_GCS_KEY_FILE` | Google Cloud Storage: a service account key file in the install folder, e.g. `gcs-backup-key.json` (`chmod 600`). Empty uses the VM's own service account |
+
+The bucket:
+
+- private, in the same cloud account and region as the server, and for health data under the same BAA ([hipaa.md](hipaa.md#6-backups));
+- the credentials (or the server's role or service account) can list, read, write and delete objects in that bucket only. On Google Cloud that means a role on the bucket that can create and delete objects (Storage Object Admin, for example), and VM access scopes that allow writing to Cloud Storage; the narrowest role that works is untested here;
+- the backup does not create the bucket; create it first;
+- with object lock or a retention policy on the bucket, deleting old backups fails: the backup still succeeds, with a warning in its status, and the bucket's own rules decide what is kept.
+
+Without systemd (rare on a server), `install.sh` prints the line to run from cron instead.
+
+### Running and checking
 
 ```bash
 cd /opt/profitpad-crm
-sudo docker compose exec -T db pg_dump -U postgres -d profitpad_crm_db -Fc > profitpad_crm_db_$(date +%Y%m%d).dump
-sudo docker run --rm -v pcrm_files:/files -v "$PWD":/out alpine tar -czf /out/profitpad_crm_files_$(date +%Y%m%d).tgz -C /files .
+sudo systemctl start profitpad-crm-backup        # a backup now
+sudo systemctl list-timers 'profitpad-crm*'      # when the next one runs
+sudo journalctl -u profitpad-crm-backup          # what happened
+sudo docker compose run --rm backup-bucket list  # what is in the bucket
 ```
 
-Make the dump with the container's own `pg_dump` as above: a newer `pg_dump` writes a format Postgres 15 cannot read.
+The same by hand: `sudo docker compose run --rm -T backup && sudo docker compose run --rm -T backup-bucket`.
 
-To restore onto a fresh install: run the installer (it creates the roles), stop the API (`sudo docker compose stop api`), then `sudo docker compose exec -T db pg_restore -U postgres -d profitpad_crm_db --clean --if-exists < profitpad_crm_db_YYYYMMDD.dump` and `sudo docker compose up -d`.
+Each run writes its result to `status.json` on the `pcrm_backup_status` volume, which the API sees (read-only) at `/data/backup-status/status.json`:
+
+```json
+{
+  "state": "ok",
+  "started_at": "2026-11-30T02:30:04Z",
+  "finished_at": "2026-11-30T02:31:12Z",
+  "last_success_at": "2026-11-30T02:31:12Z",
+  "target": "s3://example-backups/crm",
+  "retention_days": 30,
+  "database": {"file": "profitpad_crm_db_20261130T023004Z.dump.gpg", "bytes": 1497225},
+  "files": {"file": "profitpad_crm_files_20261130T023004Z.tar.gpg", "bytes": 10315},
+  "warning": null,
+  "error": null
+}
+```
+
+`state` is `ok`, `error` (with `error` saying why) or `running`. `last_success_at` carries over from the last good run, so a failed night still shows when the last good backup was. A run that cannot start at all (Docker down, an image that cannot be pulled) writes nothing, so treat a `started_at` older than a day as a missed backup. To read it on the server: `sudo docker run --rm -v pcrm_backup_status:/s alpine cat /s/status.json`.
+
+### Restoring
+
+Restore onto the same release as the backup or a newer one (migrations only go forward). On a new server, run the installer first, with the same `PCRM_INSTANCE` and the old `.env` values for the keys and the backup settings (copy the old `.env` over the new one, then `sudo bash install.sh`).
+
+```bash
+cd /opt/profitpad-crm
+sudo docker compose run --rm backup-bucket list            # pick one, or use latest
+sudo docker compose run --rm backup-bucket fetch latest    # or fetch 20261130T023004Z
+sudo docker compose stop api web
+sudo docker compose run --rm restore latest                # asks you to type the database name
+sudo docker compose up -d
+```
+
+`restore` loads the backup into a new database in one transaction, and only if that works swaps it in; the current database is kept, renamed `profitpad_crm_db_before_restore_<time>`. Then it unpacks the stored files over the files volume (files added after the backup stay). `up -d` then applies any migrations newer than the backup. Once the CRM looks right, drop the old database (the restore prints the exact line):
+
+```bash
+sudo docker compose run --rm migrate psql -d postgres -c 'drop database "profitpad_crm_db_before_restore_20261130091500"'
+```
+
+and empty the staging folder: `sudo docker run --rm -v pcrm_backup:/b alpine sh -c 'rm -f /b/restore/*'`.
+
+`restore` also takes a file of your own: `sudo docker compose run --rm -v "$PWD/old:/old:ro" restore /old/profitpad_crm_db_20261130T023004Z.dump.gpg /old/profitpad_crm_files_20261130T023004Z.tar.gpg` (unencrypted `.dump` and `.tar` files work too).
+
+Decrypting a backup by hand, anywhere with gpg: `gpg --decrypt profitpad_crm_db_20261130T023004Z.dump.gpg > db.dump` (it asks for the passphrase). Restore a dump with the Postgres 15 `pg_restore`: a newer `pg_dump` writes a format Postgres 15 cannot read, and the backup service always uses 15.
+
+### Quarterly restore test
+
+A backup counts once it has been restored. Every quarter, restore the latest one somewhere other than the live CRM and check it, and write down the date, the backup used, who checked and what they found.
+
+1. Start a throwaway VM in the same account and region (for health data, under the same BAA), with Docker.
+2. Install there with the live server's `.env` settings, but its own address, and `PCRM_BACKUP_TARGET` pointing at the live bucket. Remove the backup timer right away so it never writes to the live bucket: `sudo systemctl disable --now profitpad-crm-backup.timer`. Better, give it read-only bucket credentials.
+3. `fetch latest`, stop `api` and `web`, `restore latest`, `up -d`, as above.
+4. Sign in (add the throwaway address to the sign-in app's redirect URIs first, or check through `sudo docker compose run --rm migrate psql`): record counts look right, a few recent records and their files open, and the newest change is from the night before.
+5. Delete the VM and its disks.
+
+## Logs and alerts
+
+Every container logs to Docker's json-file driver, at most 30 MB each (three files of 10 MB), on the server: `sudo docker compose logs api`. Keep that as it is; ship a copy to your log service as well, so the logs outlive the server and someone gets alerts.
+
+**Shipping logs.** Install your cloud's log agent on the server and have it read `/var/lib/docker/containers/*/*-json.log` (each line is JSON with the message in `log`) and the systemd journal (the backup timer, and the alerts below): for example the Google Cloud Ops Agent, the Amazon CloudWatch agent or the Azure Monitor Agent, or Vector or Fluent Bit for any other service. For health data the log service must be under the BAA and in the same region ([hipaa.md](hipaa.md#7-logs-and-alerts)). Treat the logs as sensitive: error messages can quote values from records. Set the log service's retention to the client's policy.
+
+**Alerts.** Sign-ins, exports and Sign in as are recorded in the database's security log (Settings > Security log, table `auth.security_events`), not in the container logs. A small cron job turns the ones worth an alert into syslog lines that the log agent ships, and the log service alerts on those lines. As root, save this as `/usr/local/bin/profitpad-crm-alerts` (`chmod 755`):
+
+```bash
+#!/usr/bin/env bash
+# Security log events from the last 5 minutes worth an alert, one syslog line
+# each: 5 or more failed sign-ins from one address, every export, every Sign in as.
+set -euo pipefail
+cd /opt/profitpad-crm
+docker compose exec -T db psql -U postgres -d profitpad_crm_db -X -At -F ' ' -c "
+  select event, coalesce(host(ip), '-'), coalesce(user_id, '-'), count(*)
+  from auth.security_events
+  where occurred_at > now() - interval '5 minutes'
+    and event in ('sign_in.failed', 'export', 'sign_in_as.started')
+  group by event, ip, user_id
+  having event <> 'sign_in.failed' or count(*) >= 5" |
+while read -r event ip user n; do
+  logger -t profitpad-crm-alert -p auth.warning "event=$event ip=$ip user=$user count=$n"
+done
+```
+
+and run it every 5 minutes: `echo '*/5 * * * * root /usr/local/bin/profitpad-crm-alerts' | sudo tee /etc/cron.d/profitpad-crm-alerts`. Then in the log service, alert on:
+
+| Alert | Match |
+|---|---|
+| repeated failed sign-ins | `profitpad-crm-alert` and `event=sign_in.failed` |
+| exports | `profitpad-crm-alert` and `event=export` |
+| Sign in as | `profitpad-crm-alert` and `event=sign_in_as.started` |
+| a missed or failed backup | no `backup-bucket: uploaded` line from the `profitpad-crm-backup` unit in 26 hours, or any `backup: ` / `backup-bucket: ` error line |
+
+The lines carry the event, the address, the user's id and a count, never names or emails. Look the user up in Settings > Users, and the details in Settings > Security log.
 
 ## HTTPS and ports
 
-By default the installer leaves ports 80 and 443 free for anything else on the server: your own reverse proxy (nginx, Traefik, Caddy) does HTTPS and forwards to the CRM over plain HTTP. It sets `PCRM_SITE_ADDRESS=:80` in `.env` and writes a `docker-compose.override.yml` that publishes the web container on `127.0.0.1:8080` (or the next free port, if something already uses 8080; the installer says which). To start from another port, install with `sudo PCRM_BEHIND_PROXY=8090 bash install.sh`. Then forward your address to that port. For nginx, `deploy/install/nginx-proxy.conf` in the repo is a ready site (then `certbot --nginx`). For any other proxy: set `X-Forwarded-For` and `X-Forwarded-Proto`, no request buffering for uploads, no response buffering for `/v1/live/` and `/mcp` (Server-Sent Events), a body limit of at least 40 MB, and HTTP/2 on (each open record page holds a live-update connection, and HTTP/1.1 allows only 6 per browser).
+By default the installer leaves ports 80 and 443 free for anything else on the server: your own reverse proxy (nginx, Traefik, Caddy) does HTTPS and forwards to the CRM over plain HTTP. It sets `PCRM_SITE_ADDRESS=:80` in `.env` and writes a `docker-compose.override.yml` that publishes the web container on `127.0.0.1:8080` (or the next free port, if something already uses 8080; the installer says which). To start from another port, install with `sudo PCRM_BEHIND_PROXY=8090 bash install.sh`. Then forward your address to that port. For nginx, `deploy/install/nginx-proxy.conf` in the repo is a ready site with TLS 1.2+ only and strong ciphers (get the certificate with `certbot certonly --nginx`, as the file says). For any other proxy: TLS 1.2 or newer only, set `X-Forwarded-For` and `X-Forwarded-Proto`, no request buffering for uploads, no response buffering for `/v1/live/` and `/mcp` (Server-Sent Events), a body limit of at least 40 MB, and HTTP/2 on (each open record page holds a live-update connection, and HTTP/1.1 allows only 6 per browser).
 
-**No reverse proxy?** On a server with nothing else on ports 80 and 443, the CRM can take them and get and renew its own HTTPS certificate. Point the DNS record at the server first, then install with:
+Caddy sends `Strict-Transport-Security` (one year, subdomains included) in both setups, so browsers only ever use HTTPS for the address.
+
+**No reverse proxy?** On a server with nothing else on ports 80 and 443, the CRM can take them and get and renew its own HTTPS certificate, with TLS 1.2 and 1.3 only (`PCRM_CADDY_TLS=on`, which the installer sets). Point the DNS record at the server first, then install with:
 
 ```bash
 sudo PCRM_BEHIND_PROXY=off bash install.sh
 ```
 
-To move an existing install that holds ports 80 and 443 behind a proxy, set `PCRM_SITE_ADDRESS=:80` in `.env`, write the override by hand:
+To move an existing install that holds ports 80 and 443 behind a proxy, set `PCRM_SITE_ADDRESS=:80` and `PCRM_CADDY_TLS=off` in `.env`, write the override by hand:
 
 ```yaml
 services:

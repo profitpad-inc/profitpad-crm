@@ -54,7 +54,16 @@ export type SecurityEvent =
   | 'integration.approved'
   | 'embed_domain.requested'
   | 'embed_domain.approved'
-  | 'export';
+  | 'export'
+  | 'strict_mode.turned_on'
+  | 'strict_mode.turned_off'
+  | 'vendor_agreement.confirmed'
+  | 'vendor_agreement.withdrawn'
+  | 'outbound_domain.added'
+  | 'outbound_domain.removed'
+  | 'break_glass.used'
+  | 'api_key.failed'
+  | 'file.phi_changed';
 
 export interface EventInfo {
   // defaults to the request's principal (or "public" before sign-in)

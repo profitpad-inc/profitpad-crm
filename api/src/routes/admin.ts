@@ -391,6 +391,16 @@ export async function adminRoutes(app: FastifyInstance) {
       throw badRequest('knowledge_access must be none, read or edit', { property: 'knowledge_access' });
     }
   };
+  // phi_files (migration 0176): 'contacts' ("Open PHI files", regular roles)
+  // or 'any' ("Open any PHI file", Super Admin roles). Only Super Admins
+  // change it; a role that stops or starts being Super Admin drops back to none.
+  const checkPhiFiles = (p: Principal, v: unknown, isAdmin: boolean | null) => {
+    if (v === undefined || v === null) return;
+    if (!['none', 'contacts', 'any'].includes(v as string)) throw badRequest('phi_files must be none, contacts or any', { property: 'phi_files' });
+    requireSuperAdminFor(p, 'change who may open PHI files');
+    if (isAdmin !== null && v === 'any' && !isAdmin) throw badRequest('only Super Admin roles can open any PHI file', { property: 'phi_files' });
+    if (isAdmin !== null && v === 'contacts' && isAdmin) throw badRequest('Super Admin roles use "any" or "none"', { property: 'phi_files' });
+  };
   app.get('/v1/roles', async (req) => {
     if (!canSeeRoles(req.principal!)) throw forbidden('this needs the Roles or Users permission');
     const { rows } = await pool.query(
@@ -404,30 +414,32 @@ export async function adminRoutes(app: FastifyInstance) {
     return { results: rows };
   });
 
-  app.post<{ Body: { name: string; description?: string; is_admin?: boolean; record_access?: string; knowledge_access?: string; permissions?: string[] } }>('/v1/roles', async (req, reply) => {
+  app.post<{ Body: { name: string; description?: string; is_admin?: boolean; record_access?: string; knowledge_access?: string; permissions?: string[]; phi_files?: string } }>('/v1/roles', async (req, reply) => {
     const p = req.principal!;
     requireChange(p, 'roles');
     const b = req.body ?? ({} as never);
+    checkPhiFiles(p, b.phi_files, b.is_admin ?? false);
     checkKnowledgeAccess(b.knowledge_access);
     checkRecordAccess(b.record_access);
     const permissions = checkPermissionList(b.permissions) ?? [];
     if (b.is_admin) requireSuperAdminFor(p, 'create Super Admin roles');
     const { rows } = await pool.query(
-      'insert into auth.roles (name, description, is_admin, record_access, knowledge_access, permissions, created_by) values ($1, $2, $3, $4, $5, $6, $7) returning *',
-      [b.name, b.description ?? null, b.is_admin ?? false, b.record_access ?? 'own', b.knowledge_access ?? 'read', permissions, p.actor]
+      'insert into auth.roles (name, description, is_admin, record_access, knowledge_access, permissions, phi_files, created_by) values ($1, $2, $3, $4, $5, $6, $7, $8) returning *',
+      [b.name, b.description ?? null, b.is_admin ?? false, b.record_access ?? 'own', b.knowledge_access ?? 'read', permissions, b.phi_files ?? 'none', p.actor]
     );
     await logEvent(req, 'role.created', {
       target: { type: 'role', id: rows[0].id },
-      details: { name: rows[0].name, is_admin: rows[0].is_admin, record_access: rows[0].record_access, knowledge_access: rows[0].knowledge_access, permissions: rows[0].permissions }
+      details: { name: rows[0].name, is_admin: rows[0].is_admin, record_access: rows[0].record_access, knowledge_access: rows[0].knowledge_access, permissions: rows[0].permissions, phi_files: rows[0].phi_files }
     });
     reply.code(201);
     return rows[0];
   });
 
-  app.patch<{ Params: { id: string }; Body: { name?: string; description?: string; is_admin?: boolean; record_access?: string; knowledge_access?: string; permissions?: string[] } }>('/v1/roles/:id', async (req) => {
+  app.patch<{ Params: { id: string }; Body: { name?: string; description?: string; is_admin?: boolean; record_access?: string; knowledge_access?: string; permissions?: string[]; phi_files?: string } }>('/v1/roles/:id', async (req) => {
     const p = req.principal!;
     requireChange(p, 'roles');
     const b = req.body ?? {};
+    checkPhiFiles(p, b.phi_files, b.is_admin ?? (await roleIsAdmin(pool, req.params.id)));
     checkKnowledgeAccess(b.knowledge_access);
     checkRecordAccess(b.record_access);
     const permissions = checkPermissionList(b.permissions);
@@ -435,8 +447,11 @@ export async function adminRoutes(app: FastifyInstance) {
     const { rows } = await keepingAnAdmin(p.actor, (client) => client.query(
       `update auth.roles set name = coalesce($2, name), description = coalesce($3, description),
          is_admin = coalesce($4, is_admin), record_access = coalesce($5, record_access),
-         knowledge_access = coalesce($6, knowledge_access), permissions = coalesce($7, permissions) where id = $1 returning *`,
-      [req.params.id, b.name ?? null, b.description ?? null, b.is_admin ?? null, b.record_access ?? null, b.knowledge_access ?? null, permissions ?? null]
+         knowledge_access = coalesce($6, knowledge_access), permissions = coalesce($7, permissions),
+         phi_files = case when $8::text is not null then $8
+           when $4::boolean is not null and $4 <> is_admin then 'none' else phi_files end
+       where id = $1 returning *`,
+      [req.params.id, b.name ?? null, b.description ?? null, b.is_admin ?? null, b.record_access ?? null, b.knowledge_access ?? null, permissions ?? null, b.phi_files ?? null]
     ));
     if (rows.length === 0) throw notFound('role not found');
     await logEvent(req, 'role.updated', { target: { type: 'role', id: req.params.id }, details: { changes: b } });

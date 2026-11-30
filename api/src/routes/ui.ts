@@ -10,6 +10,7 @@ import { getObject, getProperty, getRegistry, type ObjectDef } from '../registry
 import { clearAllowedOriginsCache, normalizeOrigin } from './public.js';
 import { ICON_NAMES } from '../icons.js';
 import { photoInfo } from '../user-photos.js';
+import { idleMinutesOverride, strictModeSummary } from '../strict-mode.js';
 
 // Admins: keys with the admin scope, or user keys whose roles include an admin role.
 export function isAdmin(p: Principal): boolean {
@@ -619,6 +620,16 @@ export async function tableViews(p: Principal, obj: ObjectDef) {
 }
 
 export async function uiRoutes(app: FastifyInstance) {
+  async function meSecurity(p: Principal) {
+    const [summary, idle] = await Promise.all([strictModeSummary(), idleMinutesOverride()]);
+    return {
+      strict_mode: summary.on,
+      // only browser sessions sign out when idle
+      idle_minutes: p.session ? idle : null,
+      locked: isAdmin(p) ? summary.locked : []
+    };
+  }
+
   app.get('/v1/me', async (req) => {
     const p = req.principal!;
     const reg = await getRegistry();
@@ -647,6 +658,9 @@ export async function uiRoutes(app: FastifyInstance) {
       knowledge_access: p.permissions === null ? 'edit' : p.permissions.knowledgeAccess,
       user,
       signed_in_as_by: signedInAsBy,
+      // Strict mode and the idle sign-out (strict-mode.ts); admins also see
+      // which outside services Strict mode stopped sending to
+      security: await meSecurity(p),
       readable_objects: reg.objects.filter((o) => o.record_status === 'active' && canRead(p, o)).map((o) => o.api_name)
     };
   });

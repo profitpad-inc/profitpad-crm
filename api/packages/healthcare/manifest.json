@@ -1,0 +1,775 @@
+{
+  "name": "healthcare",
+  "label": "Healthcare",
+  "version": "0.1.0",
+  "description": "For clinics and practices: patient details on contacts (date of birth, medications, medical conditions, allergies, emergency contact, consent), services delivered to patients, insurance policies and a patient journey pipeline. Health fields are marked PHI, so they show hidden until pointed at. Turn on Strict mode (docs/hipaa.md) before storing patient data.",
+  "objects": [
+    {
+      "api_name": "services",
+      "label_singular": "Service",
+      "label_plural": "Services",
+      "description": "A service provided to a patient: a consultation, treatment, procedure or visit. Associate it with the patient's contact.",
+      "icon": "stethoscope"
+    },
+    {
+      "api_name": "insurance_policies",
+      "label_singular": "Insurance policy",
+      "label_plural": "Insurance policies",
+      "description": "A patient's insurance coverage. Associate it with the patient's contact.",
+      "icon": "shield-plus"
+    }
+  ],
+  "properties": [
+    {
+      "object": "contacts",
+      "api_name": "date_of_birth",
+      "label": "Date of birth",
+      "type": "date",
+      "options": {
+        "phi": true
+      },
+      "description": "The patient's date of birth. Health information: shown hidden until pointed at."
+    },
+    {
+      "object": "contacts",
+      "api_name": "sex",
+      "label": "Sex",
+      "type": "dropdown",
+      "options": {
+        "single_value": true,
+        "phi": true
+      },
+      "dropdown_options": [
+        {
+          "api_value": "female",
+          "label": "Female"
+        },
+        {
+          "api_value": "male",
+          "label": "Male"
+        },
+        {
+          "api_value": "intersex",
+          "label": "Intersex"
+        },
+        {
+          "api_value": "unknown",
+          "label": "Unknown"
+        },
+        {
+          "api_value": "not_disclosed",
+          "label": "Prefers not to say"
+        }
+      ],
+      "description": "Sex as recorded for care. Health information."
+    },
+    {
+      "object": "contacts",
+      "api_name": "patient_id",
+      "label": "Patient ID",
+      "type": "text",
+      "options": {
+        "single_line": true,
+        "unique": true,
+        "phi": true
+      },
+      "description": "The practice's own patient or medical record number (MRN). Unique per patient."
+    },
+    {
+      "object": "contacts",
+      "api_name": "medications",
+      "label": "Medications",
+      "type": "dropdown",
+      "options": {
+        "single_value": false,
+        "allow_user_add": true,
+        "phi": true
+      },
+      "dropdown_options": [],
+      "description": "Medications the patient takes. Anyone can add a medication that is not on the list yet. Health information."
+    },
+    {
+      "object": "contacts",
+      "api_name": "medical_conditions",
+      "label": "Medical conditions",
+      "type": "dropdown",
+      "options": {
+        "single_value": false,
+        "allow_user_add": true,
+        "phi": true
+      },
+      "dropdown_options": [
+        {
+          "api_value": "hypertension",
+          "label": "Hypertension"
+        },
+        {
+          "api_value": "diabetes_type_1",
+          "label": "Diabetes, type 1"
+        },
+        {
+          "api_value": "diabetes_type_2",
+          "label": "Diabetes, type 2"
+        },
+        {
+          "api_value": "asthma",
+          "label": "Asthma"
+        },
+        {
+          "api_value": "copd",
+          "label": "COPD"
+        },
+        {
+          "api_value": "heart_disease",
+          "label": "Heart disease"
+        },
+        {
+          "api_value": "high_cholesterol",
+          "label": "High cholesterol"
+        },
+        {
+          "api_value": "arthritis",
+          "label": "Arthritis"
+        },
+        {
+          "api_value": "depression",
+          "label": "Depression"
+        },
+        {
+          "api_value": "anxiety",
+          "label": "Anxiety"
+        },
+        {
+          "api_value": "chronic_pain",
+          "label": "Chronic pain"
+        },
+        {
+          "api_value": "obesity",
+          "label": "Obesity"
+        },
+        {
+          "api_value": "thyroid_disorder",
+          "label": "Thyroid disorder"
+        },
+        {
+          "api_value": "cancer",
+          "label": "Cancer"
+        },
+        {
+          "api_value": "pregnancy",
+          "label": "Pregnancy"
+        }
+      ],
+      "description": "Known medical conditions. Anyone can add one that is not on the list yet. Health information."
+    },
+    {
+      "object": "contacts",
+      "api_name": "allergies",
+      "label": "Allergies",
+      "type": "dropdown",
+      "options": {
+        "single_value": false,
+        "allow_user_add": true,
+        "phi": true
+      },
+      "dropdown_options": [
+        {
+          "api_value": "none_known",
+          "label": "No known allergies"
+        },
+        {
+          "api_value": "penicillin",
+          "label": "Penicillin"
+        },
+        {
+          "api_value": "sulfa",
+          "label": "Sulfa drugs"
+        },
+        {
+          "api_value": "nsaids",
+          "label": "NSAIDs"
+        },
+        {
+          "api_value": "codeine",
+          "label": "Codeine"
+        },
+        {
+          "api_value": "latex",
+          "label": "Latex"
+        },
+        {
+          "api_value": "peanuts",
+          "label": "Peanuts"
+        },
+        {
+          "api_value": "tree_nuts",
+          "label": "Tree nuts"
+        },
+        {
+          "api_value": "shellfish",
+          "label": "Shellfish"
+        },
+        {
+          "api_value": "eggs",
+          "label": "Eggs"
+        },
+        {
+          "api_value": "bee_stings",
+          "label": "Bee stings"
+        }
+      ],
+      "description": "Known allergies, or No known allergies. Anyone can add one that is not on the list yet. Health information."
+    },
+    {
+      "object": "contacts",
+      "api_name": "primary_physician",
+      "label": "Primary physician",
+      "type": "text",
+      "options": {
+        "single_line": true,
+        "phi": true
+      },
+      "description": "The patient's primary care physician, and their clinic if outside the practice."
+    },
+    {
+      "object": "contacts",
+      "api_name": "preferred_pharmacy",
+      "label": "Preferred pharmacy",
+      "type": "text",
+      "options": {
+        "single_line": true,
+        "phi": true
+      },
+      "description": "Pharmacy name and location for prescriptions."
+    },
+    {
+      "object": "contacts",
+      "api_name": "emergency_contact_name",
+      "label": "Emergency contact",
+      "type": "text",
+      "options": {
+        "single_line": true,
+        "phi": true
+      },
+      "description": "Who to call in an emergency."
+    },
+    {
+      "object": "contacts",
+      "api_name": "emergency_contact_phone",
+      "label": "Emergency contact phone",
+      "type": "phone",
+      "options": {
+        "phi": true
+      },
+      "description": "The emergency contact's phone number."
+    },
+    {
+      "object": "contacts",
+      "api_name": "emergency_contact_relationship",
+      "label": "Emergency contact relationship",
+      "type": "dropdown",
+      "options": {
+        "single_value": true,
+        "phi": true
+      },
+      "dropdown_options": [
+        {
+          "api_value": "spouse",
+          "label": "Spouse or partner"
+        },
+        {
+          "api_value": "parent",
+          "label": "Parent"
+        },
+        {
+          "api_value": "child",
+          "label": "Child"
+        },
+        {
+          "api_value": "sibling",
+          "label": "Sibling"
+        },
+        {
+          "api_value": "guardian",
+          "label": "Guardian"
+        },
+        {
+          "api_value": "friend",
+          "label": "Friend"
+        },
+        {
+          "api_value": "other",
+          "label": "Other"
+        }
+      ],
+      "description": "How the emergency contact is related to the patient."
+    },
+    {
+      "object": "contacts",
+      "api_name": "privacy_notice_acknowledged",
+      "label": "Privacy notice acknowledged",
+      "type": "date",
+      "description": "When the patient acknowledged the practice's notice of privacy practices."
+    },
+    {
+      "object": "contacts",
+      "api_name": "consent_to_email",
+      "label": "Consent to email",
+      "type": "dropdown",
+      "options": {
+        "single_value": true
+      },
+      "dropdown_options": [
+        {
+          "api_value": "true",
+          "label": "Yes"
+        },
+        {
+          "api_value": "false",
+          "label": "No"
+        }
+      ],
+      "description": "Yes: the patient agreed to get email about their care (appointments, results, follow-ups). Marketing email follows Opted out of marketing email instead."
+    },
+    {
+      "object": "contacts",
+      "api_name": "consent_to_text",
+      "label": "Consent to text",
+      "type": "dropdown",
+      "options": {
+        "single_value": true
+      },
+      "dropdown_options": [
+        {
+          "api_value": "true",
+          "label": "Yes"
+        },
+        {
+          "api_value": "false",
+          "label": "No"
+        }
+      ],
+      "description": "Yes: the patient agreed to get text messages about their care."
+    },
+    {
+      "object": "contacts",
+      "api_name": "consent_date",
+      "label": "Consent date",
+      "type": "date",
+      "description": "When the patient last gave or changed their email and text consent."
+    },
+    {
+      "object": "services",
+      "api_name": "service_type",
+      "label": "Service type",
+      "type": "dropdown",
+      "options": {
+        "single_value": true,
+        "allow_user_add": true,
+        "phi": true
+      },
+      "dropdown_options": [
+        {
+          "api_value": "consultation",
+          "label": "Consultation"
+        },
+        {
+          "api_value": "follow_up",
+          "label": "Follow-up"
+        },
+        {
+          "api_value": "assessment",
+          "label": "Assessment"
+        },
+        {
+          "api_value": "treatment",
+          "label": "Treatment"
+        },
+        {
+          "api_value": "procedure",
+          "label": "Procedure"
+        },
+        {
+          "api_value": "telehealth",
+          "label": "Telehealth visit"
+        },
+        {
+          "api_value": "lab_work",
+          "label": "Lab work"
+        },
+        {
+          "api_value": "other",
+          "label": "Other"
+        }
+      ],
+      "description": "What was provided. Anyone can add a type that is not on the list yet. Health information."
+    },
+    {
+      "object": "services",
+      "api_name": "service_date",
+      "label": "Service date",
+      "type": "datetime",
+      "description": "When the service was (or is) provided."
+    },
+    {
+      "object": "services",
+      "api_name": "status",
+      "label": "Status",
+      "type": "dropdown",
+      "options": {
+        "single_value": true
+      },
+      "dropdown_options": [
+        {
+          "api_value": "planned",
+          "label": "Planned"
+        },
+        {
+          "api_value": "completed",
+          "label": "Completed"
+        },
+        {
+          "api_value": "cancelled",
+          "label": "Cancelled"
+        },
+        {
+          "api_value": "no_show",
+          "label": "No-show"
+        }
+      ],
+      "description": "Planned, completed, cancelled, or the patient did not come."
+    },
+    {
+      "object": "services",
+      "api_name": "provider",
+      "label": "Provider",
+      "type": "dropdown",
+      "options": {
+        "single_value": true,
+        "auto_append_users": true
+      },
+      "description": "The practitioner who provided the service."
+    },
+    {
+      "object": "services",
+      "api_name": "location",
+      "label": "Location",
+      "type": "dropdown",
+      "options": {
+        "single_value": true,
+        "allow_user_add": true
+      },
+      "dropdown_options": [
+        {
+          "api_value": "in_person",
+          "label": "In person"
+        },
+        {
+          "api_value": "telehealth",
+          "label": "Telehealth"
+        },
+        {
+          "api_value": "home_visit",
+          "label": "Home visit"
+        }
+      ],
+      "description": "Where the service took place."
+    },
+    {
+      "object": "services",
+      "api_name": "duration_minutes",
+      "label": "Duration",
+      "type": "number",
+      "options": {
+        "min": 0,
+        "decimals": 0,
+        "suffix": " min"
+      },
+      "description": "How long the service took, in minutes."
+    },
+    {
+      "object": "services",
+      "api_name": "fee",
+      "label": "Fee",
+      "type": "number",
+      "options": {
+        "min": 0,
+        "decimals": 2,
+        "format": "currency"
+      },
+      "description": "What the service costs the patient or payer, in the CRM's currency."
+    },
+    {
+      "object": "services",
+      "api_name": "notes",
+      "label": "Notes",
+      "type": "text",
+      "options": {
+        "phi": true
+      },
+      "description": "Notes about the service. Health information: shown hidden until pointed at. Keep clinical records in the clinical system; note here what the team needs to follow up."
+    },
+    {
+      "object": "insurance_policies",
+      "api_name": "payer",
+      "label": "Insurance company",
+      "type": "text",
+      "options": {
+        "single_line": true,
+        "phi": true
+      },
+      "description": "The insurer or payer."
+    },
+    {
+      "object": "insurance_policies",
+      "api_name": "plan_type",
+      "label": "Plan type",
+      "type": "dropdown",
+      "options": {
+        "single_value": true,
+        "allow_user_add": true
+      },
+      "dropdown_options": [
+        {
+          "api_value": "hmo",
+          "label": "HMO"
+        },
+        {
+          "api_value": "ppo",
+          "label": "PPO"
+        },
+        {
+          "api_value": "epo",
+          "label": "EPO"
+        },
+        {
+          "api_value": "pos",
+          "label": "POS"
+        },
+        {
+          "api_value": "medicare",
+          "label": "Medicare"
+        },
+        {
+          "api_value": "medicaid",
+          "label": "Medicaid"
+        },
+        {
+          "api_value": "other",
+          "label": "Other"
+        }
+      ],
+      "description": "The kind of plan."
+    },
+    {
+      "object": "insurance_policies",
+      "api_name": "coverage_order",
+      "label": "Coverage",
+      "type": "dropdown",
+      "options": {
+        "single_value": true
+      },
+      "dropdown_options": [
+        {
+          "api_value": "primary",
+          "label": "Primary"
+        },
+        {
+          "api_value": "secondary",
+          "label": "Secondary"
+        },
+        {
+          "api_value": "tertiary",
+          "label": "Tertiary"
+        }
+      ],
+      "description": "Which insurance is billed first for the patient."
+    },
+    {
+      "object": "insurance_policies",
+      "api_name": "member_id",
+      "label": "Member ID",
+      "type": "text",
+      "options": {
+        "single_line": true,
+        "phi": true
+      },
+      "description": "The patient's member or subscriber ID on the card. Health information."
+    },
+    {
+      "object": "insurance_policies",
+      "api_name": "group_number",
+      "label": "Group number",
+      "type": "text",
+      "options": {
+        "single_line": true,
+        "phi": true
+      },
+      "description": "The group number on the card. Health information."
+    },
+    {
+      "object": "insurance_policies",
+      "api_name": "policy_holder",
+      "label": "Policy holder",
+      "type": "text",
+      "options": {
+        "single_line": true,
+        "phi": true
+      },
+      "description": "Who holds the policy, when it is not the patient."
+    },
+    {
+      "object": "insurance_policies",
+      "api_name": "relationship_to_patient",
+      "label": "Holder's relationship to patient",
+      "type": "dropdown",
+      "options": {
+        "single_value": true,
+        "phi": true
+      },
+      "dropdown_options": [
+        {
+          "api_value": "self",
+          "label": "Self"
+        },
+        {
+          "api_value": "spouse",
+          "label": "Spouse or partner"
+        },
+        {
+          "api_value": "parent",
+          "label": "Parent"
+        },
+        {
+          "api_value": "guardian",
+          "label": "Guardian"
+        },
+        {
+          "api_value": "other",
+          "label": "Other"
+        }
+      ],
+      "description": "How the policy holder is related to the patient."
+    },
+    {
+      "object": "insurance_policies",
+      "api_name": "start_date",
+      "label": "Start date",
+      "type": "date",
+      "description": "When coverage starts."
+    },
+    {
+      "object": "insurance_policies",
+      "api_name": "end_date",
+      "label": "End date",
+      "type": "date",
+      "description": "When coverage ends, if known."
+    }
+  ],
+  "options": [
+    {
+      "object": "deals",
+      "property": "pipeline",
+      "api_value": "patient_journey",
+      "label": "Patient journey"
+    },
+    {
+      "object": "deals",
+      "property": "stage",
+      "api_value": "inquiry",
+      "label": "Inquiry",
+      "details": {
+        "parent_values": [
+          "patient_journey"
+        ],
+        "probability": 0.1
+      }
+    },
+    {
+      "object": "deals",
+      "property": "stage",
+      "api_value": "consult_booked",
+      "label": "Consult booked",
+      "details": {
+        "parent_values": [
+          "patient_journey"
+        ],
+        "probability": 0.3
+      }
+    },
+    {
+      "object": "deals",
+      "property": "stage",
+      "api_value": "in_treatment",
+      "label": "In treatment",
+      "details": {
+        "parent_values": [
+          "patient_journey"
+        ],
+        "probability": 0.7
+      }
+    },
+    {
+      "object": "deals",
+      "property": "stage",
+      "api_value": "follow_up",
+      "label": "Follow-up",
+      "details": {
+        "parent_values": [
+          "patient_journey"
+        ],
+        "probability": 0.9
+      }
+    },
+    {
+      "object": "deals",
+      "property": "stage",
+      "api_value": "care_completed",
+      "label": "Completed",
+      "details": {
+        "parent_values": [
+          "patient_journey"
+        ],
+        "is_closed": true,
+        "is_won": true,
+        "probability": 1
+      }
+    },
+    {
+      "object": "deals",
+      "property": "stage",
+      "api_value": "did_not_proceed",
+      "label": "Did not proceed",
+      "details": {
+        "parent_values": [
+          "patient_journey"
+        ],
+        "is_closed": true,
+        "is_won": false,
+        "probability": 0
+      }
+    }
+  ],
+  "scope_existing_options": [
+    {
+      "object": "deals",
+      "property": "stage",
+      "parent_value": "sales",
+      "note": "so the sales pipeline's stages do not show on the patient journey"
+    }
+  ],
+  "association_labels": [
+    {
+      "from": "services",
+      "to": "contacts",
+      "label": "Patient",
+      "inverse_label": "Service received"
+    },
+    {
+      "from": "insurance_policies",
+      "to": "contacts",
+      "label": "Insured patient",
+      "inverse_label": "Insurance policy"
+    }
+  ]
+}

@@ -204,3 +204,11 @@ test('the defense quote template parses, its query reads only part names and qua
   });
   for (const gone of ['Terms and shipping', 'Kit contents', 'Estimated freight', 'Notes and special terms', 'Through partner']) assert.ok(!bare.includes(gone), `"${gone}" on an empty quote`);
 });
+
+test('the healthcare manifest marks health fields as PHI and consent fields not', async () => {
+  const m = await loadManifest('healthcare');
+  const phi = (object: string, name: string) => m.properties?.find((p) => p.object === object && p.api_name === name)?.options?.phi === true;
+  for (const name of ['date_of_birth', 'medications', 'medical_conditions', 'allergies', 'patient_id', 'emergency_contact_phone']) assert.ok(phi('contacts', name), `contacts.${name} should be PHI`);
+  for (const name of ['consent_to_email', 'consent_to_text', 'privacy_notice_acknowledged']) assert.ok(!phi('contacts', name), `contacts.${name} should not be PHI`);
+  assert.ok(phi('services', 'notes') && phi('insurance_policies', 'member_id'));
+});

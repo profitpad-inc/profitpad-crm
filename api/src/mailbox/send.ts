@@ -5,7 +5,7 @@ import { ApiError, badRequest, notFound } from '../errors.js';
 import { recordFilter, type Principal } from '../auth.js';
 import { getObject, type ObjectDef } from '../registry.js';
 import { assertAccessible, createRecord } from '../records.js';
-import { fileSummaries, readFileBytes } from '../files.js';
+import { fileSummaries, readFileBytesForJob } from '../files.js';
 import { cleanEmailHtml, htmlToText, MAX_BODY, tightParagraphs, withSignature } from './html.js';
 import { buildMime } from './mime.js';
 import { domainOf, loadProviders, MailAuthError, MailSendError, sendMessage, type MailProvider, type OutgoingMessage } from './providers.js';
@@ -263,7 +263,8 @@ export async function deliver(emailId: string, opts: { retry: boolean }): Promis
     if (!cfg?.enabled) throw new MailAuthError(`${row.provider === 'google' ? 'Google' : 'Microsoft'} sending is turned off in Settings > Mailboxes`);
     const attachments = [];
     for (const id of row.file_ids) {
-      const f = await readFileBytes(pool, SYSTEM, id, MAX_ATTACHMENT_BYTES);
+      // the sender's access to each file was checked when the email was queued
+      const f = await readFileBytesForJob(pool, id, MAX_ATTACHMENT_BYTES);
       attachments.push({ filename: f.name ?? 'attachment', contentType: f.mime_type ?? 'application/octet-stream', content: f.bytes });
     }
     // the record keeps the body as written; the sent copy carries the tracking

@@ -3,6 +3,7 @@ import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { isIP } from 'node:net';
 import { pool } from './db.js';
+import { requireAllowedHost } from './strict-mode.js';
 import { ApiError, badRequest, forbidden, notFound } from './errors.js';
 import { hasPermission, requireScope, type Principal } from './auth.js';
 import { approvalChange, approvalNotice, approvalOut, approveUrl, type ApprovalRow } from './approval.js';
@@ -408,6 +409,7 @@ async function payloadFor(p: Principal, key: string | null, data: unknown, view:
 async function callOut(p: Principal, i: IntegrationRow, data: unknown, view: { slug: string; name: string | null; draft: boolean } | null) {
   const payload = await payloadFor(p, i.key, data, view);
   let answer: OutsideAnswer;
+  await requireAllowedHost(i.url);
   try {
     answer = await send(targetOf(i), payload);
   } catch (err) {
@@ -486,6 +488,7 @@ export async function testIntegrationUrl(p: Principal, input: { url: unknown; da
     if (!input.secret_value || /[\r\n]/.test(input.secret_value) || input.secret_value.length > 2000) throw badRequest('secret_value must be text up to 2000 characters, on one line');
   }
   rateLimit(p, `url:${new URL(url).host}`);
+  await requireAllowedHost(url);
   const sent = input.data ?? { test: true };
   const payload = await payloadFor(p, input.key ?? null, sent, null, true);
   let answer: OutsideAnswer;

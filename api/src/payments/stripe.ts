@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import Stripe from 'stripe';
 import { pool, type Db } from '../db.js';
+import { requireVendor } from '../strict-mode.js';
 
 // Stripe Connect with Accounts v2 (docs/architecture.md "Payments"). ProfitPad
 // is the platform (STRIPE_SECRET_KEY); each tenant gets its own Stripe account
@@ -131,6 +132,7 @@ export interface CheckoutInput {
 // methods). Canadian pre-authorized debit needs its agreement terms on every
 // session; a one-time payment is an "interval" agreement for this checkout.
 export async function createCheckout(input: CheckoutInput): Promise<Stripe.Checkout.Session> {
+  await requireVendor('stripe');
   const currency = input.currency.toLowerCase();
   return stripe().checkout.sessions.create(
     {

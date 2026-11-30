@@ -56,7 +56,29 @@ http://web {
 	respond 404
 }
 
+# TLS when Caddy gets the certificate itself (PCRM_CADDY_TLS=on in .env, set
+# by install.sh when PCRM_SITE_ADDRESS is a name): TLS 1.2 and 1.3 only, and
+# for 1.2 only forward-secret AEAD ciphers. Behind a reverse proxy
+# (PCRM_SITE_ADDRESS=:80) Caddy has no TLS to configure, the proxy does it
+# (deploy/install/nginx-proxy.conf), and a tls block there would stop Caddy
+# from starting, so the default is off.
+(tls-on) {
+	tls {
+		protocols tls1.2 tls1.3
+		ciphers TLS_ECDHE_ECDSA_WITH_AES_256_GCM_SHA384 TLS_ECDHE_RSA_WITH_AES_256_GCM_SHA384 TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256 TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256 TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256 TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
+	}
+}
+(tls-off) {
+}
+
 {$PCRM_SITE_ADDRESS::80} {
+	import tls-{$PCRM_CADDY_TLS:off}
+
+	# HTTPS only from the first visit on, for a year, in both modes (behind a
+	# proxy the browser gets this over the proxy's HTTPS; over plain HTTP
+	# browsers ignore it). "?" leaves a value the API set alone.
+	header ?Strict-Transport-Security "max-age=31536000; includeSubDomains"
+
 	# Per visitor, on top of the API's own limits: sign-in 20 a minute, public
 	# quote/form/booking routes 30, OAuth for connected apps 60 (AI services
 	# call the token endpoint for many users from shared addresses).

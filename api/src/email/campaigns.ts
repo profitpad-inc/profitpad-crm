@@ -3,6 +3,7 @@ import { pool, withTx, type Db } from '../db.js';
 import { ApiError, badRequest } from '../errors.js';
 import type { Principal } from '../auth.js';
 import { onWrite } from '../records.js';
+import { securitySettings } from '../strict-mode.js';
 import { currentMembersSql, loadList, type ListRow } from '../lists/members.js';
 import { fromHeader, loadEmailSettings, marketingSender, missing, readySettings, replyDomain, replyToFor, type EmailSettings } from './settings.js';
 import { newReplyToken, oneClickUrl, unsubscribePageUrl, unsubscribeToken } from './links.js';
@@ -369,7 +370,7 @@ export async function sendToMore(id: string, p: Principal, contactIds: string[])
 // ---- sending ---------------------------------------------------------------------
 
 function messageFor(s: EmailSettings, campaign: CampaignRow, to: string, subject: string, html: string,
-  replyToken: string | null, unsub: string | null, emailId: string, row: { step_id: string; variant_id: string | null }): PostmarkMessage {
+  replyToken: string | null, unsub: string | null, emailId: string, row: { step_id: string; variant_id: string | null }, track = true): PostmarkMessage {
   const oneClick = unsub ? oneClickUrl(unsub) : null;
   return {
     From: (({ name, address }) => fromHeader(name, address))(marketingSender(s, campaign)),
@@ -382,8 +383,9 @@ function messageFor(s: EmailSettings, campaign: CampaignRow, to: string, subject
     Headers: oneClick
       ? [{ Name: 'List-Unsubscribe', Value: `<${oneClick}>` }, { Name: 'List-Unsubscribe-Post', Value: 'List-Unsubscribe=One-Click' }]
       : [],
-    TrackOpens: true,
-    TrackLinks: 'HtmlAndText',
+    // Settings > Security can turn tracking off (off when Strict mode starts)
+    TrackOpens: track,
+    TrackLinks: track ? 'HtmlAndText' : 'None',
     Metadata: { email_id: emailId, campaign_id: campaign.id, step_id: row.step_id, variant_id: row.variant_id ?? '' },
     MessageStream: s.broadcast_stream
   };
@@ -449,6 +451,7 @@ async function sendCampaignBatch(campaignId: string, log: Logger): Promise<numbe
   };
 
   const msgs: PostmarkMessage[] = [];
+  const track = (await securitySettings()).campaignTracking;
   const sent: { row: OutboxRow; emailId: string }[] = [];
   const skipped: { id: number; why: string }[] = [];
   await withTx(EMAIL_ACTOR, async (c) => {
@@ -482,7 +485,7 @@ async function sendCampaignBatch(campaignId: string, log: Logger): Promise<numbe
         }, [{ object: 'pc_0010', id: row.contact_id }, { object: 'pc_0058', id: campaignId }]);
         await c.query('update auth.email_outbox set email_id = $2 where id = $1', [row.id, emailId]);
       }
-      msgs.push(messageFor(s, d.campaign, who.email, rendered.subject, rendered.html, replyToken, unsub, emailId, row));
+      msgs.push(messageFor(s, d.campaign, who.email, rendered.subject, rendered.html, replyToken, unsub, emailId, row, track));
       sent.push({ row, emailId });
     }
     if (skipped.length) {

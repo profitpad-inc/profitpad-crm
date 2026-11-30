@@ -1,5 +1,6 @@
 import { pool, withTx } from '../db.js';
 import { loadProviders, MailAuthError, providerReady, serviceToken, type ProviderRow } from '../mailbox/providers.js';
+import { requireVendor } from '../strict-mode.js';
 import { loadZoom, zoomMeetingId, zoomReady, zoomRecording } from './zoom.js';
 
 // Recordings and transcripts of marked and booked online meetings
@@ -93,6 +94,7 @@ async function zoomMedia(job: Job): Promise<Found> {
 // ---- Google Meet ----------------------------------------------------------------------------
 
 async function meetGet<T>(token: string, path: string): Promise<{ status: number; data: T }> {
+  await requireVendor('google_workspace');
   const res = await fetch(meetUrl() + path, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) });
   const data = (await res.json().catch(() => ({}))) as T & { error?: { message?: string } };
   if (res.status === 404) return { status: 404, data };
@@ -153,6 +155,7 @@ async function meetMedia(job: Job, cfg: ProviderRow): Promise<Found> {
 // ---- Teams ----------------------------------------------------------------------------------
 
 async function teamsMedia(job: Job, cfg: ProviderRow): Promise<Found> {
+  await requireVendor('microsoft_365');
   if (!job.mailbox) return { recordingUrl: null, transcript: null, more: false };
   const token = await serviceToken(cfg, job.mailbox, 'meet');
   const user = `${graphUrl()}/users/${encodeURIComponent(job.mailbox)}`;

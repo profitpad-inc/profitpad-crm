@@ -147,6 +147,12 @@ export function cachedPropertyById(id: string): { obj: ObjectDef; prop: Property
   return null;
 }
 
+// An object from the last loaded registry, without a query (null before the
+// first load). Access filters built synchronously use it.
+export function cachedObject(key: string): ObjectDef | null {
+  return cached?.byKey.get(key) ?? null;
+}
+
 export async function getObject(key: string): Promise<ObjectDef> {
   const reg = await getRegistry();
   const obj = reg.byKey.get(key);

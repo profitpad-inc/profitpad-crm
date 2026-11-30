@@ -5,6 +5,7 @@ import { hasPermission, requireRecentSignIn, requireScope } from './auth.js';
 import { getObject, getProperty, type ObjectDef } from './registry.js';
 import { open, seal, secretBoxReady } from './secret-box.js';
 import { logEvent } from './audit.js';
+import { requireVendor } from './strict-mode.js';
 
 // Address autocomplete (migration 0069, Settings → Address autocomplete,
 // web/src/components/AddressInput.tsx). Once an admin adds a Google Maps API
@@ -162,6 +163,7 @@ class GoogleError extends Error {
 }
 
 async function google(apiKey: string, path: string, init: { method: 'GET' | 'POST'; body?: unknown; fieldMask?: string }): Promise<any> {
+  await requireVendor('google_maps');
   let res: Response;
   try {
     res = await fetch(`${PLACES}${path}`, {

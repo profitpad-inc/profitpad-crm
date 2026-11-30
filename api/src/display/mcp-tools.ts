@@ -8,6 +8,7 @@ import {
   APP_MIME, buildListCard, buildRecordCard, displayNote, DISPLAY_HTML, DISPLAY_URI, listMarkdown, recordMarkdown, type ListCard, type RecordCard
 } from './cards.js';
 import { buildChartCard, chartMarkdown, type ChartCard } from './charts.js';
+import { logRecordRead } from '../access-log.js';
 
 // show_record and show_records: the CRM's own card for a record or a list of
 // records, drawn in the chat by the MCP App resource (cards.ts explains).
@@ -45,13 +46,13 @@ export function registerDisplayTools(server: McpServer, p: Principal, crmTitle: 
     description: 'How the CRM shows a record or a list of records in a chat (show_record, show_records).',
     mimeType: APP_MIME,
     // the page loads Inter from Google Fonts and nothing else
-    _meta: { ui: { prefersBorder: false, csp: { resourceDomains: ['https://fonts.googleapis.com', 'https://fonts.gstatic.com'] } } }
+    _meta: { ui: { prefersBorder: false, csp: { resourceDomains: [] } } }
   }, async (uri) => ({
     contents: [{
       uri: uri.href,
       mimeType: APP_MIME,
       text: DISPLAY_HTML,
-      _meta: { ui: { prefersBorder: false, csp: { resourceDomains: ['https://fonts.googleapis.com', 'https://fonts.gstatic.com'] } } }
+      _meta: { ui: { prefersBorder: false, csp: { resourceDomains: [] } } }
     }]
   }));
 
@@ -70,7 +71,9 @@ export function registerDisplayTools(server: McpServer, p: Principal, crmTitle: 
     requireScope(p, 'read');
     // getRecord checks the role, and lets an @mentioned user read that one record
     const obj = await objectForWrite(object);
-    return buildRecordCard(p, obj, id, { properties, associations, title: crmTitle });
+    const shown = await buildRecordCard(p, obj, id, { properties, associations, title: crmTitle });
+    await logRecordRead(p, obj, id);
+    return shown;
   }));
 
   server.registerTool('show_records', {

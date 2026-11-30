@@ -50,6 +50,7 @@ import { approvalNextStep } from './approval.js';
 import { assignRecord, loadRotation, rotationId } from './rotations/service.js';
 import { rotationOps, rotationsForPicker } from './rotations/routes.js';
 import { clientRequestIdArg, once } from './request-ids.js';
+import { logRecordRead } from './access-log.js';
 import {
   deleteUserMenu, HOTBAR_MAX, isAdmin, listMenus, loadFormsSettings, loadTheme, saveDefaultMenu, saveEmbedDomains, saveGroupMenu, saveUserMenuAsAdmin, THEME_KEYS,
   updateTheme, type MenuBody
@@ -296,6 +297,7 @@ export function buildServer(p: Principal, icons: { src: string; mimeType: string
     // getRecord checks the role, and lets an @mentioned user read that one record (via_mention)
     const obj = await objectForWrite(object);
     const rec = await getRecord(pool, obj, p, id, properties, (associations ?? []).map((a) => ({ object: a })));
+    await logRecordRead(p, obj, rec.id, req);
     return { ...rec, url: recordUrl(obj.api_name, id) };
   }));
 
@@ -1130,7 +1132,7 @@ function registerAdminTools(server: McpServer, p: Principal, req?: FastifyReques
     requireTemplateAdmin(p);
     const t = await loadTemplate(pool, template);
     const id = record_id || (await sampleRecord(t.object));
-    const { data, warnings } = await templateData(t, id, !published);
+    const { data, warnings } = await templateData(t, id, !published, p);
     return { record_id: id, warnings, data };
   }));
 
@@ -1149,7 +1151,7 @@ function registerAdminTools(server: McpServer, p: Principal, req?: FastifyReques
       requireTemplateAdmin(p);
       const t = await loadTemplate(pool, template);
       const id = record_id || (await sampleRecord(t.object));
-      const out = await renderTemplate(t, id, !published);
+      const out = await renderTemplate(t, id, !published, p);
       const [shot, pdf] = await Promise.all([renderScreenshot(t, out.html, !!full_page), renderPdf(t, out.html)]);
       return {
         content: [

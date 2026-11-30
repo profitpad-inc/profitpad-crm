@@ -4,7 +4,8 @@ import {
   Ticket, User, Users, Wrench, Zap, BarChart3, LayoutDashboard, MessageSquare, Globe, type LucideIcon, type LucideProps
 } from 'lucide-react';
 import { List, Send } from 'lucide-react';
-import type { ComponentType, ReactNode } from 'react';
+import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
+import { phiHoverEnd, phiHoverStart, usePhiReveal } from './phi-reveal';
 import { useAppMaybe } from './app-context';
 import { ViewIcon } from './lucide-icons';
 import type { CrmRecord, Property } from './api';
@@ -232,6 +233,46 @@ function UrlLink({ href }: { href: string }) {
 // large dot or a pill, as the property's color_display says ('' when empty,
 // like formatValue).
 export function displayValue(p: Property, value: unknown): ReactNode {
+  const shown = plainDisplayValue(p, value);
+  if (p.options.phi === true && shown !== '' && shown !== null && shown !== undefined) return <PhiValue>{shown}</PhiValue>;
+  return shown;
+}
+
+// Health information (property option phi, migration 0177): on a computer the
+// value is not on the page until the viewer points at it or moves keyboard
+// focus to it. On touch screens (phones, tablets) it shows as usual: no one
+// is usually looking over a phone, and the user asked for it that way.
+// Pointing at any one PHI value shows all of them on the page, and the Show
+// PHI button shows them all for a minute (lib/phi-reveal.ts). Editing always
+// shows the real value.
+const NO_HOVER = typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(hover: none)').matches;
+
+export function PhiValue({ children }: { children: ReactNode }) {
+  const [focused, setFocused] = useState(false);
+  const reveal = usePhiReveal();
+  const hovered = useRef(false);
+  // a value that leaves the page while pointed at must not keep the others shown
+  useEffect(() => () => { if (hovered.current) phiHoverEnd(); }, []);
+  if (NO_HOVER) return <>{children}</>;
+  const shown = focused || reveal.hover || reveal.until > Date.now();
+  return (
+    <span
+      className={`phi-value${shown ? ' shown' : ''}`}
+      tabIndex={0}
+      onMouseEnter={() => { if (!hovered.current) { hovered.current = true; phiHoverStart(); } }}
+      onMouseLeave={() => { if (hovered.current) { hovered.current = false; phiHoverEnd(); } }}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
+      aria-label={shown ? undefined : 'Health information, point at it to show'}
+      title={shown ? undefined : 'Point at it to show'}
+    >
+      {shown ? children : <span className="phi-mask" aria-hidden>••••••</span>}
+    </span>
+  );
+}
+
+// displayValue without the PHI wrapper, for callers that wrap it themselves
+export function plainDisplayValue(p: Property, value: unknown): ReactNode {
   // email and phone lists (tables, merge, history): the primary, then how many more
   if (p.type === 'email' || p.type === 'phone') {
     const list = entriesOf(value);

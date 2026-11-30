@@ -10,6 +10,7 @@ import type { SearchRequest } from '../search.js';
 import { applyBulk } from '../bulk-jobs.js';
 import { listActivities } from '../activities.js';
 import { decodeOffset, encodeOffset, ASSOCIATED_DEFAULT, ASSOCIATED_MAX, associatedPage, associatedSummary, pageLimit } from '../associated.js';
+import { logRecordRead } from '../access-log.js';
 
 type ObjParams = { object: string };
 type RecParams = { object: string; id: string };
@@ -99,6 +100,7 @@ export async function recordRoutes(app: FastifyInstance) {
     const associations = parseAssociationQuery(req.query.associations, req.query.association_properties);
     const record = await getRecord(pool, obj, req.principal!, req.params.id, props(req.query), associations);
     record.can_edit = await canEditRecord(pool, obj, req.principal!, record.id);
+    await logRecordRead(req.principal!, obj, record.id, req);
     return record;
   });
 

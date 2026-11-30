@@ -27,6 +27,8 @@ import { Settings } from './pages/Settings';
 import { CustomView } from './pages/CustomView';
 import { CardScanner } from './pages/CardScanner';
 import { SignedInAsBanner } from './components/SignedInAsBanner';
+import { StrictModeBanner } from './components/StrictModeBanner';
+import { IdleSignOut } from './components/IdleSignOut';
 import { applyMode, getColorMode, resolveMode } from './lib/theme';
 import { Loading } from './components/Loading';
 
@@ -41,6 +43,8 @@ function Layout() {
       {!mobile && <Sidebar />}
       <div className="main-col">
         <SignedInAsBanner />
+        <StrictModeBanner />
+        <IdleSignOut />
         <main className="main">
           <Outlet />
         </main>

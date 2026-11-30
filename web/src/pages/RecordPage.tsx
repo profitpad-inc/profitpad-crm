@@ -1,10 +1,10 @@
 import { Fragment, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Archive, ArrowDownLeft, ArrowRight, ArrowUpRight, AtSign, BellOff, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, EllipsisVertical, ExternalLink, File as FileIcon, History, Inbox, KeyRound, Link2, Lock, MapPin, MessageSquare, Mails, Paperclip, Pencil, Plus, Table2, Tag, Unlink, X } from 'lucide-react';
-import { fileInfo, formatBytes } from '../lib/files';
+import { fileInfo, formatBytes, uploadFile } from '../lib/files';
 import { api, ApiError, can, getAssociationLabels, getSchema, type AssociationLabel, type CrmRecord, type ObjectDef, type Property, type SearchResult } from '../lib/api';
 import { useApp } from '../lib/app-context';
-import { displayName, displayValue, formatValue, initials, isButton, nameProperties, objectIcon, recordName, isUrlDisplay } from '../lib/display';
+import { displayName, displayValue, formatValue, initials, isButton, nameProperties, objectIcon, PhiValue, plainDisplayValue, recordName, isUrlDisplay } from '../lib/display';
 import { Menu, Modal, PropertyInput, fromInput, isEditable, toInput } from '../components/ui';
 import { GROUP_ORDER, addressText, useAddressGroups, withAddressesTogether, type AddressGroup } from '../components/AddressInput';
 import { PublicLinkCard } from '../components/PublicLinkCard';
@@ -54,6 +54,8 @@ import { useIsMobile, useMediaQuery } from '../lib/use-mobile';
 import { useHoldTapsOutside, usePinWhileEditing } from '../lib/pin-editor';
 import { Loading, Spinner } from '../components/Loading';
 import { HIDDEN_PROPS } from '../lib/hidden-props';
+import { RecordAccessLog } from '../components/RecordAccessLog';
+import { PhiRevealButton } from '../components/PhiRevealButton';
 
 // a contact's additional emails, as stored ("a@x.com; b@y.com")
 
@@ -1263,6 +1265,7 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
 
   return (
     <div className="props" ref={listRef}>
+      {schema.properties.some((p) => p.options.phi === true) && <div className="phi-reveal-row"><PhiRevealButton /></div>}
       {section('main', `About this ${schema.label_singular.toLowerCase()}`, main)}
       {extraSections.map((sec) => <Fragment key={sec.key}>{section(sec.key, sec.title, sec.list)}</Fragment>)}
       {section('system', 'System', system)}
@@ -1857,7 +1860,10 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
       ) : tab === 'page_views' ? (
         <PageViewsCard contactId={id} bare />
       ) : tab === 'changes' ? (
-        <ChangeHistory object={object} id={id} schema={schema} />
+        <>
+          <ChangeHistory object={object} id={id} schema={schema} />
+          <RecordAccessLog object={object} id={id} />
+        </>
       ) : (
         <div className="timeline">
           {!hasAny && createButton && <div className="field-row history-filters">{createButton}</div>}
@@ -2754,17 +2760,23 @@ function changeBatches(entries: ChangeEntry[]): ChangeEntry[][] {
 }
 
 // A value as the property shows it elsewhere; JSON only for shapes no property type explains.
+// Health information (option phi) stays hidden until pointed at, as everywhere.
 function historyValue(p: Property | undefined, value: unknown): ReactNode {
+  const shown = historyValueShown(p, value);
+  return p?.options.phi === true && shown !== '' && value !== null && value !== undefined ? <PhiValue>{shown}</PhiValue> : shown;
+}
+
+function historyValueShown(p: Property | undefined, value: unknown): ReactNode {
   if (p) {
     // date and datetime history shows the stored value (timestamptz), the pretty one on hover
     const dateLike = (t: string | undefined) => t === 'date' || t === 'datetime';
     if (typeof value === 'string' && (dateLike(p.type) || (p.type === 'calculation' && dateLike(p.calc_output_type)))) {
-      const pretty = displayValue(p, value);
+      const pretty = plainDisplayValue(p, value);
       return <span title={typeof pretty === 'string' && pretty !== value ? pretty : undefined}>{value}</span>;
     }
     // a button or link property's history shows the address as plain text, not a link
     // email and phone lists: every entry
-    const shown = isButton(p) || isUrlDisplay(p) || isMultiType(p) ? formatValue(p, value) : displayValue(p, value);
+    const shown = isButton(p) || isUrlDisplay(p) || isMultiType(p) ? formatValue(p, value) : plainDisplayValue(p, value);
     if (shown !== '') return shown;
   }
   if (typeof value === 'string' || typeof value === 'number') return String(value);
@@ -3231,6 +3243,9 @@ export function AssociationCard({ self, selfId, selfRecord, other, items, total,
   const navigate = useNavigate();
   const meta = objectByName.get(other);
   const [adding, setAdding] = useState(false);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const phiNext = useRef<boolean | undefined>(undefined);
+  const [uploading, setUploading] = useState<string | null>(null);
   // the add-line dialog, or the create dialog for a quote or invoice made from a deal
   const [dialog, setDialog] = useState<'line' | 'create' | null>(null);
   // the line and field to highlight when the dialog is opened from a row
@@ -3372,11 +3387,36 @@ export function AssociationCard({ self, selfId, selfRecord, other, items, total,
   const newLines = other === 'lines' && self !== 'products';
   // a line has one product
   const full = self === 'lines' && items.length > 0;
-  // the + offers a new record or an existing one; files are uploaded on their own page and lines have their own dialog
+  // the + offers a new record or an existing one; files are uploaded here (Upload files) and lines have their own dialog
   const canCreate = other !== 'files' && other !== 'lines';
   // a quote or invoice made from a deal copies its lines, amount and currency, then opens
   const fromDeal = self === 'deals' && (other === 'quotes' || other === 'invoices');
   const label = meta.label_singular.toLowerCase();
+
+  // Files card: upload straight onto this record (associated with it). On a
+  // contact the menu asks whether the files hold health information (PHI);
+  // elsewhere the server's default applies (PHI in Strict mode).
+  function pickFiles(phi: boolean | undefined) {
+    phiNext.current = phi;
+    fileInput.current?.click();
+  }
+  async function uploadPicked(list: FileList | null) {
+    const picked = [...(list ?? [])];
+    if (!picked.length) return;
+    setError(null);
+    try {
+      for (const [i, f] of picked.entries()) {
+        await uploadFile(f, { associate_with: { object: self, id: selfId }, ...(phiNext.current === undefined ? {} : { contains_phi: phiNext.current }) },
+          (fraction) => setUploading(`Uploading ${picked.length > 1 ? `${i + 1} of ${picked.length}` : f.name}… ${Math.round(fraction * 100)}%`));
+      }
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setUploading(null);
+      await onChanged();
+    }
+  }
+
   return (
     <div className="card assoc-card">
       <div className="card-head">
@@ -3390,7 +3430,33 @@ export function AssociationCard({ self, selfId, selfRecord, other, items, total,
             <Table2 size={15} strokeWidth={1.75} />
           </Link>
         )}
-        {editable && !full && !(other === 'lines' && self === 'products') && (
+        {other === 'files' && (
+          <input ref={fileInput} type="file" multiple hidden onChange={(e) => { uploadPicked(e.target.files); e.target.value = ''; }} />
+        )}
+        {editable && other === 'files' && !adding ? (
+          <Menu
+            align="right"
+            trigger={(toggle) => (
+              <button className="icon-btn push-right" onClick={toggle} aria-label={`Add ${label}`} disabled={!!uploading}>
+                <Plus size={16} />
+              </button>
+            )}
+          >
+            {(close) => (
+              <>
+                {self === 'contacts' ? (
+                  <>
+                    <button onClick={() => { close(); pickFiles(true); }}>Upload PHI files</button>
+                    <button onClick={() => { close(); pickFiles(false); }}>Upload other files</button>
+                  </>
+                ) : (
+                  <button onClick={() => { close(); pickFiles(undefined); }}>Upload files</button>
+                )}
+                <button onClick={() => { close(); setAdding(true); }}>Associate an existing {label}</button>
+              </>
+            )}
+          </Menu>
+        ) : editable && !full && !(other === 'lines' && self === 'products') && (
           canCreate && !adding ? (
             <Menu
               align="right"
@@ -3414,6 +3480,7 @@ export function AssociationCard({ self, selfId, selfRecord, other, items, total,
           )
         )}
       </div>
+      {uploading && <div className="card-empty" role="status">{uploading}</div>}
       {linesLocked && <div className="card-empty card-locked"><Lock size={12} aria-hidden /> Locked because the quote is accepted.</div>}
       {dialog === 'line' && (
         <LineItemsEditor

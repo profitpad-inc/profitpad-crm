@@ -1,0 +1,150 @@
+import type { FastifyInstance } from 'fastify';
+import { pool } from '../db.js';
+import { badRequest, forbidden } from '../errors.js';
+import { hasPermission, isSuperAdmin, requireRecentSignIn, type Principal } from '../auth.js';
+import { logEvent } from '../audit.js';
+import {
+  STRICT_IDLE_MINUTES, STRICT_MODE, VENDORS, forgetSecuritySettings, isVendor, securitySettings, vendorsInUse, type Vendor
+} from '../strict-mode.js';
+
+// Settings > Security: Strict mode, agreements with outside services, allowed
+// domains, the MCP switch, campaign tracking and the idle timeout
+// (strict-mode.ts, migration 0172).
+
+function requireSecurityAdmin(p: Principal): void {
+  if (p.oauth || !isSuperAdmin(p)) throw forbidden('only Super Admins can change security settings');
+  requireRecentSignIn(p);
+}
+
+async function overview() {
+  const [s, agreed, domains, used, reporting] = await Promise.all([
+    securitySettings(),
+    pool.query('select vendor, confirmed_by, confirmed_at, note from auth.vendor_agreements'),
+    pool.query('select domain, added_by, added_at from auth.outbound_domains order by domain'),
+    vendorsInUse(),
+    // the read-only reporting login reads every row, past roles and hidden
+    // properties (docs/RULES.md); Strict mode warns while it can sign in
+    pool.query("select rolcanlogin from pg_roles where rolname = 'reporting_reader'")
+  ]);
+  const byVendor = new Map(agreed.rows.map((r) => [r.vendor as string, r]));
+  const vendors = (Object.keys(VENDORS) as Vendor[]).map((id) => {
+    const a = byVendor.get(id);
+    return {
+      id,
+      name: VENDORS[id].name,
+      used_for: VENDORS[id].usedFor,
+      in_use: used.has(id),
+      agreement: a ? { confirmed_by: a.confirmed_by, confirmed_at: a.confirmed_at, note: a.note } : null,
+      locked: STRICT_MODE && !a
+    };
+  });
+  return {
+    strict_mode: STRICT_MODE,
+    strict_mode_since: s.strictModeSince,
+    mcp_enabled: s.mcpEnabled,
+    campaign_tracking: s.campaignTracking,
+    idle_minutes: s.idleMinutes,
+    access_log_days: s.accessLogDays,
+    idle_minutes_effective: s.idleMinutes ?? (STRICT_MODE ? STRICT_IDLE_MINUTES : null),
+    vendors,
+    // services set up and in use that Strict mode stops sending to
+    locked: vendors.filter((v) => v.locked && v.in_use).map((v) => v.id),
+    outbound_domains: domains.rows,
+    reporting_login: Boolean(reporting.rows[0]?.rolcanlogin)
+  };
+}
+
+const DOMAIN_RE = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+
+export async function strictModeRoutes(app: FastifyInstance) {
+  app.get('/v1/security/settings', async (req) => {
+    const p = req.principal!;
+    if (!isSuperAdmin(p) && !hasPermission(p, 'security_log', { write: false })) throw forbidden('security settings need the Security log permission');
+    return overview();
+  });
+
+  app.put<{ Body: { mcp_enabled?: unknown; campaign_tracking?: unknown; idle_minutes?: unknown; access_log_days?: unknown } }>('/v1/security/settings', async (req) => {
+    const p = req.principal!;
+    requireSecurityAdmin(p);
+    const b = req.body ?? {};
+    const sets: string[] = [];
+    const params: unknown[] = [];
+    const details: Record<string, unknown> = {};
+    for (const key of ['mcp_enabled', 'campaign_tracking'] as const) {
+      if (b[key] === undefined) continue;
+      if (typeof b[key] !== 'boolean') throw badRequest(`${key} must be true or false`);
+      params.push(b[key]);
+      sets.push(`${key} = $${params.length}`);
+      details[key] = b[key];
+    }
+    if (b.idle_minutes !== undefined) {
+      const m = b.idle_minutes;
+      if (m !== null && !(Number.isInteger(m) && (m as number) >= 5 && (m as number) <= 1440)) throw badRequest('idle_minutes must be a whole number from 5 to 1440, or null for the default');
+      params.push(m);
+      sets.push(`idle_minutes = $${params.length}`);
+      details.idle_minutes = m;
+    }
+    if (b.access_log_days !== undefined) {
+      const d = b.access_log_days;
+      if (!(Number.isInteger(d) && (d as number) >= 365 && (d as number) <= 3650)) throw badRequest('access_log_days must be a whole number from 365 to 3650');
+      params.push(d);
+      sets.push(`access_log_days = $${params.length}`);
+      details.access_log_days = d;
+    }
+    if (!sets.length) throw badRequest('nothing to change');
+    params.push(p.actor);
+    await pool.query(`update auth.security_settings set ${sets.join(', ')}, updated_by = $${params.length}, updated_at = now() where id`, params);
+    forgetSecuritySettings();
+    await logEvent(req, 'settings.updated', { target: { type: 'setting', id: 'security' }, details });
+    return overview();
+  });
+
+  app.put<{ Params: { vendor: string }; Body: { note?: unknown } }>('/v1/security/vendor-agreements/:vendor', async (req) => {
+    const p = req.principal!;
+    requireSecurityAdmin(p);
+    const { vendor } = req.params;
+    if (!isVendor(vendor)) throw badRequest(`unknown service: ${vendor}`);
+    const note = req.body?.note;
+    if (note !== undefined && note !== null && (typeof note !== 'string' || note.length > 500)) throw badRequest('note must be text up to 500 characters');
+    await pool.query(
+      `insert into auth.vendor_agreements (vendor, confirmed_by, note) values ($1, $2, $3)
+       on conflict (vendor) do update set confirmed_by = excluded.confirmed_by, confirmed_at = now(), note = excluded.note`,
+      [vendor, p.actor, (note as string | null | undefined)?.trim() || null]
+    );
+    forgetSecuritySettings();
+    await logEvent(req, 'vendor_agreement.confirmed', { target: { type: 'vendor', id: vendor }, details: { note: note ?? null } });
+    return overview();
+  });
+
+  app.delete<{ Params: { vendor: string } }>('/v1/security/vendor-agreements/:vendor', async (req) => {
+    const p = req.principal!;
+    requireSecurityAdmin(p);
+    const { vendor } = req.params;
+    if (!isVendor(vendor)) throw badRequest(`unknown service: ${vendor}`);
+    await pool.query('delete from auth.vendor_agreements where vendor = $1', [vendor]);
+    forgetSecuritySettings();
+    await logEvent(req, 'vendor_agreement.withdrawn', { target: { type: 'vendor', id: vendor } });
+    return overview();
+  });
+
+  app.post<{ Body: { domain?: unknown } }>('/v1/security/outbound-domains', async (req) => {
+    const p = req.principal!;
+    requireSecurityAdmin(p);
+    const domain = typeof req.body?.domain === 'string' ? req.body.domain.trim().toLowerCase().replace(/^\*\./, '').replace(/\.$/, '') : '';
+    if (!DOMAIN_RE.test(domain) || domain.length > 253) throw badRequest('give a domain such as hooks.example.com (it also covers its subdomains)');
+    await pool.query('insert into auth.outbound_domains (domain, added_by) values ($1, $2) on conflict do nothing', [domain, p.actor]);
+    forgetSecuritySettings();
+    await logEvent(req, 'outbound_domain.added', { target: { type: 'domain', id: domain } });
+    return overview();
+  });
+
+  app.delete<{ Params: { domain: string } }>('/v1/security/outbound-domains/:domain', async (req) => {
+    const p = req.principal!;
+    requireSecurityAdmin(p);
+    const domain = req.params.domain.toLowerCase();
+    await pool.query('delete from auth.outbound_domains where domain = $1', [domain]);
+    forgetSecuritySettings();
+    await logEvent(req, 'outbound_domain.removed', { target: { type: 'domain', id: domain } });
+    return overview();
+  });
+}

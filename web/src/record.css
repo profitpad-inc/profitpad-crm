@@ -1060,3 +1060,7 @@ a.comment-author:hover { color: var(--primary); }
 .assoc-card > .card-head > .assoc-open:hover { color: var(--primary); }
 .assoc-card > .card-head > .assoc-open ~ .push-right,
 .assoc-card > .card-head > .assoc-open ~ .menu-anchor { margin-left: 0; }
+
+/* Strict mode: who opened the record, under Changes (RecordAccessLog.tsx) */
+.record-access-log { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; }
+.record-access-log h3 { margin: 0; font-size: 14px; }

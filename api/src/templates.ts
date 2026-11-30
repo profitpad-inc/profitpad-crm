@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import bwipjs from 'bwip-js';
 import { Liquid } from 'liquidjs';
 import { pool, withTx, type Db } from './db.js';
 import { ApiError, badRequest, forbidden, notFound } from './errors.js';
-import { requireScope, type Principal } from './auth.js';
+import { recordFilter, requireScope, userPrincipal, type Principal } from './auth.js';
 import { isAdmin } from './routes/ui.js';
 import { getRegistry, type ObjectDef, type PropertyDef } from './registry.js';
 import { createRecord } from './records.js';
@@ -33,7 +34,8 @@ const MAX_SOURCE = 300_000;
 const MAX_HTML = 12 * 1024 * 1024;
 const RENDER_TIMEOUT = 15_000;
 
-// the principal templates run as: no viewer, no row-level security
+// the principal a template runs as when no one is behind it: no viewer, no
+// row-level security (only for a record with no owner and no user who made it)
 const TEMPLATE_PRINCIPAL: Principal = {
   keyId: null, name: 'Document template', scopes: new Set(['read']), userId: null, actor: 'system:document_template', permissions: null
 };
@@ -389,14 +391,42 @@ export interface TemplateData {
 // The record, everything associated with it (by object api name, first-of shortcuts
 // like company and contact), the template's queries and integration answers,
 // the portal's logo and theme, and today's date.
-export async function templateData(t: TemplateRow, recordId: string, draft: boolean): Promise<{ data: TemplateData; warnings: string[] }> {
+// Who a template reads as. `viewer` is the person looking (preview, admin
+// tools, MCP); null is the customer's page and PDF, which read as the record's
+// owner (else the user who made it). Data sources and associated records are
+// limited to what that person may see, like a custom view; hidden properties
+// are left out of the record and associated records.
+async function readerFor(viewer: Principal | null, row: Row): Promise<Principal> {
+  if (viewer) return viewer;
+  const owner = Array.isArray(row.owner) ? row.owner[0] : row.owner;
+  const made = typeof row.created_by === 'string' ? /^user:([0-9a-f]{10})$/.exec(row.created_by)?.[1] : undefined;
+  const id = (typeof owner === 'string' && /^[0-9a-f]{10}$/.test(owner) ? owner : null) ?? made ?? null;
+  return id ? userPrincipal(id) : TEMPLATE_PRINCIPAL;
+}
+
+const withoutHidden = (p: Principal, obj: ObjectDef, r: Row): Row => {
+  if (!p.permissions) return r;
+  const hidden = obj.properties.filter((prop) => p.permissions!.propertyAccess.get(prop.pc_0002_id) === 'hidden').map((prop) => prop.api_name);
+  if (!hidden.length) return r;
+  const out: Row = { ...r };
+  const text = { ...(r._text as Record<string, string> | undefined) };
+  for (const name of hidden) {
+    delete out[name];
+    delete text[name];
+  }
+  out._text = text;
+  return out;
+};
+
+export async function templateData(t: TemplateRow, recordId: string, draft: boolean, viewer: Principal | null = null): Promise<{ data: TemplateData; warnings: string[] }> {
   const reg = await getRegistry();
   const obj = reg.byKey.get(t.object);
   if (!obj) throw badRequest(`unknown object "${t.object}"`);
   const { rows } = await pool.query(`select * from crm.${obj.object_type_id} where ${obj.id_column} = $1 and record_status in ('active', 'archived')`, [recordId]);
   if (!rows[0]) throw notFound(`${obj.label_singular.toLowerCase()} ${recordId} not found`);
   const currency = currencyOf(rows[0]);
-  const record = recordOut(obj, rows[0], currency);
+  const reader = await readerFor(viewer, rows[0]);
+  const record = withoutHidden(reader, obj, recordOut(obj, rows[0], currency));
   const warnings: string[] = [];
 
   // associated records, grouped by object
@@ -409,11 +439,13 @@ export async function templateData(t: TemplateRow, recordId: string, draft: bool
   for (const l of groups) {
     const other = reg.byKey.get(l.code);
     if (!other || other.object_type_id === 'pc_0057' || other.object_type_id === 'pc_0000') continue;
+    const params: unknown[] = [l.ids];
+    const allowed = recordFilter(reader, other, params, 'o');
     const { rows: others } = await pool.query(
-      `select * from crm.${other.object_type_id} where ${other.id_column} = any($1) and record_status = 'active' order by ${other.id_column} limit 500`,
-      [l.ids]
+      `select * from crm.${other.object_type_id} o where o.${other.id_column} = any($1) and o.record_status = 'active' and ${allowed} order by o.${other.id_column} limit 500`,
+      params
     );
-    associated[other.api_name] = others.map((r) => recordOut(other, r, currency));
+    associated[other.api_name] = others.map((r) => withoutHidden(reader, other, recordOut(other, r, currency)));
   }
 
   const sources = parseSources(draft ? t.draft_queries : t.queries);
@@ -421,7 +453,7 @@ export async function templateData(t: TemplateRow, recordId: string, draft: bool
   for (const [name, spec] of Object.entries(sources.queries)) {
     try {
       const params = spec.params.record_id ? { record_id: recordId } : {};
-      queries[name] = (await runQuery(TEMPLATE_PRINCIPAL, name, spec, params, 2000)).rows.map((r) => {
+      queries[name] = (await runQuery(reader, name, spec, params, 2000)).rows.map((r) => {
         for (const [k, v] of Object.entries(r)) if (v instanceof Date) r[k] = v.toISOString();
         return r;
       });
@@ -518,9 +550,34 @@ function fetchImage(url: string, redirects = 2): Promise<string | null> {
 
 const BARCODE_RE = /^https:\/\/barcode\.invalid\/([a-z0-9]+)\?(.*)$/;
 
+// Fonts that ship with the CRM (assets/fonts, @fontsource 5.3.0, SIL Open Font
+// License), so documents need no font service: https://fonts.invalid/<file>,
+// and the same files' jsDelivr addresses, which older templates (the Standard
+// quote from migration 0080, the defense quote) still use, are served from here
+// rather than fetched.
+const LOCAL_FONTS = new Set([
+  'inter-latin-400-normal.woff2', 'inter-latin-500-normal.woff2', 'inter-latin-600-normal.woff2',
+  'inter-latin-700-normal.woff2', 'montserrat-latin-700-normal.woff2'
+]);
+const FONT_RE = /^https:\/\/(?:fonts\.invalid|cdn\.jsdelivr\.net\/npm\/@fontsource\/(?:inter|montserrat)@5\.3\.0\/files)\/([a-z0-9-]+\.woff2)$/;
+const fontCache = new Map<string, string>();
+
+export function localFont(url: string): string | null {
+  const m = FONT_RE.exec(url);
+  if (!m || !LOCAL_FONTS.has(m[1])) return null;
+  let data = fontCache.get(m[1]);
+  if (!data) {
+    data = `data:font/woff2;base64,${readFileSync(new URL(`./assets/fonts/${m[1]}`, import.meta.url)).toString('base64')}`;
+    fontCache.set(m[1], data);
+  }
+  return data;
+}
+
 // A data URL for an address in a template, or null when it can't be had.
 export async function imageData(raw: string): Promise<string | null> {
   const url = raw.replace(/&amp;/g, '&');
+  const font = localFont(url);
+  if (font) return font;
   const bar = BARCODE_RE.exec(url);
   if (bar) {
     const q = new URLSearchParams(bar[2]);
@@ -567,10 +624,10 @@ const withDocument = (html: string) =>
 // one rendered page per (template code, data): fetching images is the slow part
 const renderedCache = new Map<string, { at: number; out: Rendered }>();
 
-export async function renderTemplate(t: TemplateRow, recordId: string, draft: boolean): Promise<Rendered & { data: TemplateData }> {
+export async function renderTemplate(t: TemplateRow, recordId: string, draft: boolean, viewer: Principal | null = null): Promise<Rendered & { data: TemplateData }> {
   const source = draft ? t.draft_source : t.source;
   if (!source) throw badRequest(draft ? 'the draft has no code yet' : 'the template has not been published');
-  const { data, warnings } = await templateData(t, recordId, draft);
+  const { data, warnings } = await templateData(t, recordId, draft, viewer);
   const key = createHash('sha256').update(`${source}\n${JSON.stringify(data)}`).digest('hex');
   const hit = renderedCache.get(key);
   if (hit && Date.now() - hit.at < 10 * 60_000) return { ...hit.out, warnings: [...warnings, ...hit.out.warnings], data };

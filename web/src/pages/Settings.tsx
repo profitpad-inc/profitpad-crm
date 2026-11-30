@@ -19,6 +19,7 @@ import { navLink } from '../lib/nav';
 import { ViewIcon } from '../lib/lucide-icons';
 import { RoleSettings, UserSettings } from './AccessSettings';
 import { ApiKeySettings, SecurityLog } from './SecuritySettings';
+import { StrictModeSettings } from './StrictModeSettings';
 import { ConnectedApps } from './ConnectedApps';
 import { CalendarSettings } from './CalendarSettings';
 import { PaymentSettings } from './PaymentSettings';
@@ -34,7 +35,7 @@ import { OptionListSettings } from './OptionListSettings';
 import { AssociationLabelSettings } from './AssociationLabelSettings';
 import { AddressSettings } from './AddressSettings';
 import { EmailSettings } from './EmailSettings';
-import { BookOpen, Calculator, History, ListChecks, Repeat, Send, Tags, Video } from 'lucide-react';
+import { BookOpen, Calculator, History, ListChecks, Lock, Repeat, Send, Tags, Video } from 'lucide-react';
 import { SnippetSettings } from './SnippetSettings';
 import { KnowledgeSettings } from './KnowledgeSettings';
 import { MailboxSettings } from './MailboxSettings';
@@ -91,6 +92,7 @@ const GROUPS: { label: string; links: SettingsLink[] }[] = [
     { path: 'address-autocomplete', label: 'Address autocomplete', icon: <MapPin size={16} />, gate: ['integrations'], element: <AddressSettings /> }
   ] },
   { label: 'Security', links: [
+    { path: 'security', label: 'Security', icon: <Lock size={16} />, gate: ['security_log'], element: <StrictModeSettings /> },
     { path: 'api-keys', label: 'API keys', icon: <KeyRound size={16} />, gate: ['api_keys'], element: <ApiKeySettings /> },
     { path: 'security-log', label: 'Security log', icon: <ScrollText size={16} />, gate: ['security_log'], element: <SecurityLog /> }
   ] }

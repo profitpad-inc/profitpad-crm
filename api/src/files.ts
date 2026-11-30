@@ -7,8 +7,11 @@ import { pipeline } from 'node:stream/promises';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { pool, quoteIdent, withTx, type Db } from './db.js';
 import { ApiError, badRequest, notFound } from './errors.js';
-import { apiBaseUrl, propertyAccess, recordFilter, requireObjectPermission, requireScope, type AccessMode, type Principal } from './auth.js';
-import { getObject, getProperty, getRegistry } from './registry.js';
+import { apiBaseUrl, phiFilesFilter, propertyAccess, recordFilter, requireObjectPermission, requireScope, type AccessMode, type Principal } from './auth.js';
+import { getObject, getProperty, getRegistry, type ObjectDef } from './registry.js';
+import { STRICT_MODE } from './strict-mode.js';
+import { logRecordRead } from './access-log.js';
+import { logEvent } from './audit.js';
 import { assertAccessible, getRecord, objectForWrite, onFilePropertyWrite } from './records.js';
 import { isWritable } from './values.js';
 
@@ -73,9 +76,10 @@ interface FileRow {
   record_status: string;
   created_by: string | null;
   created_at: Date;
+  contains_phi: string[] | null;
 }
 
-const FILE_COLUMNS = `pc_0050_id as id, name, mime_type, size_bytes, storage_key, checksum, status, public_token, record_status, created_by, created_at`;
+const FILE_COLUMNS = `pc_0050_id as id, name, mime_type, size_bytes, storage_key, checksum, status, public_token, record_status, created_by, created_at, contains_phi`;
 
 async function loadFile(db: Db, id: string): Promise<FileRow | null> {
   if (!HEX_ID.test(id)) return null;
@@ -84,6 +88,7 @@ async function loadFile(db: Db, id: string): Promise<FileRow | null> {
 }
 
 const isReady = (f: FileRow) => f.status?.includes('ready') === true;
+export const isPhi = (f: { contains_phi: string[] | null }) => f.contains_phi?.includes('true') === true;
 
 function fileOut(f: FileRow, req: FastifyRequest) {
   return {
@@ -95,6 +100,7 @@ function fileOut(f: FileRow, req: FastifyRequest) {
     checksum: f.checksum,
     public_url: f.public_token ? publicUrl(req, f) : null,
     record_status: f.record_status,
+    contains_phi: isPhi(f),
     created_at: f.created_at.toISOString()
   };
 }
@@ -115,6 +121,7 @@ export const publicFilePath = (token: string, name: string | null) => `/files/${
 export async function makeFilePublic(p: Principal, id: string): Promise<string> {
   const f = await loadFile(pool, id);
   if (!f || !isReady(f) || f.record_status !== 'active') throw new ApiError(409, 'only uploaded, active files can have a public link', 'conflict');
+  if (isPhi(f)) throw new ApiError(409, 'files that contain PHI cannot have a public link', 'conflict');
   if (f.public_token) return f.public_token;
   const token = randomBytes(16).toString('base64url');
   await withTx({ principal: p }, (c) => c.query('update crm.pc_0050 set public_token = $2 where pc_0050_id = $1', [id, token]));
@@ -125,8 +132,13 @@ export async function makeFilePublic(p: Principal, id: string): Promise<string> 
 // files object itself (own/team records and sharing rules, like any record),
 // or through any record they can see whose file property holds it.
 export async function canAccessFile(db: Db, p: Principal, fileId: string, mode: Exclude<AccessMode, 'delete'>): Promise<boolean> {
-  if (!p.permissions) return true;
   const files = await getObject('files');
+  // PHI files: only their own rule (auth.ts phiFilesFilter), never the paths below
+  const phiParams: unknown[] = [fileId];
+  const phiRule = phiFilesFilter(p, phiParams, 't');
+  const { rows: phi } = await db.query(`select coalesce(t.contains_phi, '{}') @> '{true}' as flagged, ${phiRule} as ok from crm.pc_0050 t where t.pc_0050_id = $1`, phiParams);
+  if (phi[0]?.flagged) return phi[0].ok === true;
+  if (!p.permissions) return true;
   if (p.permissions.objects.get(files.object_type_id)?.[mode]) {
     const params: unknown[] = [fileId];
     const access = recordFilter(p, files, params, 't', mode);
@@ -156,7 +168,7 @@ export async function canAccessFile(db: Db, p: Principal, fileId: string, mode: 
 // Files the caller may not open look the same as files that do not exist.
 async function fileFor(db: Db, p: Principal, id: string, mode: Exclude<AccessMode, 'delete'> = 'read'): Promise<FileRow> {
   const f = await loadFile(db, id);
-  if (!f || (f.created_by !== p.actor && !(await canAccessFile(db, p, id, mode)))) throw notFound(`file ${id} not found`);
+  if (!f || !((!isPhi(f) && f.created_by === p.actor) || (await canAccessFile(db, p, id, mode)))) throw notFound(`file ${id} not found`);
   return f;
 }
 
@@ -165,6 +177,17 @@ async function fileFor(db: Db, p: Principal, id: string, mode: Exclude<AccessMod
 export async function readFileBytes(db: Db, p: Principal, id: string, maxBytes: number): Promise<{ bytes: Buffer; mime_type: string | null; name: string | null }> {
   const f = await fileFor(db, p, id);
   if (!isReady(f) || !f.storage_key) throw new ApiError(409, 'this file has not finished uploading', 'conflict');
+  if (isPhi(f)) await logRecordRead(p, { object_type_id: 'pc_0050' }, f.id, undefined, true);
+  if (Number(f.size_bytes) > maxBytes) throw badRequest(`the file is too large here (at most ${Math.floor(maxBytes / 1024 ** 2)} MB)`);
+  return { bytes: await readFile(diskPath(f.storage_key)), mime_type: f.mime_type, name: f.name };
+}
+
+// A ready file's bytes for a background job whose caller was checked when
+// the job was queued (the mailbox sender checks the user's access to each
+// attachment as the email is queued). No access check here.
+export async function readFileBytesForJob(db: Db, id: string, maxBytes: number): Promise<{ bytes: Buffer; mime_type: string | null; name: string | null }> {
+  const f = await loadFile(db, id);
+  if (!f || f.record_status !== 'active' || !isReady(f) || !f.storage_key) throw notFound(`file ${id} not found`);
   if (Number(f.size_bytes) > maxBytes) throw badRequest(`the file is too large here (at most ${Math.floor(maxBytes / 1024 ** 2)} MB)`);
   return { bytes: await readFile(diskPath(f.storage_key)), mime_type: f.mime_type, name: f.name };
 }
@@ -175,7 +198,7 @@ export async function fileSummaries(db: Db, p: Principal, ids: string[]) {
   const out = [];
   for (const id of [...new Set(ids)].filter((s) => HEX_ID.test(s)).slice(0, 100)) {
     const f = await loadFile(db, id);
-    if (f && (f.created_by === p.actor || (await canAccessFile(db, p, id, 'read')))) {
+    if (f && ((!isPhi(f) && f.created_by === p.actor) || (await canAccessFile(db, p, id, 'read')))) {
       out.push({ id: f.id, name: f.name, mime_type: f.mime_type, size_bytes: f.size_bytes === null ? null : Number(f.size_bytes), status: f.status?.[0] ?? null });
     }
   }
@@ -189,19 +212,22 @@ export const CONTENT_MAX_BYTES = 25 * 1024 ** 2;
 onFilePropertyWrite(async (db, p, ids, property) => {
   for (const id of ids) {
     const f = await loadFile(db, id);
-    const ok = f && isReady(f) && f.record_status === 'active' && (f.created_by === p.actor || (await canAccessFile(db, p, id, 'read')));
+    const ok = f && isReady(f) && f.record_status === 'active' && ((!isPhi(f) && f.created_by === p.actor) || (await canAccessFile(db, p, id, 'read')));
     if (!ok) throw badRequest(`"${property}": file ${id} not found or not fully uploaded`, { property });
   }
 });
 
 // ---- signed links ----------------------------------------------------------
 
+const PHI_LINK_SECONDS = 300;
+
 const sign = (id: string, exp: number, d: string) => createHmac('sha256', signingKey()).update(`${id}:${exp}:${d}`).digest('base64url');
 
 // Expiry rounded up to the next hour boundary, at least an hour away, so the
 // link (and the browser's cached copy) stays the same for that hour.
-function signedUrl(req: FastifyRequest, id: string, download: boolean): { url: string; expires_at: string } {
-  const exp = (Math.ceil(Date.now() / 1000 / HOUR) + 1) * HOUR;
+// PHI files get a link that works for five minutes and is never cached.
+function signedUrl(req: FastifyRequest, id: string, download: boolean, phi = false): { url: string; expires_at: string } {
+  const exp = phi ? Math.floor(Date.now() / 1000) + PHI_LINK_SECONDS : (Math.ceil(Date.now() / 1000 / HOUR) + 1) * HOUR;
   const d = download ? '1' : '0';
   return {
     url: `${apiBaseUrl(req)}/v1/files/${id}/raw?d=${d}&exp=${exp}&sig=${sign(id, exp, d)}`,
@@ -276,7 +302,7 @@ async function publicFile(token: string): Promise<FileRow | null> {
     return hit.file;
   }
   const { rows } = await pool.query(
-    `select ${FILE_COLUMNS} from crm.pc_0050 where public_token = $1 and record_status = 'active' and status @> '{ready}'`,
+    `select ${FILE_COLUMNS} from crm.pc_0050 where public_token = $1 and record_status = 'active' and status @> '{ready}' and not coalesce(contains_phi, '{}') @> '{true}'`,
     [token]
   );
   const file: FileRow | null = rows[0] ?? null;
@@ -328,8 +354,9 @@ export async function saveFileBytes(p: Principal, name: string, contentType: str
   const type = CONTENT_TYPE.test(contentType.toLowerCase()) ? contentType.toLowerCase() : 'application/octet-stream';
   const id = await withTx({ principal: p }, async (c) => {
     const { rows } = await c.query(
-      `insert into crm.pc_0050 (name, mime_type, size_bytes, status) values ($1, $2, $3, '{uploading}') returning pc_0050_id as id`,
-      [clean, type, bytes.length]
+      `insert into crm.pc_0050 (name, mime_type, size_bytes, status, contains_phi) values ($1, $2, $3, '{uploading}', $4) returning pc_0050_id as id`,
+      // Strict mode: files the server saves (email attachments) are PHI
+      [clean, type, bytes.length, [STRICT_MODE ? 'true' : 'false']]
     );
     return rows[0].id as string;
   });
@@ -346,6 +373,10 @@ interface UploadBody {
   object?: unknown;
   record_id?: unknown;
   property?: unknown;
+  // PHI (migration 0176): flag the file, and associate it with a record
+  // (usually the contact it belongs to) as it is made
+  contains_phi?: unknown;
+  associate_with?: unknown;
 }
 
 export async function fileRoutes(app: FastifyInstance) {
@@ -372,6 +403,18 @@ export async function fileRoutes(app: FastifyInstance) {
     if (size > MAX_FILE_BYTES) throw badRequest(`files can be at most ${Math.floor(MAX_FILE_BYTES / 1024 ** 2)} MB`);
     const contentType = typeof b.content_type === 'string' && CONTENT_TYPE.test(b.content_type.toLowerCase())
       ? b.content_type.toLowerCase() : 'application/octet-stream';
+    if (b.contains_phi !== undefined && typeof b.contains_phi !== 'boolean') throw badRequest('contains_phi must be true or false');
+    // Strict mode: new files are PHI unless the uploader says otherwise
+    const phi = typeof b.contains_phi === 'boolean' ? b.contains_phi : STRICT_MODE;
+    let associateWith: { obj: ObjectDef; id: string } | null = null;
+    if (b.associate_with !== undefined) {
+      const a = b.associate_with as { object?: unknown; id?: unknown } | null;
+      if (!a || typeof a.object !== 'string' || typeof a.id !== 'string') throw badRequest('associate_with must be {object, id}');
+      const obj = await objectForWrite(a.object);
+      // reading the record is enough to attach a file to it, as for any association
+      const rec = await getRecord(pool, obj, p, a.id, ['name']);
+      associateWith = { obj, id: rec.id };
+    }
 
     if (b.object !== undefined || b.record_id !== undefined || b.property !== undefined) {
       if (typeof b.object !== 'string' || typeof b.record_id !== 'string' || typeof b.property !== 'string') {
@@ -394,10 +437,12 @@ export async function fileRoutes(app: FastifyInstance) {
 
     const id = await withTx({ principal: p }, async (c) => {
       const { rows } = await c.query(
-        `insert into crm.pc_0050 (name, mime_type, size_bytes, status) values ($1, $2, $3, '{uploading}') returning pc_0050_id as id`,
-        [b.name, contentType, size]
+        `insert into crm.pc_0050 (name, mime_type, size_bytes, status, contains_phi) values ($1, $2, $3, '{uploading}', $4) returning pc_0050_id as id`,
+        [b.name, contentType, size, [phi ? 'true' : 'false']]
       );
-      return rows[0].id as string;
+      const fileId = rows[0].id as string;
+      if (associateWith) await c.query('select meta.associate($1, $2, $3, $4)', ['files', fileId, associateWith.obj.api_name, associateWith.id]);
+      return fileId;
     });
     if (size === 0) {
       await mkdir(path.dirname(partPath(id)), { recursive: true });
@@ -472,7 +517,7 @@ export async function fileRoutes(app: FastifyInstance) {
     const results = [];
     for (const id of ids) {
       const f = await loadFile(pool, id);
-      if (f && (f.created_by === p.actor || (await canAccessFile(pool, p, id, 'read')))) results.push(fileOut(f, req));
+      if (f && ((!isPhi(f) && f.created_by === p.actor) || (await canAccessFile(pool, p, id, 'read')))) results.push(fileOut(f, req));
     }
     return { results };
   });
@@ -484,7 +529,8 @@ export async function fileRoutes(app: FastifyInstance) {
     requireScope(p, 'read');
     const f = await fileFor(pool, p, req.params.id);
     if (!isReady(f)) throw new ApiError(409, 'this file has not finished uploading', 'conflict');
-    return { ...signedUrl(req, f.id, req.query.download === '1' || req.query.download === 'true'), public_url: f.public_token ? publicUrl(req, f) : null };
+    if (isPhi(f)) await logRecordRead(p, { object_type_id: 'pc_0050' }, f.id, req, true);
+    return { ...signedUrl(req, f.id, req.query.download === '1' || req.query.download === 'true', isPhi(f)), public_url: f.public_token ? publicUrl(req, f) : null };
   });
 
   // The bytes for a signed-in caller who may open the file, read by script
@@ -499,11 +545,12 @@ export async function fileRoutes(app: FastifyInstance) {
     if (Number(f.size_bytes) > CONTENT_MAX_BYTES) {
       throw badRequest(`this file is too large to read here (at most ${CONTENT_MAX_BYTES / 1024 ** 2} MB); open it instead`);
     }
+    if (isPhi(f)) await logRecordRead(p, { object_type_id: 'pc_0050' }, f.id, req, true);
     const type = f.mime_type && CONTENT_TYPE.test(f.mime_type) ? f.mime_type : 'application/octet-stream';
     reply.header('content-type', type);
     reply.header('content-disposition', disposition(false, f.name));
     reply.header('content-security-policy', DOWNLOAD_CSP);
-    reply.header('cache-control', 'private, no-cache');
+    reply.header('cache-control', isPhi(f) ? 'no-store' : 'private, no-cache');
     reply.header('content-length', String((await stat(diskPath(f.storage_key))).size));
     return reply.send(createReadStream(diskPath(f.storage_key)));
   });
@@ -514,7 +561,7 @@ export async function fileRoutes(app: FastifyInstance) {
     const f = await loadFile(pool, req.params.id);
     if (!f || !isReady(f) || f.record_status !== 'active') throw notFound('file not found');
     const maxAge = Math.max(0, Number(req.query.exp) - Math.floor(Date.now() / 1000));
-    return sendFile(req, reply, f, req.query.d === '0', `private, max-age=${maxAge}`);
+    return sendFile(req, reply, f, req.query.d === '0', isPhi(f) ? 'no-store' : `private, max-age=${maxAge}`);
   };
   app.get('/v1/files/:id/raw', raw);
 
@@ -525,6 +572,7 @@ export async function fileRoutes(app: FastifyInstance) {
     requireScope(p, 'write');
     const f = await fileFor(pool, p, req.params.id, 'edit');
     if (!isReady(f) || f.record_status !== 'active') throw new ApiError(409, 'only uploaded, active files can have a public link', 'conflict');
+    if (isPhi(f)) throw new ApiError(409, 'files that contain PHI cannot have a public link', 'conflict');
     if (!f.public_token) {
       f.public_token = randomBytes(16).toString('base64url');
       await withTx({ principal: p }, (c) => c.query('update crm.pc_0050 set public_token = $2 where pc_0050_id = $1', [f.id, f.public_token]));
@@ -542,6 +590,26 @@ export async function fileRoutes(app: FastifyInstance) {
     }
     f.public_token = null;
     return fileOut(f, req);
+  });
+
+  // Marks a file as PHI or not (migration 0176). Marking needs edit access
+  // and turns the public link off. Unmarking needs edit access under the PHI
+  // rule itself (only people who may open it as PHI can say it is not), and
+  // is written to the security log.
+  app.put<{ Params: { id: string }; Body: { contains_phi?: unknown } }>('/v1/files/:id/phi', async (req) => {
+    const p = req.principal!;
+    requireScope(p, 'write');
+    const want = req.body?.contains_phi;
+    if (typeof want !== 'boolean') throw badRequest('contains_phi must be true or false');
+    const f = await fileFor(pool, p, req.params.id, 'edit');
+    if (isPhi(f) === want) return fileOut(f, req);
+    forgetPublic(f);
+    await withTx({ principal: p }, (c) => c.query(
+      `update crm.pc_0050 set contains_phi = $2, public_token = case when $3 then null else public_token end where pc_0050_id = $1`,
+      [f.id, [want ? 'true' : 'false'], want]
+    ));
+    await logEvent(req, 'file.phi_changed', { target: { type: 'file', id: f.id }, details: { contains_phi: want } });
+    return fileOut((await loadFile(pool, f.id))!, req);
   });
 
   // Public links: anyone with the link. The name part is only for people

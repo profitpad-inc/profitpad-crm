@@ -57,7 +57,7 @@ export async function templateRoutes(app: FastifyInstance) {
     requireTemplateAdmin(req.principal!);
     const t = await loadTemplate(pool, req.params.id);
     const recordId = req.query.record_id || (await sampleRecord(t.object));
-    const { data, warnings } = await templateData(t, recordId, req.query.draft !== '0');
+    const { data, warnings } = await templateData(t, recordId, req.query.draft !== '0', req.principal!);
     return { record_id: recordId, data, warnings };
   });
 
@@ -68,7 +68,7 @@ export async function templateRoutes(app: FastifyInstance) {
     const b = req.body ?? {};
     const recordId = b.record_id || (await sampleRecord(t.object));
     const draft = b.draft !== false;
-    const out = await renderTemplate(t, recordId, draft);
+    const out = await renderTemplate(t, recordId, draft, req.principal!);
     reply.header('cache-control', 'no-store');
     if (b.format === 'pdf') {
       const pdf = await renderPdf(t, out.html);
@@ -89,7 +89,7 @@ export async function templateRoutes(app: FastifyInstance) {
     reply.header('cache-control', 'no-store');
     const template = await templateFor(obj, quote.id);
     if (!template) return { template: null, html: null, warnings: [] };
-    const out = await renderTemplate(template, quote.id, false);
+    const out = await renderTemplate(template, quote.id, false, req.principal!);
     return { template: { id: template.id, name: template.name }, html: out.html, warnings: out.warnings };
   });
 }

@@ -1,6 +1,7 @@
 import { createHash, createSign } from 'node:crypto';
 import { pool, type Db } from '../db.js';
 import { open } from '../secret-box.js';
+import { requireVendor } from '../strict-mode.js';
 
 // Gmail and Microsoft Graph calls for sending as a user, made with the
 // organization's service account (auth.mailbox_providers, Settings →
@@ -157,7 +158,10 @@ export function forgetProvider(): void {
 
 const fingerprint = (b: Buffer | null) => createHash('sha256').update(b ?? Buffer.alloc(0)).digest('hex').slice(0, 16);
 
+export const mailVendor = (provider: MailProvider): 'google_workspace' | 'microsoft_365' => (provider === 'google' ? 'google_workspace' : 'microsoft_365');
+
 async function tokenRequest(url: string, body: URLSearchParams, provider: MailProvider, purpose: TokenPurpose = 'send'): Promise<{ token: string; expires: number }> {
+  await requireVendor(mailVendor(provider));
   let res: Response;
   try {
     res = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body, signal: AbortSignal.timeout(20_000) });
@@ -216,6 +220,7 @@ export async function serviceToken(cfg: ProviderRow, mailbox: string, purpose: T
 // ---- API calls ------------------------------------------------------------------------
 
 async function call(cfg: ProviderRow, mailbox: string, url: string, init: RequestInit = {}, read = false): Promise<Response> {
+  await requireVendor(mailVendor(cfg.provider));
   const token = await accessToken(cfg, mailbox, read);
   let res: Response;
   try {

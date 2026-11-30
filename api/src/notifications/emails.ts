@@ -1,4 +1,5 @@
 import { newClient, pool } from '../db.js';
+import { STRICT_MODE } from '../strict-mode.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
 import { userPrincipal, type Principal } from '../auth.js';
 import { getObject } from '../registry.js';
@@ -263,6 +264,12 @@ export const PREFERENCE_VALUES = ['email', 'off'] as const;
 
 type Written = { subject: string; html: string; link: string | null } | { skip: string };
 
+// Strict mode: emails only say that something happened and link to it. Record
+// names and what was written stay in the CRM (they may be health data).
+const onRecord = (rec: { name: string | null; label: string } | null) =>
+  !rec ? '' : STRICT_MODE ? ` on a ${rec.label}` : ` on ${rec.name ? rec.name : `a ${rec.label}`}`;
+const quoteOf = (body: unknown) => (STRICT_MODE ? null : excerpt(String(body ?? '')));
+
 async function write(row: QueuedRow): Promise<Written> {
   if (!row.user_id || !row.source_object || !row.source_id) return { skip: 'nothing to write' };
   const setting = PREFERENCE[row.kind];
@@ -281,11 +288,11 @@ async function write(row: QueuedRow): Promise<Written> {
     );
     if (!rows[0]) return { skip: 'the note was deleted, or no longer mentions them' };
     const rec = await associatedRecord('pc_0032', row.source_id, reader);
-    const on = rec ? ` on ${rec.name ? rec.name : `a ${rec.label}`}` : '';
+    const on = onRecord(rec);
     const link = await activityLink('pc_0032', row.source_id, rec);
     return {
       subject: `${actor} mentioned you in a note${on}`,
-      html: layout({ heading: `${actor} mentioned you in a note${on}`, quote: excerpt(String(rows[0].body ?? '')), link, linkLabel: 'Open the note' }),
+      html: layout({ heading: `${actor} mentioned you in a note${on}`, quote: quoteOf(rows[0].body), link, linkLabel: 'Open the note' }),
       link
     };
   }
@@ -312,10 +319,10 @@ async function write(row: QueuedRow): Promise<Written> {
       rec = (await associatedRecord(t[0].code, t[0].id, reader)) ?? null;
       link = await activityLink(t[0].code, t[0].id, rec, row.source_id);
     }
-    const on = rec ? ` on ${rec.name ? rec.name : `a ${rec.label}`}` : '';
+    const on = onRecord(rec);
     return {
       subject: `${actor} mentioned you in a comment${on}`,
-      html: layout({ heading: `${actor} mentioned you in a comment${on}`, quote: excerpt(String(rows[0].body ?? '')), link, linkLabel: 'Open the comment' }),
+      html: layout({ heading: `${actor} mentioned you in a comment${on}`, quote: quoteOf(rows[0].body), link, linkLabel: 'Open the comment' }),
       link
     };
   }
@@ -337,15 +344,17 @@ async function write(row: QueuedRow): Promise<Written> {
     }
     if (task.priority) details.push(['Priority', task.priority.charAt(0).toUpperCase() + task.priority.slice(1)]);
     const rec = await associatedRecord('pc_0033', row.source_id, reader);
-    if (rec) details.push(['For', rec.name ?? `A ${rec.label}`]);
+    if (rec && !STRICT_MODE) details.push(['For', rec.name ?? `A ${rec.label}`]);
     const path = await activityLink('pc_0033', row.source_id, rec);
-    const heading = row.actor_user_id ? `${actor} assigned you a task: ${name}` : `You were assigned a task: ${name}`;
+    // Strict mode: the task's name may say who it is about, so it stays in the CRM
+    const what = STRICT_MODE ? 'a task' : `a task: ${name}`;
+    const heading = row.actor_user_id ? `${actor} assigned you ${what}` : `You were assigned ${what}`;
     return {
       subject: heading,
       html: layout({
         heading,
         details,
-        quote: task.body ? excerpt(String(task.body)) : null,
+        quote: task.body && !STRICT_MODE ? excerpt(String(task.body)) : null,
         link: path,
         linkLabel: 'Open the task'
       }),

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { barcodeDataUrl, imageData, inlineImages, parseSources } from './templates.js';
+import { barcodeDataUrl, imageData, inlineImages, parseSources, localFont } from './templates.js';
 
 test('data sources: SQL gets :record_id built in, integrations kept, names checked', () => {
   const s = parseSources({
@@ -36,4 +36,13 @@ test('barcode addresses become data URLs in the page; unreachable images are lef
   // a private address is refused, so it stays as written and the builder is told
   assert.match(html, /url\(https:\/\/localhost\/x\.png\)/);
   assert.equal(warnings.length, 1);
+});
+
+test('localFont serves bundled fonts, including the old jsDelivr addresses, and nothing else', () => {
+  const a = localFont('https://fonts.invalid/inter-latin-400-normal.woff2');
+  assert.ok(a?.startsWith('data:font/woff2;base64,'));
+  assert.equal(localFont('https://cdn.jsdelivr.net/npm/@fontsource/montserrat@5.3.0/files/montserrat-latin-700-normal.woff2')?.slice(0, 23), 'data:font/woff2;base64,');
+  assert.equal(localFont('https://fonts.invalid/../../etc/passwd'), null);
+  assert.equal(localFont('https://fonts.invalid/inter-latin-300-normal.woff2'), null);
+  assert.equal(localFont('https://cdn.jsdelivr.net/npm/@fontsource/inter@5.2.0/files/inter-latin-400-normal.woff2'), null);
 });

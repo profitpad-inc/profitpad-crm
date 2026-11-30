@@ -33,6 +33,7 @@ import { Loading } from '../components/Loading';
 import { useIsMobile } from '../lib/use-mobile';
 import { confirmPrimaryChange } from '../components/confirm-primary';
 import { HIDDEN_PROPS } from '../lib/hidden-props';
+import { PhiRevealButton } from '../components/PhiRevealButton';
 
 const PAGE = 100;
 const BULK_CHUNK = 500; // the API's limit per bulk call
@@ -1127,6 +1128,8 @@ function ObjectTableFor({ object }: { object: string }) {
               <Archive size={13} /> Archived only <X size={13} />
             </button>
           )}
+          {/* health information columns: show them all for a minute */}
+          {schema && columns.some((c) => c.type === 'property' && schema.properties.some((p) => p.api_name === c.property && p.options.phi === true)) && <PhiRevealButton />}
           {dirty && <span className="table-note">Changes aren't saved: this shared view is admin-managed. Use "Save as new view" to keep them.</span>}
           {isMobile ? (
             <div className="table-phone-actions">

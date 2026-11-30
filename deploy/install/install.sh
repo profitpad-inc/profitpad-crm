@@ -6,8 +6,9 @@
 #   curl -fsSLO --retry 6 --retry-delay 5 https://github.com/profitpad-inc/profitpad-crm/releases/latest/download/install.sh
 #   sudo bash install.sh
 #
-# First run: asks for the address, the sign-in provider and the first admin,
-# writes .env and db.env with new random passwords and keys, and starts
+# First run: asks for the address, the sign-in provider, Strict mode (for
+# health records, docs/hipaa.md), a bucket for nightly backups and the first
+# admin, writes .env and db.env with new random passwords and keys, and starts
 # everything. Later runs fetch the release's docker-compose.yml, pull the new
 # images and restart; .env and db.env are never overwritten. Safe to run again
 # after a failed start: it picks up where it stopped.
@@ -35,6 +36,11 @@
 #                                      in .env, so Postgres plans on this much
 #                                      memory instead of its share of the
 #                                      server's (worked out at every start)
+#
+# Backups: with PCRM_BACKUP_TARGET in .env, every run installs (or updates) a
+# systemd timer, profitpad-crm-backup.timer (profitpad-crm-<instance>-backup
+# for a named install), that backs up and uploads every night at
+# PCRM_BACKUP_TIME (UTC, default 02:30). Without it, the timer is removed.
 set -euo pipefail
 
 repo=profitpad-inc/profitpad-crm
@@ -45,6 +51,7 @@ ask() {
   if { : </dev/tty; } 2>/dev/null; then read -r -p "$1" reply </dev/tty; else read -r reply; fi
   printf '%s' "$reply"
 }
+yes_no() { case "$1" in y|Y|yes|Yes|YES) return 0 ;; *) return 1 ;; esac; }
 rand_hex() { openssl rand -hex 24; }
 rand_b64() { openssl rand -base64 32; }
 
@@ -197,8 +204,42 @@ if [[ ! -f .env ]]; then
     [[ -n "$ms_id" ]] && ms_secret="$(ask 'Microsoft client secret: ')"
   fi
 
+  echo
+  echo "Strict mode is for a CRM that holds health records (PHI) or other sensitive"
+  echo "data (docs/hipaa.md). While it is on, nothing is sent to an outside service"
+  echo "until an admin confirms an agreement (such as a BAA) with it, webhooks and"
+  echo "view integrations reach only allowed domains, the MCP server and campaign"
+  echo "tracking start off, and idle sessions end after 30 minutes. Only this"
+  echo "server's .env can turn it off, not an admin in the CRM."
+  strict=""
+  yes_no "$(ask 'Turn on Strict mode? [y/N]: ')" && strict=1
+
+  echo
+  echo "Nightly backups: the database and the stored files, encrypted, uploaded to a"
+  echo "bucket you own: s3://bucket/folder (AWS S3 or S3-compatible storage) or"
+  echo "gs://bucket/folder (Google Cloud Storage). Leave blank to set up later"
+  echo "(docs/self-hosting.md, Backups)."
+  backup_target="$(ask 'Backup bucket: ')"
+  s3_endpoint=""; s3_region=""; s3_key=""; s3_secret=""; gcs_key_file=""
+  case "$backup_target" in
+    "") ;;
+    s3://?*)
+      s3_endpoint="$(ask 'S3 endpoint (blank for AWS, e.g. https://s3.example.com otherwise): ')"
+      s3_region="$(ask 'Region (e.g. us-east-1): ')"
+      s3_key="$(ask 'Access key ID (blank to use the server'"'"'s IAM role): ')"
+      [[ -n "$s3_key" ]] && s3_secret="$(ask 'Secret access key: ')"
+      ;;
+    gs://?*)
+      gcs_key_file="$(ask 'Service account key file in this folder (blank to use the VM'"'"'s service account): ')"
+      [[ -z "$gcs_key_file" || -f "$gcs_key_file" ]] || die "$gcs_key_file not found"
+      [[ -z "$gcs_key_file" ]] || chmod 600 "$gcs_key_file"
+      ;;
+    *) die "the bucket must look like s3://bucket/folder or gs://bucket/folder" ;;
+  esac
+
   site_address="$domain"
-  [[ -n "$proxy_port" ]] && site_address=":80"
+  caddy_tls=on
+  [[ -n "$proxy_port" ]] && { site_address=":80"; caddy_tls=off; }
   umask 077
   cat > .env <<EOF
 # ProfitPad CRM settings (docs/self-hosting.md lists the optional ones).
@@ -209,6 +250,9 @@ PCRM_URL=https://$domain
 # what Caddy listens on: the address (it then handles HTTPS itself), or :80
 # behind your own reverse proxy
 PCRM_SITE_ADDRESS=$site_address
+# on when Caddy does HTTPS itself (TLS 1.2+ only, strong ciphers); always off
+# with PCRM_SITE_ADDRESS=:80, where your reverse proxy does TLS
+PCRM_CADDY_TLS=$caddy_tls
 # release to run: latest, a major version (1), an exact one (1.4.0) or main
 PCRM_VERSION=${version:-latest}
 # names this install's containers and volumes when a server has more than
@@ -228,6 +272,28 @@ GOOGLE_CLIENT_ID=$google_id
 GOOGLE_CLIENT_SECRET=$google_secret
 MICROSOFT_CLIENT_ID=$ms_id
 MICROSOFT_CLIENT_SECRET=$ms_secret
+
+# Strict mode, for health records and other sensitive data (docs/hipaa.md):
+# 1 is on. Read when the API starts: after changing it, sudo docker compose up -d
+PCRM_STRICT_MODE=$strict
+
+# Nightly backups (docs/self-hosting.md, Backups): s3://bucket/folder or
+# gs://bucket/folder; empty is off. After changing these: sudo bash install.sh
+PCRM_BACKUP_TARGET=$backup_target
+# Encrypts every backup. Keep a copy away from this server (a password
+# manager): without it no backup can be restored.
+PCRM_BACKUP_PASSPHRASE=$(openssl rand -hex 32)
+# days to keep backups in the bucket (0 keeps everything)
+PCRM_BACKUP_RETENTION_DAYS=30
+# when the backup runs, UTC
+PCRM_BACKUP_TIME=02:30
+# S3: endpoint and region (blank endpoint is AWS); no keys uses the server's role
+PCRM_BACKUP_S3_ENDPOINT=$s3_endpoint
+PCRM_BACKUP_S3_REGION=$s3_region
+PCRM_BACKUP_S3_ACCESS_KEY_ID=$s3_key
+PCRM_BACKUP_S3_SECRET_ACCESS_KEY=$s3_secret
+# GCS: a service account key file in this folder; blank uses the VM's account
+PCRM_BACKUP_GCS_KEY_FILE=$gcs_key_file
 EOF
   if [[ -n "${PCRM_PG_MEMORY_MB:-}" ]]; then
     {
@@ -254,6 +320,16 @@ elif [[ -n "${PCRM_VERSION:-}" ]]; then
 fi
 [[ -f db.env ]] || die "db.env is missing; it holds the database superuser password"
 drop_installer_pg_settings
+
+# Installs from before PCRM_CADDY_TLS that get their own certificate: turn on
+# the hardened TLS settings (web/Caddyfile)
+if [[ -z "$(grep -E '^PCRM_CADDY_TLS=' .env || true)" ]]; then
+  site="$(env_value PCRM_SITE_ADDRESS)"
+  if [[ -n "$site" && "$site" != :* ]]; then
+    printf '\n# Caddy does HTTPS itself: TLS 1.2+ only, strong ciphers (web/Caddyfile)\nPCRM_CADDY_TLS=on\n' >> .env
+    echo "turned on the hardened TLS settings (PCRM_CADDY_TLS=on in .env)"
+  fi
+fi
 
 # Behind a proxy: the port in the override must still be free (something else
 # may have taken it since, or the first start failed on it).
@@ -282,6 +358,75 @@ done
 echo "starting (database migrations run first)"
 docker compose up -d --remove-orphans </dev/null || die "starting failed (see above). Fix the cause and run this script again; nothing is lost."
 
+# The nightly backup timer (docker-compose.yml, the backup and backup-bucket
+# services): installed while PCRM_BACKUP_TARGET is set, removed when it is not.
+backup_unit="profitpad-crm${instance:+-$instance}-backup"
+setup_backups() {
+  local target units=/etc/systemd/system have_systemd=""
+  target="$(env_value PCRM_BACKUP_TARGET)"
+  command -v systemctl >/dev/null && [[ -d /run/systemd/system ]] && have_systemd=1
+  if [[ -z "$target" ]]; then
+    if [[ -n "$have_systemd" && -f "$units/$backup_unit.timer" ]]; then
+      systemctl disable --now "$backup_unit.timer" >/dev/null 2>&1 || true
+      rm -f "$units/$backup_unit.timer" "$units/$backup_unit.service"
+      systemctl daemon-reload
+      echo "backups are off (no PCRM_BACKUP_TARGET in .env); removed $backup_unit.timer"
+    fi
+    return 0
+  fi
+  if [[ -z "$(env_value PCRM_BACKUP_PASSPHRASE)" ]]; then
+    printf '\n# Encrypts every backup. Keep a copy away from this server: without it no\n# backup can be restored.\nPCRM_BACKUP_PASSPHRASE=%s\n' "$(openssl rand -hex 32)" >> .env
+    echo
+    echo "Wrote a new PCRM_BACKUP_PASSPHRASE to .env. Copy it somewhere safe, away"
+    echo "from this server (a password manager): without it no backup can be restored."
+    echo
+  fi
+  local when; when="$(env_value PCRM_BACKUP_TIME)"; when="${when:-02:30}"
+  [[ "$when" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || die "PCRM_BACKUP_TIME must be a UTC time such as 02:30"
+  local nightly="cd $PWD && docker compose run --rm -T backup && docker compose run --rm -T backup-bucket"
+  if [[ -z "$have_systemd" ]]; then
+    echo "no systemd here, so no backup timer. Run this nightly from cron instead:"
+    echo "  $nightly"
+    return 0
+  fi
+  if [[ $EUID -ne 0 ]]; then
+    echo "run this as root (sudo) to install the nightly backup timer"
+    return 0
+  fi
+  local docker_bin; docker_bin="$(command -v docker)"
+  cat > "$units/$backup_unit.service" <<EOF
+# Written by install.sh in $PWD; rewritten on every run.
+[Unit]
+Description=ProfitPad CRM backup ($PWD)
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=$PWD
+Environment=HOME=/root
+ExecStart=$docker_bin compose run --rm -T backup
+ExecStart=$docker_bin compose run --rm -T backup-bucket
+EOF
+  cat > "$units/$backup_unit.timer" <<EOF
+# Written by install.sh in $PWD; rewritten on every run.
+[Unit]
+Description=Nightly ProfitPad CRM backup ($PWD)
+
+[Timer]
+OnCalendar=*-*-* $when:00 UTC
+RandomizedDelaySec=10m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+EOF
+  systemctl daemon-reload
+  systemctl enable --now "$backup_unit.timer" >/dev/null 2>&1 || die "could not turn on $backup_unit.timer"
+  echo "nightly backups to $target at $when UTC ($backup_unit.timer); run one now with: sudo systemctl start $backup_unit"
+}
+setup_backups
+
 # The first admin: asked for until there is one (also after a failed first
 # start, when the run that wrote .env stopped before getting here).
 admins="$(docker compose run --rm -T migrate psql -Atc \
@@ -303,6 +448,12 @@ if [[ "$admins" == 0 ]]; then
     echo "For nginx: https://raw.githubusercontent.com/$repo/main/deploy/install/nginx-proxy.conf"
   else
     echo "Done. Open $(env_value PCRM_URL) once the certificate is issued (a minute or so)."
+  fi
+  if [[ "$(env_value PCRM_STRICT_MODE)" == 1 ]]; then
+    echo "Strict mode is on. Work through docs/hipaa.md before any health data goes in."
+  fi
+  if [[ -z "$(env_value PCRM_BACKUP_TARGET)" ]]; then
+    echo "Backups are not set up yet: docs/self-hosting.md, Backups."
   fi
   if [[ -z "$(env_value GOOGLE_CLIENT_ID)" && -z "$(env_value MICROSOFT_CLIENT_ID)" ]]; then
     echo "Nobody can sign in yet: fill in the Google or Microsoft keys in .env, then: docker compose up -d"

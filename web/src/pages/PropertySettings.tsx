@@ -439,7 +439,8 @@ function PropertyEditor({ object, property, siblings, onClose, onSaved }: {
       calculation: ['display', 'button_label', 'format', 'prefix', 'suffix', 'decimals', 'timezone']
     };
     const out: Options = {};
-    for (const k of keep[t]) if (k in options) out[k] = options[k];
+    // PHI (migration 0177) goes with every type
+    for (const k of [...keep[t], 'phi']) if (k in options) out[k] = options[k];
     if (!out.unique) delete out.case_insensitive;
     if (!out.regex) delete out.regex_scope;
     if (out.format !== 'currency') delete out.currency_code;
@@ -668,6 +669,12 @@ function PropertyEditor({ object, property, siblings, onClose, onSaved }: {
             </Select>
           )}
         </label>
+        {!locked && !nameProp && (
+          <label className="check">
+            <input type="checkbox" checked={bool('phi')} onChange={(e) => set('phi', e.target.checked)} />
+            Health information (PHI): on a computer, values stay hidden until someone points at them
+          </label>
+        )}
         {locked && !nameProp && <p className="muted small">This is a system property: only its label and description can be changed.</p>}
         {nameProp && <p className="muted small">The record name is text people type, or a calculation of other properties (shown as text, not editable on records).</p>}
         {nameProp && type !== property!.type && (

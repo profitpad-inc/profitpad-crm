@@ -12,7 +12,16 @@ export interface FileInfo {
   checksum: string | null;
   public_url: string | null;
   record_status: string;
+  // health information (api/src/files.ts, migration 0176): no public link,
+  // opens only for roles allowed to open PHI files
+  contains_phi?: boolean;
   created_at: string;
+}
+
+// PHI flag and a record to associate the new file with (a contact)
+export interface UploadOptions {
+  contains_phi?: boolean;
+  associate_with?: { object: string; id: string };
 }
 
 export interface UploadTarget {
@@ -36,7 +45,7 @@ async function putChunk(id: string, offset: number, chunk: Blob): Promise<{ rece
 // Uploads a file and returns its id once it is ready. Each chunk is retried a
 // few times; after a refusal the upload carries on from where the API says
 // it stands.
-export async function uploadFile(file: File, target: UploadTarget | null, onProgress?: (fraction: number) => void): Promise<string> {
+export async function uploadFile(file: File, target: UploadTarget | UploadOptions | null, onProgress?: (fraction: number) => void): Promise<string> {
   const start = await api<FileInfo & { chunk_bytes: number }>('POST', '/v1/files/uploads', {
     name: file.name,
     size: file.size,

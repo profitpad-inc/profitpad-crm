@@ -3,6 +3,7 @@ import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import type { FastifyRequest } from 'fastify';
 import { newClient, pool, quoteIdent } from './db.js';
+import { requireAllowedHost } from './strict-mode.js';
 import { ApiError, badRequest, forbidden, notFound } from './errors.js';
 import { hasPermission, noneHidden, type Principal } from './auth.js';
 import { activeProperties, getProperty, getRegistry, type ObjectDef, type Registry } from './registry.js';
@@ -716,6 +717,7 @@ async function attempt(endpoint: EndpointRow, batchId: string, events: unknown[]
   const body = JSON.stringify({ batch_id: batchId, endpoint_id: Number(endpoint.id), attempt: n, sent_at: new Date().toISOString(), events });
   const started = Date.now();
   try {
+    await requireAllowedHost(endpoint.url);
     const answer = await post(endpoint, body, batchId, events.length, n);
     const ok = answer.status >= 200 && answer.status < 300;
     return { ok, status: answer.status, ms: Date.now() - started, error: ok ? null : `HTTP ${answer.status}${answer.body ? `: ${answer.body.slice(0, 300)}` : ''}` };

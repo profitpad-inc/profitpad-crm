@@ -41,6 +41,8 @@ interface Role {
   // what "records they own" means: owned by them, or by them or a teammate
   record_access: 'own' | 'team';
   knowledge_access: 'none' | 'read' | 'edit';
+  // PHI files (migration 0176): contacts for regular roles, any for Super Admin roles
+  phi_files: 'none' | 'contacts' | 'any';
   permissions: RolePermission[];
   object_permissions: ObjectPermission[];
   assignments: { id: string; user_id: string | null; team_id: string | null }[];
@@ -460,10 +462,10 @@ export function UserSettings() {
   );
 }
 
-type RoleDraft = Pick<Role, 'name' | 'is_admin' | 'record_access' | 'knowledge_access' | 'permissions'> & { description: string };
-const EMPTY_DRAFT: RoleDraft = { name: '', description: '', is_admin: false, record_access: 'own', knowledge_access: 'read', permissions: [] };
+type RoleDraft = Pick<Role, 'name' | 'is_admin' | 'record_access' | 'knowledge_access' | 'permissions' | 'phi_files'> & { description: string };
+const EMPTY_DRAFT: RoleDraft = { name: '', description: '', is_admin: false, record_access: 'own', knowledge_access: 'read', permissions: [], phi_files: 'none' };
 const draftOf = (r: Role): RoleDraft => ({
-  name: r.name, description: r.description ?? '', is_admin: r.is_admin, record_access: r.record_access, knowledge_access: r.knowledge_access, permissions: r.permissions ?? []
+  name: r.name, description: r.description ?? '', is_admin: r.is_admin, record_access: r.record_access, knowledge_access: r.knowledge_access, permissions: r.permissions ?? [], phi_files: r.phi_files ?? 'none'
 });
 const samePermissions = (a: RolePermission[], b: RolePermission[]) => a.length === b.length && a.every((x) => b.includes(x));
 
@@ -482,7 +484,7 @@ export function RoleSettings() {
   const dirty = selected === 'new'
     ? draft.name.trim() !== '' || draft.description.trim() !== '' || draft.is_admin || draft.permissions.length > 0
     : !!role && (draft.name !== role.name || draft.description !== (role.description ?? '') || draft.is_admin !== role.is_admin || draft.record_access !== role.record_access
-      || draft.knowledge_access !== role.knowledge_access || !samePermissions(draft.permissions, role.permissions ?? []));
+      || draft.knowledge_access !== role.knowledge_access || draft.phi_files !== (role.phi_files ?? 'none') || !samePermissions(draft.permissions, role.permissions ?? []));
 
   // id is a role id or 'new'
   async function pick(id: string, list = roles) {
@@ -521,7 +523,9 @@ export function RoleSettings() {
     if (!dirty) return;
     const body = {
       name: draft.name.trim(), description: draft.description.trim() || null, is_admin: draft.is_admin, record_access: draft.record_access,
-      knowledge_access: draft.knowledge_access, permissions: draft.permissions
+      knowledge_access: draft.knowledge_access, permissions: draft.permissions,
+      // only Super Admins may change it; the API refuses anyone else
+      ...(me.is_admin ? { phi_files: draft.phi_files } : {})
     };
     if (!body.name) return setError('A role needs a name.');
     if (selected === 'new') {
@@ -638,7 +642,7 @@ export function RoleSettings() {
                     </label>
                     {me.is_admin && (
                       <label className="check">
-                        <input type="checkbox" checked={draft.is_admin} onChange={(e) => setDraft({ ...draft, is_admin: e.target.checked })} />
+                        <input type="checkbox" checked={draft.is_admin} onChange={(e) => setDraft({ ...draft, is_admin: e.target.checked, phi_files: 'none' })} />
                         Super Admin: full access to every object, record and setting
                       </label>
                     )}
@@ -662,6 +666,18 @@ export function RoleSettings() {
                         <span className="muted small">
                           Also what their AI agents can do with it over MCP. Articles marked admins only stay with Super Admins.
                         </span>
+                      </label>
+                    )}
+                    {me.is_admin && (
+                      <label className="check">
+                        <input
+                          type="checkbox"
+                          checked={draft.phi_files !== 'none'}
+                          onChange={(e) => setDraft({ ...draft, phi_files: e.target.checked ? (draft.is_admin ? 'any' : 'contacts') : 'none' })}
+                        />
+                        {draft.is_admin
+                          ? 'Open any PHI file: every file marked Contains PHI, whoever it belongs to'
+                          : 'Open PHI files: files marked Contains PHI, for contacts this role can read (every contact the file is associated with)'}
                       </label>
                     )}
                   </fieldset>

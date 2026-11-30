@@ -92,6 +92,10 @@ export interface Me {
   } | null;
   // set while a Super Admin is signed in as this user ("Sign in as"): the Super Admin
   signed_in_as_by: { id: string; name: string | null; email: string | null } | null;
+  // Strict mode (Settings > Security): idle_minutes signs the browser out
+  // after that long without use; locked lists outside services Strict mode
+  // stopped sending to (admins only)
+  security?: { strict_mode: boolean; idle_minutes: number | null; locked: string[] };
   readable_objects: string[];
 }
 

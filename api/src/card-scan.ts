@@ -13,6 +13,7 @@ import { checkPhone, isRegion } from './phone.js';
 import { MAX_LABEL, entriesOf, primaryValue, type MultiEntry } from './multi-values.js';
 import { open, seal, secretBoxReady } from './secret-box.js';
 import { logEvent } from './audit.js';
+import { requireVendor } from './strict-mode.js';
 import { parseCard, wordsFromTsv, wordsToLines } from './card-parse.js';
 
 // Business card scanner (web/src/pages/CardScanner.tsx, migrations 0063 and
@@ -239,6 +240,7 @@ export function estimateCost(model: string, u: TokenUsage): number | null {
 // Reads a card with Claude Haiku 5.5 (model: only scripts/card-bench, to compare models).
 // model in the answer is the one that actually replied (a fallback may have).
 export async function readCard(image: Buffer, mediaType: ImageType, opts: { apiKey: string; model?: string }): Promise<{ fields: CardFields; usage: TokenUsage; model: string }> {
+  await requireVendor('anthropic');
   const ai = anthropic(opts.apiKey);
   const model = opts.model ?? MODEL;
   let message: Anthropic.Beta.Messages.BetaMessage;
@@ -672,6 +674,7 @@ function settingsOut(s: ScanSettings, tesseract: string | null) {
 
 // Asks Anthropic about the model with the key: cheap, and fails on a bad key.
 async function checkKey(apiKey: string): Promise<void> {
+  await requireVendor('anthropic');
   try {
     await anthropic(apiKey).models.retrieve(MODEL);
   } catch (err) {

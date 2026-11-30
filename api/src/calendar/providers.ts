@@ -1,5 +1,6 @@
 import { pool } from '../db.js';
 import { open, seal } from '../secret-box.js';
+import { requireVendor } from '../strict-mode.js';
 import { loadProviders, MailAuthError, providerReady, serviceToken } from '../mailbox/providers.js';
 
 // Google Calendar and Microsoft Graph calls for the meeting booker, made with
@@ -131,6 +132,7 @@ async function serviceAccessToken(conn: Connection): Promise<string> {
 }
 
 export async function accessToken(conn: Connection): Promise<string> {
+  await requireVendor(conn.provider === 'google' ? 'google_workspace' : 'microsoft_365');
   if (conn.via_service) return serviceAccessToken(conn);
   const cached = accessTokens.get(conn.id);
   if (cached && cached.expires > Date.now() + 60_000) return cached.token;

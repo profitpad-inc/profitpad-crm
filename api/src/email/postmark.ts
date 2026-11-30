@@ -1,4 +1,5 @@
 import { ApiError } from '../errors.js';
+import { requireVendor } from '../strict-mode.js';
 
 // A thin client for Postmark's Email API (https://postmarkapp.com/developer).
 // Postmark only delivers: what to send, to whom, and what happened is kept in
@@ -40,6 +41,7 @@ export class PostmarkError extends Error {
 }
 
 async function call<T>(token: string, method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+  await requireVendor('postmark');
   let res: Response;
   try {
     res = await fetch(BASE + path, {

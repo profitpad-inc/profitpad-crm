@@ -9,12 +9,20 @@
 #   add-admin <email> <first> <last>     a user with the admin role, who can
 #                                        then sign in with Google or Microsoft
 #   psql                                 superuser shell
+#   restore [--yes] [latest|<stamp>|<dump> [<files tar>]]
+#                                        replaces the database (and the
+#                                        stored files) with a backup; see
+#                                        docs/self-hosting.md, "Backups"
 #
 # From the folder with docker-compose.yml:
 #   docker compose run --rm migrate add-admin you@example.com Your Name
+#   docker compose run --rm restore latest   (the restore service: this image
+#                                        as root, with the backup and files
+#                                        volumes mounted)
 #
 # Environment: POSTGRES_PASSWORD (superuser), PCRM_API_PASSWORD (the API's
-# database password, PGPASSWORD in .env), PGHOST (default db).
+# database password, PGPASSWORD in .env), PGHOST (default db),
+# PCRM_BACKUP_PASSPHRASE (restore of .gpg backups).
 set -euo pipefail
 
 export PGHOST="${PGHOST:-db}"
@@ -94,8 +102,87 @@ SQL
     wait_for_db
     exec psql "$@"
     ;;
+  restore)
+    # A backup from the backup services (deploy/install/docker-compose.yml):
+    # profitpad_crm_db_<stamp>.dump.gpg and profitpad_crm_files_<stamp>.tar.gpg,
+    # fetched into $PCRM_RESTORE_DIR (default /backup/restore) with
+    # "docker compose run --rm backup-bucket fetch". Unencrypted .dump and
+    # .tar files work too. The database is restored into a new database that
+    # then takes the old one's name; the old one is kept, renamed, until you
+    # drop it. Files are unpacked over the files volume (/data/files).
+    wait_for_db
+    yes=""
+    [[ "${1:-}" == --yes ]] && { yes=1; shift; }
+    src="${PCRM_RESTORE_DIR:-/backup/restore}"
+    want="${1:-latest}"
+    if [[ "$want" == */* || "$want" == *.dump* ]]; then
+      db_file="$want"; files_file="${2:-}"
+    else
+      if [[ "$want" == latest ]]; then
+        db_file="$(ls "$src"/profitpad_crm_db_*.dump* 2>/dev/null | LC_ALL=C sort | tail -n 1 || true)"
+      else
+        db_file="$(ls "$src"/profitpad_crm_db_"$want".dump* 2>/dev/null | head -n 1 || true)"
+      fi
+      [[ -n "$db_file" ]] || die "no backup $want in $src. Fetch one first: docker compose run --rm backup-bucket fetch latest"
+      stamp="${db_file##*/profitpad_crm_db_}"; stamp="${stamp%%.dump*}"
+      files_file="$(ls "$src"/profitpad_crm_files_"$stamp".tar* 2>/dev/null | head -n 1 || true)"
+    fi
+    [[ -f "$db_file" ]] || die "$db_file not found"
+    [[ -z "$files_file" || -f "$files_file" ]] || die "$files_file not found"
+    if [[ "$db_file" == *.gpg || "$files_file" == *.gpg ]]; then
+      [[ -n "${PCRM_BACKUP_PASSPHRASE:-}" ]] || die "PCRM_BACKUP_PASSPHRASE is not set (.env); the backup cannot be decrypted without it"
+      export GNUPGHOME="$(mktemp -d)"
+    fi
+    # the file's contents on stdout, decrypted if it is a .gpg
+    unpack() {
+      if [[ "$1" == *.gpg ]]; then
+        gpg --batch --quiet --pinentry-mode loopback --passphrase-fd 3 --decrypt "$1" 3<<<"$PCRM_BACKUP_PASSPHRASE"
+      else
+        cat "$1"
+      fi
+    }
+    if [[ -n "$files_file" ]]; then
+      [[ -d /data/files && -w /data/files ]] || die "the files volume is not mounted at /data/files (use the restore service: docker compose run --rm restore)"
+    fi
+    busy="$(psql -X -At -d postgres -c "select count(*) from pg_stat_activity where datname = '$PGDATABASE'")"
+    [[ "$busy" == 0 ]] || die "$busy connection(s) to $PGDATABASE are open. Stop the API first: docker compose stop api web"
+    new="${PGDATABASE}_restoring"
+    old="${PGDATABASE}_before_restore_$(date -u +%Y%m%d%H%M%S)"
+    echo "restore: database from $(basename "$db_file")"
+    [[ -n "$files_file" ]] && echo "restore: stored files from $(basename "$files_file")"
+    echo "restore: the current database is kept as $old"
+    if [[ -z "$yes" ]]; then
+      [[ -t 0 ]] || die "restore replaces the database; run it in a terminal, or add --yes"
+      read -r -p "Type the database name ($PGDATABASE) to go on: " answer
+      [[ "$answer" == "$PGDATABASE" ]] || die "stopped; nothing changed"
+    fi
+    PGOPTIONS="-c client_min_messages=warning" psql -X -q -v ON_ERROR_STOP=1 -d postgres \
+      -c "drop database if exists \"$new\"" -c "create database \"$new\" template template0"
+    # roles and database settings first (owner, timezone, grants): pg_restore
+    # without --create does not carry them
+    PGDATABASE="$new" PGOPTIONS="-c client_min_messages=warning" as_super -f "$dir/bootstrap/000_superuser.sql"
+    echo "restore: loading the database (one transaction; nothing changes if it fails)"
+    if ! unpack "$db_file" | pg_restore -d "$new" --exit-on-error --single-transaction; then
+      psql -X -q -d postgres -c "drop database if exists \"$new\"" || true
+      die "loading the backup failed (see above); the database was not changed"
+    fi
+    psql -X -q -v ON_ERROR_STOP=1 -d postgres -1 \
+      -c "alter database \"$PGDATABASE\" rename to \"$old\"" \
+      -c "alter database \"$new\" rename to \"$PGDATABASE\""
+    echo "restore: database restored"
+    if [[ -n "$files_file" ]]; then
+      echo "restore: unpacking the stored files"
+      unpack "$files_file" | tar -xpf - -C /data/files --numeric-owner || die "unpacking the files failed (the database is already restored)"
+      echo "restore: files restored"
+    fi
+    echo
+    echo "Done. Start everything again (this also applies migrations newer than the backup):"
+    echo "  docker compose up -d"
+    echo "Once the CRM looks right, drop the old database:"
+    echo "  docker compose run --rm migrate psql -d postgres -c 'drop database \"$old\"'"
+    ;;
   *)
-    sed -n '2,17p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
     exit 1
     ;;
 esac

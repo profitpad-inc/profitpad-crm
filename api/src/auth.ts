@@ -2,8 +2,11 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyRequest } from 'fastify';
 import { pool, quoteIdent, type Db } from './db.js';
 import { ApiError, forbidden } from './errors.js';
-import { getRegistry, type ObjectDef, type PropertyDef } from './registry.js';
+import { cachedObject, getRegistry, type ObjectDef, type PropertyDef } from './registry.js';
 import { compileFilterGroups, type FilterGroup } from './search.js';
+import { idleMinutesOverride, securitySettings } from './strict-mode.js';
+import { shouldLogFailure } from './rate-limit.js';
+import { logEvent } from './audit.js';
 
 export type Scope = 'read' | 'write' | 'schema' | 'admin';
 
@@ -124,12 +127,15 @@ export const REAUTH_HOURS = 4;
 const HOUR = 3600_000;
 
 // When a session stops working, given when it signed in and was last used.
-export function sessionEndsAt(isAdmin: boolean, createdAt: Date, lastSeenAt: Date | null, expiresAt: Date): Date {
+// idleMinutes: the idle limit set in Settings > Security (Strict mode makes it
+// 30 minutes by default), replacing the policy's for everyone.
+export function sessionEndsAt(isAdmin: boolean, createdAt: Date, lastSeenAt: Date | null, expiresAt: Date, idleMinutes: number | null = null): Date {
   const policy = isAdmin ? SESSION_POLICY.admin : SESSION_POLICY.user;
+  const idleMs = idleMinutes !== null ? idleMinutes * 60_000 : policy.idleHours * HOUR;
   return new Date(Math.min(
     expiresAt.getTime(),
     createdAt.getTime() + policy.maxHours * HOUR,
-    (lastSeenAt ?? createdAt).getTime() + policy.idleHours * HOUR
+    (lastSeenAt ?? createdAt).getTime() + idleMs
   ));
 }
 
@@ -176,7 +182,11 @@ export async function authenticate(req: FastifyRequest): Promise<Principal> {
      returning id, name, key_prefix, scopes, user_id`,
     [hashKey(match[1]), req.ip || null]
   );
-  if (rows.length === 0) throw new ApiError(401, 'invalid, revoked or expired API key, or its user is deactivated', 'unauthorized');
+  if (rows.length === 0) {
+    // logged at most once a minute per address (rate-limit.ts)
+    if (shouldLogFailure(req.ip)) await logEvent(req, 'api_key.failed', { actor: 'public', details: { key_prefix: match[1].slice(0, 13) } }).catch(() => undefined);
+    throw new ApiError(401, 'invalid, revoked or expired API key, or its user is deactivated', 'unauthorized');
+  }
   const row = rows[0];
   const scopes = new Set<Scope>(row.scopes);
   const permissions = row.user_id ? await loadPermissions(pool, row.user_id) : null;
@@ -219,7 +229,8 @@ async function authenticateSession(req: FastifyRequest, token: string): Promise<
   const signedInUser: string = s.user_id;
   const ownPermissions = await loadPermissions(pool, signedInUser);
   // the session's limits are those of the person who signed in
-  if (sessionEndsAt(ownPermissions === null, s.created_at, s.last_seen_at, s.expires_at).getTime() <= Date.now()) {
+  const idleMinutes = await idleMinutesOverride();
+  if (sessionEndsAt(ownPermissions === null, s.created_at, s.last_seen_at, s.expires_at, idleMinutes).getTime() <= Date.now()) {
     // idle too long or past its maximum: end it for good, so the history shows it
     await pool.query('update auth.sessions set expires_at = least(expires_at, now()) where id = $1', [s.id]);
     throw new ApiError(401, 'session expired, sign in again', 'unauthorized');
@@ -274,6 +285,8 @@ export async function sessionPrincipal(req: FastifyRequest): Promise<Principal |
 // the scopes the user granted and never beyond the user's roles. It is
 // accepted only by the resource it was issued for (RFC 8707 audience).
 export async function authenticateOAuthToken(token: string, resource: string, ip: string | undefined): Promise<Principal | null> {
+  // connected AI apps turned off in Settings > Security: their tokens stop working
+  if (!(await securitySettings()).mcpEnabled) return null;
   const { rows } = await pool.query(
     `select t.id, t.scopes, t.expires_at, t.last_used_at, g.id as grant_id, g.user_id, c.client_id, c.name as client_name
      from auth.oauth_tokens t
@@ -522,6 +535,51 @@ export type AccessMode = 'read' | 'edit' | 'delete';
 // role's sharing rules), using $n params appended to params. Users have no
 // owner, so only the role's object permissions limit them.
 export function recordFilter(p: Principal, obj: ObjectDef, params: unknown[], alias = 't', mode: AccessMode = 'read'): string {
+  // PHI files (migration 0176) have their own rule on top of everything else
+  if (obj.object_type_id === FILES_CODE && obj.byName.has('contains_phi')) {
+    const base = ownRecordFilter(p, obj, params, alias, mode);
+    const phi = phiFilesFilter(p, params, alias);
+    return base === 'true' ? phi : `(${base}) and ${phi}`;
+  }
+  return ownRecordFilter(p, obj, params, alias, mode);
+}
+
+const FILES_CODE = 'pc_0050';
+const CONTACTS_CODE = 'pc_0010';
+
+// Who may see and open PHI files (contains_phi Yes, migration 0176):
+//   - a user whose Super Admin role has phi_files 'any' ("Open any PHI file")
+//   - a user whose role has phi_files 'contacts' ("Open PHI files") and Read
+//     on contacts, who can read every contact the file is associated with
+//   - its uploader, while it is associated with no contact
+// Nothing else: not Super Admin by itself, not keys without a user.
+export function phiFilesFilter(p: Principal, params: unknown[], alias = 't'): string {
+  const flagged = `coalesce(${alias}.contains_phi, '{}') @> '{true}'`;
+  if (!p.userId) return `not ${flagged}`;
+  params.push(p.userId);
+  const u = `$${params.length}`;
+  const roleHas = (level: 'any' | 'contacts') =>
+    `exists (select 1 from auth.role_assignments ra join auth.roles rr on rr.id = ra.role_id and rr.phi_files = '${level}'
+      where ra.user_id = ${u} or ra.team_id in (select other_record_id from crm.associations_both
+        where object_type_id = 'pc_0000' and record_id = ${u} and other_object_type_id = 'pc_0006'))`;
+  const contacts = cachedObject('contacts');
+  const canReadContacts = contacts && (!p.permissions || p.permissions.objects.get(CONTACTS_CODE)?.read);
+  const linked = `select 1 from crm.associations_both phx join crm.${CONTACTS_CODE} phc on phc.${CONTACTS_CODE}_id = phx.other_record_id
+      where phx.object_type_id = '${FILES_CODE}' and phx.record_id = ${alias}.${FILES_CODE}_id and phx.other_object_type_id = '${CONTACTS_CODE}'
+        and phc.record_status in ('active', 'archived')`;
+  params.push(`user:${p.userId}`);
+  const me = `$${params.length}`;
+  // the uploader, until it is associated with a contact (to associate it)
+  const own = `(${alias}.created_by = ${me} and not exists (${linked}))`;
+  let viaContacts = 'false';
+  if (contacts && canReadContacts) {
+    const readable = ownRecordFilter(p, contacts, params, 'phc', 'read');
+    viaContacts = `(${roleHas('contacts')} and exists (${linked}) and not exists (${linked} and not (${readable})))`;
+  }
+  return `(not ${flagged} or ${roleHas('any')} or ${own} or ${viaContacts})`;
+}
+
+function ownRecordFilter(p: Principal, obj: ObjectDef, params: unknown[], alias = 't', mode: AccessMode = 'read'): string {
   if (!p.permissions || !p.userId) return 'true';
   if (obj.object_type_id === 'pc_0000') return 'true';
   const perm = p.permissions.objects.get(obj.object_type_id);

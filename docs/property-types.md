@@ -17,6 +17,8 @@ Each property is a real, typed column on `crm.<object code>`. Options are stored
 
 Empty string and `null` both clear a value.
 
+Every type also takes `phi` (boolean, migration 0177): health information. On a computer the CRM shows the value hidden until someone points at it or focuses it; pointing at one shows every PHI value on the page, and the Show PHI button on record pages and tables shows them all for 60 seconds. On touch screens it shows normally (`PhiValue` in `web/src/lib/display.tsx`, `web/src/lib/phi-reveal.ts`). It changes display only; who may read the property is still set by roles and hidden properties.
+
 ## text
 | Option | Type | Effect |
 |---|---|---|

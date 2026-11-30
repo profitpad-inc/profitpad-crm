@@ -9,9 +9,8 @@
      show_record and show_records tools (api/src/display/cards.ts builds the
      data). It mirrors the CRM's record header and table (web/src/styles.css)
      and takes its colours from the tenant theme sent with each result. -->
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&display=swap">
+<!-- No web fonts: the card loads nothing from other sites (Strict mode,
+     docs/hipaa.md). Inter where the viewer has it, else the system font. -->
 <style>
   :root {
     --primary: #1d4ed8;

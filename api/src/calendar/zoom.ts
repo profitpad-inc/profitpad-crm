@@ -1,5 +1,6 @@
 import { pool } from '../db.js';
 import { open } from '../secret-box.js';
+import { requireVendor } from '../strict-mode.js';
 
 // Zoom through the organization's Server-to-Server OAuth app
 // (auth.meeting_settings, Settings → Calendars): one app for the whole Zoom
@@ -48,6 +49,7 @@ export function forgetZoomToken(): void {
 }
 
 async function token(z: ZoomSettings): Promise<string> {
+  await requireVendor('zoom');
   const id = `${z.zoom_account_id}:${z.zoom_client_id}`;
   if (cached && cached.id === id && cached.expires > Date.now() + 60_000) return cached.token;
   const basic = Buffer.from(`${z.zoom_client_id}:${open(z.zoom_client_secret!)}`).toString('base64');

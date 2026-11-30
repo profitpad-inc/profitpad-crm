@@ -1,0 +1,206 @@
+import { pool } from './db.js';
+import { ApiError } from './errors.js';
+
+// Strict mode (migration 0172, Settings > Security): for installs that hold
+// sensitive data, such as health records. It is PCRM_STRICT_MODE in the
+// install's .env, read once at startup, so no CRM admin can turn it off.
+// While it is on:
+//   - nothing is sent to an outside service until an admin confirms a data
+//     protection agreement (such as a BAA) with it (requireVendor)
+//   - webhooks and view integrations only reach allowed domains
+//     (requireAllowedHost)
+//   - the MCP server and campaign tracking are off unless turned on
+//   - sessions end after 30 idle minutes unless an admin picks another time
+// Never call this "HIPAA compliant" in the UI: that depends on the whole setup.
+
+export const STRICT_MODE = /^(1|true|yes|on)$/i.test((process.env.PCRM_STRICT_MODE ?? '').trim());
+
+export const STRICT_IDLE_MINUTES = 30;
+
+export const VENDORS = {
+  postmark: { name: 'Postmark', usedFor: 'Marketing and one-off emails' },
+  google_workspace: { name: 'Google Workspace', usedFor: 'Gmail mailboxes, Google Calendar, Meet recordings' },
+  microsoft_365: { name: 'Microsoft 365', usedFor: 'Outlook mailboxes, Outlook Calendar, Teams recordings' },
+  zoom: { name: 'Zoom', usedFor: 'Zoom meetings and recordings' },
+  anthropic: { name: 'Anthropic', usedFor: 'Card scanner with Claude' },
+  google_maps: { name: 'Google Maps Platform', usedFor: 'Address autocomplete' },
+  stripe: { name: 'Stripe', usedFor: 'Payments on quotes and forms' }
+} as const;
+export type Vendor = keyof typeof VENDORS;
+export const isVendor = (v: unknown): v is Vendor => typeof v === 'string' && Object.hasOwn(VENDORS, v);
+
+export interface SecuritySettings {
+  strictMode: boolean;
+  strictModeSince: Date | null;
+  mcpEnabled: boolean;
+  campaignTracking: boolean;
+  idleMinutes: number | null;
+  accessLogDays: number;
+}
+
+// ---- cached reads (asked on every request and every send) ------------------------
+
+const TTL_MS = 15_000;
+let settingsCache: { at: number; value: SecuritySettings } | null = null;
+let agreementsCache: { at: number; value: Set<Vendor> } | null = null;
+let domainsCache: { at: number; value: string[] } | null = null;
+
+export function forgetSecuritySettings(): void {
+  settingsCache = null;
+  agreementsCache = null;
+  domainsCache = null;
+}
+
+export async function securitySettings(): Promise<SecuritySettings> {
+  if (settingsCache && Date.now() - settingsCache.at < TTL_MS) return settingsCache.value;
+  const { rows } = await pool.query('select strict_mode_since, mcp_enabled, campaign_tracking, idle_minutes, access_log_days from auth.security_settings');
+  const r = rows[0];
+  const value: SecuritySettings = {
+    strictMode: STRICT_MODE,
+    strictModeSince: r?.strict_mode_since ?? null,
+    // Strict mode turns these off until an admin turns them on again; the
+    // saved value is what the admin picked (null never happens: not null)
+    mcpEnabled: r ? r.mcp_enabled : !STRICT_MODE,
+    campaignTracking: r ? r.campaign_tracking : !STRICT_MODE,
+    idleMinutes: r?.idle_minutes ?? null,
+    accessLogDays: r?.access_log_days ?? 2190
+  };
+  settingsCache = { at: Date.now(), value };
+  return value;
+}
+
+// Minutes without a request before a session ends, or null for the built-in
+// policy (auth.ts SESSION_POLICY).
+export async function idleMinutesOverride(): Promise<number | null> {
+  const s = await securitySettings();
+  return s.idleMinutes ?? (STRICT_MODE ? STRICT_IDLE_MINUTES : null);
+}
+
+async function agreements(): Promise<Set<Vendor>> {
+  if (agreementsCache && Date.now() - agreementsCache.at < TTL_MS) return agreementsCache.value;
+  const { rows } = await pool.query('select vendor from auth.vendor_agreements');
+  const value = new Set<Vendor>(rows.map((r) => r.vendor));
+  agreementsCache = { at: Date.now(), value };
+  return value;
+}
+
+async function outboundDomains(): Promise<string[]> {
+  if (domainsCache && Date.now() - domainsCache.at < TTL_MS) return domainsCache.value;
+  const { rows } = await pool.query('select domain from auth.outbound_domains order by domain');
+  const value = rows.map((r) => r.domain as string);
+  domainsCache = { at: Date.now(), value };
+  return value;
+}
+
+// ---- the checks ---------------------------------------------------------------------
+
+export class StrictModeError extends ApiError {
+  constructor(message: string) {
+    super(409, message, 'strict_mode_locked');
+  }
+}
+
+export async function vendorAllowed(vendor: Vendor): Promise<boolean> {
+  if (!STRICT_MODE) return true;
+  return (await agreements()).has(vendor);
+}
+
+// Call before sending anything to an outside service.
+export async function requireVendor(vendor: Vendor): Promise<void> {
+  if (await vendorAllowed(vendor)) return;
+  throw new StrictModeError(`Strict mode is on: an admin must confirm a data protection agreement with ${VENDORS[vendor].name} in Settings > Security before the CRM sends anything to it.`);
+}
+
+export const domainCovers = (domain: string, host: string): boolean => host === domain || host.endsWith(`.${domain}`);
+
+export async function hostAllowed(url: string): Promise<boolean> {
+  if (!STRICT_MODE) return true;
+  let host: string;
+  try {
+    host = new URL(url).hostname.toLowerCase().replace(/\.$/, '');
+  } catch {
+    return false;
+  }
+  return (await outboundDomains()).some((d) => domainCovers(d, host));
+}
+
+// Call before a webhook or view integration sends to an admin-given URL.
+export async function requireAllowedHost(url: string): Promise<void> {
+  if (await hostAllowed(url)) return;
+  let host = url;
+  try {
+    host = new URL(url).hostname;
+  } catch {
+    // keep the raw text
+  }
+  throw new StrictModeError(`Strict mode is on: ${host} is not an allowed domain. An admin can add it in Settings > Security.`);
+}
+
+export async function requireMcpEnabled(): Promise<void> {
+  if ((await securitySettings()).mcpEnabled) return;
+  throw new ApiError(403, 'Connecting AI apps (MCP) is turned off for this CRM. An admin can turn it on in Settings > Security.', 'mcp_disabled');
+}
+
+// ---- outside services in use --------------------------------------------------------
+
+// Which outside services this CRM is set up to use, so Settings > Security
+// can show what Strict mode locked.
+export async function vendorsInUse(): Promise<Set<Vendor>> {
+  const used = new Set<Vendor>();
+  const one = async (sql: string) => (await pool.query(sql)).rows.length > 0;
+  const [postmark, google, microsoft, zoom, anthropic, maps] = await Promise.all([
+    one('select 1 from auth.email_settings where enabled and server_token is not null'),
+    one(`select 1 from auth.mailbox_providers where provider = 'google' and enabled
+         union all select 1 from auth.calendar_connections where provider = 'google' and status = 'active'`),
+    one(`select 1 from auth.mailbox_providers where provider = 'microsoft' and enabled
+         union all select 1 from auth.calendar_connections where provider = 'microsoft' and status = 'active'`),
+    one('select 1 from auth.meeting_settings where zoom_enabled'),
+    one(`select 1 from auth.card_scan_settings where reader = 'claude'`),
+    one('select 1 from auth.address_settings where enabled and google_key is not null')
+  ]);
+  if (postmark) used.add('postmark');
+  if (google) used.add('google_workspace');
+  if (microsoft) used.add('microsoft_365');
+  if (zoom) used.add('zoom');
+  if (anthropic) used.add('anthropic');
+  if (maps) used.add('google_maps');
+  if (process.env.STRIPE_SECRET_KEY) used.add('stripe');
+  return used;
+}
+
+// ---- startup ----------------------------------------------------------------------------
+
+// Logs a change of Strict mode (the .env line added or removed) once, and
+// keeps the date it was turned on. Turning it on also switches the MCP server
+// and campaign tracking off; an admin may turn them on again.
+export async function syncStrictMode(log: { info: (msg: string) => void }): Promise<void> {
+  const { rows } = await pool.query('select strict_mode from auth.security_settings');
+  const was = rows[0]?.strict_mode ?? false;
+  if (was === STRICT_MODE) return;
+  const inUse = STRICT_MODE ? [...(await vendorsInUse())] : [];
+  await pool.query(
+    `update auth.security_settings set strict_mode = $1,
+       strict_mode_since = case when $1 then now() else null end,
+       mcp_enabled = case when $1 then false else mcp_enabled end,
+       campaign_tracking = case when $1 then false else campaign_tracking end,
+       updated_by = 'system', updated_at = now()
+     where id`,
+    [STRICT_MODE]
+  );
+  const agreed = await pool.query('select vendor from auth.vendor_agreements');
+  const confirmed = new Set(agreed.rows.map((r) => r.vendor));
+  await pool.query(
+    `insert into auth.security_events (event, actor, details) values ($1, 'system', $2)`,
+    [STRICT_MODE ? 'strict_mode.turned_on' : 'strict_mode.turned_off', JSON.stringify(STRICT_MODE ? { locked: inUse.filter((v) => !confirmed.has(v)) } : {})]
+  );
+  forgetSecuritySettings();
+  log.info(`Strict mode turned ${STRICT_MODE ? 'on' : 'off'}`);
+}
+
+// For /v1/me: what the app shell shows admins.
+export async function strictModeSummary(): Promise<{ on: boolean; locked: Vendor[] }> {
+  if (!STRICT_MODE) return { on: false, locked: [] };
+  const [used, agreed] = await Promise.all([vendorsInUse(), agreements()]);
+  return { on: true, locked: [...used].filter((v) => !agreed.has(v)) };
+}
+

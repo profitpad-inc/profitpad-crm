@@ -55,6 +55,12 @@ import { startEmailWorker } from './email/campaigns.js';
 import { bulkJobRoutes, startBulkJobWorker } from './bulk-jobs.js';
 import { listRoutes } from './routes/lists.js';
 import { startListWorker } from './lists/worker.js';
+import { syncStrictMode } from './strict-mode.js';
+import { strictModeRoutes } from './routes/security.js';
+import { logSafeRequest } from './log-redact.js';
+import { accessLogRoutes, startAccessLogPurge } from './access-log.js';
+import { breakGlassRoutes } from './break-glass.js';
+import { allowRequest, limitBucket } from './rate-limit.js';
 
 const port = Number(process.env.PORT ?? 3000);
 const host = process.env.HOST ?? '127.0.0.1';
@@ -62,7 +68,9 @@ const docsPublic = process.env.DOCS_PUBLIC === 'true';
 
 export async function buildApp() {
   // trustProxy: behind nginx, so req.protocol reflects https (used in the OpenAPI server URL)
-  const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? 'info' }, bodyLimit: 20 * 1024 * 1024, trustProxy: process.env.TRUST_PROXY === 'true' });
+  // logs never carry query strings: searches (?s=) and filters hold names and
+  // emails (log-redact.ts)
+  const app = Fastify({ logger: { level: process.env.LOG_LEVEL ?? 'info', serializers: { req: logSafeRequest } }, bodyLimit: 20 * 1024 * 1024, trustProxy: process.env.TRUST_PROXY === 'true' });
 
   // accept an empty body with content-type json (common on DELETE and action POSTs)
   app.removeContentTypeParser('application/json');
@@ -156,6 +164,10 @@ export async function buildApp() {
   app.addHook('onRequest', async (req, reply) => {
     if (req.method === 'OPTIONS') return;
     const path = req.url.split('?')[0];
+    const bucket = limitBucket(path);
+    if (bucket && !allowRequest(bucket, req.ip)) {
+      return reply.code(429).header('retry-after', '60').send({ error: 'rate_limited', message: 'too many sign-in attempts from this address, try again in a minute' });
+    }
     if (path === '/health' || BRAND_PATHS.has(path)) return;
     // sign-in routes handle their own cookies
     if (path.startsWith('/v1/auth/')) return;
@@ -270,6 +282,9 @@ export async function buildApp() {
   await app.register(emailRoutes);
   await app.register(bulkJobRoutes);
   await app.register(listRoutes);
+  await app.register(strictModeRoutes);
+  await app.register(accessLogRoutes);
+  await app.register(breakGlassRoutes);
   return app;
 }
 
@@ -304,6 +319,7 @@ function startCalcWorker(log: { error: (o: unknown, m: string) => void }) {
 }
 
 const app = await buildApp();
+await syncStrictMode(app.log);
 const worker = startCalcWorker(app.log);
 const stopFileSweeper = startFileSweeper(app.log);
 const stopWebhooks = startWebhookWorker(app.log);
@@ -317,6 +333,7 @@ const stopNotificationEmails = startNotificationEmailWorker(app.log);
 const stopEmail = startEmailWorker(app.log);
 const stopBulkJobs = startBulkJobWorker(app.log);
 const stopLists = startListWorker(app.log);
+const stopAccessLogPurge = startAccessLogPurge(app.log);
 const shutdown = async () => {
   clearInterval(worker);
   stopFileSweeper();
@@ -331,6 +348,7 @@ const shutdown = async () => {
   stopEmail();
   stopBulkJobs();
   stopLists();
+  stopAccessLogPurge();
   await app.close();
   await pool.end();
   process.exit(0);
