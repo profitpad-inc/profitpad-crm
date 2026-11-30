@@ -611,6 +611,9 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
 @media (max-width: 767px) {
   .app.mobile { flex-direction: column; height: 100dvh; }
   input, .select-face, textarea, .rich-box { font-size: 16px; } /* stops iOS zooming into fields */
+  /* iOS zooms into any focused field under 16px, so no class may shrink one (the filter picker's search did,
+     and the zoom's resize then closed the picker) */
+  input:not([type=checkbox]):not([type=radio]), textarea, [contenteditable=true] { font-size: 16px !important; }
   /* a property being edited is pinned at the top and the page holds still
      (lib/pin-editor.ts); the room at the end lets the last one reach the top */
   .pin-editing { overflow: hidden !important; padding-bottom: 100dvh !important; }

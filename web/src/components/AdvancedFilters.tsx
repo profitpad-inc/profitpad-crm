@@ -557,14 +557,21 @@ function PropertyPicker({ anchor, button, fields: allFields, placeholder: basePl
       if ((t as Element).closest?.('.select-menu')) return;
       onClose();
     };
-    const onScroll = (e: Event) => !popRef.current?.contains(e.target as Node) && !(e.target as Element).closest?.('.select-menu') && onClose();
+    const onScroll = (e: Event) => {
+      // phones scroll the page themselves to show the field above the keyboard
+      if (e.target === document && window.innerWidth < 768) return;
+      if (!popRef.current?.contains(e.target as Node) && !(e.target as Element).closest?.('.select-menu')) onClose();
+    };
+    // only a change of width closes it: on phones the keyboard opening (or a zoom) resizes the window's height
+    let width = window.innerWidth;
+    const onResize = () => { if (window.innerWidth !== width) onClose(); width = window.innerWidth; };
     document.addEventListener('mousedown', onDown);
     window.addEventListener('scroll', onScroll, true);
-    window.addEventListener('resize', onClose);
+    window.addEventListener('resize', onResize);
     return () => {
       document.removeEventListener('mousedown', onDown);
       window.removeEventListener('scroll', onScroll, true);
-      window.removeEventListener('resize', onClose);
+      window.removeEventListener('resize', onResize);
     };
   }, [button, onClose]);
 

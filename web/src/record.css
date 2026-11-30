@@ -784,7 +784,16 @@ button.le-tile:hover { border-color: var(--primary); }
   .record-page .record-middle { padding: 16px 16px 32px; }
   .record-page .ledger-day { position: static; margin-top: 14px; padding-top: 8px; }
   .record-page .timeline > .ledger-day:first-child, .record-page .history-filters + .ledger-day { margin-top: 0; padding-top: 8px; }
-  .record-page .record-identity h1 { font-size: 19px; }
+  /* compact header tile: tighter rows, a smaller avatar, and the quick actions as one row of icon and label */
+  .record-page .record-head-bar { padding: 4px 4px 0 8px; }
+  .record-page .record-identity { gap: 10px; padding: 2px 14px 10px; }
+  .record-page .record-avatar { width: 36px; height: 36px; border-radius: 10px; font-size: 13px; }
+  .record-page .record-identity h1 { font-size: 18px; }
+  .record-subtitle { margin-top: 1px; }
+  .record-quick-actions { gap: 2px; padding: 4px 6px; }
+  .record-quick-actions button { flex-direction: row; justify-content: center; gap: 6px; padding: 6px 2px; min-width: 0; }
+  .record-quick-actions .quick-icon { width: 28px; height: 28px; flex: none; }
+  .record-quick-actions .quick-icon svg { width: 14px; height: 14px; }
   .record-page .history-filters .select-face, .record-page .history-filters .activity-search { flex: 1 1 100%; }
   .record-page .activity > .tabs { gap: 16px; }
 }
