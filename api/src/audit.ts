@@ -63,7 +63,18 @@ export type SecurityEvent =
   | 'outbound_domain.removed'
   | 'break_glass.used'
   | 'api_key.failed'
-  | 'file.phi_changed';
+  | 'file.phi_changed'
+  | 'automation.published'
+  | 'automation.state_changed'
+  | 'automation.settings_changed'
+  | 'automation.history_exported'
+  | 'connection.created'
+  | 'connection.updated'
+  | 'connection.secret_set'
+  | 'connection.deleted'
+  | 'webhook_source.created'
+  | 'webhook_source.updated'
+  | 'webhook_source.deleted';
 
 export interface EventInfo {
   // defaults to the request's principal (or "public" before sign-in)

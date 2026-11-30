@@ -38,6 +38,8 @@ export interface PreviewBox {
 // Files: uploadFile gets a File or Blob (structured clone carries it across),
 // fileBlob answers with a Blob, which the view shows through a blob: URL.
 type BaseBridgeMethod = 'query' | 'openRecord' | 'navigate' | 'setParams' | 'createRecord' | 'updateRecord' | 'associateRecords' | 'callIntegration' | 'phoneRegions' | 'checkPhone'
+  // runs an automation as the viewer (api/src/automations, callable.from_views): a change, asked like createRecord
+  | 'runAutomation'
   | 'uploadFile' | 'getFiles' | 'fileBlob' | 'openFile'
   // snippets for the # menu in text boxes (read only, never asked)
   | 'snippets' | 'renderSnippet'

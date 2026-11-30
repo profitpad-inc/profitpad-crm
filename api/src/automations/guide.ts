@@ -1,0 +1,198 @@
+// The automations guide for the MCP (automations_guide). Written for the AI
+// that builds automations: what they are, the workflow, the code kit, the
+// settings format, scopes, testing and examples.
+
+import { HANDOFF_TEMPLATE } from './compile.js';
+
+export const AUTOMATION_GUIDE_TOPICS = ['overview', 'code', 'settings', 'scopes', 'testing', 'credentials', 'examples'] as const;
+export type AutomationGuideTopic = (typeof AUTOMATION_GUIDE_TOPICS)[number];
+
+const OVERVIEW = `# Automations
+
+Automations are JavaScript (or TypeScript) modules the CRM runs on record changes, criteria, schedules, inbound webhooks, or on request (Run now, the MCP, custom views, other automations). There is no builder UI: you write them. Each is a record of the object "automations" (Data in the More menu) with a draft and a published version, version history, read-only SQL queries (like custom views), its own HANDOFF.md, and execution history.
+
+## Workflow (follow it)
+1. Ask what it should do, if unclear. Then call list_automations and compare triggers and scopes with what is asked. If one already does this, say so ("We already have X that does this"). If one has the same trigger, ask whether to add this to it instead of making a new one.
+2. Read automations_guide topics code and settings (and scopes, credentials when outside services are involved). Use describe_object for property api_names and dropdown values; never guess them.
+3. create_automation with name, description, folder, config (triggers, scopes, ...), queries, source and handoff. Put every unit of work, and every write, in step('Name', ...): steps are what the flowchart and history show, and what is not repeated after a delay or retry.
+4. test_automation (dry run by default: writes, emails and outside calls that change things are reported, not made). Fix and test again. Test on a real record with record: {object, id}. Use as: "automation" to test exactly as the trigger would run it.
+5. Show the user what it does: show_automation (the flowchart) and the test result. Then ask whether to publish and turn it on. Never publish or turn on unless the user asked.
+6. publish_automation, then set_automation_enabled true. Publishing lists scopes the version adds; tell the user.
+7. Keep the handoff current on every change (below), with a change log line each time.
+
+## The handoff (HANDOFF.md)
+Every automation has one, and publishing refuses until it has all six sections with real content. It is for the next person or AI who has to understand, trust or change the automation without reading the code, so write it from what the code actually does, not from the request:
+- Why: the problem it solves and why the team wants it, in the user's terms. Ask the user if you do not know why.
+- Triggers: what starts it in plain words, with the exact filters (property values as the CRM stores them) and the enrollment rule (when the same record runs through again, and when it leaves).
+- What it does: every step in order, and for every branch, what each path does, including a path that does nothing ("deals without an owner: no task, the run ends").
+- Reads and writes: objects and properties read, records created or changed with the values set, the scopes, connections and outside services.
+- Edge cases: what it skips or cannot handle and what happens then (a missing value, a failed outside call, a record changed again while a run waits).
+- Change log: dated lines saying what changed and why.
+
+${HANDOFF_TEMPLATE}
+
+## Who it acts as
+- Runs started by triggers act as the automation user ("Automations" in the users table), which has no power of its own: only the scopes the automation declares. An object scope covers every record of that object.
+- Runs started by a person (test_automation, run_automation, a view) act as that person, limited to the scopes. Nobody does more than they could alone.
+- Publishing and turning on need access that covers every scope. Sending email as other people needs a Super Admin.
+
+## Not available yet
+- Email triggers (shared mailboxes are not read). Use a schedule trigger that polls a mailbox API through a connection, or an inbound webhook.`;
+
+const CODE = `# Code
+
+One module, default export async function run(ctx). Import only from '@pcrm/automation'. No npm packages, no Node APIs, no network except through the kit.
+
+\`\`\`ts
+import { step, delay, branch, query, api, ai, connection, fetch, notify, sendEmail, runAutomation, scheduleRun, sleep, log } from '@pcrm/automation';
+
+export default async function run(ctx) {
+  // ctx.record: the record that triggered it (as the API returns it: {id, properties, ...}) or null
+  // ctx.input: the payload (webhook {body, headers, query}, a view's or run_automation's input)
+  // ctx.trigger: {type: record|criteria|schedule|webhook|view|automation|mcp|manual|test, events, changed, ...}
+  // ctx.run: {id, attempt, dry_run, draft}; ctx.automation: {key, name}; ctx.acts_as
+  const deal = ctx.record;
+  const owner = deal.properties.owner;
+  await step('Create proposal task', () =>
+    api.post('/v1/objects/tasks', {
+      properties: { name: 'Write the proposal for ' + deal.properties.name, owner },
+      associations: [{ object: 'deals', id: deal.id }]
+    }), { keep: (task) => ({ id: task.id }) });
+}
+\`\`\`
+
+## The kit
+- step(name, fn, {keep, retry}): one unit of work. Its result is saved; after a delay or a retry, finished steps return their saved result without running again. keep(result) picks what history keeps after the full detail expires (e.g. ids). retry: {attempts: 1-5, wait_ms}. Every write (api POST/PATCH/DELETE, notify, sendEmail, fetch other than GET, runAutomation, scheduleRun) must be inside a step, or it is refused.
+- delay(name, wait): waits ("3 days", "2 hours", {days: 1, hours: 2}, milliseconds, or a date "2026-12-01T09:00:00Z"). The run sleeps in the database; when it wakes, unenrollment rules are checked, then the code runs again from the top, replaying finished steps. So code between steps must give the same result on each pass (no Math.random or Date.now deciding what happens; put those inside a step).
+- branch(name, condition, {yes, no}): a named decision, drawn as a diamond in the flowchart; its outcome is saved like a step.
+- query(name, params): runs one of the automation's queries (read-only SQL over view_data, same rules as custom views; view_guide topics sql and data). Returns rows.
+- api.get(path, query) / api.post(path, body) / api.patch / api.put / api.delete: the CRM's own REST API (the same as /v1/... over HTTP), called in-process with every normal check. Errors throw (e.status, e.message). Records: POST /v1/objects/<object> {properties, associations}, PATCH /v1/objects/<object>/<id> {properties}, GET /v1/objects/<object>/<id>, POST /v1/objects/<object>/search {filter_groups, properties, limit}. Notes are records of notes associated with the record.
+- ai(prompt, {system, schema, model, effort, web_search, max_tokens, connection}): an AI model with the CRM's own key. connection names an AI connection (types anthropic, openai, gemini; list_connections); without it, the default from Settings > Automations. schema: a JSON schema (objects need "additionalProperties": false and "required"); the answer is then .data. Without schema, .text. With an Anthropic connection: model claude-opus-5-5 (default), claude-sonnet-5-5 or claude-haiku-5-5 (cheapest, for simple extraction); effort low|medium (default)|high|xhigh|max; web_search true or {max_uses, allowed_domains} (.sources lists what it read). With OpenAI or Gemini: model is required (the provider's model name; ask the user which), and effort and web_search are not available; their calls are not priced in the run's cost. Needs scope "ai". Costs money: keep prompts short, call it inside a step so it is not repeated.
+- connection(name).fetch(url, {method, headers, json, body}): an outside API with the connection's stored credentials added; only to the connection's allowed hosts. Returns {status, ok, headers, body} (body parsed when JSON). Needs scope connection:<name>.
+- fetch(url, options): an outside https API without credentials. Needs scope fetch:<host>.
+- notify({to: [user ids or emails of CRM users], subject, text or html, link}): a notification email to CRM users. Needs scope notify_users.
+- sendEmail({as, to, cc, bcc, subject, html, record: {object, id}}): an email from someone's Gmail or Outlook mailbox, logged on the record. as: "self" (the person running it), "record_owner", or a user id. Needs scope mailbox:send:self|record_owner|any_user|<user id>; anything but self needs a Super Admin to publish. Automations never send through Postmark: to email many contacts, create an email campaign (api.post on email campaigns) and notify an admin to send it.
+- runAutomation(key, input, {wait}): runs another (published) automation; wait (default true) returns its return value. Needs scope automation:<key>.
+- scheduleRun(at, payload): runs this automation again later with ctx.input = payload.
+- sleep(ms): up to 30 seconds. log(...) and console.log go to the run's history.
+- return value: the run's output (shown in history; returned to views and run_automation).
+
+## Limits
+5 minutes per run by default (timeout_seconds, up to 900), 128 MB of memory, 30 s of CPU, 2000 calls per run. Delays do not count: a waiting run uses nothing.`;
+
+const SETTINGS = `# Settings (config)
+
+\`\`\`json
+{
+  "triggers": [
+    {"type": "record", "object": "deals", "events": ["updated"], "properties": ["stage"],
+     "filter_groups": [{"filters": [{"property": "stage", "operator": "eq", "value": "qualified"}]}]},
+    {"type": "criteria", "object": "contacts", "filter_groups": [...], "check_every_minutes": 15},
+    {"type": "schedule", "every_minutes": 60},
+    {"type": "schedule", "at": "09:00", "days": ["mon","tue","wed","thu","fri"], "timezone": "America/Toronto"},
+    {"type": "webhook", "source": "typeform"}
+  ],
+  "enrollment": {"reenroll": "rematch", "reenroll_properties": [], "unenroll_filter_groups": [...], "unenroll_when_not_matching": true},
+  "callable": {"from_views": false, "audience": "admins"},
+  "scopes": ["deals:read", "tasks:create"],
+  "history": {"full_days": 3},
+  "concurrency": 5, "timeout_seconds": 300, "retries": 2
+}
+\`\`\`
+
+- record triggers: events created, updated (optionally only when one of properties changed), archived, restored, association_added, association_removed, property_changed (needs properties). filter_groups (search_records format) must match the record as it is after the change. Changes the automation itself makes do not trigger it again (include_own_changes: true to allow).
+- criteria triggers: run once when a record starts matching (checked on every change and every check_every_minutes).
+- schedule: every_minutes, or at HH:MM (24 h) with optional days and timezone (UTC by default).
+- webhook: an inbound webhook source from Settings > Inbound webhooks; needs scope webhook_source:<key>. ctx.input = {body, headers, query}.
+- No trigger is needed for runs from views, other automations or the MCP.
+- enrollment (record and criteria triggers): a record enrolls when it meets the trigger; while its run is going (or waiting on a delay) it does not enroll again. reenroll: never (once ever), rematch (again after it stopped matching and matches again), changed (again only when one of reenroll_properties changed since it last enrolled). unenroll_filter_groups: checked whenever a waiting run wakes; matching records leave. unenroll_when_not_matching: leave as soon as it stops meeting the trigger's filters. Without enrollment every matching event runs.
+- callable.from_views: custom views may call it with runAutomation(key, input) from @pcrm/view; it runs as the viewer. audience admins or everyone.
+- history: shorter history tiers than the global ones (Settings > Automations: full 7 days, partial 90 days, summary long-term by default).
+- retries: after a passing failure (a 5xx, rate limit, crash or timeout) a run is tried again later from the failed step (1, 5, 30 minutes...). 5 failed runs in a row pause the automation and email its creator.`;
+
+const SCOPES = `# Scopes
+
+Declare the fewest scopes that work. Runs record which scopes they used; unused ones show in test results.
+- <object>:read | create | update | delete, e.g. deals:read, tasks:create. Covers every record of the object (for the automation user). The automation user always reads records it created itself. automations cannot touch automations.
+- connection:<name>: use that stored credential.
+- fetch:<host>: plain https calls to that host (no credentials).
+- ai: the general AI action.
+- notify_users: notification emails to CRM users.
+- mailbox:send:self | record_owner | any_user | <user id>: email from Gmail/Outlook mailboxes. Anything but self needs a Super Admin to publish.
+- webhook_source:<key>: needed by a webhook trigger on that source.
+- automation:<key>: run another automation.
+
+Publishing and turning on need the publisher's access to cover each scope: "all records" for the action on each object (read all, edit all, delete all, create), the Integrations permission for connections, fetch hosts and webhook sources, a Super Admin for sending as others.`;
+
+const TESTING = `# Testing
+
+- test_automation runs the draft. dry_run (default true): reads, queries and AI calls happen; writes, notifications, emails, outside calls other than GET, runAutomation and scheduleRun are reported as "would ..." and not made. Delays do not wait in tests.
+- record: {object, id} sets ctx.record; input sets ctx.input.
+- as: "me" (default) runs as you, limited to the scopes; "automation" runs as the automation user exactly as a trigger would (needs access covering the scopes).
+- The answer has the run id: get_automation_run shows every step and call with timings, results and errors. replay_automation_run runs a past run's input again on the draft.
+- After publishing, list_automation_runs and get_automation_run show what really happened. A record's Automations tab shows which automations changed it and which it is enrolled in.`;
+
+const CREDENTIALS = `# Credentials
+
+Never ask the user for an API key, token or password in the chat, and never put one in the code, queries or handoff (saving refuses them). Say exactly: "Don't paste API keys or passwords in the chat. Open this link, paste the key there, then come back here."
+1. request_connection with a name, type (header, bearer, basic, query, anthropic, openai, gemini, s3), allowed_hosts (where the credentials may be sent) and settings. It starts without a key and answers with set_secret_url.
+2. Give the user set_secret_url with the sentence above. Only a person in the CRM can paste the key.
+3. The code uses connection('<name>').fetch(...) and the scope connection:<name>.
+For ai(), Settings > Automations names the default AI connection (Anthropic, OpenAI or Gemini); without one, the first Anthropic connection is used. An automation can name another with ai(prompt, {connection: '<name>'}).
+Inbound webhooks work the same way: request_inbound_webhook_source, then the user sets its secret and turns it on in the CRM.`;
+
+const EXAMPLES = `# Examples
+
+## A task when a deal reaches Qualified
+config: {"triggers": [{"type": "record", "object": "deals", "events": ["updated"], "properties": ["stage"], "filter_groups": [{"filters": [{"property": "stage", "operator": "eq", "value": "qualified"}]}]}], "enrollment": {"reenroll": "rematch"}, "scopes": ["deals:read", "tasks:create"]}
+\`\`\`ts
+import { step, api } from '@pcrm/automation';
+export default async function run(ctx) {
+  const deal = ctx.record;
+  const owner = deal.properties.owner;
+  if (!owner) return { skipped: 'no owner' };
+  return step('Create proposal task', () => api.post('/v1/objects/tasks', {
+    properties: { name: 'Create a proposal for ' + deal.properties.name, owner, due_at: new Date(Date.now() + 2 * 864e5).toISOString() },
+    associations: [{ object: 'deals', id: deal.id }]
+  }), { keep: (t) => ({ task_id: t.id }) });
+}
+\`\`\`
+("qualified" stands for the stage's api value: read it with describe_object on deals.)
+
+## Research new companies
+config: {"triggers": [{"type": "record", "object": "companies", "events": ["created"]}], "scopes": ["companies:read", "companies:update", "ai"]}
+\`\`\`ts
+import { step, ai, api } from '@pcrm/automation';
+export default async function run(ctx) {
+  const c = ctx.record.properties;
+  const found = await step('Research the company', () => ai(
+    'Find basic facts about the company ' + c.name + (c.domain ? ' (' + c.domain + ')' : '') + '. Use null when unsure.',
+    { web_search: { max_uses: 5 }, model: 'claude-sonnet-5-5', schema: {
+      type: 'object', additionalProperties: false, required: ['annual_revenue', 'employees', 'description'],
+      properties: { annual_revenue: { type: ['number', 'null'] }, employees: { type: ['integer', 'null'] }, description: { type: 'string' } } } }
+  ), { keep: (r) => ({ cost: r.cost_usd }) });
+  await step('Fill in the properties', () => api.patch('/v1/objects/companies/' + ctx.record.id, { properties: {
+    annual_revenue: found.data.annual_revenue, employee_count: found.data.employees, short_description: found.data.description } }));
+}
+\`\`\`
+(short_description stands for a text property on companies; create it first, with the user's OK, if there is none.)
+
+## Parse RFP emails arriving at an inbound webhook (forwarded email)
+config: {"triggers": [{"type": "webhook", "source": "rfp-inbox"}], "scopes": ["webhook_source:rfp-inbox", "contacts:read", "contacts:create", "notes:create", "ai"]}
+Steps: ai() with a schema to pull sender, company and RFP details from ctx.input.body; search contacts by email (api.post search); create the contact if missing; create a note associated with it.
+
+## Called from a custom view
+config: {"callable": {"from_views": true, "audience": "everyone"}, "scopes": ["ai"]}
+In the view: const r = await runAutomation('summarize', { text }); r.output is the return value.`;
+
+export function automationGuide(topic: AutomationGuideTopic = 'overview'): string {
+  switch (topic) {
+    case 'overview': return OVERVIEW;
+    case 'code': return CODE;
+    case 'settings': return SETTINGS;
+    case 'scopes': return SCOPES;
+    case 'testing': return TESTING;
+    case 'credentials': return CREDENTIALS;
+    case 'examples': return EXAMPLES;
+  }
+}

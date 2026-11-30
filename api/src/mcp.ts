@@ -41,6 +41,7 @@ import { findIcons, ICON_NAMES } from './icons.js';
 import { createOptionList, deleteOptionList, linkDropdown, listOptionLists, unlinkDropdown, updateOptionList } from './option-lists.js';
 import { registerEmailTools } from './email/mcp-tools.js';
 import { registerListTools } from './lists/mcp-tools.js';
+import { registerAutomationTools } from './automations/mcp-tools.js';
 import { registerDisplayTools } from './display/mcp-tools.js';
 import {
   auditIntegration, createIntegration, listIntegrations, maskUrl, testIntegration, testIntegrationUrl, updateIntegration, type AdminIntegration
@@ -105,6 +106,9 @@ You can also add and change knowledge base articles. When the user tells you a l
 const ADMIN_INSTRUCTIONS = `
 You are connected as an admin. You can also build custom views (pages in the CRM made of React and read-only SQL, no deploy needed) and add, change and archive properties and dropdown options. Before building or changing a view, call view_guide (start with the overview) and follow it. You can also build landing pages: public pages written in plain HTML (website pages, demo pages for clients) at /p/page/<slug>, anyone can open them once published; read view_guide topic landing_pages first, and never publish one unless the user asked. Landing page tools: list_landing_pages, get_landing_page, create_landing_page, save_landing_page_draft, render_landing_page, update_landing_page, duplicate_landing_page, upload_landing_page_asset, list_landing_page_assets, list_forms, list_booking_pages, create_form, create_landing_page_preview_link, list_landing_page_versions, restore_landing_page_version, get_landing_page_stats, publish_landing_page. In views, every date or datetime box is the CRM's date picker, <DateInput> from @pcrm/view, never the browser's own <input type="date"> (saving refuses it); markdown is shown with <Markdown text />, never a hand-written parser or innerHTML; dropdowns are <Select>, never a raw <select>. Never publish a view unless the user asked you to publish it: after saving a draft, give them its draft_url to preview and ask whether to publish. Ask before changing properties. You can change the sidebar menus (the default menu, menu groups' and users' own) with get_nav_menus and update_nav_menu; confirm the change with the admin first. You can also set up webhooks (endpoints that receive record events, and their subscriptions), view integrations and embed domains (websites allowed to embed forms and booking pages). They send CRM data to outside addresses, so you can add them but never turn them on: what you add starts off, and changing where an enabled one sends data, or what it sends, turns it off again. Each result gives an approve_url; give it to the admin, who reviews and turns it on in the CRM. Confirm the URL and what will be sent with the admin before adding or changing one, and before deleting one.`;
 
+const AUTOMATION_INSTRUCTIONS = `
+You can build automations: JavaScript the CRM runs on record changes, criteria, schedules, inbound webhooks or on request, so the user needs no n8n. Read automations_guide (overview first) before making or changing one. Before making one, call list_automations: if one already does it, say so; if one has the same trigger, ask whether to add this to it instead. Test with test_automation (dry run), show the flowchart with show_automation, and never publish or turn one on unless the user asked. Never ask for API keys or passwords in the chat: request_connection returns a link where the user pastes them in the CRM.`;
+
 const ok = (data: unknown): CallToolResult => ({ content: [{ type: 'text', text: JSON.stringify(data) }] });
 
 // API errors (bad input, no permission, not found) go back to the model as
@@ -153,7 +157,8 @@ const filterGroupsArg = z.array(z.object({
 export function buildServer(p: Principal, icons: { src: string; mimeType: string; sizes: string[] }[], req?: FastifyRequest): McpServer {
   const server = new McpServer(
     { name: 'profitpad-crm', title: SERVER_TITLE, version: VERSION, icons, websiteUrl: process.env.UI_URL || undefined },
-    { instructions: INSTRUCTIONS + (knowledgeAccess(p) !== 'none' ? KNOWLEDGE_INSTRUCTIONS : '') + (knowledgeAccess(p) === 'edit' ? KNOWLEDGE_WRITE_INSTRUCTIONS : '') + (p.scopes.has('schema') ? ADMIN_INSTRUCTIONS : '') }
+    { instructions: INSTRUCTIONS + (knowledgeAccess(p) !== 'none' ? KNOWLEDGE_INSTRUCTIONS : '') + (knowledgeAccess(p) === 'edit' ? KNOWLEDGE_WRITE_INSTRUCTIONS : '') + (p.scopes.has('schema') ? ADMIN_INSTRUCTIONS : '')
+      + (!p.permissions || p.permissions.objects.get('pc_0065')?.read ? AUTOMATION_INSTRUCTIONS : '') }
   );
   const writeChallenge = requireScopes('read', 'write');
 
@@ -689,6 +694,8 @@ export function buildServer(p: Principal, icons: { src: string; mimeType: string
 
   registerEmailTools(server, p);
   registerListTools(server, p);
+  // automations: anyone whose roles can view them (pc_0065, migration 0179)
+  if (!p.permissions || p.permissions.objects.get('pc_0065')?.read) registerAutomationTools(server, p);
   registerDisplayTools(server, p, SERVER_TITLE);
   if (p.scopes.has('schema')) registerAdminTools(server, p, req);
   return server;

@@ -1,0 +1,277 @@
+import Anthropic from '@anthropic-ai/sdk';
+import { pool } from '../db.js';
+import { ApiError, badRequest } from '../errors.js';
+import { fetchPublic } from '../safe-fetch.js';
+import { connectionUrl, useConnection } from './connections.js';
+import { PASTE_WARNING } from './compile.js';
+
+// The general AI action (docs/automations.md): ai(prompt, options) in
+// automation code, and through an automation for custom views. It uses the
+// tenant's own key, stored as a connection of type anthropic, openai or
+// gemini: options.connection names one, else Settings > Automations' default,
+// else the first anthropic connection. Optional JSON output checked against a
+// schema; web search with Claude only. Each call's tokens go on the run, with
+// an estimated cost for Claude models (OpenAI and Gemini prices are not kept
+// here, so their calls cost 0 in the totals and the monthly cap).
+
+export const AI_PROVIDERS = ['anthropic', 'openai', 'gemini'] as const;
+export type AiProvider = (typeof AI_PROVIDERS)[number];
+export const AI_MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'] as const;
+const DEFAULT_MODEL = 'claude-opus-5-5';
+const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const;
+const MODEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,100}$/;
+
+// US dollars per million tokens, Anthropic list prices (November 2026).
+// Web search requests are billed by Anthropic on top and not counted here.
+const PRICES: Record<string, { input: number; output: number; cacheRead: number }> = {
+  'claude-opus-5-5': { input: 4, output: 20, cacheRead: 0.2 },
+  'claude-sonnet-5-5': { input: 2, output: 10, cacheRead: 0.1 },
+  'claude-haiku-5-5': { input: 0.1, output: 0.5, cacheRead: 0.01 }
+};
+
+export interface AiOptions {
+  prompt?: unknown;
+  system?: unknown;
+  schema?: unknown;
+  model?: unknown;
+  effort?: unknown;
+  web_search?: unknown;
+  max_tokens?: unknown;
+  connection?: unknown;
+}
+
+export interface AiResult {
+  text: string | null;
+  data: unknown;
+  provider: AiProvider;
+  model: string;
+  usage: { input_tokens: number; output_tokens: number; cache_read_tokens: number; web_searches: number };
+  cost_usd: number | null;
+  sources: { url: string; title: string | null }[];
+}
+
+type Usage = AiResult['usage'];
+
+const clients = new Map<string, Anthropic>();
+function anthropicClient(key: string): Anthropic {
+  let c = clients.get(key);
+  if (!c) {
+    clients.clear();
+    c = new Anthropic({ apiKey: key, maxRetries: 2, timeout: 10 * 60_000 });
+    clients.set(key, c);
+  }
+  return c;
+}
+
+// The connection ai() uses, with its key opened.
+async function aiConnection(named: unknown): Promise<{ provider: AiProvider; key: string; name: string }> {
+  let name: string | null = typeof named === 'string' && named ? named : null;
+  if (!name) {
+    const { rows } = await pool.query('select ai_connection from auth.automation_settings');
+    name = rows[0]?.ai_connection ?? null;
+  }
+  if (!name) {
+    const found = await pool.query("select name from auth.automation_connections where type = 'anthropic' order by id limit 1");
+    name = found.rows[0]?.name ?? null;
+  }
+  if (!name) {
+    throw badRequest(`ai() needs an AI key: add an Anthropic, OpenAI or Gemini connection (Settings > Connections) and pick it in Settings > Automations. ${PASTE_WARNING} ${connectionUrl('anthropic')}`);
+  }
+  const c = await useConnection(name);
+  if (!(AI_PROVIDERS as readonly string[]).includes(c.type)) throw badRequest(`connection "${name}" is not an AI connection (anthropic, openai or gemini)`);
+  return { provider: c.type as AiProvider, key: c.secret, name };
+}
+
+// Spent this calendar month (UTC) across all automations, from run totals.
+export async function monthSpend(): Promise<number> {
+  const { rows } = await pool.query(
+    "select coalesce(sum(ai_cost_usd), 0)::float as spent from auth.automation_runs where created_at >= date_trunc('month', now() at time zone 'utc') at time zone 'utc'"
+  );
+  return rows[0].spent;
+}
+
+async function checkCap(): Promise<void> {
+  const { rows } = await pool.query('select ai_monthly_cap_usd::float as cap from auth.automation_settings');
+  const cap = rows[0]?.cap;
+  if (cap === null || cap === undefined) return;
+  const spent = await monthSpend();
+  if (spent >= cap) throw new ApiError(429, `automations reached this month's AI spending cap ($${cap}, Settings > Automations)`, 'ai_cap_reached');
+}
+
+export function estimateCost(model: string, u: Usage): number | null {
+  const p = PRICES[model];
+  if (!p) return null;
+  return Math.round(((u.input_tokens * p.input + u.output_tokens * p.output + u.cache_read_tokens * p.cacheRead) / 1e6) * 1e6) / 1e6;
+}
+
+function readOptions(o: AiOptions, provider: AiProvider) {
+  if (typeof o.prompt !== 'string' || !o.prompt.trim()) throw badRequest('ai() needs a prompt (text)');
+  if (o.prompt.length > 400_000) throw badRequest('the prompt is longer than 400,000 characters');
+  let model: string;
+  if (provider === 'anthropic') {
+    model = (o.model ?? DEFAULT_MODEL) as string;
+    if (!(AI_MODELS as readonly string[]).includes(model)) throw badRequest(`with an Anthropic connection, model is one of ${AI_MODELS.join(', ')}`);
+  } else {
+    // no list kept for other providers: the automation names the model
+    if (typeof o.model !== 'string' || !MODEL_RE.test(o.model)) {
+      throw badRequest(`with ${provider === 'openai' ? 'an OpenAI' : 'a Gemini'} connection, give model: the provider's model name`);
+    }
+    model = o.model;
+  }
+  if (o.effort !== undefined && provider !== 'anthropic') throw badRequest('effort works with Claude (an Anthropic connection) only');
+  const effort = o.effort === undefined ? 'medium' : o.effort;
+  if (!(EFFORTS as readonly unknown[]).includes(effort)) throw badRequest(`effort is one of ${EFFORTS.join(', ')}`);
+  if (o.system !== undefined && typeof o.system !== 'string') throw badRequest('system must be text');
+  if (o.schema !== undefined && (typeof o.schema !== 'object' || o.schema === null || Array.isArray(o.schema))) throw badRequest('schema must be a JSON schema object');
+  let search: { max_uses: number; allowed_domains?: string[] } | null = null;
+  if (o.web_search !== undefined && o.web_search !== false && provider !== 'anthropic') throw badRequest('web_search works with Claude (an Anthropic connection) only');
+  if (o.web_search === true) search = { max_uses: 5 };
+  else if (o.web_search && typeof o.web_search === 'object') {
+    const w = o.web_search as { max_uses?: unknown; allowed_domains?: unknown };
+    const max = w.max_uses === undefined ? 5 : Number(w.max_uses);
+    if (!Number.isInteger(max) || max < 1 || max > 20) throw badRequest('web_search.max_uses is 1 to 20');
+    search = { max_uses: max };
+    if (w.allowed_domains !== undefined) {
+      if (!Array.isArray(w.allowed_domains) || !w.allowed_domains.every((d) => typeof d === 'string')) throw badRequest('web_search.allowed_domains is a list of domains');
+      search.allowed_domains = w.allowed_domains as string[];
+    }
+  }
+  const maxTokens = o.max_tokens === undefined ? 16000 : Number(o.max_tokens);
+  if (!Number.isInteger(maxTokens) || maxTokens < 256 || maxTokens > 32000) throw badRequest('max_tokens is 256 to 32000');
+  return { prompt: o.prompt, system: o.system as string | undefined, schema: o.schema as Record<string, unknown> | undefined, model, effort: effort as (typeof EFFORTS)[number], search, maxTokens };
+}
+
+type Opts = ReturnType<typeof readOptions>;
+
+function parseData(text: string, opts: Opts, usage: Usage, cost: number | null): unknown {
+  if (!opts.schema) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw Object.assign(new ApiError(502, 'the AI answer was not the JSON the schema asked for', 'ai_bad_json'), { usage, cost_usd: cost });
+  }
+}
+
+// ---- Anthropic -----------------------------------------------------------------------
+
+async function runAnthropic(key: string, opts: Opts): Promise<AiResult> {
+  const ai = anthropicClient(key);
+  const messages: Anthropic.Beta.Messages.BetaMessageParam[] = [{ role: 'user', content: opts.prompt }];
+  const usage: Usage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, web_searches: 0 };
+  const sources: AiResult['sources'] = [];
+  let answered: string = opts.model;
+  let final: Anthropic.Beta.Messages.BetaMessage | null = null;
+  // a long search turn can pause; it is sent back to continue (at most 5 times)
+  for (let round = 0; round < 6; round++) {
+    let m: Anthropic.Beta.Messages.BetaMessage;
+    try {
+      m = await ai.beta.messages.create({
+        model: opts.model,
+        max_tokens: opts.maxTokens,
+        ...(opts.system ? { system: opts.system } : {}),
+        messages,
+        output_config: { effort: opts.effort, ...(opts.schema ? { format: { type: 'json_schema' as const, schema: opts.schema } } : {}) },
+        ...(opts.search ? { tools: [{ type: 'web_search_20260209' as const, name: 'web_search' as const, max_uses: opts.search.max_uses, ...(opts.search.allowed_domains ? { allowed_domains: opts.search.allowed_domains } : {}) }] } : {}),
+        // a declined request is re-run on Anthropic's recommended fallback (not offered for Haiku)
+        ...(opts.model === 'claude-haiku-5-5' ? {} : { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const })
+      } as Anthropic.Beta.Messages.MessageCreateParamsNonStreaming);
+    } catch (err) {
+      if (err instanceof Anthropic.AuthenticationError) throw badRequest('Anthropic refused the key; enter it again in Settings > Connections');
+      if (err instanceof Anthropic.RateLimitError) throw new ApiError(429, 'Anthropic rate limit reached; try again later', 'ai_rate_limited');
+      if (err instanceof Anthropic.BadRequestError) throw badRequest(`the AI request was refused: ${err.message}`);
+      if (err instanceof Anthropic.APIError) throw new ApiError(502, `the AI service failed: ${err.message}`, 'ai_failed');
+      throw err;
+    }
+    usage.input_tokens += m.usage.input_tokens ?? 0;
+    usage.output_tokens += m.usage.output_tokens ?? 0;
+    usage.cache_read_tokens += m.usage.cache_read_input_tokens ?? 0;
+    usage.web_searches += m.usage.server_tool_use?.web_search_requests ?? 0;
+    answered = m.model;
+    for (const b of m.content) {
+      if (b.type === 'web_search_tool_result' && Array.isArray(b.content)) {
+        for (const r of b.content) if (r.type === 'web_search_result') sources.push({ url: r.url, title: r.title ?? null });
+      }
+    }
+    final = m;
+    if (m.stop_reason !== 'pause_turn') break;
+    messages.push({ role: 'assistant', content: m.content });
+  }
+  const m = final!;
+  const cost = estimateCost(answered, usage);
+  if (m.stop_reason === 'refusal') {
+    throw Object.assign(new ApiError(422, `the AI declined this request${m.stop_details?.category ? ` (${m.stop_details.category})` : ''}`, 'ai_refused'), { usage, cost_usd: cost });
+  }
+  if (m.stop_reason === 'max_tokens') {
+    throw Object.assign(new ApiError(422, 'the AI answer was cut off at max_tokens; raise max_tokens or ask for less', 'ai_truncated'), { usage, cost_usd: cost });
+  }
+  const text = m.content.filter((b): b is Anthropic.Beta.Messages.BetaTextBlock => b.type === 'text').map((b) => b.text).join('');
+  const data = parseData(text, opts, usage, cost);
+  return {
+    text: opts.schema ? null : text, data, provider: 'anthropic', model: answered, usage, cost_usd: cost,
+    sources: [...new Map(sources.map((s) => [s.url, s])).values()].slice(0, 30)
+  };
+}
+
+// ---- OpenAI and Gemini (their REST APIs, no SDK) ---------------------------------------
+
+async function postJson(url: string, headers: Record<string, string>, body: unknown, provider: string): Promise<Record<string, any>> {
+  const res = await fetchPublic(url, {
+    method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
+    timeoutMs: 5 * 60_000, maxBytes: 10 * 1024 * 1024, maxRedirects: 0
+  });
+  let parsed: Record<string, any> = {};
+  try {
+    parsed = JSON.parse(res.body.toString('utf8'));
+  } catch {
+    // not JSON
+  }
+  if (res.status === 401 || res.status === 403) throw badRequest(`${provider} refused the key; enter it again in Settings > Connections`);
+  if (res.status === 429) throw new ApiError(429, `${provider} rate limit or quota reached; try again later`, 'ai_rate_limited');
+  if (res.status >= 400) {
+    const msg = parsed?.error?.message ?? `HTTP ${res.status}`;
+    if (res.status < 500) throw badRequest(`the ${provider} request was refused: ${msg}`);
+    throw new ApiError(502, `${provider} failed: ${msg}`, 'ai_failed');
+  }
+  return parsed;
+}
+
+async function runOpenAi(key: string, opts: Opts): Promise<AiResult> {
+  const r = await postJson('https://api.openai.com/v1/chat/completions', { authorization: `Bearer ${key}` }, {
+    model: opts.model,
+    messages: [...(opts.system ? [{ role: 'system', content: opts.system }] : []), { role: 'user', content: opts.prompt }],
+    max_completion_tokens: opts.maxTokens,
+    ...(opts.schema ? { response_format: { type: 'json_schema', json_schema: { name: 'answer', schema: opts.schema, strict: true } } } : {})
+  }, 'OpenAI');
+  const usage: Usage = { input_tokens: r.usage?.prompt_tokens ?? 0, output_tokens: r.usage?.completion_tokens ?? 0, cache_read_tokens: 0, web_searches: 0 };
+  const choice = r.choices?.[0];
+  if (choice?.message?.refusal) throw Object.assign(new ApiError(422, `the AI declined this request: ${choice.message.refusal}`, 'ai_refused'), { usage, cost_usd: null });
+  if (choice?.finish_reason === 'length') throw Object.assign(new ApiError(422, 'the AI answer was cut off at max_tokens; raise max_tokens or ask for less', 'ai_truncated'), { usage, cost_usd: null });
+  const text = typeof choice?.message?.content === 'string' ? choice.message.content : '';
+  return { text: opts.schema ? null : text, data: parseData(text, opts, usage, null), provider: 'openai', model: r.model ?? opts.model, usage, cost_usd: null, sources: [] };
+}
+
+async function runGemini(key: string, opts: Opts): Promise<AiResult> {
+  const r = await postJson(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(opts.model)}:generateContent`, { 'x-goog-api-key': key }, {
+    contents: [{ role: 'user', parts: [{ text: opts.prompt }] }],
+    ...(opts.system ? { systemInstruction: { parts: [{ text: opts.system }] } } : {}),
+    generationConfig: { maxOutputTokens: opts.maxTokens, ...(opts.schema ? { responseMimeType: 'application/json', responseJsonSchema: opts.schema } : {}) }
+  }, 'Gemini');
+  const usage: Usage = { input_tokens: r.usageMetadata?.promptTokenCount ?? 0, output_tokens: r.usageMetadata?.candidatesTokenCount ?? 0, cache_read_tokens: 0, web_searches: 0 };
+  const cand = r.candidates?.[0];
+  if (!cand) throw Object.assign(new ApiError(422, `the AI declined this request${r.promptFeedback?.blockReason ? ` (${r.promptFeedback.blockReason})` : ''}`, 'ai_refused'), { usage, cost_usd: null });
+  if (cand.finishReason === 'MAX_TOKENS') throw Object.assign(new ApiError(422, 'the AI answer was cut off at max_tokens; raise max_tokens or ask for less', 'ai_truncated'), { usage, cost_usd: null });
+  if (cand.finishReason && !['STOP', 'FINISH_REASON_UNSPECIFIED'].includes(cand.finishReason)) {
+    throw Object.assign(new ApiError(422, `the AI stopped without an answer (${cand.finishReason})`, 'ai_refused'), { usage, cost_usd: null });
+  }
+  const text = (cand.content?.parts ?? []).map((p: { text?: string }) => p.text ?? '').join('');
+  return { text: opts.schema ? null : text, data: parseData(text, opts, usage, null), provider: 'gemini', model: r.modelVersion ?? opts.model, usage, cost_usd: null, sources: [] };
+}
+
+export async function runAi(o: AiOptions): Promise<AiResult> {
+  const conn = await aiConnection(o.connection);
+  const opts = readOptions(o, conn.provider);
+  await checkCap();
+  if (conn.provider === 'openai') return runOpenAi(conn.key, opts);
+  if (conn.provider === 'gemini') return runGemini(conn.key, opts);
+  return runAnthropic(conn.key, opts);
+}

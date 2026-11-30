@@ -565,3 +565,9 @@
 .prop-usage .prop-usage-when { text-align: right; white-space: nowrap; }
 .rot-pages { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 2px; }
 .rot-actions { text-align: right; white-space: nowrap; }
+
+/* automations settings pages (AutomationSettings, ConnectionSettings, InboundWebhookSettings) */
+.switch-row { display: inline-flex; align-items: center; gap: 8px; }
+.input-suffix { display: inline-flex; align-items: center; gap: 6px; }
+.input-suffix input { width: 110px; }
+.settings-section.highlight { box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 45%, transparent); border-radius: var(--radius); }

@@ -10,20 +10,22 @@ import { MCP_URL } from '../pages/ConnectedApps';
 // templates), with a popup on what an MCP is, how to connect one and why
 // there is no builder.
 
-export type McpKind = 'landing_pages' | 'views' | 'email_templates' | 'document_templates';
+export type McpKind = 'landing_pages' | 'views' | 'email_templates' | 'document_templates' | 'automations';
 
 const NOUN: Record<McpKind, string> = {
   landing_pages: 'landing pages',
   views: 'views',
   email_templates: 'email templates',
-  document_templates: 'document templates'
+  document_templates: 'document templates',
+  automations: 'automations'
 };
 
 const EXAMPLE: Record<McpKind, string> = {
   landing_pages: 'Build a landing page for our spring webinar with a sign-up form, our logo and a dark hero section.',
   views: 'Make a view that shows this month\'s open deals by owner, with a chart on top and a table below.',
   email_templates: 'Write an email template welcoming new customers, with our colors, a big button to book onboarding and the contact\'s first name.',
-  document_templates: 'Make our quote template look like our letterhead, with the line items in a striped table and a signature block at the bottom.'
+  document_templates: 'Make our quote template look like our letterhead, with the line items in a striped table and a signature block at the bottom.',
+  automations: 'When a deal moves to Qualified, create a task for the deal owner to write a proposal, due in two days.'
 };
 
 export function McpNotice({ kind, className }: { kind: McpKind; className?: string }) {

@@ -7,6 +7,7 @@ import { compileFilterGroups, type FilterGroup } from './search.js';
 import { securitySettings, sessionLimits, type SessionLimits } from './strict-mode.js';
 import { shouldLogFailure } from './rate-limit.js';
 import { logEvent } from './audit.js';
+import { AUTOMATION_HEADER, principalForToken } from './automations/tokens.js';
 
 export type Scope = 'read' | 'write' | 'schema' | 'admin';
 
@@ -48,6 +49,9 @@ export interface Permissions {
   sharingRules: SharingRule[];
   // the knowledge base (knowledge.ts): the most any of their roles gives
   knowledgeAccess: KnowledgeAccess;
+  // the automation user (automations/access.ts): its "own" records also
+  // include those it created, whoever owns them (a task it made for a rep)
+  ownCreated?: boolean;
 }
 
 export type KnowledgeAccess = 'none' | 'read' | 'edit';
@@ -73,6 +77,9 @@ export interface Principal {
   // set where the route knows better than the credential (the MCP server);
   // otherwise channelOf in db.ts works it out
   channel?: 'crm_ui' | 'api' | 'mcp';
+  // set while an automation runs (automations/runtime.ts): its changes are
+  // marked with the automation and run in meta.record_history (migration 0179)
+  automation?: { id: string; runId: string; name: string };
 }
 
 declare module 'fastify' {
@@ -144,7 +151,8 @@ export function sessionEndsAt(isAdmin: boolean, createdAt: Date, lastSeenAt: Dat
 // A user may sign in and act only while their record is active (not archived,
 // merged or deleted) and their Status is not "deactivated". `u` is crm.pc_0000.
 // meta.has_active_admin() (migration 0011) repeats this rule in SQL.
-export const USER_CAN_SIGN_IN = (u: string) => `${u}.record_status = 'active' and not coalesce(${u}.status, '{}') @> '{deactivated}'`;
+// (the automation user, migration 0179, never signs in, has no keys and is never mentioned)
+export const USER_CAN_SIGN_IN = (u: string) => `${u}.record_status = 'active' and not coalesce(${u}.status, '{}') @> '{deactivated}' and not coalesce(${u}.user_type, '{}') @> '{automation}'`;
 
 export function readCookie(req: FastifyRequest, name: string): string | null {
   for (const part of (req.headers.cookie ?? '').split(';')) {
@@ -164,6 +172,13 @@ const OAUTH_ACCESS_TOKEN = /^Bearer\s+(pcrm_at_[A-Za-z0-9_-]{43})$/;
 // Callers send an API key or an OAuth access token (Authorization: Bearer) or,
 // from the UI, the HttpOnly session cookie set after Google sign-in.
 export async function authenticate(req: FastifyRequest): Promise<Principal> {
+  // a running automation calling the API in this process (automations/tokens.ts)
+  const automationToken = req.headers[AUTOMATION_HEADER];
+  if (typeof automationToken === 'string') {
+    const p = principalForToken(automationToken);
+    if (!p) throw new ApiError(401, 'this automation run has ended', 'unauthorized');
+    return p;
+  }
   const header = req.headers.authorization;
   if (!header) {
     const session = readSessionToken(req);
@@ -595,6 +610,10 @@ function ownRecordFilter(p: Principal, obj: ObjectDef, params: unknown[], alias 
   } else {
     params.push(ids.map((id) => `user:${id}`));
     base = `${alias}.created_by = any ($${params.length}::text[])`;
+  }
+  if (p.permissions.ownCreated && owner && owner.type === 'dropdown') {
+    params.push(`user:${p.userId}`);
+    base = `(${base} or ${alias}.created_by = $${params.length})`;
   }
   if (mode === 'delete') return base;
   const shared = sharingClauses(p.permissions.sharingRules, obj, params, alias, mode);

@@ -8,7 +8,10 @@ import { approveFields, canApprove, requestFields } from './approval.js';
 import type { Principal } from './auth.js';
 import { checkUrl, KEY_RE } from './integrations.js';
 import { open, seal, secretBoxReady } from './secret-box.js';
-import { checkQueriesOn, checkViewOn } from './views.js';
+import { checkQueriesOn, checkViewOn, parseQueries } from './views.js';
+import { getRegistry } from './registry.js';
+import { compileAutomation } from './automations/compile.js';
+import { parseConfig as parseAutomationConfig } from './automations/model.js';
 import { checkTemplate, parseSources, sourcesText, TEMPLATE_OBJECTS } from './templates.js';
 import { ICON_NAMES } from './icons.js';
 import { HOTBAR_MAX } from './routes/ui.js';
@@ -81,6 +84,11 @@ export interface Manifest {
   // publish the views when installing: new ones go in published, and the
   // package's own views still waiting as never-published drafts get published
   publish_views?: boolean;
+  // automations (docs/automations.md), from automations/<key>.ts (the code),
+  // automations/<key>.json ({config, queries}) and automations/<key>.md (the
+  // handoff), matched on key. Always installed as drafts that are off: a
+  // person whose access covers their scopes publishes and turns them on.
+  automations?: { key: string; name: string; description?: string; folder?: string }[];
   // the default sidebar menu (what everyone without a group or own menu sees),
   // set the first time the package installs; later installs keep the tenant's
   // menu. A custom_view or object this CRM does not have is left out. bottom is
@@ -145,7 +153,7 @@ export type NavSpec =
 // skip: left out because a setting it needs was not given
 export type StepAction = 'create' | 'exists' | 'conflict' | 'update' | 'skip';
 export interface Step {
-  kind: 'object' | 'property' | 'option' | 'option_scope' | 'association_label' | 'record' | 'view' | 'option_list' | 'option_list_link' | 'nav' | 'integration' | 'document_template';
+  kind: 'object' | 'property' | 'option' | 'option_scope' | 'association_label' | 'record' | 'view' | 'option_list' | 'option_list_link' | 'nav' | 'integration' | 'document_template' | 'automation';
   target: string;
   action: StepAction;
   detail?: string;
@@ -252,6 +260,10 @@ export function checkManifest(name: string, m: Manifest): void {
     if (v.icon && !ICON_NAMES.has(v.icon)) fail(`view ${v.slug}: "${v.icon}" is not a Lucide icon name`);
     if (!v.slug || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(v.slug) || !v.name) fail('every view needs a slug (lowercase letters, digits, dashes) and a name');
     once(`view ${v.slug}`);
+  }
+  for (const a of m.automations ?? []) {
+    if (!a.key || !/^[a-z0-9](?:[a-z0-9-]{1,58}[a-z0-9])$/.test(a.key) || !a.name) fail('every automation needs a key (lowercase letters, digits, dashes) and a name');
+    once(`automation ${a.key}`);
   }
   const settingKeys = new Set<string>();
   for (const s of m.settings ?? []) {
@@ -681,6 +693,7 @@ async function runManifest(ctx: Ctx, m: Manifest): Promise<void> {
     ctx.items.push({ kind: 'view', object_type_id: 'pc_0055', item_key: made[0].id, created: true });
   }
 
+  if (m.automations?.length) await installAutomations(ctx, m);
   if (m.document_templates?.length) await installTemplates(ctx, m);
   if (m.integrations?.length) await installIntegrations(ctx, m);
   if (m.nav) await installNav(ctx, m, m.nav);
@@ -689,6 +702,65 @@ async function runManifest(ctx: Ctx, m: Manifest): Promise<void> {
 // Document templates, matched on name among active ones. Inserted as published
 // (draft and published the same), never built in, so the tenant can edit,
 // archive or delete them like their own.
+// A package automation's files, from api/packages/<name>/automations/.
+async function loadAutomationFiles(name: string, key: string): Promise<{ source: string; config: unknown; queries: unknown; handoff: string | null }> {
+  const dir = `${PACKAGES_DIR}${name}/automations/`;
+  let source: string;
+  try {
+    source = await readFile(`${dir}${key}.ts`, 'utf8');
+  } catch {
+    throw badRequest(`package "${name}": automations/${key}.ts is missing`);
+  }
+  let settings: { config?: unknown; queries?: unknown } = {};
+  try {
+    settings = JSON.parse(await readFile(`${dir}${key}.json`, 'utf8'));
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw badRequest(`package "${name}": automations/${key}.json: ${(err as Error).message}`);
+  }
+  let handoff: string | null = null;
+  try {
+    handoff = await readFile(`${dir}${key}.md`, 'utf8');
+  } catch {
+    // optional
+  }
+  return { source, config: settings.config ?? {}, queries: settings.queries ?? {}, handoff };
+}
+
+// Automations, matched on key: one that exists is left alone. New ones go in
+// as drafts that are off, with a draft version, never published here.
+async function installAutomations(ctx: Ctx, m: Manifest): Promise<void> {
+  const reg = await getRegistry();
+  for (const a of m.automations ?? []) {
+    const target = `${a.key} (${a.name})`;
+    const files = await loadAutomationFiles(m.name, a.key);
+    compileAutomation(files.source);
+    const config = parseAutomationConfig(reg, files.config);
+    const queries = parseQueries(files.queries);
+    await checkQueriesOn(ctx.c, `automation ${a.key}`, queries);
+    const { rows } = await ctx.c.query(`select pc_0065_id as id from crm.pc_0065 where lower(key) = lower($1) and record_status <> 'deleted'`, [a.key]);
+    if (rows[0]) {
+      ctx.items.push({ kind: 'automation', object_type_id: 'pc_0065', item_key: rows[0].id, created: false });
+      ctx.steps.push({ kind: 'automation', target, action: 'exists', detail: 'kept as it is: change it through the MCP or archive it and install again' });
+      continue;
+    }
+    ctx.steps.push({ kind: 'automation', target, action: 'create', detail: `draft, off; scopes: ${config.scopes.join(', ') || 'none'}` });
+    if (ctx.dryRun) {
+      ctx.items.push({ kind: 'automation', object_type_id: 'pc_0065', item_key: `new:${a.key}`, created: true });
+      continue;
+    }
+    const { rows: made } = await ctx.c.query(
+      `insert into crm.pc_0065 (name, key, description, folder, status, state, draft_source, draft_queries, draft_config, draft_handoff)
+       values ($1, $2, $3, $4, '{draft}', '{off}', $5, $6, $7, $8) returning pc_0065_id as id`,
+      [a.name, a.key, a.description ?? null, a.folder ?? m.label ?? m.name, files.source, JSON.stringify(queries), JSON.stringify(config), files.handoff]
+    );
+    await ctx.c.query(
+      `insert into ui.automation_versions (automation_id, kind, source, queries, config, handoff, created_by) values ($1, 'draft', $2, $3, $4, $5, $6)`,
+      [made[0].id, files.source, JSON.stringify(queries), JSON.stringify(config), files.handoff, `package:${m.name}`]
+    );
+    ctx.items.push({ kind: 'automation', object_type_id: 'pc_0065', item_key: made[0].id, created: true });
+  }
+}
+
 async function installTemplates(ctx: Ctx, m: Manifest): Promise<void> {
   for (const t of m.document_templates!) {
     const object = t.object ?? 'quotes';

@@ -24,7 +24,7 @@ function bulkIds(ids: unknown): string[] {
   return unique;
 }
 
-const HISTORY_VIA = ['crm_ui', 'api', 'mcp', 'calculation', 'other'];
+const HISTORY_VIA = ['crm_ui', 'api', 'mcp', 'calculation', 'automation', 'other'];
 
 // A record's history rows ($1 object, $2 record id) without hidden
 // properties ($3), each with how it came in. Rows from before migration 0043
@@ -33,10 +33,11 @@ const HISTORY_VIA = ['crm_ui', 'api', 'mcp', 'calculation', 'other'];
 // The id column is never written to the history (it never changes), so its
 // row is made from the record's created_at row, written in the same
 // transaction that created it.
-const HISTORY_COLUMNS = 'id, property, old_value, new_value, changed_at, changed_by, source, channel, api_key_id';
+const HISTORY_COLUMNS = 'id, property, old_value, new_value, changed_at, changed_by, source, channel, api_key_id, automation_id, automation_run_id';
 const HISTORY_ROWS = `with h as (
   select h.*, case
       when h.source = 'calculation' then 'calculation'
+      when h.automation_id is not null then 'automation'
       when h.channel is not null then h.channel
       when h.source = 'mcp' then 'mcp'
       when h.changed_by like 'api:%' then 'api'
@@ -45,7 +46,7 @@ const HISTORY_ROWS = `with h as (
   from (
     select ${HISTORY_COLUMNS} from meta.record_history where object_type_id = $1 and record_id = $2
     union all
-    (select id, $1 || '_id', null, to_jsonb(record_id), changed_at, changed_by, source, channel, api_key_id
+    (select id, $1 || '_id', null, to_jsonb(record_id), changed_at, changed_by, source, channel, api_key_id, automation_id, automation_run_id
      from meta.record_history where object_type_id = $1 and record_id = $2 and property = 'created_at' and old_value is null
      order by id limit 1)
   ) h
@@ -360,9 +361,11 @@ export async function recordRoutes(app: FastifyInstance) {
       pool.query(
         `${HISTORY_ROWS}
          select h.property, h.old_value, h.new_value, h.changed_at, h.changed_by, h.source, h.via,
-           u.name as changed_by_name, k.id::text as api_key_id, k.name as api_key_name
+           u.name as changed_by_name, k.id::text as api_key_id, k.name as api_key_name,
+           h.automation_id, h.automation_run_id::text as automation_run_id, au.name as automation_name, au.key as automation_key
          from h
          left join crm.pc_0000 u on h.changed_by = 'user:' || u.pc_0000_id
+         left join crm.pc_0065 au on au.pc_0065_id = h.automation_id
          left join lateral (
            select k.id, k.name from auth.api_keys k
            where k.id = h.api_key_id or (h.api_key_id is null and h.changed_by = 'api:' || k.key_prefix)

@@ -54,6 +54,8 @@ interface UserRow {
   name: string;
   email: string | null;
   deactivated: boolean;
+  // the automation user (migration 0179): listed, never changed
+  automation: boolean;
 }
 
 // GET /v1/users/connections: whether each user's mail and calendar reach the CRM; the details come with
@@ -155,12 +157,13 @@ function useAccessData() {
   }, []);
 
   const reloadUsers = useCallback(async () => {
-    const r = await api<SearchResult>('QUERY', '/v1/objects/users/search', { limit: 200, properties: ['name', 'first_name', 'last_name', 'email', 'status'], sorts: [{ property: 'name', direction: 'asc' }] });
+    const r = await api<SearchResult>('QUERY', '/v1/objects/users/search', { limit: 200, properties: ['name', 'first_name', 'last_name', 'email', 'status', 'user_type'], sorts: [{ property: 'name', direction: 'asc' }] });
     setUsers(r.results.map((u) => ({
       id: u.id,
       name: displayName(u.properties, u.id),
       email: primaryValue(u.properties.email),
-      deactivated: ([] as unknown[]).concat(u.properties.status ?? []).includes('deactivated')
+      deactivated: ([] as unknown[]).concat(u.properties.status ?? []).includes('deactivated'),
+      automation: ([] as unknown[]).concat(u.properties.user_type ?? []).includes('automation')
     })));
   }, []);
 
@@ -298,6 +301,34 @@ export function UserSettings() {
 
   // one user: a table row, or on phones a card like the record tables (name and actions, then label and value)
   function userRow(u: UserRow) {
+    // the automation user (migration 0179): listed, never changed
+    if (u.automation) {
+      const autoName = (
+        <span className="person">
+          <UserAvatar userId={u.id} name={u.name} className="person-avatar" />
+          <Link to={`/objects/users/${u.id}`}>{u.name}</Link>
+          <StatusPill tone="info">Automation</StatusPill>
+        </span>
+      );
+      const note = <span className="muted small">No roles: each automation acts only with its own scopes. It cannot sign in or be changed.</span>;
+      if (isMobile) {
+        return (
+          <li key={u.id} className="user-card">
+            <div className="user-card-head">{autoName}</div>
+            <div className="user-card-field"><span className="user-card-label">Roles</span><span className="user-card-value">{note}</span></div>
+          </li>
+        );
+      }
+      return (
+        <tr key={u.id}>
+          <td className="primary-cell">{autoName}</td>
+          <td><span className="muted">No email</span></td>
+          <td><StatusPill tone="on">Active</StatusPill></td>
+          <td />
+          <td colSpan={2}>{note}</td>
+        </tr>
+      );
+    }
     const assigned = rolesOf(u.id);
     const userIsSuperAdmin = assigned.some((a) => a.role.is_admin);
     const canChange = (roleIsAdmin: boolean) => canAssign && (me.is_admin || (!roleIsAdmin && !userIsSuperAdmin));

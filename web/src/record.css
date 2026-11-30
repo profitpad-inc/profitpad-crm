@@ -1064,3 +1064,68 @@ a.comment-author:hover { color: var(--primary); }
 /* Strict mode: who opened the record, under Changes (RecordAccessLog.tsx) */
 .record-access-log { margin-top: 14px; display: flex; flex-direction: column; gap: 8px; }
 .record-access-log h3 { margin: 0; font-size: 14px; }
+
+/* ---- automations (components/AutomationCard.tsx, RecordAutomations.tsx) ---- */
+.automation-card .card-head h3 { display: inline-flex; align-items: center; gap: 6px; }
+.automation-card .tabs { margin-top: 8px; }
+.automation-handoff, .automation-code, .automation-settings { margin-top: 12px; }
+.automation-code h4, .run-detail h4 { margin: 12px 0 4px; }
+.scope-pill { display: inline-block; margin: 0 4px 4px 0; padding: 1px 8px; border-radius: 999px; background: var(--surface); font-size: 12px; }
+/* the Code tab's Edit bar and editor (AutomationCard) */
+.automation-code-bar { display: flex; align-items: flex-start; gap: 8px; margin-top: 12px; }
+.automation-note { flex: 1 1 auto; display: flex; flex-direction: column; gap: 4px; padding: 8px 12px; border-radius: var(--radius); font-size: 13px;
+  background: color-mix(in srgb, var(--warn) 8%, var(--page-background)); border: 1px solid color-mix(in srgb, var(--warn) 30%, var(--border)); }
+.automation-code-bar + .automation-code { margin-top: 8px; }
+.automation-editor { min-height: 420px; }
+.automation-handoff-editor { width: 100%; box-sizing: border-box; padding: 12px 14px; font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace); font-size: 13px; line-height: 1.55; resize: vertical; }
+
+/* the line of the step picked on the flowchart (AutomationCard, CodeBlock highlight) */
+.view-code .code-line.highlighted { background: color-mix(in srgb, var(--warn) 16%, transparent); box-shadow: inset 3px 0 0 var(--warn); }
+
+/* the flowchart (components/AutomationFlow.tsx): a zoomable canvas of boxes over SVG lines */
+.flow-frame { position: relative; margin-top: 12px; border: 1px solid var(--border); border-radius: var(--radius-lg, 10px); background: color-mix(in srgb, var(--surface) 45%, var(--page-background)); }
+.flow-wrap { overflow: auto; max-height: 70vh; min-height: 160px; }
+.flow-stage { position: relative; margin: 0 auto; }
+.flow-canvas { position: absolute; top: 0; left: 0; transform-origin: 0 0; }
+.flow-lines { position: absolute; inset: 0; overflow: visible; pointer-events: none; }
+.flow-lines polyline { fill: none; stroke: color-mix(in srgb, var(--muted-text) 45%, var(--border)); stroke-width: 1.5; stroke-linejoin: round; }
+.flow-arrowhead { fill: color-mix(in srgb, var(--muted-text) 45%, var(--border)); }
+.flow-box { position: absolute; box-sizing: border-box; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; padding: 6px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--page-background); box-shadow: 0 1px 2px rgba(24, 32, 43, 0.06); text-align: center; font-size: 13px; line-height: 1.3; }
+.flow-box .flow-text { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+.flow-box .flow-kind { display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted-text); }
+.flow-box.clickable { cursor: pointer; }
+.flow-box.clickable:hover { border-color: var(--primary); }
+.flow-trigger { border-radius: 14px; background: color-mix(in srgb, var(--primary) 7%, var(--page-background)); border-color: color-mix(in srgb, var(--primary) 35%, var(--border)); gap: 4px; }
+.flow-trigger .flow-kind { color: var(--primary); }
+.flow-trigger .flow-text { display: block; -webkit-line-clamp: unset; line-height: 18px; }
+.flow-delay { border-style: dashed; }
+.flow-branch { background: color-mix(in srgb, var(--warn) 7%, var(--page-background)); border-color: color-mix(in srgb, var(--warn) 40%, var(--border)); }
+.flow-branch .flow-kind { color: var(--warn); }
+.flow-end { border-radius: 999px; color: var(--muted-text); font-size: 12px; }
+.flow-label { position: absolute; transform: translate(-50%, -50%); padding: 0 7px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 18px; background: var(--page-background); border: 1px solid var(--border); }
+.flow-label.yes { color: var(--success, #1f7a4d); }
+.flow-label.no { color: var(--muted-text); }
+.flow-zoom { position: absolute; right: 10px; bottom: 10px; display: flex; border: 1px solid var(--border); border-radius: var(--radius); background: var(--page-background); box-shadow: 0 1px 3px rgba(24, 32, 43, 0.1); overflow: hidden; }
+.flow-zoom button { border: 0; background: none; min-width: 30px; height: 28px; font: inherit; font-size: 14px; color: var(--text); cursor: pointer; }
+.flow-zoom button:nth-child(2) { font-size: 11px; min-width: 46px; border-left: 1px solid var(--border); border-right: 1px solid var(--border); }
+.flow-zoom button:hover:not(:disabled) { background: var(--surface); }
+.flow-zoom button:disabled { color: var(--border); cursor: default; }
+.automation-runs { display: flex; flex-direction: column; gap: 4px; margin-top: 12px; }
+.run-row { border: 1px solid var(--border); border-radius: var(--radius); }
+.run-row.open { border-color: color-mix(in srgb, var(--primary) 40%, var(--border)); }
+.run-head, .run-step-head { display: flex; align-items: center; gap: 8px; width: 100%; padding: 6px 10px; background: none; border: 0; text-align: left; cursor: pointer; color: inherit; font: inherit; }
+.run-detail { padding: 4px 12px 12px; }
+.run-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.run-step { border-left: 3px solid var(--border); }
+.run-step.status-failed { border-left-color: var(--danger); }
+.run-step.status-waiting { border-left-color: var(--warn); }
+.run-step-kind { font-size: 11px; text-transform: uppercase; letter-spacing: 0.03em; color: var(--muted-text); }
+.run-step-body { padding: 4px 12px 8px 16px; }
+.run-call { margin: 6px 0; font-size: 13px; }
+.record-automations { padding-top: 4px; }
+.change-tag.change-automation a { color: inherit; text-decoration: underline; }
+.automation-card .tabs { flex-wrap: wrap; row-gap: 6px; }
+.automation-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13px; }
+.automation-table th { text-align: left; font-weight: 500; color: var(--muted-text); padding: 6px 10px; border-bottom: 1px solid var(--border); }
+.automation-table td { padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.automation-table tr:last-child td { border-bottom: 0; }
