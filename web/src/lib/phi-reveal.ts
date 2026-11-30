@@ -13,7 +13,6 @@ const LEAVE_MS = 200;
 let hovering = 0;
 let until = 0;
 let revealTimer: number | null = null;
-let leaveTimer: number | null = null;
 const listeners = new Set<() => void>();
 let snapshot = { hover: false, until: 0 };
 
@@ -23,21 +22,31 @@ function emit() {
 }
 
 export function phiHoverStart() {
-  if (leaveTimer !== null) {
-    window.clearTimeout(leaveTimer);
-    leaveTimer = null;
-  }
   hovering += 1;
   emit();
 }
 
+// Every leave takes its own enter back after the grace period. (One shared
+// timer, cancelled by the next enter, lost a leave when the pointer moved
+// from one value to another quickly, and the values then stayed shown.)
 export function phiHoverEnd() {
-  if (leaveTimer !== null) window.clearTimeout(leaveTimer);
-  leaveTimer = window.setTimeout(() => {
-    leaveTimer = null;
+  window.setTimeout(() => {
     hovering = Math.max(0, hovering - 1);
     emit();
   }, LEAVE_MS);
+}
+
+// The pointer can leave the window, or the tab can be switched, without a
+// mouseleave on the value: hide everything then.
+function resetHover() {
+  if (hovering === 0) return;
+  hovering = 0;
+  emit();
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('blur', resetHover);
+  document.addEventListener('visibilitychange', () => { if (document.hidden) resetHover(); });
+  document.documentElement.addEventListener('mouseleave', resetHover);
 }
 
 // Shows every PHI value for a minute (again from now when already on).
