@@ -154,12 +154,16 @@ select meta.create_property(
 
 select meta.create_property(
   p_object => 'users', p_api_name => 'user_type', p_label => 'User type', p_type => 'dropdown',
-  p_options => '{"single_value": true, "default_value": "person"}',
+  p_options => '{"single_value": true}',
   p_dropdown_options => '[{"api_value": "person", "label": "Person"}, {"api_value": "automation", "label": "Automation"}]',
   p_description => 'Automation: the user automations act as. It cannot sign in and cannot be changed or deleted.', p_is_native => true);
+-- Existing users are people. Filled before the default is set: a default
+-- makes the property required, and the required check covers existing rows.
+update crm.pc_0000 set user_type = '{person}' where user_type is null or cardinality(user_type) = 0;
+select meta.update_property(p_object => 'users', p_api_name => 'user_type',
+  p_options => '{"single_value": true, "default_value": "person"}');
 update meta.pc_0002 set read_only = true where object_type_id = 'pc_0000' and api_name = 'user_type';
 select meta._log_change('update_property', 'pc_0000', null, '{"read_only": ["user_type"]}');
-update crm.pc_0000 set user_type = '{person}' where user_type is null;
 
 -- Users dropdowns (owners and the like) list people only: the automation user
 -- is never an owner choice. Same as the baseline otherwise.
