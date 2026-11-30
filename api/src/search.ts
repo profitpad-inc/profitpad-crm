@@ -48,6 +48,27 @@ function compileListMembership(obj: ObjectDef, f: Filter, params: unknown[], ali
     + ` and lm.record_id = ${alias}.${quoteIdent(obj.id_column)})`;
   return f.operator === 'in' ? exists : `not ${exists}`;
 }
+
+// The filter "property" for automation membership: in matches records an
+// automation enrolled (values: automation ids), whether its run is still
+// going or done, the same enrollments a record's Automations tab lists;
+// not_in records none of them enrolled. Records that already met a criteria
+// trigger when it was turned on (never run) don't count. With association, it
+// filters on associated records instead.
+export const AUTOMATION_MEMBERSHIP = '__automation';
+
+function compileAutomationMembership(obj: ObjectDef, f: Filter, params: unknown[], alias: string): string {
+  if (f.operator !== 'in' && f.operator !== 'not_in') throw badRequest('automation membership ("__automation") takes in or not_in');
+  const vals = f.values ?? (Array.isArray(f.value) ? f.value : undefined);
+  if (!Array.isArray(vals) || vals.length === 0 || !vals.every((v) => typeof v === 'string' && v)) {
+    throw badRequest('automation membership ("__automation") needs values: [automation ids]');
+  }
+  params.push(vals, obj.object_type_id);
+  const exists = `exists (select 1 from auth.automation_enrollments ae join crm.pc_0065 au on au.pc_0065_id = ae.automation_id`
+    + ` where ae.automation_id = any ($${params.length - 1}::text[]) and ae.object_type_id = $${params.length}::text and au.record_status = 'active'`
+    + ` and (ae.status = 'active' or ae.run_id is not null) and ae.record_id = ${alias}.${quoteIdent(obj.id_column)})`;
+  return f.operator === 'in' ? exists : `not ${exists}`;
+}
 const COUNT_OPERATORS = ['has_property', 'not_has_property', 'eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'between'];
 
 // What compiling filters on associated records needs: the associated objects
@@ -152,6 +173,7 @@ export function compileFilter(
 ): string {
   if (f.association !== undefined) return compileAssociationFilter(obj, f, params, alias, assoc);
   if (f.property === LIST_MEMBERSHIP) return compileListMembership(obj, f, params, alias);
+  if (f.property === AUTOMATION_MEMBERSHIP) return compileAutomationMembership(obj, f, params, alias);
   // what a contact did with email campaigns (campaign-activity-filter.ts)
   if (isCampaignActivity(f.property)) return compileCampaignActivity(obj.object_type_id, f, params, alias);
   const prop = getProperty(obj, f.property);

@@ -395,6 +395,9 @@ export function automationSummary(a: AutomationRow) {
     state: a.state,
     paused_reason: a.paused_reason,
     triggers: cfg.triggers.map(describeTrigger),
+    // objects whose records the published version enrolls (record and
+    // criteria triggers), for the "Automation membership" filter
+    trigger_objects: [...new Set((a.published_config?.triggers ?? []).flatMap((t) => (t.type === 'record' || t.type === 'criteria' ? [t.object] : [])))],
     scopes: cfg.scopes,
     callable_from_views: cfg.callable.from_views,
     has_unpublished_changes: a.status === 'published' && (a.draft_source !== a.source || JSON.stringify(a.draft_config) !== JSON.stringify(a.published_config)

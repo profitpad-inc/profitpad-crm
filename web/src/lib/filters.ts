@@ -190,6 +190,38 @@ export function listMembershipField(object: string, lists: ListChoice[], associa
   };
 }
 
+// ---- automation membership ------------------------------------------------------
+
+// The filter "property" for automation membership (api/src/search.ts):
+// enrolled by any of the picked automations (run going or done), or by none
+// of them. Offered for the record's own object and for associated objects,
+// from the published automations whose record or criteria triggers watch it.
+export const AUTOMATION_MEMBERSHIP = '__automation';
+
+const AUTOMATION_OPS: OperatorDef[] = [
+  { value: 'in', label: 'is enrolled in any of', input: 'option_list' },
+  { value: 'not_in', label: 'is enrolled in none of', input: 'option_list' }
+];
+
+export const isAutomationField = (field: FilterField) => (field.property ?? field.key) === AUTOMATION_MEMBERSHIP;
+
+export interface AutomationChoice { id: string; name: string; trigger_objects: string[] }
+
+// The "Automation membership" field for an object's own records, or
+// (association) for its associated records of another object; null when no
+// automation enrolls that object's records.
+export function automationMembershipField(object: string, automations: AutomationChoice[], association?: { object: string; group: string; plural?: string }): FilterField | null {
+  const target = association?.object ?? object;
+  const options = automations.filter((a) => a.trigger_objects.includes(target)).map((a) => ({ value: a.id, label: a.name }));
+  if (options.length === 0) return null;
+  return {
+    key: association ? `${association.object}.${AUTOMATION_MEMBERSHIP}` : AUTOMATION_MEMBERSHIP,
+    label: 'Automation membership', type: 'dropdown', options, multi: true,
+    description: 'Whether an automation enrolled the record (still running or done)',
+    ...(association ? { property: AUTOMATION_MEMBERSHIP, association: { object: association.object }, group: association.group, groupPlural: association.plural } : {})
+  };
+}
+
 // ---- email campaign activity (contacts) ---------------------------------------
 
 // What a contact did with email campaigns (api/src/campaign-activity-filter.ts):
@@ -235,6 +267,7 @@ export function campaignActivityFields(campaigns: CampaignChoice[], association?
 
 export function operatorsFor(field: FilterField): OperatorDef[] {
   if (isListField(field)) return LIST_OPS;
+  if (isAutomationField(field)) return AUTOMATION_OPS;
   if (isCampaignField(field)) return campaignOps(field);
   if (field.count) return COUNT;
   switch (field.type) {
@@ -260,7 +293,7 @@ export function operatorOf(field: FilterField | undefined, operator: string, com
 // fields holding several values don't compare at all.
 export type CompareKind = 'number' | 'time' | 'text';
 export function compareKind(field: FilterField): CompareKind | null {
-  if (field.count || isListField(field) || isCampaignField(field)) return null;
+  if (field.count || isListField(field) || isAutomationField(field) || isCampaignField(field)) return null;
   switch (field.type) {
     case 'number': return 'number';
     case 'date': case 'datetime': return 'time';

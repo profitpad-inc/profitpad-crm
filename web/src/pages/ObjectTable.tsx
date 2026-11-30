@@ -9,8 +9,8 @@ import {
 } from '../lib/api';
 import { AdvancedFilters } from '../components/AdvancedFilters';
 import { AddToListModal, SaveAsListModal } from '../components/ListDialogs';
-import { CAMPAIGN_ACTIVITY, campaignActivityFields, completeGroups, countFilters, fieldsFromSchema, filterParam, listMembershipField, parseFilterParam, toSearchGroups, type Filter, type FilterField } from '../lib/filters';
-import { useCampaignChoicesLoading, useListChoices } from '../lib/lists';
+import { AUTOMATION_MEMBERSHIP, CAMPAIGN_ACTIVITY, automationMembershipField, campaignActivityFields, completeGroups, countFilters, fieldsFromSchema, filterParam, listMembershipField, parseFilterParam, toSearchGroups, type Filter, type FilterField } from '../lib/filters';
+import { useAutomationChoicesLoading, useCampaignChoicesLoading, useListChoices } from '../lib/lists';
 import { useApp } from '../lib/app-context';
 import { norm } from '../lib/use-dirty';
 import { SaveHint } from '../components/SaveHint';
@@ -92,6 +92,9 @@ function ObjectTableFor({ object }: { object: string }) {
   const [otherSchemas, setOtherSchemas] = useState<Record<string, ObjectDef>>({});
   // lists, for the "List membership" filter (this object's and associated objects')
   const listChoices = useListChoices(objectByName.has('lists'));
+  // published automations, for the "Automation membership" filter; null while loading
+  const automationsEnabled = object !== 'automations' && objectByName.has('automations');
+  const automationChoices = useAutomationChoicesLoading(automationsEnabled);
   // sent email campaigns, for the "Email campaign: received" filters on contacts
   // (a campaign's record page links here with one); null while loading
   const campaignChoices = useCampaignChoicesLoading(object === 'contacts' && objectByName.has('email_campaigns'));
@@ -293,14 +296,16 @@ function ObjectTableFor({ object }: { object: string }) {
     if (!schema) return [];
     const own = fieldsFromSchema(schema.properties);
     const ownList = object === 'lists' ? null : listMembershipField(object, listChoices);
+    const ownAutomation = automationMembershipField(object, automationChoices ?? []);
     const associatedFields = (associatedKey ? associatedKey.split(',') : []).flatMap((o) => {
       const a = { object: o, group: otherSchemas[o].label_singular, plural: otherSchemas[o].label_plural };
       const listField = listMembershipField(object, listChoices, a);
-      return [...fieldsFromSchema(otherSchemas[o].properties, a), ...(listField ? [listField] : [])];
+      const automationField = automationMembershipField(object, automationChoices ?? [], a);
+      return [...fieldsFromSchema(otherSchemas[o].properties, a), ...(listField ? [listField] : []), ...(automationField ? [automationField] : [])];
     });
     const campaign = object === 'contacts' ? campaignActivityFields(campaignChoices ?? []) : [];
-    return [...own, ...(ownList ? [ownList] : []), ...campaign, ...associatedFields] as FilterField[];
-  }, [schema, associatedKey, listChoices, campaignChoices]); // eslint-disable-line react-hooks/exhaustive-deps
+    return [...own, ...(ownList ? [ownList] : []), ...(ownAutomation ? [ownAutomation] : []), ...campaign, ...associatedFields] as FilterField[];
+  }, [schema, associatedKey, listChoices, automationChoices, campaignChoices]); // eslint-disable-line react-hooks/exhaustive-deps
   // Conditions "associated X's Record ID is <id>" (a record page's associated records
   // card opens the table with one) read as that record's name: names loaded here
   const idFilterKey = [...new Set(filterGroups.flatMap((g) => g.filters.flatMap((f) => {
@@ -336,7 +341,8 @@ function ObjectTableFor({ object }: { object: string }) {
   // the search waits for the objects its filters use, so it never runs without them
   const filtersWaiting = (filterObjectsKey ? filterObjectsKey.split(',') : []).some((o) => !otherSchemas[o] && !unreadable.has(o))
     || (object === 'contacts' && campaignChoices === null && objectByName.has('email_campaigns')
-      && filterGroups.some((g) => g.filters.some((f) => !f.association && f.property.startsWith(CAMPAIGN_ACTIVITY))));
+      && filterGroups.some((g) => g.filters.some((f) => !f.association && f.property.startsWith(CAMPAIGN_ACTIVITY))))
+    || (automationsEnabled && automationChoices === null && filterGroups.some((g) => g.filters.some((f) => f.property === AUTOMATION_MEMBERSHIP)));
   const searchKey = JSON.stringify(toSearchGroups(filterGroups, filterFields));
   const searchGroups = useMemo(() => JSON.parse(searchKey) as FilterGroup[], [searchKey]);
   const filterCount = countFilters(searchGroups);

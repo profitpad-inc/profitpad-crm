@@ -1,11 +1,11 @@
 import { useIsMobile } from '../lib/use-mobile';
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type InputHTMLAttributes, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Boxes, Calendar, CalendarClock, ChevronLeft, ChevronRight, Copy, Hash, Link2, ListChecks, Mail, Paperclip, Phone, Plus, Search, SlidersHorizontal, Trash2, Type, X } from 'lucide-react';
+import { Boxes, Calendar, CalendarClock, ChevronLeft, ChevronRight, Copy, Hash, Link2, ListChecks, Mail, Paperclip, Phone, Plus, Search, SlidersHorizontal, Trash2, Type, Workflow, X } from 'lucide-react';
 import { Select } from './Select';
 import { DatePicker } from './DatePicker';
 import {
-  FIELD_TYPE_LABELS, MAX_FILTERS, MAX_GROUPS, compareKey, compareKind, compareOperatorsFor, daysSuffix, filterComplete, filterKey, filterParts, newFilter,
+  FIELD_TYPE_LABELS, MAX_FILTERS, MAX_GROUPS, isAutomationField, compareKey, compareKind, compareOperatorsFor, daysSuffix, filterComplete, filterKey, filterParts, newFilter,
   operatorOf, operatorsFor, withCompare, withOperator, withProperty, type Filter, type FilterField, type FilterFieldType, type FilterGroup
 } from '../lib/filters';
 import '../advanced-filters.css';
@@ -648,7 +648,7 @@ function PropertyPicker({ anchor, button, fields: allFields, placeholder: basePl
             );
           }
           const f = r.field;
-          const Icon = f.count ? Link2 : TYPE_ICONS[f.type];
+          const Icon = f.count ? Link2 : isAutomationField(f) ? Workflow : TYPE_ICONS[f.type];
           return (
             <button key={f.key} type="button" role="option" aria-selected={on} data-i={i}
               className={on ? 'active' : undefined} title={f.description || undefined}
