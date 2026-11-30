@@ -95,7 +95,7 @@ function parseHash(hash: string): { slug: string; params: Params } {
 type Ask = { title: string; lines: string[] };
 
 // What a view asks to change, in words for the confirmation (values cut short)
-function describeChange(label: (o: string) => string, method: 'createRecord' | 'updateRecord' | 'associateRecords' | 'uploadFile' | 'editLineItems' | 'addOption' | 'updateOption', args: unknown[]): Ask {
+function describeChange(label: (o: string) => string, method: 'createRecord' | 'updateRecord' | 'associateRecords' | 'uploadFile' | 'editLineItems' | 'addOption' | 'updateOption' | 'runAutomation', args: unknown[]): Ask {
   const short = (v: unknown) => {
     const s = typeof v === 'string' ? v : JSON.stringify(v);
     return s.length > 80 ? s.slice(0, 79) + '…' : s;
@@ -108,6 +108,7 @@ function describeChange(label: (o: string) => string, method: 'createRecord' | '
     const blob = args[0] as Blob;
     return { title: 'Upload a file', lines: [`${String(args[1] ?? '') || (blob as File).name || 'file'} (${formatBytes(blob.size)})`] };
   }
+  if (method === 'runAutomation') return { title: `Run the automation ${String(args[0] ?? '')}`, lines: ['as you: it may change records you can change', ...(args[1] !== null && args[1] !== undefined ? [`with: ${short(args[1])}`] : [])] };
   const obj = String(args[0] ?? '');
   if (method === 'editLineItems') return { title: `Edit the line items of ${label(obj)} record ${String(args[1] ?? '')}`, lines: ['in the line items editor, where you see each change before saving'] };
   if (method === 'addOption') return { title: `Add a choice to ${String(args[1] ?? '')} on ${label(obj)}`, lines: [short(args[2])] };
@@ -486,6 +487,7 @@ export function CustomView() {
       }
       // an upload is a change like the others (it creates a file record)
       case 'uploadFile':
+      case 'runAutomation':
       case 'createRecord':
       case 'updateRecord':
       case 'addOption':
@@ -532,6 +534,8 @@ export function CustomView() {
         return api('POST', `/v1/views/${str(s, 'slug')}/integrations/${str(args[0], 'integration key')}${d ? '?draft=1' : ''}`, { data: args[1] ?? null });
     }
     switch (method) {
+      case 'runAutomation':
+        return api('POST', `/v1/automations/${str(args[0], 'automation key')}/call`, { input: args[1] ?? null, view: str(s, 'slug'), draft: d });
       case 'createRecord':
         return api('POST', `/v1/objects/${str(args[0], 'object')}`, { properties: args[1] ?? {}, associations: args[2] ?? [] });
       case 'updateRecord':

@@ -34,7 +34,10 @@ import { OptionListSettings } from './OptionListSettings';
 import { AssociationLabelSettings } from './AssociationLabelSettings';
 import { AddressSettings } from './AddressSettings';
 import { EmailSettings } from './EmailSettings';
-import { BookOpen, Calculator, History, ListChecks, Repeat, Send, Tags, Video } from 'lucide-react';
+import { BookOpen, Calculator, History, ListChecks, Repeat, Send, Tags, Video, Workflow, PlugZap, Inbox } from 'lucide-react';
+import { AutomationSettings } from './AutomationSettings';
+import { ConnectionSettings } from './ConnectionSettings';
+import { InboundWebhookSettings } from './InboundWebhookSettings';
 import { SnippetSettings } from './SnippetSettings';
 import { KnowledgeSettings } from './KnowledgeSettings';
 import { MailboxSettings } from './MailboxSettings';
@@ -51,7 +54,7 @@ import { confirmDialog } from '../components/confirm';
 // who sees a page: everyone, signed-in users (not bare API keys), Super
 // Admins, those who may edit a menu (admins, and users allowed to change their
 // own), or those whose role has one of the listed permissions
-type Gate = 'all' | 'user' | 'admin' | 'nav' | 'knowledge' | RolePermission[];
+type Gate = 'all' | 'user' | 'admin' | 'nav' | 'knowledge' | 'automations' | RolePermission[];
 interface SettingsLink { path: string; label: string; icon: ReactNode; gate: Gate; element: ReactNode }
 
 const GROUPS: { label: string; links: SettingsLink[] }[] = [
@@ -71,7 +74,8 @@ const GROUPS: { label: string; links: SettingsLink[] }[] = [
     { path: 'association-labels', label: 'Association labels', icon: <Tags size={16} />, gate: ['properties'], element: <AssociationLabelSettings /> },
     { path: 'calculations', label: 'Calculations', icon: <Calculator size={16} />, gate: ['properties'], element: <CalculationSettings /> },
     { path: 'currencies', label: 'Currencies', icon: <Coins size={16} />, gate: 'admin', element: <CurrencySettings /> },
-    { path: 'imports', label: 'Imports and exports', icon: <History size={16} />, gate: 'all', element: <ImportHistory /> }
+    { path: 'imports', label: 'Imports and exports', icon: <History size={16} />, gate: 'all', element: <ImportHistory /> },
+    { path: 'automations', label: 'Automations', icon: <Workflow size={16} />, gate: 'automations', element: <AutomationSettings /> }
   ] },
   { label: 'People and access', links: [
     { path: 'users', label: 'Users', icon: <Users size={16} />, gate: ['users', 'roles'], element: <UserSettings /> },
@@ -82,6 +86,8 @@ const GROUPS: { label: string; links: SettingsLink[] }[] = [
     { path: 'embed-domains', label: 'Embed domains', icon: <Globe size={16} />, gate: ['integrations'], element: <EmbedDomains /> },
     { path: 'view-integrations', label: 'View integrations', icon: <Cable size={16} />, gate: ['integrations'], element: <IntegrationSettings /> },
     { path: 'webhooks', label: 'Webhooks', icon: <Webhook size={16} />, gate: ['integrations'], element: <WebhookSettings /> },
+    { path: 'inbound-webhooks', label: 'Inbound webhooks', icon: <Inbox size={16} />, gate: ['integrations'], element: <InboundWebhookSettings /> },
+    { path: 'connections', label: 'Connections', icon: <PlugZap size={16} />, gate: ['integrations'], element: <ConnectionSettings /> },
     { path: 'mailboxes', label: 'Mailboxes', icon: <Mail size={16} />, gate: ['integrations'], element: <MailboxSettings /> },
     { path: 'meetings', label: 'Meetings', icon: <Video size={16} />, gate: ['integrations'], element: <MeetingSettings /> },
     { path: 'notification-emails', label: 'Notification emails', icon: <BellRing size={16} />, gate: ['integrations'], element: <NotificationEmailSettings /> },
@@ -97,8 +103,9 @@ const GROUPS: { label: string; links: SettingsLink[] }[] = [
 ];
 
 export function Settings() {
-  const { me, navCanEdit } = useApp();
+  const { me, navCanEdit, objects } = useApp();
   const allowed = (g: Gate) => g === 'all' || (Array.isArray(g) ? g.some((x) => can(me, x))
+    : g === 'automations' ? objects.some((o) => o.api_name === 'automations')
     : g === 'user' ? !!me.user : g === 'nav' ? me.is_admin || navCanEdit
     : g === 'knowledge' ? me.is_admin || (me.knowledge_access ?? 'read') !== 'none' : me.is_admin);
   return (

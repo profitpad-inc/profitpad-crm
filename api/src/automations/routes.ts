@@ -1,0 +1,197 @@
+import type { FastifyInstance } from 'fastify';
+import { pool } from '../db.js';
+import { badRequest, forbidden } from '../errors.js';
+import { isSuperAdmin, type Principal } from '../auth.js';
+import { getRegistry } from '../registry.js';
+import {
+  automationOut, automationSummary, createAutomation, flowchart, getVersion, listAutomationRows, listVersions, loadAutomation, publishAutomation,
+  restoreVersion, revertDraft, saveDraft, setAutomationState, updateAutomationSettings, type AutomationInput, type DraftInput
+} from './store.js';
+import { requireEditAutomations, requireViewAutomations } from './access.js';
+import { runAsPerson, testAsAutomation } from './engine.js';
+import { exportRange, getRun, listRuns, recordAutomations } from './history.js';
+import { getSettings, updateSettings, type SettingsInput } from './settings.js';
+import { createConnection, deleteConnection, listConnections, setConnectionSecret, updateConnection, type ConnectionInput } from './connections.js';
+import { createSource, deleteSource, listSources, setSourceSecret, updateSource, type SourceInput } from './webhook-sources.js';
+import { auditEvent } from './audit.js';
+import { loadRun } from './runtime.js';
+
+type KeyParams = { key: string };
+
+export interface RunInput {
+  input?: unknown;
+  record?: { object: string; id: string } | null;
+  dry_run?: boolean;
+  as?: 'me' | 'automation';
+}
+
+function readRecord(r: unknown): { object: string; id: string } | null {
+  if (r === undefined || r === null) return null;
+  const v = r as { object?: unknown; id?: unknown };
+  if (typeof v.object !== 'string' || typeof v.id !== 'string') throw badRequest('record is {object, id}');
+  return { object: v.object, id: v.id };
+}
+
+// Test a draft: as yourself (default; only what you may do), or as the
+// automation user like a trigger (needs access covering the scopes). Dry run
+// by default: writes, emails and outside calls that change things are
+// reported, not made.
+export async function testAutomation(p: Principal, key: string, b: RunInput) {
+  await requireEditAutomations(p);
+  const a = await loadAutomation(key);
+  const dryRun = b.dry_run !== false;
+  const record = readRecord(b.record);
+  if (b.as === 'automation') return testAsAutomation(p, a, { dryRun, input: b.input, record });
+  return runAsPerson(p, a, { trigger: 'test', draft: true, dryRun, input: b.input, record });
+}
+
+// Run the published version now, as yourself.
+export async function runAutomationNow(p: Principal, key: string, b: RunInput, trigger: 'manual' | 'mcp' = 'manual') {
+  await requireEditAutomations(p);
+  const a = await loadAutomation(key);
+  return runAsPerson(p, a, { trigger, input: b.input, record: readRecord(b.record) });
+}
+
+// From a custom view: as the viewer, only if the automation allows it.
+export async function callFromView(p: Principal, key: string, b: { input?: unknown; view?: string; draft?: boolean }) {
+  const a = await loadAutomation(key);
+  const cfg = b.draft ? a.draft_config : a.published_config;
+  if (!cfg) throw badRequest(`automation "${key}" is not published`);
+  if (!cfg.callable.from_views) throw forbidden(`automation "${key}" cannot be called from views (its settings: callable.from_views)`);
+  if (cfg.callable.audience === 'admins' && !isSuperAdmin(p)) throw forbidden(`only admins can use automation "${key}" from views`);
+  if (b.draft) await requireEditAutomations(p);
+  return runAsPerson(p, a, { trigger: 'view', draft: !!b.draft, input: b.input, detail: { view: b.view ?? null } });
+}
+
+export async function cancelRun(p: Principal, runId: string) {
+  await requireEditAutomations(p);
+  const { rows } = await pool.query(
+    `update auth.automation_runs set status = 'canceled', error = $2, state = '{}', finished_at = now() where id = $1 and status in ('queued', 'waiting')
+     returning enrollment_id::text as e`,
+    [runId, `canceled by ${p.actor}`]
+  );
+  if (!rows.length) throw badRequest('only queued or waiting runs can be canceled');
+  if (rows[0].e) await pool.query(`update auth.automation_enrollments set status = 'unenrolled', left_at = now(), reason = 'run canceled' where id = $1`, [rows[0].e]);
+  return { canceled: true };
+}
+
+// The same input again (record, payload), on the published or the draft
+// version, as the person replaying it.
+export async function replayRun(p: Principal, runId: string, b: { draft?: boolean; dry_run?: boolean }) {
+  await requireEditAutomations(p);
+  const run = await loadRun(runId);
+  const a = await loadAutomation(run.automation_id);
+  const objDef = run.object_type_id ? (await getRegistry()).byKey.get(run.object_type_id) : null;
+  return runAsPerson(p, a, {
+    trigger: b.draft ? 'test' : 'manual', draft: !!b.draft, dryRun: b.dry_run !== false, input: run.input,
+    record: objDef && run.record_id ? { object: objDef.api_name, id: run.record_id } : null, detail: { replay_of: runId, ...run.trigger_detail }
+  });
+}
+
+export async function automationRoutes(app: FastifyInstance) {
+  app.get<{ Querystring: { folder?: string; state?: string } }>('/v1/automations', async (req) => {
+    await requireViewAutomations(req.principal!);
+    return { results: (await listAutomationRows({ folder: req.query.folder, state: req.query.state })).map(automationSummary) };
+  });
+
+  app.post<{ Body: AutomationInput }>('/v1/automations', async (req, reply) => {
+    const r = await createAutomation(req.principal!, req.body ?? {});
+    reply.code(201);
+    return { ...automationOut(r.automation), warnings: r.warnings };
+  });
+
+  app.get<{ Params: KeyParams }>('/v1/automations/:key', async (req) => {
+    await requireViewAutomations(req.principal!);
+    return automationOut(await loadAutomation(req.params.key));
+  });
+
+  app.patch<{ Params: KeyParams; Body: { name?: string; key?: string; description?: string | null; folder?: string | null } }>('/v1/automations/:key', async (req) =>
+    automationOut(await updateAutomationSettings(req.principal!, req.params.key, req.body ?? {})));
+
+  app.put<{ Params: KeyParams; Body: DraftInput }>('/v1/automations/:key/draft', async (req) => {
+    const r = await saveDraft(req.principal!, req.params.key, req.body ?? {});
+    return { ...automationOut(r.automation), warnings: r.warnings };
+  });
+
+  app.post<{ Params: KeyParams }>('/v1/automations/:key/publish', async (req) => {
+    const r = await publishAutomation(req.principal!, req.params.key);
+    await auditEvent(req.principal!, 'automation.published', { type: 'automation', id: r.automation.id }, { key: r.automation.key, scopes: r.automation.published_config?.scopes, scopes_added: r.scopes_added }, req);
+    return { ...automationOut(r.automation), scopes_added: r.scopes_added };
+  });
+
+  app.post<{ Params: KeyParams }>('/v1/automations/:key/revert', async (req) => automationOut(await revertDraft(req.principal!, req.params.key)));
+
+  for (const [path, on] of [['on', true], ['off', false]] as const) {
+    app.post<{ Params: KeyParams }>(`/v1/automations/:key/${path}`, async (req) => {
+      const a = await setAutomationState(req.principal!, req.params.key, on);
+      await auditEvent(req.principal!, 'automation.state_changed', { type: 'automation', id: a.id }, { key: a.key, state: a.state }, req);
+      return automationOut(a);
+    });
+  }
+
+  app.get<{ Params: KeyParams }>('/v1/automations/:key/versions', async (req) => listVersions(req.principal!, req.params.key));
+  app.get<{ Params: KeyParams & { version: string } }>('/v1/automations/:key/versions/:version', async (req) => getVersion(req.principal!, req.params.key, req.params.version));
+  app.post<{ Params: KeyParams & { version: string } }>('/v1/automations/:key/versions/:version/restore', async (req) => {
+    const r = await restoreVersion(req.principal!, req.params.key, req.params.version);
+    return { ...automationOut(r.automation), warnings: r.warnings };
+  });
+
+  app.get<{ Params: KeyParams; Querystring: { draft?: string } }>('/v1/automations/:key/flowchart', async (req) => {
+    await requireViewAutomations(req.principal!);
+    const a = await loadAutomation(req.params.key);
+    const draft = req.query.draft === '1' || !a.source;
+    return { mermaid: draft ? flowchart(a.draft_source, a.draft_config) : flowchart(a.source, a.published_config!), draft };
+  });
+
+  app.post<{ Params: KeyParams; Body: RunInput }>('/v1/automations/:key/test', async (req) => testAutomation(req.principal!, req.params.key, req.body ?? {}));
+  app.post<{ Params: KeyParams; Body: RunInput }>('/v1/automations/:key/run', async (req) => runAutomationNow(req.principal!, req.params.key, req.body ?? {}));
+  app.post<{ Params: KeyParams; Body: { input?: unknown; view?: string; draft?: boolean } }>('/v1/automations/:key/call', async (req) =>
+    callFromView(req.principal!, req.params.key, req.body ?? {}));
+
+  // ---- runs ----
+  app.get<{ Querystring: { automation?: string; status?: string; object?: string; record_id?: string; limit?: string; before?: string } }>('/v1/automation-runs', async (req) =>
+    listRuns(req.principal!, { ...req.query, limit: req.query.limit ? Number(req.query.limit) : undefined }));
+  app.get<{ Querystring: { from?: string; to?: string } }>('/v1/automation-runs/export', async (req, reply) => {
+    const body = await exportRange(req.principal!, req.query.from ?? '', req.query.to ?? '');
+    reply.header('content-type', 'application/gzip');
+    reply.header('content-disposition', `attachment; filename="automation-runs-${req.query.from}-to-${req.query.to}.jsonl.gz"`);
+    return reply.send(body);
+  });
+  app.get<{ Params: { id: string } }>('/v1/automation-runs/:id', async (req) => getRun(req.principal!, req.params.id));
+  app.post<{ Params: { id: string } }>('/v1/automation-runs/:id/cancel', async (req) => cancelRun(req.principal!, req.params.id));
+  app.post<{ Params: { id: string }; Body: { draft?: boolean; dry_run?: boolean } }>('/v1/automation-runs/:id/replay', async (req) => replayRun(req.principal!, req.params.id, req.body ?? {}));
+
+  // the record page's Automations tab
+  app.get<{ Params: { object: string; id: string } }>('/v1/objects/:object/:id/automations', async (req) => recordAutomations(req.principal!, req.params.object, req.params.id));
+
+  // ---- settings ----
+  app.get('/v1/automation-settings', async (req) => getSettings(req.principal!));
+  app.put<{ Body: SettingsInput }>('/v1/automation-settings', async (req) => updateSettings(req.principal!, req.body ?? {}, req));
+
+  // ---- connections ----
+  app.get('/v1/connections', async (req) => listConnections(req.principal!));
+  app.post<{ Body: ConnectionInput }>('/v1/connections', async (req, reply) => {
+    reply.code(201);
+    return createConnection(req.principal!, req.body ?? {}, req);
+  });
+  app.patch<{ Params: { name: string }; Body: ConnectionInput }>('/v1/connections/:name', async (req) => updateConnection(req.principal!, req.params.name, req.body ?? {}, req));
+  app.put<{ Params: { name: string }; Body: { secret?: unknown } }>('/v1/connections/:name/secret', async (req) => setConnectionSecret(req.principal!, req.params.name, req.body?.secret, req));
+  app.delete<{ Params: { name: string } }>('/v1/connections/:name', async (req, reply) => {
+    await deleteConnection(req.principal!, req.params.name, req);
+    reply.code(204);
+  });
+
+  // ---- inbound webhook sources ----
+  app.get('/v1/inbound-webhooks', async (req) => listSources(req.principal!));
+  app.post<{ Body: SourceInput }>('/v1/inbound-webhooks', async (req, reply) => {
+    reply.code(201);
+    return createSource(req.principal!, req.body ?? {}, req);
+  });
+  app.patch<{ Params: { key: string }; Body: SourceInput & { enabled?: unknown } }>('/v1/inbound-webhooks/:key', async (req) => updateSource(req.principal!, req.params.key, req.body ?? {}, req));
+  app.put<{ Params: { key: string }; Body: { secret?: unknown; generate?: boolean } }>('/v1/inbound-webhooks/:key/secret', async (req) =>
+    setSourceSecret(req.principal!, req.params.key, req.body?.secret, req.body?.generate === true, req));
+  app.delete<{ Params: { key: string } }>('/v1/inbound-webhooks/:key', async (req, reply) => {
+    await deleteSource(req.principal!, req.params.key, req);
+    reply.code(204);
+  });
+}

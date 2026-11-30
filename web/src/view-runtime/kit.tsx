@@ -162,6 +162,12 @@ export const archiveOption = (object: string, property: string, value: string) =
 // Sends data to an integration an admin set up (an n8n webhook, say); the
 // API makes the request and resolves with the endpoint's answer.
 export const callIntegration = <T = unknown>(key: string, data?: unknown) => call<{ status: number; data: T }>('callIntegration', [key, data ?? null]);
+// Runs an automation (one whose settings allow views to call it) as the
+// viewer, and resolves with its run: { run_id, status, output, error }.
+// output is what the automation returned. The viewer is asked first, as for
+// record changes, since the automation may change records.
+export const runAutomation = <T = unknown>(key: string, input?: unknown) =>
+  call<{ run_id: string; status: string; output: T; error: string | null }>('runAutomation', [key, input ?? null]);
 // Opens a web page (http or https only) in a new tab. Call it from a click:
 // the CRM opens the tab with the viewer's tap, and asks "You're leaving the
 // CRM for <domain>" unless the viewer said not to ask again for that domain.

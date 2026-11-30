@@ -59,7 +59,17 @@ const PINNED_FILTER_OBJECTS: Record<string, string[]> = {
   orders: ['contacts', 'companies', 'lines']
 };
 const QUICK_FILTERS: Record<string, string[]> = {
-  booking_pages: ['host']
+  booking_pages: ['host'],
+  automations: ['folder']
+};
+// Text quick filters list the values in use, from here (dropdowns list their choices)
+const QUICK_TEXT_VALUES: Record<string, Record<string, () => Promise<string[]>>> = {
+  automations: {
+    folder: async () => {
+      const r = await api<{ results: { folder: string | null }[] }>('GET', '/v1/automations');
+      return [...new Set(r.results.map((a) => a.folder).filter((f): f is string => !!f))].sort((a, b) => a.localeCompare(b));
+    }
+  }
 };
 
 // Keyed by object so switching tables starts fresh instead of sending one
@@ -99,6 +109,14 @@ function ObjectTableFor({ object }: { object: string }) {
     () => (QUICK_FILTERS[object] ?? []).map((n) => schema?.properties.find((p) => p.api_name === n && p.record_status === 'active')).filter((p): p is Property => !!p),
     [object, schema]
   );
+  const [quickTextValues, setQuickTextValues] = useState<Record<string, string[]>>({});
+  useEffect(() => {
+    const loaders = QUICK_TEXT_VALUES[object] ?? {};
+    for (const p of quickProps) {
+      const load = loaders[p.api_name];
+      if (load) load().then((values) => setQuickTextValues((cur) => ({ ...cur, [p.api_name]: values }))).catch(() => undefined);
+    }
+  }, [object, quickProps]);
   const quickKey = quickProps.map((p) => `${p.api_name}=${searchParams.get(p.api_name) ?? ''}`).join('&');
   const quickFilters = useMemo(
     () => quickProps.filter((p) => searchParams.get(p.api_name)).map((p) => ({ property: p.api_name, operator: 'eq', value: searchParams.get(p.api_name)! })),
@@ -1097,7 +1115,10 @@ function ObjectTableFor({ object }: { object: string }) {
           </div>
           {quickProps.map((p) => {
             const picked = searchParams.get(p.api_name) ?? '';
-            const opts = (p.dropdown_options ?? []).filter((o) => o.record_status === 'active' || o.api_value === picked);
+            const textValues = quickTextValues[p.api_name];
+            const opts = textValues
+              ? [...new Set([...textValues, ...(picked ? [picked] : [])])].map((v) => ({ api_value: v, label: v, record_status: 'active' }))
+              : (p.dropdown_options ?? []).filter((o) => o.record_status === 'active' || o.api_value === picked);
             return (
               <Select key={p.api_name} className="table-quick-filter" style={{ width: 180 }} value={picked} aria-label={`Filter by ${p.label.toLowerCase()}`}
                 onChange={(v) => setQuick(p.api_name, v)}

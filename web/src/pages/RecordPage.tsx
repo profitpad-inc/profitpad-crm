@@ -18,6 +18,8 @@ import { PageViewsCard, VisitItem, groupVisits, type PageViews, type Visit } fro
 import { FilePreviewModal, FileViewer } from '../components/FileViewer';
 import { ViewCode } from '../components/ViewCode';
 import { LandingPageCard } from '../components/LandingPageCard';
+import { AutomationCard } from '../components/AutomationCard';
+import { RecordAutomations, RecordAutomationCount } from '../components/RecordAutomations';
 import { QuotePreview } from '../components/QuotePreview';
 import { DocumentTemplateEditor } from '../components/DocumentTemplateEditor';
 import { EmailTemplateCard } from '../components/EmailTemplateCard';
@@ -632,9 +634,9 @@ export function RecordPage() {
   // views associate with nothing, so they have no association cards: no right column.
   // Document templates use the room for their code and preview (the quotes
   // using a template show it on their own pages).
-  const noRight = isUser || object === 'views' || object === 'document_templates' || object === 'landing_pages';
+  const noRight = isUser || object === 'views' || object === 'document_templates' || object === 'landing_pages' || object === 'automations';
   // the pages with an activity stream get the name card's Call, Email, Note and Task buttons
-  const hasStream = !isUser && !['forms', 'booking_pages', 'form_submissions'].includes(object);
+  const hasStream = !isUser && !['forms', 'booking_pages', 'form_submissions', 'automations'].includes(object);
   const composable = hasStream && record.record_status !== 'archived'
     ? COMPOSE_OBJECTS.filter((o) => objectByName.has(o) && associatesWith.includes(o)) : [];
   // opens the box on that activity's tab; a draft of another kind is only thrown away once confirmed
@@ -669,7 +671,8 @@ export function RecordPage() {
         : <DocumentTemplateEditor record={record} onChanged={setRecord} />)
     : object === 'email_templates'
       ? <EmailTemplateCard record={record} canEdit={schema.permissions.edit && record.can_edit !== false && record.record_status !== 'archived'} onChanged={setRecord} />
-    : object === 'quotes' ? <QuotePreview record={record} /> : undefined;
+    : object === 'quotes' ? <QuotePreview record={record} />
+    : object === 'automations' ? <AutomationCard record={record} onChanged={setRecord} /> : undefined;
   const streamProps = { preview, object, id, record, associated, onChanged: loadAssociations, onLoaded: onStreamLoaded, schema, compose, onComposeDirty, canSend, onCompose: (o: ComposeObject | null, mode?: 'send') => { if (o) void startCompose(o, mode); else { composeDirty.current = false; setCompose(null); } } };
   const propertyList = <PropertyList schema={schema} record={record} lock={recordLock(object, record, associated)} onSaved={saved} flash={flash} changedBy={changedBy} />;
   // the right column: this object's own cards (public link, signing, file, ...), then the associated records
@@ -1292,12 +1295,12 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
 // the lists, calendars and dialogs it opens on <body>
 const HOLD_KEEP = '.prop-row.editing, .menu, .select-menu, .modal, [role="dialog"], .flatpickr-calendar';
 
-type Tab = 'preview' | PanelTab | 'activity' | (typeof ACTIVITY_OBJECTS)[number] | 'page_views' | 'changes';
+type Tab = 'preview' | PanelTab | 'activity' | (typeof ACTIVITY_OBJECTS)[number] | 'page_views' | 'automations' | 'changes';
 // On phones the properties and the right column are tabs of the stream (RecordPage passes them in)
 type PanelTab = 'comments' | 'properties' | 'associations' | 'code' | 'editor' | 'sign-ins';
 interface StreamPanel { key: PanelTab; label: string; count?: number; content: ReactNode }
 
-type HistoryVia = 'crm_ui' | 'api' | 'mcp' | 'calculation' | 'other';
+type HistoryVia = 'crm_ui' | 'api' | 'mcp' | 'calculation' | 'automation' | 'other';
 
 interface HistoryRow {
   property: string;
@@ -1310,6 +1313,10 @@ interface HistoryRow {
   changed_by_name: string | null;
   api_key_id: string | null;
   api_key_name: string | null;
+  // the automation and run that made it (migration 0179)
+  automation_id?: string | null;
+  automation_run_id?: string | null;
+  automation_name?: string | null;
 }
 
 interface HistoryFacets {
@@ -1320,7 +1327,7 @@ interface HistoryFacets {
 
 const TASK_TONES: Record<string, Tone> = { not_started: 'off', in_progress: 'info', waiting: 'pending', completed: 'on' };
 
-const VIA_LABELS: Record<HistoryVia, string> = { crm_ui: 'CRM UI', api: 'API', mcp: 'MCP', calculation: 'Calculation', other: 'Other' };
+const VIA_LABELS: Record<HistoryVia, string> = { crm_ui: 'CRM UI', api: 'API', mcp: 'MCP', calculation: 'Calculation', automation: 'Automation', other: 'Other' };
 
 function activityTime(object: string, r: CrmRecord): string {
   const p = r.properties;
@@ -1386,9 +1393,13 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   // file records lead with a Preview tab holding the file itself, landing pages
   // and quotes with theirs (preview)
   const previewFirst = object === 'files' || !!preview;
+  // which automations changed this record or have it enrolled (left of Changes)
+  const showAutomations = object !== 'automations';
+  const [automationCount, setAutomationCount] = useState(0);
   const tabs: Tab[] = bare
-    ? [...panels.map((p) => p.key), 'changes']
-    : [...(previewFirst ? ['preview' as const] : []), ...panels.map((p) => p.key), 'activity', ...ACTIVITY_OBJECTS.filter((o) => objectByName.has(o) && associatesWith.includes(o)), ...(object === 'contacts' ? ['page_views' as const] : []), 'changes'];
+    ? [...panels.map((p) => p.key), ...(showAutomations ? ['automations' as const] : []), 'changes']
+    // automations have no activity (their runs are on the Automation tab)
+    : [...(previewFirst ? ['preview' as const] : []), ...panels.map((p) => p.key), ...(object === 'automations' ? [] : ['activity' as const]), ...ACTIVITY_OBJECTS.filter((o) => objectByName.has(o) && associatesWith.includes(o)), ...(object === 'contacts' ? ['page_views' as const] : []), ...(showAutomations ? ['automations' as const] : []), 'changes'];
   const codeOf = (o: string) => objectByName.get(o)?.object_type_id ?? '';
   const codes = ACTIVITY_OBJECTS.map(codeOf).filter(Boolean);
   const opened = ACTIVITY_OBJECTS.map((o) => ({ object: o, id: codeOf(o) ? params.get(codeOf(o)) : null })).find((x) => x.id) as { object: string; id: string } | undefined;
@@ -1672,6 +1683,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
     const p = panels.find((x) => x.key === t);
     if (p) return p.count ?? 0;
     if (t === 'page_views') return pageViewTotal;
+    if (t === 'automations') return automationCount;
     return t === 'preview' || t === 'activity' || t === 'changes' ? 0 : counts[t] ?? 0;
   };
 
@@ -1830,7 +1842,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
         {tabs.map((t) => (
           <div key={t} className={`tab${tab === t ? ' active' : ''}`}>
             <button onClick={() => { if (t !== tab) navigate({ search: searchFor(t, opened?.object ?? null, opened?.id) }); }}>
-              {panels.find((p) => p.key === t)?.label ?? (t === 'preview' ? 'Preview' : t === 'activity' ? 'Activity' : t === 'page_views' ? 'Page views' : t === 'changes' ? 'Changes' : objectByName.get(t)?.label_plural)}
+              {panels.find((p) => p.key === t)?.label ?? (t === 'preview' ? (object === 'automations' ? 'Automation' : 'Preview') : t === 'activity' ? 'Activity' : t === 'page_views' ? 'Page views' : t === 'automations' ? 'Automations' : t === 'changes' ? 'Changes' : objectByName.get(t)?.label_plural)}
               {tabCount(t) > 0 && <span className="tab-count">{tabCount(t)}</span>}
             </button>
           </div>
@@ -1847,7 +1859,8 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
         <ActivityComposer key={compose.object} hidden={!composing} object={compose.object} page={{ object, id }} pageLabel={schema.label_singular} focusKey={compose.key} onDirty={onComposeDirty}
           onSaved={async () => { onCompose(null); await changed(); }} onCancel={() => onCompose(null)} />
       ))}
-      {openedHidden && opened && tab !== 'changes' && tab !== 'page_views' && tab !== 'preview' && !panel && (
+      {showAutomations && <RecordAutomationCount object={object} id={id} onCount={setAutomationCount} />}
+      {openedHidden && opened && tab !== 'changes' && tab !== 'automations' && tab !== 'page_views' && tab !== 'preview' && !panel && (
         <MentionedActivity object={opened.object} id={opened.id} highlight={params.get('comment')} quiet pinned />
       )}
       {panel ? (
@@ -1856,6 +1869,8 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
         preview ?? <FileViewer fileId={id} />
       ) : tab === 'page_views' ? (
         <PageViewsCard contactId={id} bare />
+      ) : tab === 'automations' ? (
+        <RecordAutomations object={object} id={id} />
       ) : tab === 'changes' ? (
         <ChangeHistory object={object} id={id} schema={schema} />
       ) : (
@@ -2794,6 +2809,8 @@ export function ChangeHistory({ object, id, schema, fixedProperty, renderValue, 
   const [via, setVia] = useState('');
   const [error, setError] = useState<string | null>(null);
   const { me, objects } = useApp();
+  // people who cannot open automations see the name without links
+  const canOpenAutomations = objects.some((o) => o.api_name === 'automations');
   const byCode = useMemo(() => new Map(objects.map((o) => [o.object_type_id, o])), [objects]);
   // associated records' names (code:id) and association label names, filled in after the history loads
   const [names, setNames] = useState<Map<string, string>>(new Map());
@@ -2916,6 +2933,16 @@ export function ChangeHistory({ object, id, schema, fixedProperty, renderValue, 
                     <span className="change-actor" title={h.api_key_id ? `${h.changed_by}, API key ${h.api_key_id}` : h.changed_by}>{actor.name}</span>
                     <span className="change-tag">{VIA_LABELS[h.via]}</span>
                     {h.source !== h.via && h.source !== 'api' && <span className="change-tag">{h.source}</span>}
+                    {h.automation_id && (
+                      <span className="change-tag change-automation">
+                        {canOpenAutomations ? (
+                          <>
+                            <Link to={`/objects/automations/${h.automation_id}`}>{h.automation_name ?? 'Automation'}</Link>
+                            {h.automation_run_id && <> · <Link to={`/objects/automations/${h.automation_id}?run=${h.automation_run_id}`}>run {h.automation_run_id}</Link></>}
+                          </>
+                        ) : (h.automation_name ?? 'Automation')}
+                      </span>
+                    )}
                   </div>
                   <time className="ledger-time" dateTime={h.changed_at}>{isoLocal(h.changed_at)}</time>
                 </div>

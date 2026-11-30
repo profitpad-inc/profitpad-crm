@@ -574,7 +574,14 @@ const NOT_DEFAULT_COLUMNS: Record<string, string[]> = {
 };
 
 // Default view: name plus the first few native properties, newest first.
+// objects whose default view names its columns instead of taking the first few
+const DEFAULT_COLUMNS: Record<string, string[]> = {
+  pc_0065: ['name', 'folder', 'status', 'state', 'last_run_at', 'first_run_at']
+};
+
 function defaultColumns(obj: ObjectDef): Column[] {
+  const named = DEFAULT_COLUMNS[obj.object_type_id];
+  if (named) return named.filter((n) => obj.byName.has(n)).map((property) => ({ type: 'property', property }));
   const skip = NOT_DEFAULT_COLUMNS[obj.object_type_id] ?? [];
   const native = obj.properties
     .filter((p) => !p.is_base && p.record_status === 'active' && p.type !== 'file' && !/body|description|definition|values/.test(p.api_name) && !skip.includes(p.api_name))

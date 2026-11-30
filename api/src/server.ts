@@ -55,6 +55,14 @@ import { startEmailWorker } from './email/campaigns.js';
 import { bulkJobRoutes, startBulkJobWorker } from './bulk-jobs.js';
 import { listRoutes } from './routes/lists.js';
 import { startListWorker } from './lists/worker.js';
+import { automationRoutes } from './automations/routes.js';
+import { inboundHookRoutes } from './automations/webhook-sources.js';
+import { startAutomationWorker } from './automations/engine.js';
+import { startHistoryJobs } from './automations/history.js';
+import { setAutomationApp } from './automations/runtime.js';
+import { stopSandboxes } from './automations/sandbox.js';
+import { ensureAutomationUser } from './automations/user.js';
+import { ensureExamples } from './automations/examples.js';
 
 const port = Number(process.env.PORT ?? 3000);
 const host = process.env.HOST ?? '127.0.0.1';
@@ -167,6 +175,8 @@ export async function buildApp() {
     if (path === '/v1/postmark/webhook' || path === '/v1/postmark/inbound') return;
     // customer-facing quote and form pages find records by their public key
     if (path.startsWith('/v1/public/')) return;
+    // inbound webhook sources check their own secret (automations/webhook-sources.ts)
+    if (req.method === 'POST' && path.startsWith('/v1/hooks/')) return;
     // landing page shells at /p/page/<slug> (routes/landing-pages.ts)
     if ((req.method === 'GET' || req.method === 'HEAD') && path.startsWith('/p/page/')) return;
     // OAuth (oauth.ts) and the MCP server (mcp.ts, OAuth tokens only) check their own callers
@@ -270,6 +280,9 @@ export async function buildApp() {
   await app.register(emailRoutes);
   await app.register(bulkJobRoutes);
   await app.register(listRoutes);
+  await app.register(automationRoutes);
+  await app.register(inboundHookRoutes);
+  setAutomationApp(app);
   return app;
 }
 
@@ -317,7 +330,14 @@ const stopNotificationEmails = startNotificationEmailWorker(app.log);
 const stopEmail = startEmailWorker(app.log);
 const stopBulkJobs = startBulkJobWorker(app.log);
 const stopLists = startListWorker(app.log);
+await ensureAutomationUser().catch((err) => app.log.error(err, 'could not create the automation user'));
+await ensureExamples(app.log).catch((err) => app.log.error(err, 'could not add the example automations'));
+const stopAutomations = startAutomationWorker(app.log);
+const stopAutomationHistory = startHistoryJobs(app.log);
 const shutdown = async () => {
+  stopAutomations();
+  stopAutomationHistory();
+  stopSandboxes();
   clearInterval(worker);
   stopFileSweeper();
   stopWebhooks();
