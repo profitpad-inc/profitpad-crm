@@ -781,6 +781,20 @@ button.le-tile:hover { border-color: var(--primary); }
 }
 @media (max-width: 767px) {
   .activity-actions .btn-label { display: none; }
+  /* an activity opened in place: the title gets the width (the round icon beside it is dropped, Copy link
+     and Open are square icon buttons), the chevron sits on the title's first line and the time runs under it */
+  .record-page .activity-item.open { padding: 12px; gap: 0; }
+  .record-page .activity-item.open > .activity-icon { display: none; }
+  /* (no icon to reach under, so none of the negative margins further down) */
+  .record-page .activity-item.open > .activity-body > .activity-expanded,
+  .record-page .email-thread.open > .activity-body > .email-thread-items { margin-left: 0; }
+  .activity-item.open .activity-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
+  .record-page .activity-item.open > .activity-body > .activity-head { flex-wrap: wrap; align-items: flex-start; row-gap: 4px; }
+  .activity-item.open > .activity-body > .activity-head > .activity-toggle { align-items: flex-start; }
+  .activity-item.open .activity-chevron { align-self: flex-start; margin-top: 4px; }
+  .activity-item.open .activity-actions { align-self: flex-start; gap: 4px; }
+  .activity-item.open .activity-actions .btn { width: 30px; height: 30px; padding: 0; justify-content: center; }
+  .record-page .activity-item.open .activity-head > .ledger-time { flex-basis: 100%; padding-left: 20px; }
   .activity-associations-pop { grid-template-columns: 1fr; max-height: 60vh; }
   .activity-associations-nav { flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--border); }
   .record-page .record-middle { padding: 16px 16px 32px; }

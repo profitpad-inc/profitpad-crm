@@ -750,10 +750,15 @@ export function RecordPage() {
         : <EmailCampaignEditor record={record} onChanged={setRecord} />
     }
     : null;
-  const phoneTabbed = mobile && !tabbed && !isView && (isUser || !!editorPanel || object === 'landing_pages' || object === 'document_templates');
+  // the default for every object on a phone (views have their own tabs): never the long stack of properties
+  // above the rest. New objects get it without being listed here.
+  const phoneTabbed = mobile && !tabbed && !isView;
+  // a page without an activity stream draws its tabs bare, without the preview tab: its preview (an
+  // automation's flowchart and settings, ...) becomes the tab after Properties instead
+  const previewPanel = !hasStream && preview && !editorPanel ? { label: object === 'automations' ? 'Automation' : 'Preview', content: preview } : null;
   const phonePanels: StreamPanel[] = phoneTabbed ? [
     { key: 'properties', label: 'Properties', content: <>{userRoles}<div className="record-right record-tab-panel">{ownCards}</div>{propertyList}</> },
-    ...(editorPanel ? [{ key: 'editor' as const, ...editorPanel }] : []),
+    ...(editorPanel ? [{ key: 'editor' as const, ...editorPanel }] : previewPanel ? [{ key: 'editor' as const, ...previewPanel }] : []),
     ...(isUser ? [{ key: 'sign-ins' as const, label: 'Sign-in history', content: <SignInHistory id={record.id} /> }] : []),
     ...(noRight ? [] : [associationsPanel])
   ] : [];
@@ -1409,7 +1414,8 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   const codes = ACTIVITY_OBJECTS.map(codeOf).filter(Boolean);
   const opened = ACTIVITY_OBJECTS.map((o) => ({ object: o, id: codeOf(o) ? params.get(codeOf(o)) : null })).find((x) => x.id) as { object: string; id: string } | undefined;
   const tabParam = params.get('tab') as Tab | null;
-  const lead: Tab | null = previewFirst ? 'preview' : panels[0]?.key ?? null;
+  // a bare stream has no preview tab (its preview is one of the panels): it opens on its first panel
+  const lead: Tab | null = previewFirst && !bare ? 'preview' : panels[0]?.key ?? null;
   const tab: Tab = tabParam && tabs.includes(tabParam) ? tabParam : lead && (!opened || bare) ? lead : 'activity';
   const panel = panels.find((p) => p.key === tab);
   const searchFor = (t: Tab, o: string | null, rid?: string) => activitySearch(params, t, o ? { code: codeOf(o), id: rid ?? '' } : null, codes, lead);
@@ -1806,7 +1812,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
             {open ? (
               <span className="activity-actions push-right">
                 {o === 'emails' && p.logged_via === 'autolog' && (threadSizes.get(threadOf(r)) ?? 0) <= 1 && <ThreadIgnoreButton threadId={threadOf(r)} />}
-                <button className="btn small" onClick={() => copyLink(o, r.id)}><Link2 size={14} /> Copy link</button>
+                <button className="btn small" onClick={() => copyLink(o, r.id)} aria-label="Copy link" title="Copy link"><Link2 size={14} /><span className="btn-label"> Copy link</span></button>
                 <Link className="btn small" to={`/objects/${o}/${r.id}`} aria-label={`Open ${(objectByName.get(o)?.label_singular ?? o).toLowerCase()}`}>
                   <span className="btn-label">Open</span> <ArrowRight size={14} />
                 </Link>
