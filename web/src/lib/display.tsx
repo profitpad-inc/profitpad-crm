@@ -85,7 +85,8 @@ export const MORE_GROUPS: { label: string; objects: string[] }[] = [
   { label: 'CRM', objects: ['contacts', 'companies', 'deals', 'tickets', 'products', 'orders', 'services', 'lines', 'quotes', 'invoices', 'payments', 'carts'] },
   { label: 'Activities', objects: ['calls', 'emails', 'notes', 'tasks', 'comments'] },
   { label: 'Marketing', objects: ['lists', 'forms', 'form_submissions', 'email_templates', 'email_campaigns', 'marketing_events', 'marketing_event_participations', 'card_scans', 'booking_pages', 'landing_pages'] },
-  { label: 'Data', objects: ['users', 'teams', 'files', 'views', 'document_templates', 'object_events', 'object_event_occurrences'] }
+  // every built-in object belongs in a group here: one left out shows under "Custom objects"
+  { label: 'Data', objects: ['users', 'teams', 'files', 'views', 'document_templates', 'automations', 'object_events', 'object_event_occurrences'] }
 ];
 
 // In a menu's more_hidden list, this entry turns the whole More menu off (the sidebar shows no More

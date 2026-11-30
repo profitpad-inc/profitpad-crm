@@ -12,6 +12,8 @@
   padding: 24px 12px 32px; display: flex; flex-direction: column; gap: 18px; scrollbar-width: thin;
 }
 .settings-rail-title { font-size: 20px; padding: 0 10px; letter-spacing: -0.02em; }
+/* phones only: the list button at the start of the tab strip and the list it opens */
+.settings-rail-toggle, .settings-list, .settings-list-backdrop { display: none; }
 .settings-group { display: flex; flex-direction: column; gap: 1px; }
 .settings-group-label { font-size: 12px; font-weight: 500; color: var(--muted-text); padding: 0 10px 6px; }
 .settings-rail a {
@@ -362,11 +364,33 @@
 @media (prefers-reduced-motion: reduce) {
 }
 @media (max-width: 767px) {
-  .settings-layout { grid-template-columns: minmax(0, 1fr); }
+  /* the tab strip sits above the page's own scroll area, so the scrollbar starts below it instead of behind it */
+  .page.settings { height: 100%; }
+  .settings-layout { display: flex; flex-direction: column; height: 100%; min-height: 0; position: relative; }
   .settings-rail {
-    position: sticky; top: 0; z-index: 6; height: auto; flex-direction: row; gap: 4px; overflow-x: auto;
-    padding: 8px 12px; border-right: 0; border-bottom: 1px solid var(--border); scrollbar-width: none;
+    position: relative; z-index: 6; flex: none; height: auto; flex-direction: row; gap: 4px; overflow-x: auto;
+    padding: 8px 12px 8px 0; border-right: 0; border-bottom: 1px solid var(--border); scrollbar-width: none;
   }
+  .settings-body { flex: 1; min-height: 0; overflow-y: auto; }
+  /* the list button stays at the left while the tabs scroll beside it */
+  .settings-rail-toggle {
+    display: grid; place-items: center; position: sticky; left: 0; z-index: 1; flex: none; width: 40px; margin-right: 2px;
+    border: 0; border-right: 1px solid var(--border); background: var(--surface); color: var(--muted-text); cursor: pointer;
+  }
+  .settings-rail-toggle[aria-expanded='true'] { color: var(--primary); }
+  .settings-top { position: relative; z-index: 8; flex: none; }
+  .settings-list-backdrop { display: block; position: absolute; inset: 0; z-index: 7; background: color-mix(in srgb, #000 30%, transparent); }
+  .settings-list {
+    display: flex; flex-direction: column; gap: 14px; position: absolute; left: 0; right: 0; top: 100%; max-height: calc(100dvh - 180px);
+    overflow-y: auto; overscroll-behavior: contain; padding: 14px 12px 20px; background: var(--surface); border-bottom: 1px solid var(--border);
+    box-shadow: var(--shadow-modal);
+  }
+  .settings-list-group { display: flex; flex-direction: column; gap: 1px; }
+  .settings-list .settings-group-label { display: block; }
+  .settings-list a { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: var(--radius); color: var(--text); font-size: 15px; }
+  .settings-list a svg { color: var(--muted-text); flex: none; }
+  .settings-list a.active { background: var(--primary-soft); color: var(--primary); }
+  .settings-list a.active svg { color: var(--primary); }
   .settings-rail-title, .settings-group-label { display: none; }
   .settings-group { flex-direction: row; gap: 4px; }
   .settings-rail a { white-space: nowrap; padding: 6px 10px; }

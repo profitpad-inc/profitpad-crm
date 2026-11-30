@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
-import { NavLink, Navigate, Route, Routes, useNavigate, useSearchParams } from 'react-router-dom';
+import { NavLink, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  Menu as MenuIcon, Search, Copy, ArrowDown, ArrowUp, Boxes, Cable, CalendarDays, Coins, CreditCard, Globe, GripVertical, IdCard, KeyRound, Palette, PanelLeft, Plug, Plus, ScrollText,
+  Menu as MenuIcon, List, X, Search, Copy, ArrowDown, ArrowUp, Boxes, Cable, CalendarDays, Coins, CreditCard, Globe, GripVertical, IdCard, KeyRound, Palette, PanelLeft, Plug, Plus, ScrollText,
   BellRing, Folder, Hash, Mail, MapPin, ShieldCheck, SlidersHorizontal, Trash2, Upload, User, Users, Webhook
 } from 'lucide-react';
 import { BrandMark } from '../components/Logo';
@@ -110,10 +110,20 @@ export function Settings() {
     : g === 'automations' ? objects.some((o) => o.api_name === 'automations')
     : g === 'user' ? !!me.user : g === 'nav' ? me.is_admin || navCanEdit
     : g === 'knowledge' ? me.is_admin || (me.knowledge_access ?? 'read') !== 'none' : me.is_admin);
+  // phones: the button at the start of the tab strip lists every settings page, one under another
+  const [listOpen, setListOpen] = useState(false);
+  const location = useLocation();
+  useEffect(() => setListOpen(false), [location.pathname]);
+  const groups = GROUPS.map((g) => ({ ...g, links: g.links.filter((l) => allowed(l.gate)) })).filter((g) => g.links.length > 0);
   return (
     <div className="page settings">
       <div className="settings-layout">
+        {listOpen && <div className="settings-list-backdrop" onClick={() => setListOpen(false)} />}
+        <div className="settings-top">
         <nav className="settings-rail" aria-label="Settings">
+          <button type="button" className="settings-rail-toggle" aria-label="All settings" aria-expanded={listOpen} onClick={() => setListOpen((o) => !o)}>
+            {listOpen ? <X size={16} /> : <List size={16} />}
+          </button>
           <h1 className="settings-rail-title">Settings</h1>
           {GROUPS.map((g) => {
             const links = g.links.filter((l) => allowed(l.gate));
@@ -130,6 +140,21 @@ export function Settings() {
             );
           })}
         </nav>
+        {listOpen && (
+            <nav className="settings-list" aria-label="All settings">
+              {groups.map((g) => (
+                <div key={g.label} className="settings-list-group">
+                  <div className="settings-group-label">{g.label}</div>
+                  {g.links.map((l) => (
+                    <NavLink key={l.path} to={l.path ? `/settings/${l.path}` : '/settings'} end={!l.path} onClick={() => setListOpen(false)}>
+                      {l.icon}{l.label}
+                    </NavLink>
+                  ))}
+                </div>
+              ))}
+            </nav>
+        )}
+        </div>
         <div className="settings-body">
           <Routes>
             {GROUPS.flatMap((g) => g.links).map((l) => {
@@ -1239,7 +1264,7 @@ function NavSettings() {
         touchDrop.current = spot;
         setDropAt(spot);
         // near the top or bottom of the scroller, keep scrolling while the finger rests there
-        const page = e.currentTarget.closest<HTMLElement>('.main') ?? document.scrollingElement as HTMLElement;
+        const page = e.currentTarget.closest<HTMLElement>('.settings-body, .main') ?? document.scrollingElement as HTMLElement;
         const box = page.getBoundingClientRect();
         const edge = 60;
         const speed = e.clientY < box.top + edge ? -8 : e.clientY > Math.min(box.bottom, window.innerHeight) - edge - 70 ? 8 : 0;

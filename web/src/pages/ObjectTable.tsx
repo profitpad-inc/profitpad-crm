@@ -1148,6 +1148,8 @@ function ObjectTableFor({ object }: { object: string }) {
                 ]} />
             );
           })}
+          {/* phones: the quick filters get a row of their own above the buttons (CSS order) */}
+          {isMobile && quickProps.length > 0 && <span className="table-toolbar-break" aria-hidden="true" />}
           {/* the button opens and closes the panel; the x beside it clears the filters */}
           <span className={`table-filters${filterCount > 0 ? ' has-clear' : ''}`}>
             <button type="button" className={`btn${isMobile ? ' icon-only' : ''} table-filters-btn`} onClick={() => setShowFilters((v) => !v)}

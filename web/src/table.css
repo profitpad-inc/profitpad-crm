@@ -298,6 +298,9 @@ body.dg-moving .dg-grip { visibility: hidden; }
   .table-head-actions .btn.icon-only { width: 36px; padding: 0; justify-content: center; }
   .table-toolbar .table-search-btn { height: 32px; width: 32px; padding: 0; justify-content: center; }
   .table-toolbar .table-search-btn svg { color: var(--muted-text); }
+  /* quick filters on their own row above search, filters, Select, sort, columns and the menu */
+  .table-toolbar .table-quick-filter { order: -2; flex: 1 1 140px; width: auto !important; min-width: 0; height: 36px; }
+  .table-toolbar-break { order: -1; flex-basis: 100%; height: 0; }
   .table-search.collapsed { position: absolute; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; overflow: hidden; pointer-events: none; }
   .view-tabs { margin-top: 10px; }
   .table-toolbar { flex-wrap: wrap; margin: 10px 0; }
