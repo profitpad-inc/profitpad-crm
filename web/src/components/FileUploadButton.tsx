@@ -4,7 +4,7 @@ import { uploadFile } from '../lib/files';
 
 // Uploads files on their own, not into a record's file property (the Files
 // list). Needs Create on files. Shows progress on the button itself.
-export function FileUploadButton({ onUploaded, onError }: { onUploaded: (ids: string[]) => void; onError: (message: string) => void }) {
+export function FileUploadButton({ onUploaded, onError, iconOnly }: { onUploaded: (ids: string[]) => void; onError: (message: string) => void; iconOnly?: boolean }) {
   const input = useRef<HTMLInputElement>(null);
   const [progress, setProgress] = useState<{ index: number; count: number; fraction: number } | null>(null);
 
@@ -32,8 +32,9 @@ export function FileUploadButton({ onUploaded, onError }: { onUploaded: (ids: st
   return (
     <>
       <input ref={input} type="file" multiple hidden onChange={(e) => upload(e.target.files)} />
-      <button className="btn primary" disabled={progress !== null} onClick={() => input.current?.click()}>
-        <Upload size={16} /> {label}
+      <button className={`btn primary${iconOnly && !progress ? ' icon-only' : ''}`} disabled={progress !== null} onClick={() => input.current?.click()}
+        aria-label={iconOnly && !progress ? label : undefined} title={iconOnly && !progress ? label : undefined}>
+        <Upload size={16} />{(!iconOnly || progress) && ` ${label}`}
       </button>
     </>
   );

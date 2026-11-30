@@ -106,6 +106,8 @@ function ObjectTableFor({ object }: { object: string }) {
   const archived = searchParams.get('status') === 'archived';
   // the search lives in ?s= so a refresh or shared link keeps it
   const [query, setQuery, debounced] = useUrlSearch();
+  // phones: search is an icon until tapped, and stays open while it holds text
+  const [searchOpen, setSearchOpen] = useState(false);
   // quick filters (QUICK_FILTERS): property -> picked value, from the URL
   const quickProps = useMemo(
     () => (QUICK_FILTERS[object] ?? []).map((n) => schema?.properties.find((p) => p.api_name === n && p.record_status === 'active')).filter((p): p is Property => !!p),
@@ -951,6 +953,7 @@ function ObjectTableFor({ object }: { object: string }) {
   // files are uploaded rather than created: a file record without bytes is no use
   const createButton = object === 'files' ? (
     <FileUploadButton
+      iconOnly={isMobile}
       onError={setError}
       onUploaded={(ids) => {
         if (ids.length === 1) {
@@ -962,8 +965,9 @@ function ObjectTableFor({ object }: { object: string }) {
       }}
     />
   ) : (
-    <button className="btn primary" onClick={() => setShowCreate(true)}>
-      <Plus size={16} /> Create {singular}
+    <button className={`btn primary${isMobile ? ' icon-only' : ''}`} onClick={() => setShowCreate(true)}
+      aria-label={isMobile ? `Create ${singular}` : undefined} title={isMobile ? `Create ${singular}` : undefined}>
+      <Plus size={16} />{!isMobile && ` Create ${singular}`}
     </button>
   );
   // phones: the view's columns, minus the name, sortable from the Sort menu or shown on the cards
@@ -1105,16 +1109,26 @@ function ObjectTableFor({ object }: { object: string }) {
         </div>
       ) : (
         <div className="table-toolbar">
-          <div className="table-search">
-            <Search size={15} aria-hidden />
-            <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={`Search ${plural}`}
-              aria-label={`Search ${plural}`} title={`Searches ${searchedFields}`} />
-            {query && (
-              <button className="icon-btn" onClick={() => setQuery('')} aria-label="Clear search">
-                <X size={14} />
-              </button>
-            )}
-          </div>
+          {isMobile && !searchOpen && !query ? (
+            <button type="button" className="btn icon-only table-search-btn" onClick={() => setSearchOpen(true)}
+              aria-label={`Search ${plural}`}>
+              <Search size={14} />
+            </button>
+          ) : (
+            <div className="table-search">
+              <Search size={15} aria-hidden />
+              <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={`Search ${plural}`}
+                aria-label={`Search ${plural}`} title={`Searches ${searchedFields}`}
+                autoFocus={isMobile && searchOpen}
+                onBlur={() => { if (!query) setSearchOpen(false); }} />
+              {(query || (isMobile && searchOpen)) && (
+                <button className="icon-btn" onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => { setQuery(''); setSearchOpen(false); }} aria-label={query ? 'Clear search' : 'Close search'}>
+                  <X size={14} />
+                </button>
+              )}
+            </div>
+          )}
           {quickProps.map((p) => {
             const picked = searchParams.get(p.api_name) ?? '';
             const textValues = quickTextValues[p.api_name];

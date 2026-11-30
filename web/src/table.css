@@ -285,8 +285,16 @@ body.dg-moving .dg-grip { visibility: hidden; }
 
 @media (max-width: 767px) {
   .page.table-page { padding: 16px 16px 12px; }
-  .table-head { flex-wrap: wrap; gap: 10px; }
-  .table-title h1 { font-size: 20px; }
+  /* one row: title and count on the left (the count gives way first), Scan card and + on the right */
+  .table-head { gap: 10px; }
+  .table-title { flex: 1; overflow: hidden; }
+  .table-count { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .table-title h1 { font-size: 20px; flex: none; max-width: 60%; }
+  .table-head-actions { gap: 6px; }
+  .table-head-actions .btn { height: 36px; }
+  .table-head-actions .btn.icon-only { width: 36px; padding: 0; justify-content: center; }
+  .table-toolbar .table-search-btn { height: 32px; width: 32px; padding: 0; justify-content: center; }
+  .table-toolbar .table-search-btn svg { color: var(--muted-text); }
   .view-tabs { margin-top: 10px; }
   .table-toolbar { flex-wrap: wrap; margin: 10px 0; }
   .table-search { width: auto; flex: 1 1 100%; height: 36px; }
