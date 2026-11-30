@@ -15,16 +15,16 @@ export interface Filter {
   // true makes contains / starts_with / ends_with match case. Omitted keeps
   // the defaults: equality exact, contains and friends ignoring case.
   case_sensitive?: boolean;
-  // a condition on linked records of another object: true when at least one
-  // active linked record of that object (one the caller may read; with
-  // label_id, linked under that label) meets it. property is the other
-  // object's property. property "__count" filters on how many linked records
+  // a condition on associated records of another object: true when at least one
+  // active associated record of that object (one the caller may read; with
+  // label_id, associated under that label) meets it. property is the other
+  // object's property. property "__count" filters on how many associated records
   // there are instead: has_property (any), not_has_property (none), or a
   // number (eq, neq, gt, gte, lt, lte, between).
   association?: { object: string; label_id?: string };
 }
 
-// The association filter's property for the number of linked records (real
+// The association filter's property for the number of associated records (real
 // property names start with a letter, so it never clashes).
 export const ASSOCIATION_COUNT = '__count';
 
@@ -32,7 +32,7 @@ export const ASSOCIATION_COUNT = '__count';
 // matches records in any of the given lists (values: list ids), not_in
 // records in none of them. Only lists of the same object count, as record
 // ids are unique within an object only. A dynamic list's members are as of
-// its last refresh. With association, it filters on linked records instead
+// its last refresh. With association, it filters on associated records instead
 // ("contacts whose company is in list X").
 export const LIST_MEMBERSHIP = '__list';
 
@@ -50,7 +50,7 @@ function compileListMembership(obj: ObjectDef, f: Filter, params: unknown[], ali
 }
 const COUNT_OPERATORS = ['has_property', 'not_has_property', 'eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'between'];
 
-// What compiling filters on associated records needs: the linked objects
+// What compiling filters on associated records needs: the associated objects
 // (by api_name), which of their records the caller may read, and which of
 // their properties are hidden from the caller. Built by
 // filterAssociationContext (records.ts); without one such filters are refused.
@@ -58,8 +58,8 @@ export interface AssociationFilterContext {
   objects: Map<string, ObjectDef>;
   access: (other: ObjectDef, alias: string, params: unknown[]) => string;
   isHidden: (p: PropertyDef) => boolean;
-  // Which way links to each other object (by object_type_id) are stored: a
-  // link takes its label's direction, and default labels run from the lower
+  // Which way associations with each other object (by object_type_id) are stored: an
+  // association takes its label's direction, and default labels run from the lower
   // object code to the higher. Missing: both ways are searched.
   directions?: Map<string, { forward: boolean; reverse: boolean }>;
 }
@@ -287,25 +287,25 @@ export function compileFilter(
   throw badRequest(`unsupported operator "${f.operator}"`);
 }
 
-// Linked records of another object, for conditions on them: the other
-// object, plus SQL builders over its active links that the caller may read.
-//   anyLinked(extra)  "exists a linked record (meeting extra)"
-//   linked(way)       one direction's "from ... where ..." and the record's alias
+// Associated records of another object, for conditions on them: the other
+// object, plus SQL builders over its active associations that the caller may read.
+//   anyAssociated(extra)  "exists an associated record (meeting extra)"
+//   oneWay(way)           one direction's "from ... where ..." and the record's alias
 // Each call takes fresh aliases, so several can sit side by side.
-export interface LinkedRecords {
+export interface AssociatedRecords {
   other: ObjectDef;
   ways: ('forward' | 'reverse')[];
-  linked: (way: 'forward' | 'reverse') => { sql: string; o: string };
-  anyLinked: (extra?: (o: string) => string) => string;
+  oneWay: (way: 'forward' | 'reverse') => { sql: string; o: string };
+  anyAssociated: (extra?: (o: string) => string) => string;
 }
 
-export function linkedRecords(
+export function associatedRecords(
   obj: ObjectDef, a: { object: string; label_id?: string } | undefined, params: unknown[], alias: string, assoc?: AssociationFilterContext
-): LinkedRecords {
+): AssociatedRecords {
   if (!assoc) throw badRequest('filters on associated records are not supported here');
   if (!a || typeof a.object !== 'string') throw badRequest('association must be { object, label_id? }');
   const other = assoc.objects.get(a.object);
-  if (!other || !obj.links_to.includes(other.api_name)) throw badRequest(`${obj.api_name} records cannot be associated with "${a.object}"`);
+  if (!other || !obj.associates_with.includes(other.api_name)) throw badRequest(`${obj.api_name} records cannot be associated with "${a.object}"`);
   if (a.label_id !== undefined && (typeof a.label_id !== 'string' || !a.label_id)) throw badRequest('association.label_id must be a label id');
   params.push(obj.object_type_id, other.object_type_id);
   const from = `$${params.length - 1}::text`;
@@ -323,38 +323,38 @@ export function linkedRecords(
   const known = assoc.directions?.get(other.object_type_id);
   const ways = (['forward', 'reverse'] as const).filter((w) => !known || known[w]);
   if (ways.length === 0) ways.push('forward');
-  const linked = (way: 'forward' | 'reverse') => {
+  const oneWay = (way: 'forward' | 'reverse') => {
     const n = params.length + 1;
-    const link = `al${n}`;
+    const al = `al${n}`;
     const o = `ar${n}`;
     const [mine, theirs, mineType, theirsType] = way === 'forward'
       ? ['from_id', 'to_id', 'from_object_type', 'to_object_type'] : ['to_id', 'from_id', 'to_object_type', 'from_object_type'];
     const access = assoc.access(other, o, params);
-    const sql = `from crm.pc_0005 ${link} join crm.${quoteIdent(other.object_type_id)} ${o} on ${o}.${quoteIdent(other.id_column)} = ${link}.${theirs}`
-      + ` where ${link}.${mineType} = ${from} and ${link}.${mine} = ${alias}.${quoteIdent(obj.id_column)} and ${link}.${theirsType} = ${to}`
-      + (labelParam ? ` and ${link}.label_id = ${labelParam}` : '')
+    const sql = `from crm.pc_0005 ${al} join crm.${quoteIdent(other.object_type_id)} ${o} on ${o}.${quoteIdent(other.id_column)} = ${al}.${theirs}`
+      + ` where ${al}.${mineType} = ${from} and ${al}.${mine} = ${alias}.${quoteIdent(obj.id_column)} and ${al}.${theirsType} = ${to}`
+      + (labelParam ? ` and ${al}.label_id = ${labelParam}` : '')
       + ` and ${o}.record_status = 'active'` + (access === 'true' ? '' : ` and ${access}`);
     return { sql, o };
   };
-  const anyLinked = (extra?: (o: string) => string) => {
+  const anyAssociated = (extra?: (o: string) => string) => {
     const parts = ways.map((w) => {
-      const l = linked(w);
+      const l = oneWay(w);
       return `exists (select 1 ${l.sql}${extra ? ` and ${extra(l.o)}` : ''})`;
     });
     return parts.length === 1 ? parts[0] : `(${parts.join(' or ')})`;
   };
-  return { other, ways, linked, anyLinked };
+  return { other, ways, oneWay, anyAssociated };
 }
 
-// A condition on linked records: exists (a link to an active, readable
+// A condition on associated records: exists (an association with an active, readable
 // record of the other object that meets the condition).
 function compileAssociationFilter(obj: ObjectDef, f: Filter, params: unknown[], alias: string, assoc?: AssociationFilterContext): string {
-  const { other, ways, linked, anyLinked } = linkedRecords(obj, f.association, params, alias, assoc);
+  const { other, ways, oneWay, anyAssociated } = associatedRecords(obj, f.association, params, alias, assoc);
 
   if (f.property === ASSOCIATION_COUNT) {
     if (!COUNT_OPERATORS.includes(f.operator)) throw badRequest(`operator "${f.operator}" does not apply to the number of associated ${other.label_plural.toLowerCase()}`);
-    if (f.operator === 'has_property') return anyLinked();
-    if (f.operator === 'not_has_property') return `not ${anyLinked()}`;
+    if (f.operator === 'has_property') return anyAssociated();
+    if (f.operator === 'not_has_property') return `not ${anyAssociated()}`;
     const count = (v: unknown) => {
       const n = Number(v);
       if (v === null || v === '' || !Number.isInteger(n) || n < 0) throw badRequest(`the number of associated ${other.label_plural.toLowerCase()} must be a whole number, 0 or more`);
@@ -362,7 +362,7 @@ function compileAssociationFilter(obj: ObjectDef, f: Filter, params: unknown[], 
       return `$${params.length}::integer`;
     };
     const ids = ways.map((w) => {
-      const l = linked(w);
+      const l = oneWay(w);
       return `select ${l.o}.${quoteIdent(other.id_column)} as id ${l.sql}`;
     });
     const total = `(select count(distinct u.id) from (${ids.join(' union all ')}) u)`;
@@ -375,7 +375,7 @@ function compileAssociationFilter(obj: ObjectDef, f: Filter, params: unknown[], 
     return `${total} ${ops[f.operator]} ${count(f.value)}`;
   }
 
-  return anyLinked((o) => compileFilter(other, { property: f.property, operator: f.operator, value: f.value, values: f.values, case_sensitive: f.case_sensitive }, params, assoc!.isHidden, o));
+  return anyAssociated((o) => compileFilter(other, { property: f.property, operator: f.operator, value: f.value, values: f.values, case_sensitive: f.case_sensitive }, params, assoc!.isHidden, o));
 }
 
 // filter_groups -> "((a and b) or (c))" on the given table alias, or null

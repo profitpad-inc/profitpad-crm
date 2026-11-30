@@ -1,6 +1,6 @@
 -- Landing pages (0118): the object exists with its page address, the HTML and
 -- status are read-only through records, slugs are unique, and
--- landing pages link to nothing. Rolled back.
+-- landing pages are associated with nothing. Rolled back.
 \set ON_ERROR_STOP 1
 begin;
 
@@ -16,9 +16,9 @@ begin
   where object_type_id = 'pc_0059' and read_only and api_name in ('draft_html', 'html', 'status', 'published_at', 'slug', 'description');
   if v_ro is distinct from array['draft_html', 'html', 'published_at', 'status'] then raise exception 'read-only properties wrong: %', v_ro; end if;
   if meta.association_allowed('pc_0059', 'pc_0010') or meta.association_allowed('pc_0011', 'pc_0059') then
-    raise exception 'landing pages may link to records';
+    raise exception 'landing pages may be associated with records';
   end if;
-  if not meta.association_allowed('pc_0010', 'pc_0011') then raise exception 'contacts and companies no longer link'; end if;
+  if not meta.association_allowed('pc_0010', 'pc_0011') then raise exception 'contacts and companies can no longer be associated'; end if;
 
   insert into crm.pc_0059 (name, slug) values ('Demo', 'acme-demo');
   begin

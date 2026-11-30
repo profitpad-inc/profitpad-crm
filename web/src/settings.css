@@ -508,3 +508,5 @@
 .prop-usage-group { display: grid; gap: 6px; border-top: 1px solid var(--border); padding-top: 8px; }
 .prop-usage-head { display: inline-flex; align-items: center; gap: 6px; border: 0; background: none; padding: 4px 0; font-weight: 500; color: var(--text); justify-self: start; }
 .prop-usage .prop-usage-when { text-align: right; white-space: nowrap; }
+.rot-pages { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 2px; }
+.rot-actions { text-align: right; white-space: nowrap; }

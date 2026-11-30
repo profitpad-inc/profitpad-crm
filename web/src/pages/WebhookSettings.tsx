@@ -16,7 +16,7 @@ import { useDirty } from '../lib/use-dirty';
 
 // Settings → Webhooks (admins, migration 0038): endpoints that receive record
 // events as signed JSON POSTs, their subscriptions (object, event, optional
-// properties, link target and WHERE filters) and the delivery log. Admins'
+// properties, association target and WHERE filters) and the delivery log. Admins'
 // AI can manage the same things over MCP.
 
 type EventName =
@@ -485,10 +485,10 @@ function SubscriptionForm({ draft, onChange, onCancel, onSaved }: {
         </label>
         {isAssociation && (
           <>
-            <label>Linked to
+            <label>Associated with
               <Select value={d.target_object} onChange={(v) => onChange({ ...d, target_object: v, label_id: '' })}>
                 <option value="">Any object</option>
-                {(self?.links_to ?? []).map((n) => <option key={n} value={n}>{objectByName.get(n)?.label_plural ?? n}</option>)}
+                {(self?.associates_with ?? []).map((n) => <option key={n} value={n}>{objectByName.get(n)?.label_plural ?? n}</option>)}
               </Select>
             </label>
             <label>Label

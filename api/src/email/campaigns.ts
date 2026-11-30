@@ -23,7 +23,7 @@ import { listTopics } from './topics.js';
 // it starts email 1 and fixes its audience: one auth.email_outbox row per
 // contact (later emails go to who got email 1, when their time comes). The email worker (startEmailWorker, every few seconds) sends
 // queued rows in batches of up to 500, each with its own `emails` record
-// linked to the contact and the campaign, and keeps the campaign's counts
+// associated with the contact and the campaign, and keeps the campaign's counts
 // up to date from those records.
 
 const MAX_ATTEMPTS = 5;
@@ -34,13 +34,13 @@ const MAX_AUDIENCE = 100_000;
 
 // ---- audience ------------------------------------------------------------------
 
-// A campaign goes to the contacts in the lists linked to it (lists, migration
+// A campaign goes to the contacts in the lists associated with it (lists, migration
 // 0154): dynamic lists worked out again at that moment, static lists as they
 // stand. Campaigns made before lists kept their filters in the audience
 // property; 0154 turned those into lists, and it is now only a record of who
 // older campaigns went to.
 
-// The active lists linked to a campaign.
+// The active lists associated with a campaign.
 export async function campaignLists(db: Db, campaignId: string): Promise<ListRow[]> {
   const { rows } = await db.query(
     `select t.pc_0064_id as id from crm.pc_0064 t

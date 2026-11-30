@@ -374,7 +374,7 @@ export async function mailboxRoutes(app: FastifyInstance) {
     const onlyErrors = q.only_errors === 'true' || q.only_errors === '1';
     const { rows } = await pool.query(
       `select l.id::text as id, l.mailbox, l.user_id, trim(concat_ws(' ', u.first_name, u.last_name)) as user_name,
-         l.started_at, l.finished_at, l.ok, l.needs_reconsent, l.seen, l.logged, l.linked, l.adopted, l.skipped, l.message
+         l.started_at, l.finished_at, l.ok, l.needs_reconsent, l.seen, l.logged, l.associated, l.adopted, l.skipped, l.message
        from auth.mailbox_sync_log l left join crm.pc_0000 u on u.pc_0000_id = l.user_id
        where l.provider = $1 and ($2::text is null or l.mailbox = $2) and ($3::bigint is null or l.id < $3)
          and (not $4 or not l.ok)

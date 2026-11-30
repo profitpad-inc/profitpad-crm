@@ -52,7 +52,7 @@ async function findEmail(c: pg.PoolClient, p: Payload): Promise<EmailRow | null>
   return rows[0] ?? null;
 }
 
-async function linked(c: pg.PoolClient, emailId: string, objectCode: string): Promise<string[]> {
+async function associatedIds(c: pg.PoolClient, emailId: string, objectCode: string): Promise<string[]> {
   const { rows } = await c.query(
     `select other_record_id as id from crm.associations_both where object_type_id = 'pc_0031' and record_id = $1 and other_object_type_id = $2`,
     [emailId, objectCode]
@@ -65,7 +65,7 @@ const contactByEmail = (c: pg.PoolClient, address: string | null): Promise<strin
 
 async function contactsFor(c: pg.PoolClient, email: EmailRow | null, address: string | null): Promise<string[]> {
   if (email) {
-    const ids = await linked(c, email.id, 'pc_0010');
+    const ids = await associatedIds(c, email.id, 'pc_0010');
     if (ids.length) return ids;
   }
   const one = await contactByEmail(c, address);
@@ -74,7 +74,7 @@ async function contactsFor(c: pg.PoolClient, email: EmailRow | null, address: st
 
 async function campaignOf(c: pg.PoolClient, email: EmailRow | null): Promise<string | null> {
   if (!email) return null;
-  return (await linked(c, email.id, 'pc_0058'))[0] ?? null;
+  return (await associatedIds(c, email.id, 'pc_0058'))[0] ?? null;
 }
 
 // Opens and clicks this soon after the email arrived are a security scanner,
@@ -290,7 +290,7 @@ export async function handleInbound(p: Payload, traceId: string | undefined): Pr
     const campaign = await campaignOf(c, original);
     for (const id of contacts) await c.query(`select meta.associate('pc_0031', $1, 'pc_0010', $2)`, [replyId, id]);
     for (const code of ['pc_0011', 'pc_0012', 'pc_0013']) {
-      for (const id of await linked(c, original.id, code)) await c.query('select meta.associate($1, $2, $3, $4)', ['pc_0031', replyId, code, id]);
+      for (const id of await associatedIds(c, original.id, code)) await c.query('select meta.associate($1, $2, $3, $4)', ['pc_0031', replyId, code, id]);
     }
     if (campaign) {
       await c.query(`select meta.associate('pc_0031', $1, 'pc_0058', $2)`, [replyId, campaign]);

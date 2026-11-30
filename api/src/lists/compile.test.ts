@@ -9,8 +9,8 @@ const prop = (api_name: string, type: string, options: Record<string, unknown> =
   api_name, label: api_name, type, options, record_status: 'active', dropdown_options: []
 } as unknown as PropertyDef);
 
-const objectOf = (api_name: string, code: string, links: string[], props: PropertyDef[]) => ({
-  api_name, label_plural: api_name, object_type_id: code, id_column: `${code}_id`, links_to: links, properties: props,
+const objectOf = (api_name: string, code: string, others: string[], props: PropertyDef[]) => ({
+  api_name, label_plural: api_name, object_type_id: code, id_column: `${code}_id`, associates_with: others, properties: props,
   byName: new Map(props.map((p) => [p.api_name, p]))
 } as unknown as ObjectDef);
 
@@ -69,7 +69,7 @@ test('refuses comparisons that make no sense', () => {
   assert.throws(() => one({ property: 'city', operator: 'eq', compare_to: { property: 'name', quantifier: 'most' as 'any' } }), /quantifier/);
 });
 
-test('compares the record with any of its linked records', () => {
+test('compares the record with any of its associated records', () => {
   const { sql, params } = one({ property: 'updated_at', operator: 'gt', compare_to: { property: 'updated_at', association: { object: 'deals' } } });
   assert.equal(sql,
     '((exists (select 1 from crm.pc_0005 al3 join crm."pc_0012" ar3 on ar3."pc_0012_id" = al3.to_id'
@@ -78,12 +78,12 @@ test('compares the record with any of its linked records', () => {
   assert.deepEqual(params, ['pc_0010', 'pc_0012']);
 });
 
-test('"all" linked records needs at least one and none failing (an empty value fails)', () => {
+test('"all" associated records needs at least one and none failing (an empty value fails)', () => {
   const { sql } = one({ property: 'updated_at', operator: 'gt', compare_to: { property: 'updated_at', association: { object: 'deals' }, quantifier: 'all' } });
   assert.match(sql!, /^\(\(\(exists \(select 1 .*\) and not exists \(select 1 .* and not coalesce\(t\."updated_at" > ar\d+\."updated_at", false\)\)\)\)\)$/);
 });
 
-test('linked records against the record, and two properties of the same linked record', () => {
+test('associated records against the record, and two properties of the same associated record', () => {
   assert.match(one({ property: 'amount', association: { object: 'deals' }, operator: 'gte', compare_to: { property: 'score' } }).sql!,
     /and ar\d+\."amount" >= t\."score"\)\)\)$/);
   assert.match(one({ property: 'close_date', association: { object: 'deals' }, operator: 'gt', compare_to: { property: 'created_at', association: { object: 'deals' } } }).sql!,
@@ -115,10 +115,10 @@ test('list membership: in any of some lists, or none, of the same object only', 
   assert.equal(sql, '((not exists (select 1 from meta.list_members lm join crm.pc_0064 l on l.pc_0064_id = lm.list_id'
     + ' where lm.list_id = any ($1::text[]) and l.list_object = $2::text and l.record_status = \'active\' and lm.record_id = t."pc_0010_id")))');
   assert.deepEqual(params, [['000000000a', '000000000b'], 'contacts']);
-  // on linked records: the deals' lists
-  const linked = one({ property: '__list', operator: 'in', values: ['000000000c'], association: { object: 'deals' } });
-  assert.match(linked.sql!, /lm\.record_id = ar\d+\."pc_0012_id"/);
-  assert.deepEqual(linked.params.slice(-1), ['deals']);
+  // on associated records: the deals' lists
+  const onDeals = one({ property: '__list', operator: 'in', values: ['000000000c'], association: { object: 'deals' } });
+  assert.match(onDeals.sql!, /lm\.record_id = ar\d+\."pc_0012_id"/);
+  assert.deepEqual(onDeals.params.slice(-1), ['deals']);
   assert.throws(() => one({ property: '__list', operator: 'eq', value: 'x' }), /takes in or not_in/);
   assert.throws(() => one({ property: '__list', operator: 'in', values: [] }), /needs values/);
 });

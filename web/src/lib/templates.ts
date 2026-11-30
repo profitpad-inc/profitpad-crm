@@ -24,7 +24,7 @@ export async function loadTemplateChoices(object: string): Promise<TemplateChoic
   }));
 }
 
-// The picker's choices: '' is "Default (name)", which links nothing, so a
+// The picker's choices: '' is "Default (name)", which associates nothing, so a
 // later change of default still applies; then every other template.
 export function templateOptions(templates: TemplateChoice[]): { value: string; label: string }[] {
   const def = templates.find((t) => t.isDefault);

@@ -2,7 +2,7 @@
 
 Status: built 2026-11-02, not deployed (see HANDOFF.md and `docs/architecture.md` "Meeting booker" for what was built).
 
-Changes from the plan while building: the migration is `0022` (0021 was taken); time zones use Intl instead of `luxon` (no new dependency); calendar fields on calls are `attendee_name`, `attendee_email`, `meeting_url`, `calendar_provider`, `calendar_event_id` (no `booking_answers`: the answers live in the form submissions and the call's `body`); there is no booking_pages to forms association (the page stores the form ids); meetings and booking pages are system-only links.
+Changes from the plan while building: the migration is `0022` (0021 was taken); time zones use Intl instead of `luxon` (no new dependency); calendar fields on calls are `attendee_name`, `attendee_email`, `meeting_url`, `calendar_provider`, `calendar_event_id` (no `booking_answers`: the answers live in the form submissions and the call's `body`); there is no booking_pages to forms association (the page stores the form ids); meetings and booking pages are system-only associations.
 
 ## Goal
 
@@ -10,7 +10,7 @@ A CRM user connects their Google or Microsoft calendar and publishes a booking p
 
 - an event on the host's calendar with the visitor invited (the provider sends the invite, which is the only confirmation; no CRM email), with a Google Meet or Teams link when chosen
 - each form applied exactly as a normal submission would be (`applySubmission` in `api/src/forms.ts`): contact upserted by email with its properties overwritten by the answers, ticket created if the form maps ticket properties, a `form_submissions` record
-- a `calls` record with `call_type = meeting`, `status = scheduled`, linked to the contact, the booking page and the form submission(s)
+- a `calls` record with `call_type = meeting`, `status = scheduled`, associated with the contact, the booking page and the form submission(s)
 
 ### In phase 1
 
@@ -155,7 +155,7 @@ Public routes, under `/v1/public/` so the auth hook skips them, with `rateLimit`
   2. Begin transaction, `pg_advisory_xact_lock` on the host
   3. Re-check the exact slot against `computeSlots` with fresh provider busy times and CRM meetings; 409 `slot_taken` if gone
   4. `applySubmission` for the before form, then the after form, in the same transaction: each upserts the contact by email and overwrites the mapped properties (after-form answers win where both set the same property), creates its ticket if mapped, and makes its `form_submissions` record with `origin`, IP, user agent, `page_url`
-  5. Create the call: name `"<page name>: <visitor name or email>"`, `call_type = meeting`, `status = scheduled`, `started_at`, `ended_at`, `duration_seconds`, `owner = host`, attendee fields, `booked_via_page = true`; linked to the contact, the booking page and the submission(s)
+  5. Create the call: name `"<page name>: <visitor name or email>"`, `call_type = meeting`, `status = scheduled`, `started_at`, `ended_at`, `duration_seconds`, `owner = host`, attendee fields, `booked_via_page = true`; associated with the contact, the booking page and the submission(s)
   6. Create the provider event with the visitor as attendee and the CRM call link in the description; save `calendar_event_id` and `meeting_url` on the call
   7. Commit; on commit failure delete the event
   8. Return start, end, location and meeting link for the confirmation screen
@@ -216,7 +216,7 @@ The CSP plugin already allows `connect-src` to the API, so nothing changes there
 ## Testing
 
 - Unit tests for `computeSlots`: weekly hours, overrides, buffers, minimum notice, horizon, daily cap, a busy event spanning midnight, and both daylight saving changes (March and November) in `America/Toronto`.
-- Fake Google and Microsoft servers (token, freeBusy or calendarView, events) for end-to-end checks against the local copy (`api-local-copy` on :3001, database from `db/test-local.sh`): connect, list calendars, slots, book, event created with the right attendee and time, call and contact written and linked.
+- Fake Google and Microsoft servers (token, freeBusy or calendarView, events) for end-to-end checks against the local copy (`api-local-copy` on :3001, database from `db/test-local.sh`): connect, list calendars, slots, book, event created with the right attendee and time, call and contact written and associated.
 - Forms: before only, after only, both (after-form value wins on a shared property), neither form with email (page refuses to publish), a bad answer in the after form (nothing written, slot not taken).
 - Google connect with a non-profitpad.com account is refused.
 - Concurrency: two simultaneous bookings for the same slot, exactly one gets 201 and the other 409.

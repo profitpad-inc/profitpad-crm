@@ -127,7 +127,7 @@ export function EmailComposer({ page, pageLabel, recipients, prefill, attachable
   recipients: Recipient[];
   // starts in To (a contact page's own address)
   prefill: string[];
-  // files linked to the record, offered as attachments
+  // files associated with the record, offered as attachments
   attachable: Attachable[];
   focusKey: number;
   hidden?: boolean;

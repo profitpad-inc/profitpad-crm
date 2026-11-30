@@ -205,11 +205,11 @@ const MAX_DETAILS = 60;
 const NAME_SORTS = ['name', 'first_name', 'email', 'domain', 'subject'];
 const MAX_COLUMNS = 6;
 const DEFAULT_COLUMNS = 4;
-const MAX_LINKED = 5;
+const MAX_ASSOCIATED = 5;
 
 export interface Field { api_name: string; label: string; value: Cell | null }
-export interface LinkedRecord { id: string; name: string; initials: string; url: string | null }
-export interface LinkedGroup { object: string; label: string; icon: string; records: LinkedRecord[]; more: boolean }
+export interface AssociatedRecord { id: string; name: string; initials: string; url: string | null }
+export interface AssociatedGroup { object: string; label: string; icon: string; records: AssociatedRecord[]; more: boolean }
 export interface CardObject { api_name: string; label: string; label_plural: string; icon: string }
 export interface CardFrame { crm: { title: string; url: string | null }; theme: { light: Record<string, string>; dark: Record<string, string> } }
 
@@ -218,7 +218,7 @@ export interface RecordCard extends CardFrame {
   object: CardObject;
   record: {
     id: string; name: string; initials: string; subtitle: string | null; url: string | null; archived: boolean;
-    highlights: Field[]; details: Field[]; associations: LinkedGroup[]; created: Cell | null; updated: Cell | null;
+    highlights: Field[]; details: Field[]; associations: AssociatedGroup[]; created: Cell | null; updated: Cell | null;
   };
 }
 
@@ -308,13 +308,13 @@ export async function buildRecordCard(
 ): Promise<RecordCard> {
   const reg = await getRegistry();
   const visible = visibleProperties(obj, p).filter((pr) => !skip(obj, pr));
-  // linked records worth showing: what was asked for, else the usual ones this object links to
-  const wanted = opts.associations ?? ASSOCIATION_ORDER.filter((o) => o !== obj.api_name && obj.links_to.includes(o)).slice(0, 4);
-  const linkObjects = wanted.map((o) => reg.byKey.get(o.toLowerCase())).filter((o): o is ObjectDef => !!o && o.record_status === 'active' && canRead(p, o));
-  const specs = linkObjects.map((o) => ({
+  // associated records worth showing: what was asked for, else the usual ones this object associates with
+  const wanted = opts.associations ?? ASSOCIATION_ORDER.filter((o) => o !== obj.api_name && obj.associates_with.includes(o)).slice(0, 4);
+  const associatedObjects = wanted.map((o) => reg.byKey.get(o.toLowerCase())).filter((o): o is ObjectDef => !!o && o.record_status === 'active' && canRead(p, o));
+  const specs = associatedObjects.map((o) => ({
     object: o.api_name,
     properties: NAME_PROPERTIES.filter((n) => visibleProperties(o, p).some((pr) => pr.api_name === n)),
-    limit: MAX_LINKED + 1
+    limit: MAX_ASSOCIATED + 1
   }));
   const [rec, columns, fr, objOut] = await Promise.all([
     getRecord(pool, obj, p, id, undefined, specs),
@@ -350,14 +350,14 @@ export async function buildRecordCard(
     return pr ? cell(pr, props[n], props) : null;
   };
 
-  const associations: LinkedGroup[] = await Promise.all(linkObjects.map(async (o) => {
-    const linked = rec.associations?.[o.api_name] ?? [];
+  const associations: AssociatedGroup[] = await Promise.all(associatedObjects.map(async (o) => {
+    const assocs = rec.associations?.[o.api_name] ?? [];
     return {
       object: o.api_name,
       label: o.label_plural,
       icon: await objectIconSvg(o),
-      more: linked.length > MAX_LINKED,
-      records: linked.slice(0, MAX_LINKED).map((l) => {
+      more: assocs.length > MAX_ASSOCIATED,
+      records: assocs.slice(0, MAX_ASSOCIATED).map((l) => {
         const n = displayName(l.properties, l.id);
         return { id: l.id, name: n, initials: initials(n), url: recordUrl(o.api_name, l.id) };
       })

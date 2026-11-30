@@ -68,17 +68,7 @@ function parse(raw: unknown): Definition {
     const d = typeof raw === 'string' ? JSON.parse(raw) : null;
     if (d && Array.isArray(d.fields)) {
       return {
-        fields: d.fields.map((f: Field) => {
-          const t = f.type as string;
-          // older definitions: email/phone were field types
-          const legacy = t === 'email' || t === 'phone';
-          return {
-            ...f,
-            type: legacy ? 'text' : f.type,
-            ...(legacy && !f.format ? { format: t as Format } : {}),
-            options: f.options?.map((o) => (typeof o === 'string' ? { value: o, label: o } : o))
-          };
-        }),
+        fields: d.fields as Field[],
         submit_label: d.submit_label ?? 'Submit',
         success_message: d.success_message ?? 'Thanks, your answers were sent.'
       };
@@ -373,7 +363,7 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
             <div className="ed-section-head">
               <h3>Fields</h3>
               <p>
-                Contact properties update the contact with the same email, or create one. Ticket properties create a new ticket for each submission, linked to the contact.
+                Contact properties update the contact with the same email, or create one. Ticket properties create a new ticket for each submission, associated with the contact.
                 Any field can be prefilled from the page URL with <code>?key=value</code>.
               </p>
             </div>

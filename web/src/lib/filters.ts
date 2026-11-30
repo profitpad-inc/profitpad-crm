@@ -14,8 +14,8 @@ export interface Filter {
   values?: unknown[];
   // text only: true compares case exactly. The UI always sends it (false by default).
   case_sensitive?: boolean;
-  // a property of linked records of this object (CRM tables only): matches
-  // when at least one linked record meets the condition
+  // a property of associated records of this object (CRM tables only): matches
+  // when at least one associated record meets the condition
   association?: { object: string; label_id?: string };
   // lists only: compare with another property instead of a value (see
   // CompareTo); the operator is then one of compareOperatorsFor
@@ -27,8 +27,8 @@ export interface FilterGroup {
 }
 
 // The other side of a comparison (lists, api/src/lists/compile.ts): a
-// property of this record (no association), of its linked records (with
-// quantifier any or all), or of the same linked record as the condition.
+// property of this record (no association), of its associated records (with
+// quantifier any or all), or of the same associated record as the condition.
 export interface CompareTo {
   property: string;
   association?: { object: string; label_id?: string };
@@ -62,7 +62,7 @@ export interface FilterField {
   options?: { value: string; label: string }[];
   // a dropdown that holds several values (offers "is all of")
   multi?: boolean;
-  // the number of linked records of an associated object (property "__count")
+  // the number of associated records of an associated object (property "__count")
   count?: boolean;
   description?: string | null;
 }
@@ -163,7 +163,7 @@ const DROPDOWN_MULTI: OperatorDef[] = [
 
 // The filter "property" for list membership (api/src/search.ts): in any of
 // the picked lists, or in none of them. Offered for the record's own object
-// and for linked objects, from the lists of that object.
+// and for associated objects, from the lists of that object.
 export const LIST_MEMBERSHIP = '__list';
 
 const LIST_OPS: OperatorDef[] = [
@@ -176,7 +176,7 @@ export const isListField = (field: FilterField) => (field.property ?? field.key)
 export interface ListChoice { id: string; name: string; list_object: string }
 
 // The "List membership" field for an object's own records, or (association)
-// for its linked records of another object; null when that object has no
+// for its associated records of another object; null when that object has no
 // lists. exclude leaves one list out (a list can't name itself).
 export function listMembershipField(object: string, lists: ListChoice[], association?: { object: string; group: string; plural?: string }, exclude?: string): FilterField | null {
   const target = association?.object ?? object;
@@ -221,7 +221,7 @@ function campaignOps(field: FilterField): OperatorDef[] {
 export interface CampaignChoice { id: string; name: string }
 
 // The "Email campaign: opened" fields and friends, for contacts or (association)
-// for linked contacts; none when nothing has been sent yet.
+// for associated contacts; none when nothing has been sent yet.
 export function campaignActivityFields(campaigns: CampaignChoice[], association?: { object: string; group: string; plural?: string }): FilterField[] {
   if (campaigns.length === 0) return [];
   const options = campaigns.map((c) => ({ value: c.id, label: c.name }));
@@ -463,12 +463,12 @@ export function filterParts(f: Filter, field: FilterField | undefined, fields: F
   if (f.compare_to) {
     const op = operatorOf(field, f.operator, true);
     const target = fields.find((x) => x.key === compareKey(f.compare_to!));
-    const linked = f.association?.object ?? f.compare_to.association?.object;
-    const group = linked ? (fields.find((x) => x.association?.object === linked)?.group ?? linked).toLowerCase() : '';
+    const associated = f.association?.object ?? f.compare_to.association?.object;
+    const group = associated ? (fields.find((x) => x.association?.object === associated)?.group ?? associated).toLowerCase() : '';
     const name = target ? (target.group ? `${target.group}: ${target.label}` : target.label) : f.compare_to.property || 'another property';
     return {
       subject: field.label, verb: op?.label ?? f.operator,
-      value: `${name}${linked && f.compare_to.property ? `, for ${f.compare_to.quantifier === 'all' ? 'every' : 'any'} associated ${group}` : ''}`
+      value: `${name}${associated && f.compare_to.property ? `, for ${f.compare_to.quantifier === 'all' ? 'every' : 'any'} associated ${group}` : ''}`
     };
   }
   const op = operatorOf(field, f.operator);
@@ -598,7 +598,7 @@ export function parseDefinitionText(v: unknown): ListDefinition {
 
 // An object's properties as filter fields (CRM schema shape, typed loosely so
 // this file needs no app types). With association, they are the properties of
-// that linked object: keyed "<object>.<property>", in the picker's group.
+// that associated object: keyed "<object>.<property>", in the picker's group.
 export function fieldsFromSchema(properties: {
   api_name: string; label: string; type: string; record_status: string; description?: string | null;
   calc_output_type?: string; options?: Record<string, unknown>;
@@ -631,7 +631,7 @@ export function fieldsFromSchema(properties: {
   return fields;
 }
 
-// The association filter property for "how many linked records" (api/src/search.ts)
+// The association filter property for "how many associated records" (api/src/search.ts)
 export const ASSOCIATION_COUNT = '__count';
 
 // ---- in the browser (custom views) -----------------------------------------

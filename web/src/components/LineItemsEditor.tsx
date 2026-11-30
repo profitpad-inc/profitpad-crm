@@ -13,7 +13,7 @@ import { useDirty } from '../lib/use-dirty';
 // in one grid, edited together and saved at once. A product line is picked by
 // searching products (name, SKU, price, cost and unit come from the product);
 // a custom line is made in its own dialog, optionally as a variation of a
-// product (the line links to it), and is stored with line_type "custom" and
+// product (the line is associated with it), and is stored with line_type "custom" and
 // its customizations. Ins adds a line, Enter moves along a row.
 // Opened from a line on the card (target), that line's product or quantity
 // is highlighted (the quantity also takes focus) until the grid is used.

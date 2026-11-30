@@ -1,6 +1,6 @@
--- Comments (0085): link rules (on exactly one activity), edited_at, and
+-- Comments (0085): association rules (on exactly one activity), edited_at, and
 -- ui.comment_mentions following the @[name](id) tokens in comment bodies.
--- Runs in a transaction that is rolled back. The link checks are deferred to
+-- Runs in a transaction that is rolled back. The association checks are deferred to
 -- commit, so the tests set them immediate to see them.
 \set ON_ERROR_STOP 1
 begin;
@@ -19,24 +19,24 @@ declare
 begin
   perform set_config('crm.actor', 'test', true);
 
-  -- link rules: activities only, and only the system links them
+  -- association rules: activities only, and only the system associates them
   if not meta.association_allowed('pc_0034', 'pc_0032') or not meta.association_allowed('pc_0053', 'pc_0034') then
-    raise exception 'comments link to activities';
+    raise exception 'comments associate with activities';
   end if;
   if not meta.association_allowed('pc_0034', 'pc_0061') or not meta.association_allowed('pc_0063', 'pc_0034') then
-    raise exception 'comments link to participations and occurrences';
+    raise exception 'comments associate with participations and occurrences';
   end if;
   if meta.association_allowed('pc_0034', 'pc_0010') or meta.association_allowed('pc_0034', 'pc_0034') or meta.association_allowed('pc_0022', 'pc_0034') then
-    raise exception 'comments link to nothing else';
+    raise exception 'comments associate with nothing else';
   end if;
   if not meta.association_system_only('pc_0030', 'pc_0034') then
-    raise exception 'comment links are made by the system';
+    raise exception 'comment associations are made by the system';
   end if;
 
   -- a comment on nothing is refused at commit
   begin
     insert into crm.pc_0034 (body) values ('On nothing');
-    set constraints crm.comment_linked immediate;
+    set constraints crm.comment_associated immediate;
     raise exception 'a comment must be on an activity';
   exception when check_violation then null;
   end;
@@ -46,13 +46,13 @@ begin
   insert into crm.pc_0032 (body) values ('Note two') returning pc_0032_id into v_n2;
   insert into crm.pc_0034 (body) values ('On note one') returning pc_0034_id into v_c;
   perform meta.associate('pc_0034', v_c, 'pc_0032', v_n1);
-  set constraints crm.comment_linked, crm.comment_one_link immediate;
+  set constraints crm.comment_associated, crm.comment_one_association immediate;
   set constraints all deferred;
 
   -- a second record for the same comment is refused
   begin
     perform meta.associate('pc_0034', v_c, 'pc_0032', v_n2);
-    set constraints crm.comment_one_link immediate;
+    set constraints crm.comment_one_association immediate;
     raise exception 'a comment is on one record only';
   exception when check_violation then null;
   end;
@@ -62,7 +62,7 @@ begin
   insert into crm.pc_0034 (body) values ('On note two') returning pc_0034_id into v_c2;
   perform meta.associate('pc_0034', v_c2, 'pc_0032', v_n2);
   perform meta.merge_records('notes', v_n1, v_n2);
-  set constraints crm.comment_linked, crm.comment_one_link immediate;
+  set constraints crm.comment_associated, crm.comment_one_association immediate;
   set constraints all deferred;
   select count(*) into v_n from crm.associations_both where object_type_id = 'pc_0032' and record_id = v_n1 and other_object_type_id = 'pc_0034';
   if v_n <> 2 then raise exception 'the merged note has both comments, got %', v_n; end if;
@@ -101,7 +101,7 @@ begin
   select count(*) into v_n from ui.comment_mentions where comment_id = v_c;
   if v_n <> 0 then raise exception 'removing the token removes the comment mention'; end if;
 
-  set constraints crm.comment_linked, crm.comment_one_link immediate;
+  set constraints crm.comment_associated, crm.comment_one_association immediate;
   raise notice 'ok: comments';
 end $t$;
 

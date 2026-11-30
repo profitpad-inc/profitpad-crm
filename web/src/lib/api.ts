@@ -106,9 +106,9 @@ export interface ObjectSummary {
   icon: string | null;
   search_properties: string[];
   id_property: string;
-  // objects this one may be linked to; system_links are linked only by the system
-  links_to: string[];
-  system_links: string[];
+  // objects this one may be associated with; system_associations are associated only by the system
+  associates_with: string[];
+  system_associations: string[];
 }
 
 export interface DropdownOption {
@@ -168,7 +168,7 @@ export interface CrmRecord {
   // single reads: false when the user can see but not edit this record
   can_edit?: boolean;
   // single reads: readable only because the user is @mentioned in it (its
-  // note body or a comment on it); its links stay hidden
+  // note body or a comment on it); its associations stay hidden
   via_mention?: boolean;
   properties: Record<string, unknown>;
   associations?: Record<string, AssociatedRecord[]>;
@@ -198,7 +198,7 @@ export interface AssociationLabel {
   max_from_per_to?: number | null;
   // only with ?include_archived=true (Settings -> Association labels)
   record_status?: 'active' | 'archived';
-  link_count?: number | null;
+  association_count?: number | null;
 }
 
 export type Column = (

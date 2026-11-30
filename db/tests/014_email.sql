@@ -1,4 +1,4 @@
--- Email through Postmark (0094): campaign links, the outbox and event log,
+-- Email through Postmark (0094): campaign associations, the outbox and event log,
 -- and the new emails and contacts properties.
 -- Runs in a transaction that is rolled back.
 \set ON_ERROR_STOP 1
@@ -25,16 +25,16 @@ begin
   insert into crm.pc_0031 (name, direction, status, stream, provider_message_id, reply_token)
   values ('November news', '{outbound}', '{queued}', '{broadcast}', 'pm-1', 'tok1') returning pc_0031_id into v_email;
 
-  -- links
-  if not meta.association_allowed('pc_0058', 'pc_0051') then raise exception 'campaigns link to templates'; end if;
-  if not meta.association_allowed('pc_0031', 'pc_0058') then raise exception 'campaigns link to emails'; end if;
-  if meta.association_allowed('pc_0051', 'pc_0010') then raise exception 'templates still link to nothing else'; end if;
-  if meta.association_allowed('pc_0058', 'pc_0010') then raise exception 'campaigns do not link to contacts'; end if;
-  if not meta.association_system_only('pc_0058', 'pc_0031') then raise exception 'only the system links campaigns and emails'; end if;
-  if not meta.association_allowed('pc_0031', 'pc_0010') then raise exception 'emails still link to contacts'; end if;
+  -- associations
+  if not meta.association_allowed('pc_0058', 'pc_0051') then raise exception 'campaigns associate with templates'; end if;
+  if not meta.association_allowed('pc_0031', 'pc_0058') then raise exception 'campaigns associate with emails'; end if;
+  if meta.association_allowed('pc_0051', 'pc_0010') then raise exception 'templates still associate with nothing else'; end if;
+  if meta.association_allowed('pc_0058', 'pc_0010') then raise exception 'campaigns do not associate with contacts'; end if;
+  if not meta.association_system_only('pc_0058', 'pc_0031') then raise exception 'only the system associates campaigns and emails'; end if;
+  if not meta.association_allowed('pc_0031', 'pc_0010') then raise exception 'emails still associate with contacts'; end if;
 
   perform meta.associate('email_campaigns', v_camp, 'email_templates', v_tpl);
-  -- 0165: a campaign may link several templates (one per variant in use)
+  -- 0165: a campaign may be associated with several templates (one per variant in use)
   perform meta.associate('email_campaigns', v_camp, 'email_templates', v_tpl2);
   perform meta.associate('emails', v_email, 'email_campaigns', v_camp);
   perform meta.associate('emails', v_email, 'contacts', v_contact);

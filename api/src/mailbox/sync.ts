@@ -33,11 +33,11 @@ import {
 //   all:     it replies into a logged thread, or a participant is a contact
 //   replies: it replies into a logged thread (In-Reply-To / References name
 //            the message_id of an email already in the CRM)
-// It becomes an emails record (pc_0031) owned by the mailbox's user, linked
-// to the matching contacts, their companies and whatever the thread's email
-// was linked to. The same message seen in a second mailbox (a colleague was
+// It becomes an emails record (pc_0031) owned by the mailbox's user, associated
+// with the matching contacts, their companies and whatever the thread's email
+// was associated with. The same message seen in a second mailbox (a colleague was
 // on it too) is not logged twice: it is found by message_id and only gains
-// links. An email sent from the CRM composer is found by message_id (Gmail)
+// associations. An email sent from the CRM composer is found by message_id (Gmail)
 // or matched in Sent Items (Microsoft) and gets its message_id.
 
 const SOURCE = 'mailbox_sync';
@@ -339,7 +339,7 @@ export function emailBody(d: MessageDetail): string {
   return body;
 }
 
-export type LogOutcome = 'logged' | 'linked' | 'adopted' | 'skipped';
+export type LogOutcome = 'logged' | 'associated' | 'adopted' | 'skipped';
 
 // by primary or additional email
 const contactsOf = (c: pg.PoolClient, addresses: string[]): Promise<string[]> => contactIdsByEmail(c, addresses);
@@ -354,11 +354,11 @@ async function companiesOf(c: pg.PoolClient, contacts: string[]): Promise<string
   return rows.map((r) => r.id as string);
 }
 
-async function linkAll(c: pg.PoolClient, emailId: string, links: [string, string[]][]): Promise<void> {
-  for (const [code, ids] of links) for (const id of ids) await c.query('select meta.associate($1, $2, $3, $4)', ['pc_0031', emailId, code, id]);
+async function associateAll(c: pg.PoolClient, emailId: string, pairs: [string, string[]][]): Promise<void> {
+  for (const [code, ids] of pairs) for (const id of ids) await c.query('select meta.associate($1, $2, $3, $4)', ['pc_0031', emailId, code, id]);
 }
 
-// Logs one message (or adds links to it, when another mailbox logged it).
+// Logs one message (or adds associations to it, when another mailbox logged it).
 export async function logMessage(ctx: LogContext, m: MailMessage): Promise<LogOutcome> {
   if (ctx.mode === 'off') return 'skipped';
   const people = outsiders(ctx, m);
@@ -387,17 +387,17 @@ export async function logMessage(ctx: LogContext, m: MailMessage): Promise<LogOu
 
   // already in the CRM: a colleague's mailbox or the composer logged it
   if (m.messageId) {
-    const linked = await withTx({ actor: `user:${ctx.userId}`, source: SOURCE }, async (c) => {
+    const gained = await withTx({ actor: `user:${ctx.userId}`, source: SOURCE }, async (c) => {
       const { rows } = await c.query(
         `select pc_0031_id as id from crm.pc_0031 where lower(message_id) = lower($1) and record_status in ('active', 'archived') limit 1`,
         [m.messageId]
       );
       if (!rows[0]) return false;
       const contacts = await contactsOf(c, people);
-      await linkAll(c, rows[0].id, [['pc_0010', contacts], ['pc_0011', await companiesOf(c, contacts)]]);
+      await associateAll(c, rows[0].id, [['pc_0010', contacts], ['pc_0011', await companiesOf(c, contacts)]]);
       return true;
     });
-    if (linked) return 'linked';
+    if (gained) return 'associated';
   }
 
   // sent from the CRM composer through Microsoft (Graph keeps its own
@@ -453,7 +453,7 @@ export async function logMessage(ctx: LogContext, m: MailMessage): Promise<LogOu
         m.outbound ? 'outbound' : 'inbound', m.outbound ? 'sent' : 'received', m.date.toISOString(), threadId, ctx.userId, messageId]
     );
     // logged meanwhile by another mailbox
-    if (!made[0]) return 'linked' as const;
+    if (!made[0]) return 'associated' as const;
     const id = made[0].id as string;
     // where it came from, for fetching its attachments later
     await c.query(
@@ -466,7 +466,7 @@ export async function logMessage(ctx: LogContext, m: MailMessage): Promise<LogOu
       await c.query('update crm.pc_0031 set replied_at = least(replied_at, $2::timestamptz) where pc_0031_id = $1', [parent.id, m.date.toISOString()]);
     }
 
-    const links: [string, string[]][] = [['pc_0010', contacts], ['pc_0011', await companiesOf(c, contacts)]];
+    const toAssociate: [string, string[]][] = [['pc_0010', contacts], ['pc_0011', await companiesOf(c, contacts)]];
     if (parent) {
       // replies stay with whatever their thread was logged on
       const { rows } = await c.query(
@@ -475,9 +475,9 @@ export async function logMessage(ctx: LogContext, m: MailMessage): Promise<LogOu
          group by 1`,
         [parent.id]
       );
-      for (const r of rows) links.push([r.code, r.ids]);
+      for (const r of rows) toAssociate.push([r.code, r.ids]);
     }
-    await linkAll(c, id, links);
+    await associateAll(c, id, toAssociate);
     return 'logged' as const;
   });
 }
@@ -573,8 +573,8 @@ export async function loggedSource(p: Principal, emailId: string): Promise<Logge
 const fetching = new Set<string>();
 
 // Fetches an auto-logged email's attachments from the mailbox it was logged
-// from, saves them as files (created by the caller) and links them to the
-// email and to every contact, company, deal and ticket it is linked to. Once
+// from, saves them as files (created by the caller) and associates them with the
+// email and with every contact, company, deal and ticket it is associated with. Once
 // per email.
 export async function fetchLoggedAttachments(p: Principal, emailId: string): Promise<LoggedSource> {
   await readableEmail(p, emailId);
@@ -680,9 +680,9 @@ type Counts = Record<LogOutcome, number> & { seen: number };
 // A log row that cannot be written never fails the poll itself.
 async function writeSyncLog(s: SyncState, startedAt: Date, counts: Counts, ok: boolean, message: string | null, reconsent: boolean) {
   await pool.query(
-    `insert into auth.mailbox_sync_log (provider, mailbox, user_id, started_at, ok, needs_reconsent, seen, logged, linked, adopted, skipped, message)
+    `insert into auth.mailbox_sync_log (provider, mailbox, user_id, started_at, ok, needs_reconsent, seen, logged, associated, adopted, skipped, message)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-    [s.provider, s.mailbox, s.user_id, startedAt, ok, reconsent, counts.seen, counts.logged, counts.linked, counts.adopted, counts.skipped, message]
+    [s.provider, s.mailbox, s.user_id, startedAt, ok, reconsent, counts.seen, counts.logged, counts.associated, counts.adopted, counts.skipped, message]
   ).catch((err) => console.error('mailbox sync log write failed', err));
 }
 
@@ -695,7 +695,7 @@ export async function syncMailbox(s: SyncState, mode: AutologMode): Promise<{ lo
   const startedAt = new Date();
   const providers = await loadProviders();
   const cfg = providers.get(s.provider);
-  const counts: Counts = { seen: 0, logged: 0, linked: 0, adopted: 0, skipped: 0 };
+  const counts: Counts = { seen: 0, logged: 0, associated: 0, adopted: 0, skipped: 0 };
   let logged = 0;
   try {
     if (!providerReady(cfg)) throw new MailAuthError('the provider is not set up');

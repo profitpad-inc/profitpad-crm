@@ -9,7 +9,7 @@ Live CRM (crm.profitpad.com, `profitpad_crm_db`) on the e2-standard-2 server (2 
 | Companies | 200,000 | 1,300 to 1,600 rows/s |
 | Contacts | 1,000,000 | 1,100 rows/s at first, 700 rows/s by the end |
 | Deals | 300,000 | 1,200 to 1,800 rows/s |
-| Associations | 1,600,000 (contact to company, deal to company, deal to contact) | about 2,400 links/s |
+| Associations | 1,600,000 (contact to company, deal to company, deal to contact) | about 2,400 associations/s |
 | History rows written | 22.3 million | |
 
 Total load time about 50 minutes. Database grew from 28 MB to 6.5 GB (record_history 4.3 GB of it); disk 53 GB to 60 GB. Records are tagged `created_by = 'system:stress_test'`, history `source = 'stress_test'`. The calculation worker kept its queue near zero throughout. Backup taken first: `backups/profitpad_crm_db_pre_stress_20261126_204643.dump`.
@@ -126,7 +126,7 @@ Still slow: sorting by a column with no index, such as phone (the "All contacts"
 
 - **Vacuum**: `vacuum (analyze)` on contacts, companies, deals, associations and record_history (4 s, 1 s, 1 s, 0 s, 8 s), now that `/dev/shm` is 1 GB. Every page is marked all-visible again after migration 0144 rewrote the tables.
 - **"All contacts"** (ui.views id 1) sorts by created_at, newest first, instead of phone (1.3 s to under 1 ms per page).
-- **Filters on associated records** (`compileAssociationFilter`, not released): read `crm.pc_0005` directly, one subquery per direction the pair's labels allow (looked up per request in `filterAssociationContext`; both directions when labels run both ways), instead of the two-way `associations_both` view, whose row estimate made Postgres gather every match before sorting. Contacts whose company's industry contains "software" (100,530 match): page 1.8 s to 50 to 140 ms; capped count about 1 s before, 0.5 to 2 s after (it scans the matching companies, then the link index; times varied with the server's load). Few matches: page and count under 80 ms. No match: about 200 ms each.
+- **Filters on associated records** (`compileAssociationFilter`, not released): read `crm.pc_0005` directly, one subquery per direction the pair's labels allow (looked up per request in `filterAssociationContext`; both directions when labels run both ways), instead of the two-way `associations_both` view, whose row estimate made Postgres gather every match before sorting. Contacts whose company's industry contains "software" (100,530 match): page 1.8 s to 50 to 140 ms; capped count about 1 s before, 0.5 to 2 s after (it scans the matching companies, then the association index; times varied with the server's load). Few matches: page and count under 80 ms. No match: about 200 ms each.
 - The association column on the contacts table (the query the API sends) takes 2 to 3 ms; the 600 ms in `bench.sql` came from that test query's `in (subquery)` form.
 
 ## Round 2 through the site, 2026-11-27 (v0.2.42 + migration 0145)
@@ -172,7 +172,7 @@ A simulated user here acts every 0.5 to 2 s. A person working in the CRM acts ab
 
 ### Still slow, not fixed
 
-- **Filter on an associated record's property matching many records** (100k contacts): 1.6 s alone, the main cost under load. The capped count scans the matching companies and their links.
+- **Filter on an associated record's property matching many records** (100k contacts): 1.6 s alone, the main cost under load. The capped count scans the matching companies and their associations.
 
 ## Exact counts again, 2026-11-27 (in the code, not released)
 
@@ -236,7 +236,7 @@ Ways to win that back without capping: keep a running count per object (updated 
 
 **Cached record counts** (migration `0147_record_counts.sql`, test `038_record_counts.sql`): each object table keeps a running count per status (`meta.record_counts` plus per-statement deltas from statement-level triggers, folded in by the API every 30 s). The API uses it for an unfiltered table the caller can read in full; anything filtered or record-restricted is still counted with count(*). Reading it takes 0.5 ms (count(*) of 1M contacts: about 100 ms). The triggers add about 1 ms per insert statement of 2,000 rows.
 
-**Writes were slow** (found while timing the triggers): every insert or edit of any record spent about 190 ms per row in `meta._enqueue_calcs` (the after_write trigger's calculation queueing), looking up the record's links in crm.pc_0005. Inside the trigger, its static query took 160 to 190 ms per lookup; the same query through `EXECUTE ... USING` took 0.5 ms, and outside a trigger both were fast. It only shows with many links (1.6M here), which is why the first round's load, done before the links existed, ran at about 1,100 rows a second. Migration `0148_enqueue_calcs_dynamic.sql` runs the query through EXECUTE: 200 inserts went from about 39 s (194 ms each) to 0.3 s in that trigger, and 2,000 inserts with history on take 2.8 s (about 1.4 ms each). A single-row edit takes about 2 ms.
+**Writes were slow** (found while timing the triggers): every insert or edit of any record spent about 190 ms per row in `meta._enqueue_calcs` (the after_write trigger's calculation queueing), looking up the record's associations in crm.pc_0005. Inside the trigger, its static query took 160 to 190 ms per lookup; the same query through `EXECUTE ... USING` took 0.5 ms, and outside a trigger both were fast. It only shows with many associations (1.6M here), which is why the first round's load, done before the associations existed, ran at about 1,100 rows a second. Migration `0148_enqueue_calcs_dynamic.sql` runs the query through EXECUTE: 200 inserts went from about 39 s (194 ms each) to 0.3 s in that trigger, and 2,000 inserts with history on take 2.8 s (about 1.4 ms each). A single-row edit takes about 2 ms.
 
 All measured on live inside rolled-back transactions.
 
@@ -276,7 +276,7 @@ The one slow action left is the filter on an associated company's property match
 
 ## Round 5, a Medium server and a real-paced ramp, 2026-11-28 (v0.2.57)
 
-The server was resized to a Google Cloud e2-standard-4 (4 vCPU, 16 GB). For the test the defense CRM was stopped, so this was the only CRM on the server (ERPNext and n8n stayed up but were idle), and Postgres got the installer's 16 GB row (shared_buffers 4GB, effective_cache_size 12GB, work_mem 32MB, maintenance_work_mem 1GB). Same data as rounds 1 to 4 (1M contacts, 200k companies, 300k deals, 1.6M links). Temporary key `stress-test-5`, revoked afterwards (401 confirmed).
+The server was resized to a Google Cloud e2-standard-4 (4 vCPU, 16 GB). For the test the defense CRM was stopped, so this was the only CRM on the server (ERPNext and n8n stayed up but were idle), and Postgres got the installer's 16 GB row (shared_buffers 4GB, effective_cache_size 12GB, work_mem 32MB, maintenance_work_mem 1GB). Same data as rounds 1 to 4 (1M contacts, 200k companies, 300k deals, 1.6M associations). Temporary key `stress-test-5`, revoked afterwards (401 confirmed).
 
 New in `http_bench.py`: `ramp`. Earlier rounds simulated a few very fast users (an action every 0.5 to 2 s). A ramp user acts every 10 to 20 s (about 15 s on average, the README's definition of a concurrent user), first actions spread over one think period, 30 s of warm-up not counted, 150 s measured per step. It stops at the first step where p95 passes 2 s or more than 1% of actions fail. Raw output: `http_ramp_results_4vcpu.txt`, `http_single_results_4vcpu.txt`, `monitor.log`.
 

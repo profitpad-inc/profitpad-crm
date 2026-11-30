@@ -288,7 +288,6 @@ export function checkManifest(name: string, m: Manifest): void {
   if (m.nav !== undefined) {
     if (!m.nav || !Array.isArray(m.nav.items)) fail('nav needs items');
     checkNav(m.nav.items, fail, 0);
-    if ((m.nav as { bottom_left?: unknown }).bottom_left !== undefined) fail('nav.bottom_left is gone: put menu or home first in nav.bottom');
     if (m.nav.bottom !== undefined) {
       const b = m.nav.bottom;
       if (!Array.isArray(b) || b.length > HOTBAR_MAX) fail(`nav.bottom must be a list of at most ${HOTBAR_MAX} items`);
@@ -847,18 +846,16 @@ async function installNav(ctx: Ctx, m: Manifest, nav: NonNullable<Manifest["nav"
   ctx.steps.push({ kind: 'nav', target, action: 'update', detail: notes.join('; ') });
   ctx.items.push({ kind: 'nav', object_type_id: 'ui', item_key: 'default', created: true });
   if (ctx.dryRun) return;
-  // A manifest's hotbar is the whole hotbar, stored in the free shape (bottom_left 'none', migration 0103).
-  // Without one the menu keeps the hotbar it has.
+  // A manifest's hotbar is the whole hotbar. Without one the menu keeps the hotbar it has.
   const args = [JSON.stringify(items), bottom && JSON.stringify(bottom)];
   const { rowCount } = await ctx.c.query(
     `update ui.nav_menus set items = $1,
-       bottom_left = case when $2::jsonb is not null then 'none' else bottom_left end,
        bottom_items = coalesce($2, bottom_items),
        updated_at = now(), updated_by = meta.actor() where scope = 'default'`, args);
   if (!rowCount) {
     await ctx.c.query(
-      `insert into ui.nav_menus (scope, items, bottom_left, bottom_items)
-       values ('default', $1, case when $2::jsonb is null then 'menu' else 'none' end, coalesce($2, '[]'::jsonb))`, args);
+      `insert into ui.nav_menus (scope, items, bottom_items)
+       values ('default', $1, coalesce($2, '[{"type":"menu"}]'::jsonb))`, args);
   }
 }
 

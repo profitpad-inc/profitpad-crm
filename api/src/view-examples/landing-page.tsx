@@ -131,7 +131,7 @@ function PageDetail({ id, version, mode }) {
   const published = p.status === 'published'
   const html = version === 'published' ? p.html : p.draft_html
   const changed = published && (p.draft_html || '') !== (p.html || '')
-  const draftLink = crmUrl(`/p/page/?draft=1#${p.slug}`)
+  const draftLink = crmUrl(`/p/page/${p.slug}?draft=1`)
   const liveLink = crmUrl(`/p/page/${p.slug}`)
   async function copy() {
     await copyText(liveLink)

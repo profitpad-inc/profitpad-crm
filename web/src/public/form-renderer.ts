@@ -83,20 +83,6 @@ export function injectFormCss(target: Document | ShadowRoot = document): void {
   (target instanceof Document ? target.head : target).append(el('style', { id: 'pcrm-form-css' }, FORM_CSS));
 }
 
-// Older APIs send options as plain strings and email/phone as field types.
-function normalize(fields: FormField[]): FormField[] {
-  return fields.map((f) => {
-    const out: FormField = { ...f };
-    if (f.options) out.options = (f.options as ({ value: string; label: string } | string)[]).map((o) => (typeof o === 'string' ? { value: o, label: o } : o));
-    const t = f.type as string;
-    if (t === 'email' || t === 'phone') {
-      out.type = 'text';
-      out.format ??= t;
-    }
-    return out;
-  });
-}
-
 // Email boxes are plain text with the email keyboard: browsers turn off text
 // replacement (macOS Text Replacements such as "pma" -> an address) and
 // autocorrect in type=email boxes. The address is still checked (formatProblem).
@@ -150,7 +136,7 @@ function generatedField(f: FormField, id: string): HTMLElement {
 // The same structure as an HTML string, for the builder's "Customize HTML".
 export function formHtml(def: PublicForm['definition']): string {
   const box = document.createElement('div');
-  const form = el('form', {}, ...normalize(def.fields).filter((f) => !f.from_url).map((f) => generatedField(f, `f-${f.name}`)),
+  const form = el('form', {}, ...def.fields.filter((f) => !f.from_url).map((f) => generatedField(f, `f-${f.name}`)),
     el('div', { class: 'pcrm-error', 'data-error': '_form' }), el('button', { type: 'submit' }, def.submit_label));
   box.append(form);
   return box.innerHTML.replace(/></g, '>\n<');
@@ -249,7 +235,7 @@ export function renderForm(container: HTMLElement, opts: {
   submitLabel?: string;
   initialValues?: Record<string, unknown>;
 }): void {
-  const definition = { ...opts.form.definition, fields: normalize(opts.form.definition.fields) };
+  const definition = opts.form.definition;
   const asked = definition.fields.filter((f) => !f.from_url);
   const fromUrl = definition.fields.filter((f) => f.from_url);
   const params = opts.params ?? queryParamsFromLocation();

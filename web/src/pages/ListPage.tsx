@@ -17,7 +17,7 @@ import { confirmDialog } from '../components/confirm';
 import { Modal } from '../components/ui';
 import { REFRESH_OPTIONS } from '../components/ListDialogs';
 import { ColumnPicker, associationColumnLabel } from '../components/ColumnPicker';
-import { AssociationCard, ChangeHistory, LedgerDay, PropertyList, byDay, isoLocal, loadLinked, type Associated } from './RecordPage';
+import { AssociationCard, ChangeHistory, LedgerDay, PropertyList, byDay, isoLocal, loadAssociated, type Associated } from './RecordPage';
 import '../table.css';
 import '../lists.css';
 
@@ -62,8 +62,8 @@ function describeDefinition(def: ListDefinition, fields: FilterField[]): string 
     if (c.compare_to) {
       const target = byKey.get(compareKey(c.compare_to));
       const op = operatorOf(field, c.operator, true);
-      const linked = c.association?.object ?? c.compare_to.association?.object;
-      const who = linked ? ` (${c.compare_to.quantifier === 'all' ? 'every' : 'any'} associated ${(fields.find((f) => f.association?.object === linked)?.group ?? linked).toLowerCase()})` : '';
+      const associatedObject = c.association?.object ?? c.compare_to.association?.object;
+      const who = associatedObject ? ` (${c.compare_to.quantifier === 'all' ? 'every' : 'any'} associated ${(fields.find((f) => f.association?.object === associatedObject)?.group ?? associatedObject).toLowerCase()})` : '';
       const name = (f: FilterField | undefined, fallback: string) => (f ? (f.group ? `${f.group}: ${f.label}` : f.label) : fallback);
       return `${name(field, c.property)} ${op?.label ?? c.operator} ${name(target, c.compare_to.property)}${who}`;
     }
@@ -87,7 +87,7 @@ export function ListPage() {
   const [record, setRecord] = useState<CrmRecord | null>(null);
   const [listsSchema, setListsSchema] = useState<ObjectDef | null>(null);
   const [schema, setSchema] = useState<ObjectDef | null>(null);
-  const [linked, setLinked] = useState<ObjectDef[]>([]);
+  const [associatedObjects, setAssociatedObjects] = useState<ObjectDef[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [right, setRight] = useState<RightTab>('members');
   const [refreshing, setRefreshing] = useState(false);
@@ -109,24 +109,24 @@ export function ListPage() {
 
   const p = record?.properties ?? {};
   const listObject = String(p.list_object ?? '');
-  // the listed object and everything it links to, for the filters' fields
+  // the listed object and everything it associates with, for the filters' fields
   useEffect(() => {
     if (!listObject) return;
     let live = true;
     getSchema(listObject).then(async (s) => {
       if (!live) return;
       setSchema(s);
-      const names = s.links_to.filter((o) => o !== 'lists' && objectByName.has(o));
+      const names = s.associates_with.filter((o) => o !== 'lists' && objectByName.has(o));
       const others = await Promise.all(names.map((o) => getSchema(o).catch(() => null)));
-      if (live) setLinked(others.filter((o): o is ObjectDef => !!o));
+      if (live) setAssociatedObjects(others.filter((o): o is ObjectDef => !!o));
     }).catch((e) => live && setError((e as Error).message));
     return () => { live = false; };
   }, [listObject]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // other lists, for "List membership" conditions (never this list itself)
   const listChoices = useListChoices();
-  // sent campaigns, for "Email campaign: opened" and the like (contacts, or linked contacts)
-  const campaignChoices = useCampaignChoices(listObject === 'contacts' || linked.some((o) => o.api_name === 'contacts'));
+  // sent campaigns, for "Email campaign: opened" and the like (contacts, or associated contacts)
+  const campaignChoices = useCampaignChoices(listObject === 'contacts' || associatedObjects.some((o) => o.api_name === 'contacts'));
   const fields = useMemo<FilterField[]>(() => {
     if (!schema) return [];
     const ownList = listMembershipField(schema.api_name, listChoices, undefined, id);
@@ -134,13 +134,13 @@ export function ListPage() {
       ...fieldsFromSchema(schema.properties),
       ...(ownList ? [ownList] : []),
       ...(schema.api_name === 'contacts' ? campaignActivityFields(campaignChoices) : []),
-      ...linked.flatMap((o) => {
+      ...associatedObjects.flatMap((o) => {
         const a = { object: o.api_name, group: o.label_singular, plural: o.label_plural };
         const listField = listMembershipField(schema.api_name, listChoices, a);
         return [...fieldsFromSchema(o.properties, a), ...(listField ? [listField] : []), ...(o.api_name === 'contacts' ? campaignActivityFields(campaignChoices, a) : [])];
       })
     ];
-  }, [schema, linked, listChoices, campaignChoices, id]);
+  }, [schema, associatedObjects, listChoices, campaignChoices, id]);
 
   if (error) return <div className="page"><div className="error">{error}</div></div>;
   if (!record || !schema) return <div className="page"><Loading /></div>;
@@ -429,13 +429,12 @@ function MembersTab({ record, schema, dynamic, archived, onChanged }: {
   const [adding, setAdding] = useState(false);
   const editable = !dynamic && !archived;
   const byName = useMemo(() => new Map(schema.properties.map((pr) => [pr.api_name, pr])), [schema]);
-  // saved as Column objects; an older plain property name still reads
+  // saved as Column objects
   const ownColumns = useMemo((): Column[] | null => {
     try {
       const v = JSON.parse(String(record.properties.member_columns ?? ''));
       if (!Array.isArray(v)) return null;
-      return v.flatMap((c): Column[] => (typeof c === 'string' ? [{ type: 'property', property: c }]
-        : c && (c.type === 'property' || c.type === 'association') ? [c as Column] : []));
+      return v.filter((c): c is Column => c && (c.type === 'property' || c.type === 'association'));
     } catch {
       return null;
     }
@@ -645,14 +644,14 @@ function AddRecords({ listId, schema, onClose, onAdded }: { listId: string; sche
   );
 }
 
-// The records linked to the list, as cards like a record page's right
+// The records associated with the list, as cards like a record page's right
 // column: for now its email campaigns (only contact lists can be one's audience).
 function AssociationsTab({ record, listObject }: { record: CrmRecord; listObject: string }) {
   const { objects } = useApp();
   const codeToName = useMemo(() => new Map(objects.map((o) => [o.object_type_id, o.api_name])), [objects]);
   const [associated, setAssociated] = useState<Associated[] | null>(null);
   const load = useCallback(async () => {
-    setAssociated(await loadLinked('lists', record.id, codeToName));
+    setAssociated(await loadAssociated('lists', record.id, codeToName));
   }, [record.id, codeToName]);
   useEffect(() => { load().catch(() => setAssociated([])); }, [load]);
   if (!associated) return <Loading />;
@@ -661,7 +660,7 @@ function AssociationsTab({ record, listObject }: { record: CrmRecord; listObject
       {listObject !== 'contacts' && <p className="muted">Email campaigns send to contact lists, so this list can't be one's audience.</p>}
       {(listObject === 'contacts' || associated.some((a) => a.object === 'email_campaigns' && a.records.length)) && (
         <AssociationCard self="lists" selfId={record.id} selfRecord={record} other="email_campaigns"
-          items={associated.find((a) => a.object === 'email_campaigns')?.records ?? []} lineCount={0} linked={associated} onChanged={load} />
+          items={associated.find((a) => a.object === 'email_campaigns')?.records ?? []} lineCount={0} associated={associated} onChanged={load} />
       )}
     </div>
   );
@@ -719,12 +718,12 @@ function HistoryTab({ listId, object, noun }: { listId: string; object: string; 
                     const count = g.list.reduce((n, c) => n + (c.record_count ?? 1), 0);
                     const named = g.list.filter((c) => c.record_id);
                     return (
-                      <div key={String(g.on)} className={`ledger-entry link-change${g.on ? '' : ' unlinked'}`}>
-                        <span className="change-dot link-dot" aria-hidden="true">{g.on ? <UserPlus size={12} /> : <UserMinus size={12} />}</span>
+                      <div key={String(g.on)} className={`ledger-entry association-change${g.on ? '' : ' disassociated'}`}>
+                        <span className="change-dot association-dot" aria-hidden="true">{g.on ? <UserPlus size={12} /> : <UserMinus size={12} />}</span>
                         <div className="change-body">
                           <strong className="change-what">{count.toLocaleString()} {noun(count)} {g.on ? 'joined' : 'left'}</strong>
                           {named.length > 0 ? (
-                            <ul className="change-links">
+                            <ul className="change-associations">
                               {named.map((c) => (
                                 <li key={c.id}><Link to={`/objects/${object}/${c.record_id}`}>{c.name || c.record_id}</Link></li>
                               ))}

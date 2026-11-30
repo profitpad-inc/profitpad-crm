@@ -24,8 +24,7 @@ import { MULTI_LABELS, MultiValueError, isMultiType, normalizeLabel } from './mu
 // parameter of the same key (any field is also prefilled that way). Text
 // fields can check a `format`: email, phone, url, or `regex` with `pattern`.
 
-// 'email' and 'phone' are read as text with that format (older definitions)
-export type FieldType = 'text' | 'email' | 'phone' | 'textarea' | 'number' | 'select' | 'multiselect' | 'checkbox' | 'date' | 'datetime';
+export type FieldType = 'text' | 'textarea' | 'number' | 'select' | 'multiselect' | 'checkbox' | 'date' | 'datetime';
 export type TextFormat = 'email' | 'phone' | 'url' | 'regex';
 export type FormObject = 'contacts' | 'tickets';
 export type ConditionOperator =
@@ -69,7 +68,7 @@ export interface FormDefinition {
 }
 
 export const FORM_OBJECTS: FormObject[] = ['contacts', 'tickets'];
-const FIELD_TYPES: FieldType[] = ['text', 'email', 'phone', 'textarea', 'number', 'select', 'multiselect', 'checkbox', 'date', 'datetime'];
+const FIELD_TYPES: FieldType[] = ['text', 'textarea', 'number', 'select', 'multiselect', 'checkbox', 'date', 'datetime'];
 const TEXT_FORMATS: TextFormat[] = ['email', 'phone', 'url', 'regex'];
 const FIELD_MAX: Partial<Record<FieldType, number>> = { text: 500, textarea: 5000 };
 const OPERATORS: Record<string, ConditionOperator[]> = {
@@ -165,11 +164,11 @@ export async function readDefinition(raw: unknown, strict: boolean): Promise<For
 
     const given = (f.type ?? 'text') as FieldType;
     if (!FIELD_TYPES.includes(given)) throw fail(`${where} has unknown type "${String(f.type)}"`);
-    const type = prop ? typeFor(prop, given) : given === 'email' || given === 'phone' ? 'text' : given;
+    const type = prop ? typeFor(prop, given) : given;
 
     // format: what a text answer must look like
     let format: TextFormat | undefined;
-    const rawFormat = f.format ?? (given === 'email' || given === 'phone' ? given : undefined);
+    const rawFormat = f.format;
     if (rawFormat !== undefined && rawFormat !== null && rawFormat !== '') {
       if (!TEXT_FORMATS.includes(rawFormat as TextFormat)) throw fail(`${where} has unknown format "${String(rawFormat)}"`);
       if (type !== 'text' && type !== 'textarea') throw fail(`${where}: only text fields can check a format`);
@@ -473,14 +472,14 @@ export interface SubmissionMeta {
   origin: string;
   ip: string;
   userAgent: string | null;
-  // more records the submission is linked to (a booking's booking page)
-  links?: { object: string; id: string }[];
+  // more records the submission is associated with (a booking's booking page)
+  associations?: { object: string; id: string }[];
   // the browser's page view visitor id (src/page-views.ts): ties its views to the contact
   visitorId?: string | null;
 }
 
 // Stores a submission and applies it: upserts the contact (by email), creates
-// the ticket, and links submission, form, contact and ticket. One transaction.
+// the ticket, and associates submission, form, contact and ticket. One transaction.
 export async function applySubmission(
   client: pg.PoolClient, principal: Principal, def: FormDefinition, values: Record<string, unknown>, meta: SubmissionMeta
 ): Promise<{ submission: string; contact: string | null; ticket: string | null }> {
@@ -517,7 +516,7 @@ export async function applySubmission(
     ticket = await createRecord(client, tickets, principal, p, contact ? [{ object: 'contacts', id: contact }] : []);
   }
 
-  const email = def.fields.find((f) => f.type === 'email' && typeof values[f.name] === 'string');
+  const email = def.fields.find((f) => f.format === 'email' && typeof values[f.name] === 'string');
   const submissions = await getObject('form_submissions');
   const submission = await createRecord(client, submissions, principal, {
     name: `${meta.form.name ?? 'Form'}: ${email ? values[email.name] : new Date().toISOString().slice(0, 10)}`.slice(0, 200),
@@ -534,7 +533,7 @@ export async function applySubmission(
     { object: 'forms', id: meta.form.id },
     ...(contact ? [{ object: 'contacts', id: contact }] : []),
     ...(ticket ? [{ object: 'tickets', id: ticket }] : []),
-    ...(meta.links ?? [])
+    ...(meta.associations ?? [])
   ]);
   if (contact && meta.visitorId) await identifyVisitor(client, meta.visitorId, contact);
   return { submission, contact, ticket };

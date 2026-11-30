@@ -5,7 +5,7 @@ import { getObject, type ObjectDef } from './registry.js';
 import { selectList, serialize, visibleProperties, type RecordOut } from './records.js';
 
 // A record's activity stream, a page at a time: the calls, emails, notes,
-// tasks and form submissions linked to it, merged newest first (the record
+// tasks and form submissions associated with it, merged newest first (the record
 // page's Activity tab and each type's own tab). Paging has to happen here:
 // sorting across types in the browser needs every activity first.
 
@@ -89,13 +89,13 @@ export interface ActivityItem {
 export interface ActivityPage {
   results: ActivityItem[];
   next: string | null;
-  // every linked activity of each type the caller can read, whatever the filters (the tab counts)
+  // every associated activity of each type the caller can read, whatever the filters (the tab counts)
   counts: Record<string, number>;
-  // for the emails on this page: how many emails of each thread are linked to the record
+  // for the emails on this page: how many emails of each thread are associated with the record
   thread_sizes: Record<string, number>;
 }
 
-// The activities linked to one record (already checked readable by the caller).
+// The activities associated with one record (already checked readable by the caller).
 export async function listActivities(obj: ObjectDef, id: string, principal: Principal, query: ActivityQuery): Promise<ActivityPage> {
   const limit = query.limit ?? PAGE_DEFAULT;
   if (!Number.isInteger(limit) || limit < 1 || limit > PAGE_MAX) throw badRequest(`limit must be 1 to ${PAGE_MAX}`);
@@ -106,10 +106,10 @@ export async function listActivities(obj: ObjectDef, id: string, principal: Prin
   const cursor = query.after ? decodeCursor(query.after) : null;
   const patterns = searchPatterns(query.q);
 
-  // the activity objects this record links to that the caller may read
+  // the activity objects this record associates with that the caller may read
   const objects: ObjectDef[] = [];
   for (const name of ACTIVITY_OBJECTS) {
-    if (!obj.links_to.includes(name)) continue;
+    if (!obj.associates_with.includes(name)) continue;
     const other = await getObject(name).catch(() => null);
     if (!other) continue;
     try {
@@ -134,11 +134,11 @@ export async function listActivities(obj: ObjectDef, id: string, principal: Prin
     propsOf.set(other.api_name, props);
     const table = `crm.${quoteIdent(other.object_type_id)}`;
     const idCol = `t.${quoteIdent(other.id_column)}`;
-    const linked = `${idCol} in (select a.other_record_id from crm.associations_both a
+    const associated = `${idCol} in (select a.other_record_id from crm.associations_both a
       where a.object_type_id = $1 and a.record_id = $2 and a.other_object_type_id = $3)`;
     const countParams: unknown[] = [obj.object_type_id, id, other.object_type_id];
     countQueries.push({
-      sql: `select count(*)::int as n from ${table} t where t.record_status = 'active' and ${linked} and ${recordFilter(principal, other, countParams)}`,
+      sql: `select count(*)::int as n from ${table} t where t.record_status = 'active' and ${associated} and ${recordFilter(principal, other, countParams)}`,
       params: countParams
     });
 
@@ -146,7 +146,7 @@ export async function listActivities(obj: ObjectDef, id: string, principal: Prin
     const params: unknown[] = [obj.object_type_id, id, other.object_type_id];
     const timeCol = TIME_OF[other.api_name];
     const at = timeCol ? `coalesce(t.${quoteIdent(timeCol)}, t.created_at)` : 't.created_at';
-    const where = [`t.record_status = 'active'`, linked, recordFilter(principal, other, params)];
+    const where = [`t.record_status = 'active'`, associated, recordFilter(principal, other, params)];
     if (query.since) {
       params.push(query.since);
       where.push(`${at} >= $${params.length}::timestamptz`);

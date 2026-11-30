@@ -315,18 +315,18 @@ export async function snippetRoutes(app: FastifyInstance) {
     const shown = rows.filter((r) => readable.has(`${r.object_type_id}:${r.activity_id}`));
     if (shown.length === 0) return { results: [], unseen: 0 };
 
-    // the first record each activity is linked to (its name and object)
-    const { rows: links } = await pool.query(
+    // the first record each activity is associated with (its name and object)
+    const { rows: firsts } = await pool.query(
       `select distinct on (a.object_type_id, a.record_id) a.object_type_id, a.record_id, a.other_object_type_id, a.other_record_id, o.api_name, o.label_singular
        from crm.associations_both a join meta.objects o on o.object_type_id = a.other_object_type_id
        where a.object_type_id = any ($1) and a.record_id = any ($2) and a.other_object_type_id <> 'pc_0034'
        order by a.object_type_id, a.record_id, a.other_object_type_id, a.other_record_id`,
       [[...new Set(shown.map((r) => r.object_type_id))], [...new Set(shown.map((r) => r.activity_id))]]
     );
-    const linkOf = new Map<string, { object: string; label: string; id: string; name: string | null }>();
+    const firstOf = new Map<string, { object: string; label: string; id: string; name: string | null }>();
     // its name only when the caller may read that record (a mention opens the
     // activity, not what it is on)
-    for (const l of links) {
+    for (const l of firsts) {
       let name: string | null = null;
       try {
         const rec = await getRecord(pool, await getObject(l.other_object_type_id), p, l.other_record_id, ['name']);
@@ -334,7 +334,7 @@ export async function snippetRoutes(app: FastifyInstance) {
       } catch {
         // not readable: the link shows the object's label only
       }
-      linkOf.set(`${l.object_type_id}:${l.record_id}`, { object: l.api_name, label: l.label_singular, id: l.other_record_id, name });
+      firstOf.set(`${l.object_type_id}:${l.record_id}`, { object: l.api_name, label: l.label_singular, id: l.other_record_id, name });
     }
     const results = shown.map((r) => {
       const key = `${r.object_type_id}:${r.activity_id}`;
@@ -347,7 +347,7 @@ export async function snippetRoutes(app: FastifyInstance) {
         seen: r.seen_at !== null,
         mentioned_by: r.mentioned_by ? { id: r.mentioned_by, name: r.mentioned_by_name } : null,
         excerpt: text.length > 200 ? `${text.slice(0, 200)}…` : text,
-        record: linkOf.get(key) ?? null
+        record: firstOf.get(key) ?? null
       };
     });
     return { results, unseen: results.filter((r) => !r.seen).length };

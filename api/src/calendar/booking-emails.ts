@@ -60,9 +60,9 @@ export async function queueBookingEmails(
   const emails = await getObject('emails');
   for (const j of jobs) {
     const { subject, html } = buildBookingEmail(j.kind, info, settings, j.minutes ?? undefined);
-    const links = [
-      ...(t.contactId && emails.links_to.includes('pc_0010') ? [{ object: 'contacts', id: t.contactId }] : []),
-      ...(emails.links_to.includes('pc_0030') ? [{ object: 'calls', id: t.callId }] : [])
+    const associations = [
+      ...(t.contactId && emails.associates_with.includes('contacts') ? [{ object: 'contacts', id: t.contactId }] : []),
+      ...(emails.associates_with.includes('calls') ? [{ object: 'calls', id: t.callId }] : [])
     ];
     const emailId = await createRecord(client, emails, principal, {
       name: subject,
@@ -74,7 +74,7 @@ export async function queueBookingEmails(
       to_addresses: t.to,
       scheduled_at: j.at.toISOString(),
       owner: t.host
-    }, links);
+    }, associations);
     await client.query(
       `insert into auth.mailbox_sends (email_id, user_id, provider, mailbox, from_address, from_name, scheduled_at, status, track)
        values ($1, $2, $3, $4, $4, $5, $6, 'scheduled', false)`,

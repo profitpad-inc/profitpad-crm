@@ -464,7 +464,7 @@ interface SyncLogEntry {
   needs_reconsent: boolean;
   seen: number;
   logged: number;
-  linked: number;
+  associated: number;
   adopted: number;
   skipped: number;
   message: string | null;
@@ -526,7 +526,7 @@ function SyncLogModal({ provider, mailboxes, initialMailbox, onClose }: { provid
         <>
           <div className="access-table">
             <table className="grid">
-              <thead><tr><th>Time</th>{!mailbox && <th>Mailbox</th>}<th>Result</th><th>Found</th><th>Logged</th><th>Linked</th><th>Skipped</th><th>Took</th></tr></thead>
+              <thead><tr><th>Time</th>{!mailbox && <th>Mailbox</th>}<th>Result</th><th>Found</th><th>Logged</th><th>Associated</th><th>Skipped</th><th>Took</th></tr></thead>
               <tbody>
                 {entries.map((e) => (
                   <tr key={e.id}>
@@ -538,7 +538,7 @@ function SyncLogModal({ provider, mailboxes, initialMailbox, onClose }: { provid
                     </td>
                     <td>{e.seen}</td>
                     <td>{e.logged}</td>
-                    <td title={e.adopted ? `${e.adopted} sent from the CRM matched` : undefined}>{e.linked + e.adopted}</td>
+                    <td title={e.adopted ? `${e.adopted} sent from the CRM matched` : undefined}>{e.associated + e.adopted}</td>
                     <td>{e.skipped}</td>
                     <td>{duration(e.started_at, e.finished_at)}</td>
                   </tr>

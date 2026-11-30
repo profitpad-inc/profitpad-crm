@@ -19,7 +19,7 @@ import { primaryValue } from './multi-values.js';
 // document. Each template is for one object type (quotes for now) and is an
 // HTML page with Liquid tags, filled in here (React templates were dropped in
 // migration 0078: documents are not interactive, and Liquid needs no browser
-// to show the page). The template gets templateData: the record, its linked
+// to show the page). The template gets templateData: the record, its associated
 // records, the template's SQL queries (run read-only over view_data, with
 // :record_id bound to the record) and integration calls. The result is one
 // static HTML page: shown to the customer in a sandboxed iframe, and printed
@@ -75,7 +75,7 @@ export async function listTemplates(object?: string): Promise<TemplateRow[]> {
   return rows;
 }
 
-// The template a record uses: the one linked to it, else the default for its
+// The template a record uses: the one associated with it, else the default for its
 // object type; published ones only. null: none (migration 0080 keeps an
 // active, published default for quotes, so only a broken setup gets here).
 export async function templateFor(obj: ObjectDef, recordId: string): Promise<TemplateRow | null> {
@@ -386,7 +386,7 @@ export interface TemplateData {
   [key: string]: unknown;
 }
 
-// The record, everything linked to it (by object api name, first-of shortcuts
+// The record, everything associated with it (by object api name, first-of shortcuts
 // like company and contact), the template's queries and integration answers,
 // the portal's logo and theme, and today's date.
 export async function templateData(t: TemplateRow, recordId: string, draft: boolean): Promise<{ data: TemplateData; warnings: string[] }> {
@@ -399,21 +399,21 @@ export async function templateData(t: TemplateRow, recordId: string, draft: bool
   const record = recordOut(obj, rows[0], currency);
   const warnings: string[] = [];
 
-  // linked records, grouped by object
-  const { rows: links } = await pool.query(
+  // associated records, grouped by object
+  const { rows: groups } = await pool.query(
     `select other_object_type_id as code, array_agg(other_record_id order by other_record_id) as ids
      from crm.associations_both where object_type_id = $1 and record_id = $2 group by 1`,
     [obj.object_type_id, recordId]
   );
-  const linked: Record<string, Row[]> = {};
-  for (const l of links) {
+  const associated: Record<string, Row[]> = {};
+  for (const l of groups) {
     const other = reg.byKey.get(l.code);
     if (!other || other.object_type_id === 'pc_0057' || other.object_type_id === 'pc_0000') continue;
     const { rows: others } = await pool.query(
       `select * from crm.${other.object_type_id} where ${other.id_column} = any($1) and record_status = 'active' order by ${other.id_column} limit 500`,
       [l.ids]
     );
-    linked[other.api_name] = others.map((r) => recordOut(other, r, currency));
+    associated[other.api_name] = others.map((r) => recordOut(other, r, currency));
   }
 
   const sources = parseSources(draft ? t.draft_queries : t.queries);
@@ -437,11 +437,11 @@ export async function templateData(t: TemplateRow, recordId: string, draft: bool
   const data: TemplateData = {
     record,
     [single]: record,
-    linked,
-    lines: linked.lines ?? [],
-    company: linked.companies?.[0] ?? null,
-    contact: linked.contacts?.[0] ?? null,
-    deal: linked.deals?.[0] ?? null,
+    associated,
+    lines: associated.lines ?? [],
+    company: associated.companies?.[0] ?? null,
+    contact: associated.contacts?.[0] ?? null,
+    deal: associated.deals?.[0] ?? null,
     queries,
     org: { logo: s.logo?.image ?? null, theme: s.theme ?? {} },
     today: new Date().toISOString().slice(0, 10),

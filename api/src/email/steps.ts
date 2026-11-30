@@ -131,8 +131,8 @@ export function stepOrderProblems(steps: Pick<StepRow, 'id' | 'position' | 'sche
 
 // ---- resolving a variant ------------------------------------------------------------
 
-// The campaign's linked templates (crm.pc_0051), active ones.
-export async function linkedTemplates(db: Db, campaignId: string): Promise<TemplateParts[]> {
+// The campaign's associated templates (crm.pc_0051), active ones.
+export async function associatedTemplates(db: Db, campaignId: string): Promise<TemplateParts[]> {
   const { rows } = await db.query(
     `select t.pc_0051_id as id, t.name, t.subject, t.body
      from crm.associations_both a join crm.pc_0051 t on t.pc_0051_id = a.other_record_id and t.record_status = 'active'
@@ -149,16 +149,16 @@ export async function loadTemplate(db: Db, id: string): Promise<TemplateParts | 
   return rows[0] ?? null;
 }
 
-// The template a variant uses: its own, else the campaign's only linked one.
+// The template a variant uses: its own, else the campaign's only associated one.
 // Null with a reason when there is none to use.
-export async function variantTemplate(db: Db, campaignId: string, v: VariantRow, linked?: TemplateParts[]): Promise<{ template: TemplateParts | null; problem: string | null }> {
+export async function variantTemplate(db: Db, campaignId: string, v: VariantRow, associated?: TemplateParts[]): Promise<{ template: TemplateParts | null; problem: string | null }> {
   if (v.template_id) {
     const t = await loadTemplate(db, v.template_id);
     return t ? { template: t, problem: null } : { template: null, problem: 'its email template is archived or gone' };
   }
-  const all = linked ?? await linkedTemplates(db, campaignId);
+  const all = associated ?? await associatedTemplates(db, campaignId);
   if (all.length === 1) return { template: all[0], problem: null };
-  return { template: null, problem: all.length ? 'pick its email template' : 'link an email template to the campaign' };
+  return { template: null, problem: all.length ? 'pick its email template' : 'associate an email template with the campaign' };
 }
 
 // The campaign as one variant sends it: the variant's fields, else the campaign's.
@@ -177,10 +177,10 @@ export function variantCampaign(campaign: CampaignRow, v: VariantRow | null): Ca
 const labelOf = (s: StepRow, v: VariantRow) => (s.variants.length > 1 ? `Email ${s.position}, variant ${v.label}` : `Email ${s.position}`);
 
 // What stops one email's variants from being drawn.
-export async function contentProblems(db: Db, campaign: CampaignRow, s: StepRow, linked?: TemplateParts[]): Promise<string[]> {
+export async function contentProblems(db: Db, campaign: CampaignRow, s: StepRow, associated?: TemplateParts[]): Promise<string[]> {
   if (!s.variants.length) return [`Email ${s.position} has no content.`];
   const problems: string[] = [];
-  const all = linked ?? await linkedTemplates(db, campaign.id);
+  const all = associated ?? await associatedTemplates(db, campaign.id);
   for (const v of s.variants) {
     const { template, problem } = await variantTemplate(db, campaign.id, v, all);
     if (problem) { problems.push(`${labelOf(s, v)}: ${problem}.`); continue; }
@@ -193,10 +193,10 @@ export async function contentProblems(db: Db, campaign: CampaignRow, s: StepRow,
 // What stops the emails that have not started from going out.
 export async function stepProblems(db: Db, campaign: CampaignRow, steps: StepRow[], firstAt: Date, audience: number): Promise<string[]> {
   const problems: string[] = [];
-  const linked = await linkedTemplates(db, campaign.id);
+  const associated = await associatedTemplates(db, campaign.id);
   for (const s of steps) {
     if (!OPEN_STEP.includes(s.status)) continue;
-    problems.push(...await contentProblems(db, campaign, s, linked));
+    problems.push(...await contentProblems(db, campaign, s, associated));
     if (s.position === 1 && s.variants.length > 1 && audience > 0 && audience <= s.variants.length) {
       problems.push(`Email 1 has ${s.variants.length} variants but only ${audience} contact${audience === 1 ? '' : 's'}: an A/B test needs more contacts than variants.`);
     }
@@ -235,9 +235,9 @@ export function followUpSql(step: StepRow, firstStepId: string, topic: string | 
 // campaign locked.
 export async function startStep(c: pg.PoolClient, campaign: CampaignRow, step: StepRow, audienceSql: string, params: unknown[],
   sender: { name: string | null; address: string | null }): Promise<number> {
-  const linked = await linkedTemplates(c, campaign.id);
+  const associated = await associatedTemplates(c, campaign.id);
   for (const v of step.variants) {
-    const { template } = await variantTemplate(c, campaign.id, v, linked);
+    const { template } = await variantTemplate(c, campaign.id, v, associated);
     const m = variantCampaign(campaign, v);
     await c.query(
       `update auth.email_campaign_variants set template_id = coalesce(template_id, $2),
@@ -370,10 +370,10 @@ async function heldCounts(campaignId: string): Promise<Map<string, number>> {
 
 // The campaign's emails as the CRM and the MCP show them.
 export async function stepsOut(campaignId: string) {
-  const [steps, stats, held, linked] = await Promise.all([
-    loadSteps(pool, campaignId), stepStats(campaignId), heldCounts(campaignId), linkedTemplates(pool, campaignId)
+  const [steps, stats, held, associated] = await Promise.all([
+    loadSteps(pool, campaignId), stepStats(campaignId), heldCounts(campaignId), associatedTemplates(pool, campaignId)
   ]);
-  const names = new Map<string, string | null>(linked.map((t) => [t.id, t.name]));
+  const names = new Map<string, string | null>(associated.map((t) => [t.id, t.name]));
   const missing = [...new Set(steps.flatMap((s) => s.variants.map((v) => v.template_id)).filter((t): t is string => !!t && !names.has(t)))];
   if (missing.length) {
     const { rows } = await pool.query('select pc_0051_id as id, name from crm.pc_0051 where pc_0051_id = any($1)', [missing]);
@@ -518,16 +518,16 @@ export async function saveStep(campaignId: string, stepId: string | null, input:
 
     if (input.variants !== undefined) {
       const vs = variantInputs(input.variants);
-      // Linking another template would leave "the campaign's template" with
+      // Associating another template would leave "the campaign's template" with
       // two to choose from: variants that use it are pinned to it first.
-      const linked = await linkedTemplates(c, campaignId);
-      if (linked.length === 1 && vs.some((v) => v.template_id && v.template_id !== linked[0].id)) {
-        for (const v of vs) if (!v.template_id) v.template_id = linked[0].id;
+      const associated = await associatedTemplates(c, campaignId);
+      if (associated.length === 1 && vs.some((v) => v.template_id && v.template_id !== associated[0].id)) {
+        for (const v of vs) if (!v.template_id) v.template_id = associated[0].id;
         await c.query(
           `update auth.email_campaign_variants v set template_id = $2
            from auth.email_campaign_steps s
            where s.id = v.step_id and s.campaign_id = $1 and s.status in ('draft', 'scheduled') and v.template_id is null`,
-          [campaignId, linked[0].id]);
+          [campaignId, associated[0].id]);
       }
       const keep = new Set(vs.map((v) => v.id).filter(Boolean));
       for (const id of keep) if (!step.variants.some((v) => v.id === id)) throw badRequest(`variant ${id} is not part of email ${step.position}`, { property: 'variants' });

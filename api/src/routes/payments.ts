@@ -11,7 +11,7 @@ import { loadPublicInvoice, loadPublicQuote, rateLimit } from './public.js';
 import { toMinor } from '../payments/amounts.js';
 import {
   createPayment,
-  linkedPayments,
+  associatedPayments,
   markPaymentSucceeded,
   setPaymentStatus,
   TABLE,
@@ -493,7 +493,7 @@ export async function paymentRoutes(app: FastifyInstance) {
         if (!et) throw new ApiError(409, 'e-Transfer is not available', 'conflict');
         await withTx({ actor: 'public', source: 'public_page' }, async (client) => {
           await lockRecord(client, object, paying.id);
-          const existing = await linkedPayments(client, object, paying.id);
+          const existing = await associatedPayments(client, object, paying.id);
           if (existing.some((x) => x.status === 'pending' || x.status === 'succeeded')) {
             throw new ApiError(409, 'a payment for this is already recorded', 'conflict');
           }

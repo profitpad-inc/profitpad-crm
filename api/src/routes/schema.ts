@@ -28,8 +28,8 @@ function objectOut(o: ObjectDef) {
     icon: o.icon,
     search_properties: o.search_properties,
     id_property: o.id_column,
-    links_to: o.links_to,
-    system_links: o.system_links
+    associates_with: o.associates_with,
+    system_associations: o.system_associations
   };
 }
 
@@ -373,7 +373,8 @@ export async function schemaRoutes(app: FastifyInstance) {
 
   // association labels
   // ?include_archived=true (Settings -> Association labels) adds archived
-  // labels, each label's record_status and, for labelled ones, how many links use it
+  // labels, each label's record_status and, for labelled ones, how many associations use it
+  // (association_count)
   app.get<{ Querystring: { object?: string; include_archived?: string } }>('/v1/association-labels', async (req) => {
     requireScope(req.principal!, 'read');
     const code = req.query.object ? (await getObject(req.query.object)).object_type_id : null;
@@ -381,7 +382,7 @@ export async function schemaRoutes(app: FastifyInstance) {
     const { rows } = await pool.query(
       `select pc_0004_id as id, from_object_type, to_object_type, label, inverse_label, is_default, is_symmetric, category,
               max_to_per_from, max_from_per_to${all ? `, record_status,
-              case when is_default then null else (select count(*)::int from crm.pc_0005 a where a.label_id = l.pc_0004_id) end as link_count` : ''}
+              case when is_default then null else (select count(*)::int from crm.pc_0005 a where a.label_id = l.pc_0004_id) end as association_count` : ''}
        from meta.pc_0004 l where ($2 or record_status = 'active') and ($1::text is null or $1 in (from_object_type, to_object_type))
        order by from_object_type, to_object_type, label nulls first`,
       [code, all]

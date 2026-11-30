@@ -4,14 +4,14 @@ import { recordFilter, requireObjectPermission, type Principal } from './auth.js
 import { getRegistry, type ObjectDef } from './registry.js';
 import { selectList, serialize, visibleProperties, type RecordOut } from './records.js';
 
-// The records linked to one record, for its page's association cards: how
+// The records associated with one record, for its page's association cards: how
 // many of each object (summary), then one object's a page at a time. Only
 // active records the caller may read count or come back; an object the
 // caller cannot read is left out. Pages run in the order the records were
-// first linked.
+// first associated.
 
-export const LINKED_DEFAULT = 10;
-export const LINKED_MAX = 1000;
+export const ASSOCIATED_DEFAULT = 10;
+export const ASSOCIATED_MAX = 1000;
 const OFFSET_MAX = 100_000;
 
 export function encodeOffset(n: number): string {
@@ -28,7 +28,7 @@ export function decodeOffset(s: string | undefined): number {
 export function pageLimit(raw: string | number | undefined, fallback: number): number {
   if (raw === undefined || raw === '') return fallback;
   const n = Number(raw);
-  if (!Number.isInteger(n) || n < 1 || n > LINKED_MAX) throw badRequest(`limit must be 1 to ${LINKED_MAX}`);
+  if (!Number.isInteger(n) || n < 1 || n > ASSOCIATED_MAX) throw badRequest(`limit must be 1 to ${ASSOCIATED_MAX}`);
   return n;
 }
 
@@ -42,15 +42,15 @@ function readable(principal: Principal, o: ObjectDef): boolean {
 }
 
 // $1 the record's object, $2 its id, $3 the other object; the other
-// object's records linked to it, once each, with when they were first linked.
-const LINKED_IDS = `select a.other_record_id as rid, min(a.created_at) as first_at,
-    jsonb_agg(jsonb_build_object('label_id', a.label_id, 'label', a.label, 'side', a.side) order by a.created_at, a.association_id) as links
+// object's records associated with it, once each, with when they were first associated.
+const ASSOCIATED_IDS = `select a.other_record_id as rid, min(a.created_at) as first_at,
+    jsonb_agg(jsonb_build_object('label_id', a.label_id, 'label', a.label, 'side', a.side) order by a.created_at, a.association_id) as associations
   from crm.associations_both a
   where a.object_type_id = $1 and a.record_id = $2 and a.other_object_type_id = $3
   group by a.other_record_id`;
 
-// How many readable, active records of each object are linked to this one.
-export async function linkedSummary(obj: ObjectDef, id: string, principal: Principal): Promise<{ object: string; total: number }[]> {
+// How many readable, active records of each object are associated with this one.
+export async function associatedSummary(obj: ObjectDef, id: string, principal: Principal): Promise<{ object: string; total: number }[]> {
   const { rows } = await pool.query(
     `select distinct other_object_type_id as code from crm.associations_both where object_type_id = $1 and record_id = $2`,
     [obj.object_type_id, id]
@@ -62,7 +62,7 @@ export async function linkedSummary(obj: ObjectDef, id: string, principal: Princ
     const params: unknown[] = [obj.object_type_id, id, other.object_type_id];
     const access = recordFilter(principal, other, params);
     const { rows: c } = await pool.query(
-      `with l as (${LINKED_IDS})
+      `with l as (${ASSOCIATED_IDS})
        select count(*)::int as n from l join crm.${quoteIdent(other.object_type_id)} t on t.${quoteIdent(other.id_column)} = l.rid
        where t.record_status = 'active' and ${access}`,
       params
@@ -72,19 +72,19 @@ export async function linkedSummary(obj: ObjectDef, id: string, principal: Princ
   return counts.filter((c) => c.total > 0).sort((a, b) => a.object.localeCompare(b.object));
 }
 
-export interface LinkedRecord {
+export interface AssociatedRecord {
   record: RecordOut;
-  links: { label_id: string; label: string | null; side: 'from' | 'to' }[];
+  associations: { label_id: string; label: string | null; side: 'from' | 'to' }[];
 }
 
-// One page of one object's records linked to this one.
-export async function linkedPage(
+// One page of one object's records associated with this one.
+export async function associatedPage(
   obj: ObjectDef, id: string, other: ObjectDef, principal: Principal,
   opts: { properties?: string[]; limit?: number; after?: string }
-): Promise<{ total: number; results: LinkedRecord[]; next: string | null }> {
+): Promise<{ total: number; results: AssociatedRecord[]; next: string | null }> {
   requireObjectPermission(principal, other, 'read');
   const props = visibleProperties(other, principal, opts.properties);
-  const limit = opts.limit ?? LINKED_DEFAULT;
+  const limit = opts.limit ?? ASSOCIATED_DEFAULT;
   const offset = decodeOffset(opts.after);
   const params: unknown[] = [obj.object_type_id, id, other.object_type_id];
   const access = recordFilter(principal, other, params);
@@ -92,17 +92,17 @@ export async function linkedPage(
     where t.record_status = 'active' and ${access}`;
   const [page, count] = await Promise.all([
     pool.query(
-      `with l as (${LINKED_IDS})
-       select l.links as "__links", ${selectList(other, props)} ${from}
+      `with l as (${ASSOCIATED_IDS})
+       select l.associations as "__associations", ${selectList(other, props)} ${from}
        order by l.first_at, l.rid collate "C" limit ${limit + 1} offset ${offset}`,
       params
     ),
-    pool.query(`with l as (${LINKED_IDS}) select count(*)::int as n ${from}`, params)
+    pool.query(`with l as (${ASSOCIATED_IDS}) select count(*)::int as n ${from}`, params)
   ]);
   const rows = page.rows.slice(0, limit);
   return {
     total: count.rows[0].n as number,
-    results: rows.map((r) => ({ record: serialize(other, props, r), links: r.__links })),
+    results: rows.map((r) => ({ record: serialize(other, props, r), associations: r.__associations })),
     next: page.rows.length > limit && offset + limit <= OFFSET_MAX ? encodeOffset(offset + limit) : null
   };
 }

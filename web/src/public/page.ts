@@ -1,8 +1,8 @@
-import { keyFromHash, queryParamsFromLocation } from './public-api';
+import { queryParamsFromLocation } from './public-api';
 import { visitorId } from './visitor';
 
-// Landing page shell: /p/page/#<slug> (admins: /p/page/?draft=1#<slug> for the
-// draft). Landing pages are plain HTML written through the API or MCP and do
+// Landing page shell: /p/page/<slug> (admins: /p/page/<slug>?draft=1 for the
+// draft; anyone with a preview link: /p/page/<slug>?preview=<token>). Landing pages are plain HTML written through the API or MCP and do
 // not use the CRM's look, so this page loads none of the public CSS or fonts:
 // it asks the API where the page's HTML is and shows it in a frame filling the
 // window. The HTML runs in a sandbox the API sets (api/src/landing-pages.ts),
@@ -10,10 +10,8 @@ import { visitorId } from './visitor';
 
 const API_BASE = (import.meta.env.VITE_API_URL ?? '').replace(/\/$/, '');
 const root = document.getElementById('root')!;
-// /p/page/<slug> (the API serves this shell there with the page's head) or
-// /p/page/#<slug>
-const pathSlug = (window.location.pathname.match(/^\/p\/page\/([a-z0-9][a-z0-9-]{1,58}[a-z0-9])\/?$/) ?? [])[1] ?? '';
-const slug = keyFromHash() || pathSlug;
+// /p/page/<slug>: the API serves this shell there with the page's head
+const slug = (window.location.pathname.match(/^\/p\/page\/([a-z0-9][a-z0-9-]{1,58}[a-z0-9])\/?$/) ?? [])[1] ?? '';
 const draft = new URLSearchParams(window.location.search).get('draft') === '1';
 // a shareable preview link: ?preview=<token>, the draft for anyone holding it
 const previewToken = new URLSearchParams(window.location.search).get('preview') ?? '';
@@ -116,9 +114,8 @@ async function load(): Promise<void> {
   });
 }
 
-// The visitor's address params (?utm_source=..., form prefills), from before
-// the # and after it (/p/page/#slug?utm_source=x), without the CRM's own
-// draft and preview params.
+// The visitor's address params (?utm_source=..., form prefills), without the
+// CRM's own draft and preview params.
 function visitorParams(): URLSearchParams {
   const params = queryParamsFromLocation();
   params.delete('draft');
@@ -143,8 +140,7 @@ function withVisitorParams(htmlUrl: string): string {
 // The published page counts as a view of this visitor (api/src/page-views.ts).
 // The id lives on the CRM's own address, like the hosted form page's, so a
 // form sent here or on /p/form/ ties these views to the contact. The address
-// is stored in its path form (/p/page/<slug>?utm_...), since the #slug form
-// would lose the page once the API drops the #part.
+// is stored as /p/page/<slug>?utm_...
 function trackView(pageSlug: string): void {
   const id = visitorId();
   if (!id) return;

@@ -57,12 +57,12 @@ export function registerDisplayTools(server: McpServer, p: Principal, crmTitle: 
 
   server.registerTool('show_record', {
     title: 'Show record',
-    description: 'Shows the user one record (a contact, company, deal or any object) as a card in the CRM\'s own style and theme: name, key properties, linked records, the rest folded away, and a link to open it in the CRM. Use it whenever the user wants to see, show, open, pull up or look at a record. The card is drawn for you: never make your own visual, widget, artifact or table of a record. Find the id first with search_records if you only have a name. Use get_record instead when you need the data for yourself.',
+    description: 'Shows the user one record (a contact, company, deal or any object) as a card in the CRM\'s own style and theme: name, key properties, associated records, the rest folded away, and a link to open it in the CRM. Use it whenever the user wants to see, show, open, pull up or look at a record. The card is drawn for you: never make your own visual, widget, artifact or table of a record. Find the id first with search_records if you only have a name. Use get_record instead when you need the data for yourself.',
     inputSchema: z.object({
       object: z.string().describe('Object api_name from list_objects, e.g. contacts'),
       id: z.string(),
       properties: z.array(z.string()).optional().describe('Property api_names to feature at the top, when the user asked about particular ones (default: the columns of the object\'s main table, then other filled properties)'),
-      associations: z.array(z.string()).optional().describe('Object api_names of linked records to list (default: companies, contacts, deals, tickets and the like, whichever this object links to)')
+      associations: z.array(z.string()).optional().describe('Object api_names of associated records to list (default: companies, contacts, deals, tickets and the like, whichever this object associates with)')
     }),
     annotations: { readOnlyHint: true },
     _meta: UI_META

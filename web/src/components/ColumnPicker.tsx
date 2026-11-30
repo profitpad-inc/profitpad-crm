@@ -4,7 +4,7 @@ import type { AssociationLabel, Column, ObjectDef, ObjectSummary } from '../lib/
 import { useApp } from '../lib/app-context';
 import { Modal } from './ui';
 
-// Column header for an association column: "Companies" for every link to
+// Column header for an association column: "Companies" for every association with
 // companies, or the label's name ("Billing company") for one label.
 export function associationColumnLabel(
   c: { object: string; label_id: string | null }, other: ObjectSummary, labels: AssociationLabel[], self: string,
@@ -45,7 +45,7 @@ export function ColumnPicker({ schema, labels, columns, onClose, onSave, propert
       .map((p) => ({ column: { type: 'property', property: p.api_name } as Column, label: p.label, group: 'Properties' }));
     const assoc: { column: Column; label: string; group: string }[] = [];
     for (const other of propertiesOnly ? [] : objects) {
-      if (!schema.links_to.includes(other.api_name)) continue;
+      if (!schema.associates_with.includes(other.api_name)) continue;
       assoc.push({ column: { type: 'association', object: other.api_name, label_id: null }, label: `${other.label_plural} (all)`, group: 'Associations' });
       for (const l of labels) {
         if (l.is_default) continue;

@@ -7,7 +7,7 @@ import { useApp } from '../lib/app-context';
 import { Modal, PropertyInput, fromInput, isEditable, toInput } from './ui';
 
 // New line item: pick a product (its name, SKU, price, cost and unit fill the
-// line and the line links to it) or write a custom line. With a parent the line
+// line and the line is associated with it) or write a custom line. With a parent the line
 // is created on it (a deal, quote, invoice, ...); from the Lines table it has
 // none. On a deal, quote, invoice, cart or order it offers to set the parent's
 // amount to the new total of its lines.

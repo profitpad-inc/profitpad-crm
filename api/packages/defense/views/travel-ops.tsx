@@ -205,7 +205,7 @@ function TripPanel({ trip, me, expenses, statusOptions, onClose, onSaved, onCrea
           {trip && (
             <Stack gap={6}>
               <div style={{ fontWeight: 700 }}>Budget</div>
-              <div className="small muted">Estimated against expenses linked to the trip</div>
+              <div className="small muted">Estimated against expenses associated with the trip</div>
               <Table rows={[
                 { id: 'air', item: 'Airfare', amount: trip.est_airfare },
                 { id: 'hotel', item: 'Hotel', amount: trip.est_hotel },

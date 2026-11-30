@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fills a defense CRM tenant (the `defense` package installed) with linked demo
+"""Fills a defense CRM tenant (the `defense` package installed) with associated demo
 records, using only the public API.
 
   /usr/bin/python3 scripts/seed_defense_data.py
@@ -234,7 +234,7 @@ class Seeder(base.Generator):
         for cid, ci in zip(contact_ids, company_of):
             if ci is not None:
                 contacts_by_company[ci].append(cid)
-                self.link("contacts", cid, "companies", company_ids[ci])
+                self.associate("contacts", cid, "companies", company_ids[ci])
 
         # deals: exactly one company each, 1 to 3 of its contacts, the first as point of contact
         deal_company = random.sample([i for i, c in enumerate(COMPANIES) if c[1] != "oem"], 12)
@@ -266,12 +266,12 @@ class Seeder(base.Generator):
         poc = label("deals", "contacts", "Point of contact")
         deal_contacts = {}
         for did, ci in zip(deal_ids, deal_company):
-            self.link("deals", did, "companies", company_ids[ci])
+            self.associate("deals", did, "companies", company_ids[ci])
             pool = contacts_by_company[ci]
             chosen = random.sample(pool, min(len(pool), random.randint(1, 3)))
             deal_contacts[did] = chosen
             for k, cid in enumerate(chosen):
-                self.link("deals", did, "contacts", cid, poc if k == 0 else None)
+                self.associate("deals", did, "contacts", cid, poc if k == 0 else None)
 
         # products
         products, product_cat, product_price = [], [], []
@@ -333,14 +333,14 @@ class Seeder(base.Generator):
                 line_rows.append(l)
         line_ids = self.create("lines", line_rows)
         for lid, (qid, pid) in zip(line_ids, line_parent):
-            self.link("lines", lid, "quotes", qid)
-            self.link("lines", lid, "products", pid)
+            self.associate("lines", lid, "quotes", qid)
+            self.associate("lines", lid, "products", pid)
         for qid, did in zip(quote_ids, quote_deals):
-            self.link("quotes", qid, "deals", did)
+            self.associate("quotes", qid, "deals", did)
             ci = deal_company[deal_ids.index(did)]
-            self.link("quotes", qid, "companies", company_ids[ci])
+            self.associate("quotes", qid, "companies", company_ids[ci])
             if deal_contacts[did]:
-                self.link("quotes", qid, "contacts", deal_contacts[did][0])
+                self.associate("quotes", qid, "contacts", deal_contacts[did][0])
 
         # partnerships with partner companies (OEMs and primes)
         partner_pool = [i for i, c in enumerate(COMPANIES) if c[1] == "oem" or c[0] in ("Kestrel Federal Group", "Meridian Tactical Supply", "Anvil Point Logistics")]
@@ -363,10 +363,10 @@ class Seeder(base.Generator):
         partnership_ids = self.create("partnerships", partnerships)
         partner_label = label("partnerships", "companies", "Partner company")
         for i, (pid, ci) in enumerate(zip(partnership_ids, partner_cos)):
-            self.link("partnerships", pid, "companies", company_ids[ci], partner_label)
-            self.link("partnerships", pid, "contacts", contacts_by_company[ci][0])
+            self.associate("partnerships", pid, "companies", company_ids[ci], partner_label)
+            self.associate("partnerships", pid, "contacts", contacts_by_company[ci][0])
             if i % 2 == 0:
-                self.link("partnerships", pid, "deals", random.choice(deal_ids))
+                self.associate("partnerships", pid, "deals", random.choice(deal_ids))
 
         # OEM integrations: each to one deal
         oem_deals = random.sample(deal_ids, 5)
@@ -390,8 +390,8 @@ class Seeder(base.Generator):
                 oems[-1]["contact_email"] = person["email"][0]["value"]
         oem_ids = self.create("oem_integrations", oems)
         for oid, did, ci in zip(oem_ids, oem_deals, oem_cos):
-            self.link("oem_integrations", oid, "deals", did)
-            self.link("oem_integrations", oid, "companies", company_ids[ci])
+            self.associate("oem_integrations", oid, "deals", did)
+            self.associate("oem_integrations", oid, "companies", company_ids[ci])
 
         # trips and expenses
         trips = []
@@ -419,9 +419,9 @@ class Seeder(base.Generator):
         for i, tid in enumerate(trip_ids):
             if i % 2 == 0:
                 did = random.choice(deal_ids)
-                self.link("trips", tid, "deals", did)
+                self.associate("trips", tid, "deals", did)
                 for cid in deal_contacts[did][:1]:
-                    self.link("trips", tid, "contacts", cid)
+                    self.associate("trips", tid, "contacts", cid)
 
         expenses, expense_trip = [], []
         for i in range(10):
@@ -434,7 +434,7 @@ class Seeder(base.Generator):
                 "notes": "Receipt to follow."}))
         expense_ids = self.create("expenses", expenses)
         for eid, tid in zip(expense_ids, expense_trip):
-            self.link("expenses", eid, "trips", tid)
+            self.associate("expenses", eid, "trips", tid)
 
         # marketing materials
         mats = [self.with_owner({"name": title, "material_type": mtype, "product_category": cat,
@@ -444,7 +444,7 @@ class Seeder(base.Generator):
         for mid, (_, _, cat, _) in zip(mat_ids, MATERIALS):
             same = [pid for pid, c in zip(product_ids, product_cat) if c == cat]
             for pid in random.sample(same, random.randint(1, 2)):
-                self.link("marketing_materials", mid, "products", pid)
+                self.associate("marketing_materials", mid, "products", pid)
 
         # BOMs: three, each for one product, with component lines
         # Parts are picked against a cost budget so COGS stays under the product's MSRP at the BOM's
@@ -486,10 +486,10 @@ class Seeder(base.Generator):
         comp_ids = self.create("lines", rows)
         self.ids["lines"] = line_ids + comp_ids
         for lid, (bid, pid) in zip(comp_ids, parents):
-            self.link("lines", lid, "boms", bid)
-            self.link("lines", lid, "products", pid)
+            self.associate("lines", lid, "boms", bid)
+            self.associate("lines", lid, "products", pid)
         for bid, p in zip(bom_ids, bom_products):
-            self.link("boms", bid, "products", product_ids[p])
+            self.associate("boms", bid, "products", product_ids[p])
 
         # intel topics
         self.create("intel_topics", [{"name": name, "topic_type": t, "query": q} for t, name, q in INTEL])
@@ -510,7 +510,7 @@ class Seeder(base.Generator):
             escs.append(row)
         esc_ids = self.create("escalations", escs)
         for eid, did in zip(esc_ids, esc_deals):
-            self.link("escalations", eid, "deals", did)
+            self.associate("escalations", eid, "deals", did)
 
         # opportunity sources: the package seeds them; add the defaults only if there are none
         existing = self.call("GET", "/v1/objects/opportunity_sources?limit=1").get("results", [])

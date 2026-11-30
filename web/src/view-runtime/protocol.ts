@@ -47,8 +47,6 @@ type BaseBridgeMethod = 'query' | 'openRecord' | 'navigate' | 'setParams' | 'cre
   | 'editLineItems'
   // the CRM's own Edit all and Delete all dialogs over records a view picked (the dialog is the question)
   | 'bulkEdit' | 'bulkDelete'
-  // the old name of associateRecords, from a frame loaded before the rename
-  | 'linkRecords'
   // choices of a dropdown that lets users add them (a library's folders): add, rename, archive (a change: asked like createRecord)
   | 'addOption' | 'updateOption'
   // the copy buttons on code (the frame has no clipboard access; never asked: it only writes the view's own text)

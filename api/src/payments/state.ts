@@ -1,6 +1,6 @@
 import { pool } from '../db.js';
 import { invoiceAmountDue, quoteAmountDue, type AmountDue } from './amounts.js';
-import { linkedPayments, type Payable } from './fulfil.js';
+import { associatedPayments, type Payable } from './fulfil.js';
 import { currentConnection } from './stripe.js';
 
 // What the public quote and invoice pages show about paying: how much, whether
@@ -53,7 +53,7 @@ export interface PayableRecord {
 
 export async function publicPayment(r: PayableRecord): Promise<PublicPayment | null> {
   if (!r.due) return null;
-  const [payments, conn, settings] = await Promise.all([linkedPayments(pool, r.object, r.id), currentConnection(), paymentSettings()]);
+  const [payments, conn, settings] = await Promise.all([associatedPayments(pool, r.object, r.id), currentConnection(), paymentSettings()]);
   const paid = payments.find((p) => p.status === 'succeeded');
   const pending = payments.find((p) => p.status === 'pending');
   const status = paid || r.markedPaid ? 'paid' : pending ? 'pending' : 'unpaid';

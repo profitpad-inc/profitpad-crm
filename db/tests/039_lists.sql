@@ -1,8 +1,8 @@
 -- Lists (0154): the object and its read-only counters, the built-in All
--- contacts list, lists link only to email campaigns, members go with their
--- list, and a draft campaign's old audience becomes a linked list
+-- contacts list, lists associate only with email campaigns, members go with their
+-- list, and a draft campaign's old audience becomes an associated list
 -- (meta._campaign_audiences_to_lists, the migration's conversion, run again
--- here on a new campaign; campaigns already linked are left alone). Rolled back.
+-- here on a new campaign; campaigns already associated are left alone). Rolled back.
 \set ON_ERROR_STOP 1
 begin;
 
@@ -12,7 +12,7 @@ declare
   v_list text;
   v_campaign text;
   v_all text;
-  v_linked text;
+  v_associated text;
   v_def jsonb;
 begin
   if not exists (select 1 from meta.pc_0001 where object_type_id = 'pc_0064' and api_name = 'lists' and kind = 'native') then
@@ -29,12 +29,12 @@ begin
   if v_all is null then raise exception 'built-in All contacts list missing'; end if;
 
   if not meta.association_allowed('pc_0058', 'pc_0064') or not meta.association_allowed('pc_0064', 'pc_0058') then
-    raise exception 'lists must link to email campaigns';
+    raise exception 'lists must associate with email campaigns';
   end if;
   if meta.association_allowed('pc_0064', 'pc_0010') or meta.association_allowed('pc_0011', 'pc_0064') then
-    raise exception 'lists may link to records other than campaigns';
+    raise exception 'lists may be associated with records other than campaigns';
   end if;
-  if not meta.association_allowed('pc_0058', 'pc_0031') then raise exception 'campaigns no longer link to their emails'; end if;
+  if not meta.association_allowed('pc_0058', 'pc_0031') then raise exception 'campaigns no longer associate with their emails'; end if;
 
   -- members go with their list
   insert into crm.pc_0064 (name, list_object, list_type) values ('Static test', 'contacts', '{static}') returning pc_0064_id into v_list;
@@ -62,14 +62,14 @@ begin
   -- the conversion, on a draft campaign with filters
   insert into crm.pc_0058 (name, audience) values ('Spring news', '{"filter_groups": [{"filters": [{"property": "city", "operator": "eq", "value": "Paris"}]}, {"filters": [{"property": "city", "operator": "eq", "value": "Rome"}]}]}')
   returning pc_0058_id into v_campaign;
-  if meta._campaign_audiences_to_lists(v_all) <> 1 then raise exception 'the conversion should link exactly the new campaign'; end if;
-  select a.to_id into v_linked from crm.pc_0005 a where a.from_object_type = 'pc_0058' and a.from_id = v_campaign and a.to_object_type = 'pc_0064';
-  if v_linked is null then raise exception 'the campaign was not linked to its new list'; end if;
-  select definition::jsonb into v_def from crm.pc_0064 where pc_0064_id = v_linked;
+  if meta._campaign_audiences_to_lists(v_all) <> 1 then raise exception 'the conversion should associate exactly the new campaign'; end if;
+  select a.to_id into v_associated from crm.pc_0005 a where a.from_object_type = 'pc_0058' and a.from_id = v_campaign and a.to_object_type = 'pc_0064';
+  if v_associated is null then raise exception 'the campaign was not associated with its new list'; end if;
+  select definition::jsonb into v_def from crm.pc_0064 where pc_0064_id = v_associated;
   if v_def is distinct from '{"match": "any", "groups": [{"conditions": [{"property": "city", "operator": "eq", "value": "Paris"}]}, {"conditions": [{"property": "city", "operator": "eq", "value": "Rome"}]}]}'::jsonb then
     raise exception 'converted definition wrong: %', v_def;
   end if;
-  if (select name from crm.pc_0064 where pc_0064_id = v_linked) <> 'Spring news audience' then raise exception 'converted list name wrong'; end if;
+  if (select name from crm.pc_0064 where pc_0064_id = v_associated) <> 'Spring news audience' then raise exception 'converted list name wrong'; end if;
   raise notice 'ok 039 lists';
 end $t$;
 

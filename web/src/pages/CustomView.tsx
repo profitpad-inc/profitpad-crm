@@ -76,7 +76,7 @@ function PreviewLayer({ previews }: { previews: Record<string, Preview> }) {
         return 'html' in p.content
           ? <iframe key={id} className="custom-view-preview" style={style} title="Preview" sandbox="" srcDoc={p.content.html} />
           : <iframe key={id} className="custom-view-preview" style={style} title="Page preview"
-              src={`${import.meta.env.BASE_URL}p/page/${p.content.page.draft ? '?draft=1' : ''}#${p.content.page.slug}`} />;
+              src={`${import.meta.env.BASE_URL}p/page/${p.content.page.slug}${p.content.page.draft ? '?draft=1' : ''}`} />;
       })}
     </>
   );
@@ -490,14 +490,13 @@ export function CustomView() {
       case 'updateRecord':
       case 'addOption':
       case 'updateOption':
-      case 'associateRecords':
-      case 'linkRecords': {
+      case 'associateRecords': {
         if (method === 'uploadFile') {
           if (!(args[0] instanceof Blob)) throw new Error('uploadFile takes a File or Blob');
           if (args[1] !== null && args[1] !== undefined && typeof args[1] !== 'string') throw new Error('the file name must be a string');
         }
         const label = (o: string) => objectByName.get(o)?.label_plural ?? o;
-        if (!(await confirmWrite(describeChange(label, method === 'linkRecords' ? 'associateRecords' : method, args)))) throw new Error('The viewer did not allow this change');
+        if (!(await confirmWrite(describeChange(label, method, args)))) throw new Error('The viewer did not allow this change');
         break;
       }
       case 'openUrl': {
@@ -576,7 +575,6 @@ export function CustomView() {
         return undefined;
       }
       case 'associateRecords':
-      case 'linkRecords':
         return api('PUT', `/v1/objects/${str(args[0], 'object')}/${str(args[1], 'id')}/associations/${str(args[2], 'object')}/${str(args[3], 'id')}`, {});
     }
     throw new Error(`unknown call ${method}`);
@@ -631,7 +629,7 @@ export function CustomView() {
         runCall(msg.method, Array.isArray(msg.args) ? msg.args : [], msg.id)
           .then((value) => {
             send({ type: 'pcrm:reply', id: msg.id, ok: true, value });
-            if (msg.method === 'createRecord' || msg.method === 'updateRecord' || msg.method === 'associateRecords' || msg.method === 'linkRecords') toast();
+            if (msg.method === 'createRecord' || msg.method === 'updateRecord' || msg.method === 'associateRecords') toast();
           })
           .catch((err: Error) => {
             send({ type: 'pcrm:reply', id: msg.id, ok: false, error: { message: err.message, status: err instanceof ApiError ? err.status : undefined } });

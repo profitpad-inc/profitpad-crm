@@ -105,10 +105,10 @@ test('shellWithHead: title, description, canonical and preview tags; noindex rem
   assert.doesNotMatch(own, /og:image/);
 });
 
-test('page addresses: path form is the url, hash form still given', () => {
+test('page addresses: the path form', () => {
   const out = lp.pageOut(row({ slug: 'acme-demo' }), false);
   assert.equal(out.url, 'https://crm.example.com/p/page/acme-demo');
-  assert.equal(out.hash_url, 'https://crm.example.com/p/page/#acme-demo');
+  assert.equal(out.draft_url, 'https://crm.example.com/p/page/acme-demo?draft=1');
   assert.equal(out.url_path, '/p/page/acme-demo');
 });
 

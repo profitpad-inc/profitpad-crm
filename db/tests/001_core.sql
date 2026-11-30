@@ -171,7 +171,7 @@ begin
   perform meta._test_check((select count(*) from crm.associations_both where object_type_id = 'pc_0011' and record_id = '0000000001') = 1, 'visible from the company');
   perform meta._test_check((select count(*) from crm.associations_both where object_type_id = 'pc_0010' and record_id = '0000000001') = 1, 'visible from the contact');
   perform meta.associate('companies', '0000000001', 'contacts', '0000000001');
-  perform meta._test_check((select count(*) from crm.pc_0005) = 1, 'linking twice in either direction is a no-op');
+  perform meta._test_check((select count(*) from crm.pc_0005) = 1, 'associating twice in either direction is a no-op');
 
   perform meta._test_check(not exists (select 1 from meta.pc_0004 where label ilike 'primary%'), 'no primary labels');
   v_label := meta.create_association_label('contacts', 'companies', 'Billing company', 'Billing contact', p_max_to_per_from => 1);
@@ -181,7 +181,7 @@ begin
   perform meta._test_check((select label from crm.associations_both where object_type_id = 'pc_0011' and record_id = '0000000001' and other_record_id = '0000000002') = 'Billing contact', 'inverse label from the other side');
 
   perform meta.associate('contacts', '0000000005', 'contacts', '0000000003');
-  perform meta._test_check((select from_id from crm.pc_0005 where from_object_type = 'pc_0010' and to_object_type = 'pc_0010') = '0000000003', 'same-object default links are symmetric and ordered');
+  perform meta._test_check((select from_id from crm.pc_0005 where from_object_type = 'pc_0010' and to_object_type = 'pc_0010') = '0000000003', 'same-object default associations are symmetric and ordered');
   perform meta._test_check(meta.dissociate('contacts', '0000000003', 'contacts', '0000000005') = 1, 'dissociate either direction');
   perform meta._test_expect_error($$select meta.associate('contacts', 'ffffffffff', 'companies', '0000000001')$$, 'does not exist');
 end $t$;
@@ -323,7 +323,7 @@ begin
   perform meta._test_check((select value ? 'allowed_origins' from ui.settings where key = 'forms'), 'forms setting seeded');
 end $t$;
 
--- 15. Association rules: blocked pairs get no label and no link
+-- 15. Association rules: blocked pairs get no label and no association
 do $t$
 declare
   v_note text;
@@ -348,15 +348,15 @@ begin
   perform meta.associate('users', v_user, 'teams', v_team);
   perform meta.associate('notes', v_note, 'contacts', '0000000001');
   perform meta._test_check(meta.association_allowed('pc_0022', 'pc_0010') and not meta.association_allowed('pc_0010', 'pc_0051'), 'association_allowed');
-  -- quotes and form submissions never link (0081)
+  -- quotes and form submissions are never associated (0081)
   perform meta._test_check(not meta.association_allowed('pc_0022', 'pc_0053') and not meta.association_allowed('pc_0053', 'pc_0022')
-    and meta.association_allowed('pc_0053', 'pc_0010'), 'no quote to form submission links');
+    and meta.association_allowed('pc_0053', 'pc_0010'), 'no quote to form submission associations');
   perform meta._test_expect_error($$select meta.create_association_label('quotes', 'form_submissions', 'From')$$, 'cannot be associated');
   perform meta._test_check(meta.association_system_only('pc_0053', 'pc_0052') and not meta.association_system_only('pc_0053', 'pc_0010'), 'association_system_only');
 end $t$;
 
 -- Meeting booker (0022): booking pages, meeting properties on calls, system
--- links between meetings and their page, calendar tokens hidden from readers.
+-- associations between meetings and their page, calendar tokens hidden from readers.
 do $t$
 declare
   v_page text;
@@ -368,7 +368,7 @@ begin
   perform meta._test_check((select count(*) from meta.pc_0002 where object_type_id = 'pc_0030' and api_name in
     ('attendee_email', 'meeting_url', 'calendar_event_id')) = 3, 'meeting properties on calls');
   perform meta._test_check(meta.association_system_only('pc_0054', 'pc_0030') and meta.association_system_only('pc_0053', 'pc_0052')
-    and not meta.association_system_only('pc_0054', 'pc_0010'), 'meetings and booking pages are system links');
+    and not meta.association_system_only('pc_0054', 'pc_0010'), 'meetings and booking pages are system associations');
   insert into crm.pc_0054 (name) values ('Intro call') returning pc_0054_id into v_page;
   insert into crm.pc_0030 (name) values ('Booked') returning pc_0030_id into v_call;
   perform meta.associate('calls', v_call, 'booking_pages', v_page);
@@ -409,7 +409,7 @@ declare
 begin
   perform meta._test_check(meta.association_allowed('pc_0020', 'pc_0022') and meta.association_allowed('pc_2001', 'pc_0020')
     and meta.association_allowed('pc_0020', 'pc_0026') and not meta.association_allowed('pc_0020', 'pc_0010')
-    and not meta.association_allowed('pc_0011', 'pc_0020') and not meta.association_allowed('pc_0020', 'pc_0020'), 'lines link to products and parents only');
+    and not meta.association_allowed('pc_0011', 'pc_0020') and not meta.association_allowed('pc_0020', 'pc_0020'), 'lines associate with products and parents only');
   insert into crm.pc_0012 (name) values ('Line deal') returning pc_0012_id into v_deal;
   insert into crm.pc_0012 (name) values ('Line deal 2') returning pc_0012_id into v_deal2;
   insert into crm.pc_0022 (name) values ('Line quote') returning pc_0022_id into v_quote;
@@ -427,7 +427,7 @@ begin
   perform meta._test_expect_error(format($$select meta.associate('lines', %L, 'quotes', %L)$$, v_l1, v_quote), 'one parent');
   perform meta._test_expect_error(format($$select meta.associate('deals', %L, 'lines', %L)$$, v_deal2, v_l1), 'one parent');
   perform meta._test_expect_error(format($$select meta.associate('lines', %L, 'contacts', %L)$$, v_l1, v_contact), 'cannot be associated');
-  perform meta._test_check(meta.associate('lines', v_l1, 'deals', v_deal) is not null, 'relinking the same parent is a no-op');
+  perform meta._test_check(meta.associate('lines', v_l1, 'deals', v_deal) is not null, 'reassociating the same parent is a no-op');
 
   v_copies := meta.copy_lines('deals', v_deal, 'quotes', v_quote);
   perform meta._test_check(cardinality(v_copies) = 2, 'copy_lines copies active lines');
@@ -493,7 +493,7 @@ begin
   insert into crm.pc_0000 (name) values ('Rls Two') returning pc_0000_id into v_u2;
   insert into crm.pc_0010 (name, owner) values ('Rls mine', array[v_u1]);
   insert into crm.pc_0010 (name, owner) values ('Rls theirs', array[v_u2]);
-  insert into crm.pc_0010 (name, owner) values ('Rls linked', array[v_u2]) returning pc_0010_id into v_c3;
+  insert into crm.pc_0010 (name, owner) values ('Rls associated', array[v_u2]) returning pc_0010_id into v_c3;
   insert into crm.pc_0011 (name, owner) values ('ACME Rls', array[v_u2]) returning pc_0011_id into v_co;
   insert into crm.pc_0011 (name, owner) values ('Other Rls', array[v_u2]);
   perform meta.associate('pc_0011', v_co, 'pc_0010', v_c3, null);
@@ -513,13 +513,13 @@ begin
   perform meta._test_check(v_cos is null, 'view reader sees no companies it does not own');
   perform meta._test_check(v_users = 2, 'users are not limited by record access');
 
-  -- plus a sharing rule: the matching company and the contact linked to it
+  -- plus a sharing rule: the matching company and the contact associated with it
   set local role pc_view_reader;
   perform set_config('pcrm.rule_ids', format('{%s}', v_rule), true);
   select array_agg(name order by name) into v_names from view_data.contacts where name like 'Rls%';
   select array_agg(name order by name) into v_cos from view_data.companies where name like '%Rls';
   reset role;
-  perform meta._test_check(v_names = '{"Rls linked","Rls mine"}', 'sharing rule shares linked contacts');
+  perform meta._test_check(v_names = '{"Rls associated","Rls mine"}', 'sharing rule shares associated contacts');
   perform meta._test_check(v_cos = '{"ACME Rls"}', 'sharing rule shares matching companies');
 
   -- team: both users' records
@@ -527,7 +527,7 @@ begin
   perform set_config('pcrm.owner_ids', format('{%s,%s}', v_u1, v_u2), true), set_config('pcrm.rule_ids', '{}', true);
   select array_agg(name order by name) into v_names from view_data.contacts where name like 'Rls%';
   reset role;
-  perform meta._test_check(v_names = '{"Rls linked","Rls mine","Rls theirs"}', 'team access sees teammates records');
+  perform meta._test_check(v_names = '{"Rls associated","Rls mine","Rls theirs"}', 'team access sees teammates records');
 
   -- everything, and nothing when the settings are missing
   set local role pc_view_reader;

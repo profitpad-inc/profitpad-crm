@@ -541,9 +541,9 @@ export function CardScanner() {
                 value={companyChoice}
                 onChange={setCompanyChoice}
                 options={[
-                  ...matches.companies.map((c) => ({ value: c.id, label: <>Link to <b>{c.name}</b>{c.domain ? ` · ${c.domain}` : ''}</>, hint: c.why === 'domain' ? 'Same web domain' : 'Same name' })),
+                  ...matches.companies.map((c) => ({ value: c.id, label: <>Associate with <b>{c.name}</b>{c.domain ? ` · ${c.domain}` : ''}</>, hint: c.why === 'domain' ? 'Same web domain' : 'Same name' })),
                   ...(form.company ? [{ value: 'new', label: <>New company: <b>{form.company}</b>{domain ? ` · ${domain}` : ''}</> }] : []),
-                  { value: 'none', label: "Don't link a company" }
+                  { value: 'none', label: "Don't associate a company" }
                 ]}
               />
             )}

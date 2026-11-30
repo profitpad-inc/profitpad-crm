@@ -206,9 +206,9 @@ const excerpt = (body: string) => {
   return t.length > EXCERPT ? `${t.slice(0, EXCERPT)}…` : t;
 };
 
-// The first record an activity (note, comment target) is linked to, with its
+// The first record an activity (note, comment target) is associated with, with its
 // name only when the recipient may read it.
-async function linkedRecord(code: string, id: string, reader: Principal): Promise<{ path: string; label: string; name: string | null } | null> {
+async function associatedRecord(code: string, id: string, reader: Principal): Promise<{ path: string; label: string; name: string | null } | null> {
   const { rows } = await pool.query(
     `select a.other_object_type_id, a.other_record_id, o.api_name, o.label_singular
      from crm.associations_both a join meta.objects o on o.object_type_id = a.other_object_type_id
@@ -280,7 +280,7 @@ async function write(row: QueuedRow): Promise<Written> {
       [row.source_id, row.user_id]
     );
     if (!rows[0]) return { skip: 'the note was deleted, or no longer mentions them' };
-    const rec = await linkedRecord('pc_0032', row.source_id, reader);
+    const rec = await associatedRecord('pc_0032', row.source_id, reader);
     const on = rec ? ` on ${rec.name ? rec.name : `a ${rec.label}`}` : '';
     const link = await activityLink('pc_0032', row.source_id, rec);
     return {
@@ -298,7 +298,7 @@ async function write(row: QueuedRow): Promise<Written> {
     );
     if (!rows[0]) return { skip: 'the comment was deleted, or no longer mentions them' };
     // a comment is on an activity (note, email, call, task...) or a record
-    const target = await linkedRecord('pc_0034', row.source_id, reader);
+    const target = await associatedRecord('pc_0034', row.source_id, reader);
     let rec = target;
     let link = target ? `${target.path}?comment=${row.source_id}` : null;
     const { rows: t } = await pool.query(
@@ -309,7 +309,7 @@ async function write(row: QueuedRow): Promise<Written> {
     );
     if (t[0] && STREAM_OBJECTS.includes(t[0].api_name)) {
       // on an activity: the record it is in, with the activity open and the comment marked
-      rec = (await linkedRecord(t[0].code, t[0].id, reader)) ?? null;
+      rec = (await associatedRecord(t[0].code, t[0].id, reader)) ?? null;
       link = await activityLink(t[0].code, t[0].id, rec, row.source_id);
     }
     const on = rec ? ` on ${rec.name ? rec.name : `a ${rec.label}`}` : '';
@@ -336,7 +336,7 @@ async function write(row: QueuedRow): Promise<Written> {
       details.push(['Due', new Intl.DateTimeFormat('en-US', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' }).format(task.due_at) + ' UTC']);
     }
     if (task.priority) details.push(['Priority', task.priority.charAt(0).toUpperCase() + task.priority.slice(1)]);
-    const rec = await linkedRecord('pc_0033', row.source_id, reader);
+    const rec = await associatedRecord('pc_0033', row.source_id, reader);
     if (rec) details.push(['For', rec.name ?? `A ${rec.label}`]);
     const path = await activityLink('pc_0033', row.source_id, rec);
     const heading = row.actor_user_id ? `${actor} assigned you a task: ${name}` : `You were assigned a task: ${name}`;

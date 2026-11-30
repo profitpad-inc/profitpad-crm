@@ -18,7 +18,7 @@ import '../lists.css';
 
 // The middle of an email campaign's record page (api/src/email/campaigns.ts),
 // in tabs (?campaign_tab=):
-//   Campaign  status; who gets it (the contact lists linked to it), its emails
+//   Campaign  status; who gets it (the contact lists associated with it), its emails
 //             (CampaignEmails: one or more, each with A/B variants), then send
 //             now or schedule. After it goes out, the counts (each opens the
 //             Activity tab on those recipients) and Send to more (contacts
@@ -26,13 +26,13 @@ import '../lists.css';
 //   Activity  who did what (CampaignActivity), once it has gone out.
 //   Preview   the email drawn for one contact (drawn on opening the tab), and
 //             a test to yourself.
-// The email itself is the linked email template (right column).
+// The email itself is the associated email template (right column).
 
 interface Check { ready: boolean; problems: string[]; recipients: number; can_send: boolean }
 interface Preview { contact_id: string; to: string | null; subject: string; html: string; step_id?: string; variant_id?: string }
 // a contact the preview can be drawn for
 interface DrawFor { id: string; name: string | null; email: string | null }
-interface LinkedList { id: string; name: string; member_count: number; list_type: string }
+interface AssociatedList { id: string; name: string; member_count: number; list_type: string }
 interface SubscriptionType { value: string; label: string; description: string | null }
 
 export const TAB_PARAM = 'campaign_tab';
@@ -87,8 +87,8 @@ export function EmailCampaignEditor({ record, onChanged }: { record: CrmRecord; 
   ];
   const rawTab = params.get(TAB_PARAM);
   const tab: CampaignTab = tabs.find((t) => t.key === rawTab)?.key ?? 'campaign';
-  // the contact lists it goes to (linked records), and the ones that could be added
-  const [lists, setLists] = useState<LinkedList[] | null>(null);
+  // the contact lists it goes to (associated records), and the ones that could be added
+  const [lists, setLists] = useState<AssociatedList[] | null>(null);
   const [choices, setChoices] = useState<{ value: string; label: string }[]>([]);
   // email subscription types (Settings → Email); null while loading
   const [types, setTypes] = useState<SubscriptionType[] | null>(null);
@@ -116,7 +116,7 @@ export function EmailCampaignEditor({ record, onChanged }: { record: CrmRecord; 
   const [error, setError] = useState<string | null>(null);
   const frame = useRef<HTMLIFrameElement>(null);
 
-  // lists are linked straight away; only the subscription type waits for Save
+  // lists are associated straight away; only the subscription type waits for Save
   const dirty = topic !== savedTopic;
   const listIds = (lists ?? []).map((l) => l.id);
 
@@ -486,7 +486,7 @@ export function EmailCampaignEditor({ record, onChanged }: { record: CrmRecord; 
             <iframe ref={frame} className="campaign-preview" title="Email preview" sandbox="allow-same-origin" srcDoc={preview.html} onLoad={fit} />
           </>
         ) : busy === 'preview' ? <Loading /> : (
-          <p className="muted">The email is the email template linked to this campaign, drawn for a contact in the audience with the footer and unsubscribe link added.</p>
+          <p className="muted">The email is the email template associated with this campaign, drawn for a contact in the audience with the footer and unsubscribe link added.</p>
         )}
       </div>
       )}

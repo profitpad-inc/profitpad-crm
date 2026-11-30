@@ -1,6 +1,6 @@
 -- Calculation chains (0168): a change two or three associations away is
 -- noted and queued later by meta.expand_calc_chains (not inside the write),
--- link changes are followed too, circular calculations across objects are
+-- association changes are followed too, circular calculations across objects are
 -- refused, hops 2 and 3 wait behind first-hop work, and
 -- meta.nightly_enqueue_calcs runs once per day at the picked time. Rolled back.
 \set ON_ERROR_STOP 1
@@ -45,8 +45,8 @@ begin
   perform meta.associate('lines', v_l1, 'deals', v_deal);
   perform meta.associate('contacts', v_ct, 'companies', v_co);
   perform meta._test_settle();
-  if (select line_total from crm.pc_0011 where pc_0011_id = v_co) <> 20 then raise exception 'company line total after linking: %', (select line_total from crm.pc_0011 where pc_0011_id = v_co); end if;
-  if (select company_line_total from crm.pc_0010 where pc_0010_id = v_ct) <> 20 then raise exception 'contact line total after linking'; end if;
+  if (select line_total from crm.pc_0011 where pc_0011_id = v_co) <> 20 then raise exception 'company line total after associating: %', (select line_total from crm.pc_0011 where pc_0011_id = v_co); end if;
+  if (select company_line_total from crm.pc_0010 where pc_0010_id = v_ct) <> 20 then raise exception 'contact line total after associating'; end if;
 
   -- a line change: draining the queue alone leaves hops 2 and 3 stale, with a note waiting
   update crm.pc_0020 set quantity = 3 where pc_0020_id = v_l1;
@@ -66,22 +66,22 @@ begin
   if (select line_total from crm.pc_0011 where pc_0011_id = v_co) <> 30 then raise exception 'company line total after line change'; end if;
   if (select company_line_total from crm.pc_0010 where pc_0010_id = v_ct) <> 30 then raise exception 'contact line total after line change'; end if;
 
-  -- a new line linked to the deal: followed from both ends of the link
+  -- a new line associated with the deal: followed from both ends of the association
   insert into crm.pc_0020 (name, quantity, unit_price, discount) values ('L2', 1, 5, 0) returning pc_0020_id into v_l2;
   perform meta._test_settle();
   perform meta.associate('lines', v_l2, 'deals', v_deal);
   if not exists (select 1 from meta.calc_chain_notes where record_id = v_deal and object_type_id = 'pc_0012' and first_hop = 1) then
-    raise exception 'link left a note for the deal end';
+    raise exception 'association left a note for the deal end';
   end if;
   perform meta._test_settle();
-  if (select line_total from crm.pc_0011 where pc_0011_id = v_co) <> 35 then raise exception 'company line total after a new link'; end if;
-  if (select company_line_total from crm.pc_0010 where pc_0010_id = v_ct) <> 35 then raise exception 'contact line total after a new link'; end if;
+  if (select line_total from crm.pc_0011 where pc_0011_id = v_co) <> 35 then raise exception 'company line total after a new association'; end if;
+  if (select company_line_total from crm.pc_0010 where pc_0010_id = v_ct) <> 35 then raise exception 'contact line total after a new association'; end if;
 
-  -- and an unlinked one
+  -- and a disassociated one
   perform meta.dissociate('lines', v_l1, 'deals', v_deal);
   perform meta._test_settle();
-  if (select line_total from crm.pc_0011 where pc_0011_id = v_co) <> 5 then raise exception 'company line total after unlinking'; end if;
-  if (select company_line_total from crm.pc_0010 where pc_0010_id = v_ct) <> 5 then raise exception 'contact line total after unlinking'; end if;
+  if (select line_total from crm.pc_0011 where pc_0011_id = v_co) <> 5 then raise exception 'company line total after disassociating'; end if;
+  if (select company_line_total from crm.pc_0010 where pc_0010_id = v_ct) <> 5 then raise exception 'contact line total after disassociating'; end if;
 
   -- circular across objects: a contact reads its company's total; the company may not then read the contact
   perform meta.create_property('contacts', 'co_total', 'Company total', 'calculation',
@@ -109,7 +109,7 @@ begin
   if meta.process_calc_queue(1000, 1) <> 0 then raise exception 'a priority 1 drain leaves priority 2 alone'; end if;
   if not exists (select 1 from meta.calc_queue where object_type_id = 'pc_0010' and record_id = v_ct and priority = 2) then raise exception 'contact still waiting'; end if;
   if meta.process_calc_queue(1000) <> 1 then raise exception 'a full drain takes priority 2 once nothing else waits'; end if;
-  -- a link change raises a waiting priority 2 row to 1
+  -- an association change raises a waiting priority 2 row to 1
   insert into meta.calc_queue (object_type_id, record_id, priority) values ('pc_0011', v_co, 2);
   perform meta.dissociate('contacts', v_ct, 'companies', v_co);
   perform meta.associate('contacts', v_ct, 'companies', v_co);

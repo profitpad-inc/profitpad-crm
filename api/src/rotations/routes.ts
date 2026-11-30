@@ -84,6 +84,23 @@ async function listRotations(db: Db) {
   return out;
 }
 
+// Archived rotations, newest first: what they did and the booking pages still
+// pointing at them (those pages take no bookings until it is restored).
+async function listArchived(db: Db) {
+  const { rows } = await db.query(
+    `select r.id, r.name, r.archived_at,
+            (select count(*)::int from auth.owner_rotation_assignments a where a.rotation_id = r.id) as records,
+            (select max(a.created_at) from auth.owner_rotation_assignments a where a.rotation_id = r.id) as last_at,
+            coalesce((select json_agg(json_build_object('id', b.pc_0054_id, 'name', coalesce(nullif(b.public_name, ''), b.name), 'status', b.status[1]) order by b.name)
+                      from crm.pc_0054 b where b.rotation_id = r.id::text and b.record_status = 'active'), '[]') as booking_pages
+     from auth.owner_rotations r where r.archived_at is not null order by r.archived_at desc, r.id`);
+  return rows.map((r) => ({
+    id: Number(r.id), name: r.name as string, archived_at: new Date(r.archived_at).toISOString(),
+    records: r.records as number, last_record_at: r.last_at ? new Date(r.last_at).toISOString() : null,
+    booking_pages: r.booking_pages as { id: string; name: string | null; status: string | null }[]
+  }));
+}
+
 export async function rotationsForPicker(db: Db) {
   const { rows } = await db.query('select id, name from auth.owner_rotations where archived_at is null order by lower(name), id');
   return rows.map((r) => ({ id: String(r.id), name: r.name as string }));
@@ -220,6 +237,23 @@ export const rotationOps = {
   async list(p: Principal) {
     canRead(p);
     return listRotations(pool);
+  },
+
+  async listArchived(p: Principal) {
+    canRead(p);
+    return listArchived(pool);
+  },
+
+  // back in use as it was (members, order, pause); its booking pages work again
+  async restore(p: Principal, rawId: unknown) {
+    canManage(p);
+    const id = rotationId(rawId);
+    return withTx({ principal: p }, async (c) => {
+      const { rowCount } = await c.query(
+        'update auth.owner_rotations set archived_at = null, updated_at = now() where id = $1 and archived_at is not null', [id]);
+      if (!rowCount) throw notFound('archived owner rotation not found');
+      return rotationOut(c, await loadRotation(c, id));
+    });
   },
 
   async get(p: Principal, rawId: unknown) {
@@ -395,6 +429,9 @@ export const rotationOps = {
 
 export async function rotationRoutes(app: FastifyInstance) {
   app.get('/v1/owner-rotations', async (req) => ({ results: await rotationOps.list(req.principal!) }));
+
+  app.get('/v1/owner-rotations/archived', async (req) => ({ results: await rotationOps.listArchived(req.principal!) }));
+  app.post<{ Params: { id: string } }>('/v1/owner-rotations/:id/restore', async (req) => rotationOps.restore(req.principal!, req.params.id));
 
   // names only, for pickers (booking page editor): anyone who can sign in
   app.get('/v1/owner-rotations/options', async () => ({ results: await rotationsForPicker(pool) }));

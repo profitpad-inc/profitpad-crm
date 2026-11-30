@@ -1,15 +1,15 @@
 import type { FastifyInstance } from 'fastify';
 import { pool, withTx } from '../db.js';
 import { badRequest, notFound } from '../errors.js';
-import { requireObjectPermission, requireScope } from '../auth.js';
+import { requireObjectPermission, requireScope, type Principal } from '../auth.js';
 import {
-  assertAccessible, assertUserLinkable, batchReadRecords, BULK_MAX, canEditRecord, createRecord, drainCalcQueue, findIdByUnique, getRecord, objectForWrite, upsertProperties,
+  assertAccessible, assertUserAssociable, batchReadRecords, BULK_MAX, canEditRecord, createRecord, drainCalcQueue, findIdByUnique, getRecord, objectForWrite, upsertProperties,
   parseAssociationQuery, searchRecords, updateRecord, type AssociationSpec, type MultiMode
 } from '../records.js';
 import type { SearchRequest } from '../search.js';
 import { applyBulk } from '../bulk-jobs.js';
 import { listActivities } from '../activities.js';
-import { decodeOffset, encodeOffset, LINKED_DEFAULT, LINKED_MAX, linkedPage, linkedSummary, pageLimit } from '../linked.js';
+import { decodeOffset, encodeOffset, ASSOCIATED_DEFAULT, ASSOCIATED_MAX, associatedPage, associatedSummary, pageLimit } from '../associated.js';
 
 type ObjParams = { object: string };
 type RecParams = { object: string; id: string };
@@ -110,7 +110,7 @@ export async function recordRoutes(app: FastifyInstance) {
       const obj = await objectForWrite(req.params.object);
       // a comment is always on a record: made through that record's comments route
       if (obj.object_type_id === 'pc_0034') throw badRequest('add comments with POST /v1/objects/<object>/<record id>/comments');
-      for (const a of req.body?.associations ?? []) await assertUserLinkable(obj, a.object);
+      for (const a of req.body?.associations ?? []) await assertUserAssociable(obj, a.object);
       const id = await withTx({ principal: p }, (c) => createRecord(c, obj, p, req.body?.properties ?? {}, req.body?.associations ?? []));
       await drainCalcQueue();
       reply.code(201);
@@ -183,7 +183,7 @@ export async function recordRoutes(app: FastifyInstance) {
 
   // A new record with the same values, leaving out unique properties (email,
   // domain, page address...), calculations, files, read-only and system ones.
-  // associations lists linked records ({object, id}) the copy is linked to as
+  // associations lists associated records ({object, id}) the copy is associated with as
   // well, each with the source's labels; the rest are not copied.
   app.post<{ Params: RecParams; Body: { associations?: { object: string; id: string }[] } }>('/v1/objects/:object/:id/clone', async (req, reply) => {
     const p = req.principal!;
@@ -214,26 +214,26 @@ export async function recordRoutes(app: FastifyInstance) {
     if (!Array.isArray(keep) || keep.some((a) => !a || typeof a.object !== 'string' || typeof a.id !== 'string')) {
       throw badRequest('associations must be a list of {object, id}');
     }
-    const links: { object: string; id: string; label_id: string }[] = [];
+    const toAssociate: { object: string; id: string; label_id: string }[] = [];
     if (keep.length > 0) {
       const byType = new Map<string, { to: Awaited<ReturnType<typeof objectForWrite>>; ids: Set<string> }>();
       for (const a of keep) {
         const to = await objectForWrite(a.object);
-        await assertUserLinkable(obj, to.api_name);
+        await assertUserAssociable(obj, to.api_name);
         const g = byType.get(to.object_type_id) ?? { to, ids: new Set<string>() };
         g.ids.add(a.id);
         byType.set(to.object_type_id, g);
       }
       for (const { to, ids } of byType.values()) await assertAccessible(pool, to, p, [...ids]);
-      // only links the source really has, with every label it has them under
+      // only associations the source really has, with every label it has them under
       const { rows } = await pool.query<{ object_type_id: string; record_id: string; label_id: string }>(
         `select other_object_type_id as object_type_id, other_record_id as record_id, label_id
          from crm.associations_both where object_type_id = $1 and record_id = $2 order by created_at`,
         [obj.object_type_id, source.id]
       );
-      for (const r of rows) if (byType.get(r.object_type_id)?.ids.has(r.record_id)) links.push({ object: r.object_type_id, id: r.record_id, label_id: r.label_id });
+      for (const r of rows) if (byType.get(r.object_type_id)?.ids.has(r.record_id)) toAssociate.push({ object: r.object_type_id, id: r.record_id, label_id: r.label_id });
     }
-    const id = await withTx({ principal: p, source: 'clone' }, (c) => createRecord(c, obj, p, properties, links));
+    const id = await withTx({ principal: p, source: 'clone' }, (c) => createRecord(c, obj, p, properties, toAssociate));
     await drainCalcQueue();
     reply.code(201);
     return getRecord(pool, obj, p, id);
@@ -313,7 +313,7 @@ export async function recordRoutes(app: FastifyInstance) {
 
   // Copies another record's active line items onto this one (a deal's lines
   // onto a new quote). Unique, read-only and calculated line properties start
-  // blank; the product link is kept. Body {from_object, from_id}.
+  // blank; the association with the product is kept. Body {from_object, from_id}.
   app.post<{ Params: RecParams; Body: { from_object?: string; from_id?: string } }>('/v1/objects/:object/:id/lines/copy', async (req) => {
     const p = req.principal!;
     requireScope(p, 'write');
@@ -322,7 +322,7 @@ export async function recordRoutes(app: FastifyInstance) {
     if (!from_object || !from_id) throw badRequest('from_object and from_id are required');
     const from = await objectForWrite(from_object);
     const lines = await objectForWrite('lines');
-    if (!obj.links_to.includes('lines') || obj.api_name === 'products' || !from.links_to.includes('lines') || from.api_name === 'products') {
+    if (!obj.associates_with.includes('lines') || obj.api_name === 'products' || !from.associates_with.includes('lines') || from.api_name === 'products') {
       throw badRequest(`${from.api_name} and ${obj.api_name} do not both have line items`);
     }
     requireObjectPermission(p, obj, 'edit');
@@ -341,7 +341,7 @@ export async function recordRoutes(app: FastifyInstance) {
   // Each row says how the change came in (via): crm_ui, api, mcp,
   // calculation, or other (public pages, jobs, imports by SQL, and rows from
   // before migration 0043 that cannot be told apart). Filters: property
-  // ('association' for links), changed_by (an actor such as user:<id>), via.
+  // ('association' for association changes), changed_by (an actor such as user:<id>), via.
   // facets lists the values each filter can take for this record.
   app.get<{ Params: RecParams; Querystring: { limit?: string; property?: string; changed_by?: string; via?: string } }>('/v1/objects/:object/:id/history', async (req) => {
     const p = req.principal!;
@@ -384,7 +384,7 @@ export async function recordRoutes(app: FastifyInstance) {
     return { results: rows, facets: facets.rows[0] };
   });
 
-  // Every link of the record (one row per label), oldest first, up to 1000 a page.
+  // Every association of the record (one row per label), oldest first, up to 1000 a page.
   app.get<{ Params: RecParams; Querystring: { to_object?: string; limit?: string; after?: string } }>('/v1/objects/:object/:id/associations', async (req) => {
     const p = req.principal!;
     requireScope(p, 'read');
@@ -392,7 +392,7 @@ export async function recordRoutes(app: FastifyInstance) {
     requireObjectPermission(p, obj, 'read');
     await assertAccessible(pool, obj, p, [req.params.id]);
     const to = req.query.to_object ? await objectForWrite(req.query.to_object) : null;
-    const limit = pageLimit(req.query.limit, LINKED_MAX);
+    const limit = pageLimit(req.query.limit, ASSOCIATED_MAX);
     const offset = decodeOffset(req.query.after);
     const { rows } = await pool.query(
       `select association_id, label_id, label, side, other_object_type_id as object_type_id, other_record_id as record_id, created_at
@@ -403,30 +403,30 @@ export async function recordRoutes(app: FastifyInstance) {
     return { results: rows.slice(0, limit), next: rows.length > limit ? encodeOffset(offset + limit) : null };
   });
 
-  // How many active records of each object the caller may read are linked to this one (linked.ts).
-  app.get<{ Params: RecParams }>('/v1/objects/:object/:id/linked', async (req) => {
+  // How many active records of each object the caller may read are associated with this one (associated.ts).
+  const associatedCounts = async (req: { principal?: Principal; params: RecParams }) => {
     const p = req.principal!;
     requireScope(p, 'read');
     const obj = await objectForWrite(req.params.object);
     requireObjectPermission(p, obj, 'read');
     await assertAccessible(pool, obj, p, [req.params.id]);
-    return { results: await linkedSummary(obj, req.params.id, p) };
-  });
+    return { results: await associatedSummary(obj, req.params.id, p) };
+  };
+  app.get<{ Params: RecParams }>('/v1/objects/:object/:id/associated', associatedCounts);
 
-  // One object's records linked to this one, a page at a time, in the order they were first linked:
+  // One object's records associated with this one, a page at a time, in the order they were first associated:
   // ?properties=name,email&limit=10&after=<cursor>
-  app.get<{ Params: RecParams & { other: string }; Querystring: { properties?: string; limit?: string; after?: string } }>(
-    '/v1/objects/:object/:id/linked/:other',
-    async (req) => {
-      const p = req.principal!;
-      requireScope(p, 'read');
-      const obj = await objectForWrite(req.params.object);
-      requireObjectPermission(p, obj, 'read');
-      await assertAccessible(pool, obj, p, [req.params.id]);
-      const other = await objectForWrite(req.params.other);
-      return linkedPage(obj, req.params.id, other, p, { properties: props(req.query), limit: pageLimit(req.query.limit, LINKED_DEFAULT), after: req.query.after });
-    }
-  );
+  const associatedOfOne = async (req: { principal?: Principal; params: RecParams & { other: string }; query: { properties?: string; limit?: string; after?: string } }) => {
+    const p = req.principal!;
+    requireScope(p, 'read');
+    const obj = await objectForWrite(req.params.object);
+    requireObjectPermission(p, obj, 'read');
+    await assertAccessible(pool, obj, p, [req.params.id]);
+    const other = await objectForWrite(req.params.other);
+    return associatedPage(obj, req.params.id, other, p, { properties: props(req.query), limit: pageLimit(req.query.limit, ASSOCIATED_DEFAULT), after: req.query.after });
+  };
+  type AssociatedOfOne = { Params: RecParams & { other: string }; Querystring: { properties?: string; limit?: string; after?: string } };
+  app.get<AssociatedOfOne>('/v1/objects/:object/:id/associated/:other', associatedOfOne);
 
   // The record's activity stream a page at a time, newest first (activities.ts):
   // ?types=calls,emails&q=words&since=<date>&limit=25&after=<cursor>
@@ -452,7 +452,7 @@ export async function recordRoutes(app: FastifyInstance) {
       requireScope(p, 'write');
       const obj = await objectForWrite(req.params.object);
       const to = await objectForWrite(req.params.toObject);
-      await assertUserLinkable(obj, to.api_name);
+      await assertUserAssociable(obj, to.api_name);
       requireObjectPermission(p, obj, 'edit');
       await assertAccessible(pool, obj, p, [req.params.id], 'edit');
       await assertAccessible(pool, to, p, [req.params.toId]);
@@ -474,7 +474,7 @@ export async function recordRoutes(app: FastifyInstance) {
       requireScope(p, 'write');
       const obj = await objectForWrite(req.params.object);
       const to = await objectForWrite(req.params.toObject);
-      await assertUserLinkable(obj, to.api_name);
+      await assertUserAssociable(obj, to.api_name);
       requireObjectPermission(p, obj, 'edit');
       await assertAccessible(pool, obj, p, [req.params.id], 'edit');
       const removed = await withTx({ principal: p }, async (c) => {

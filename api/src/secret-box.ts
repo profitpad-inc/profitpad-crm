@@ -6,13 +6,9 @@ import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:
 // them away. AES-256-GCM with the key in MASTER_ENCRYPTION_KEY (32 bytes,
 // base64; make one with `openssl rand -base64 32`). Stored as iv (12) + tag
 // (16) + ciphertext.
-//
-// The variable used to be CALENDAR_TOKEN_KEY; that name is still read when
-// the new one is not set, so a server whose .env has not been renamed yet
-// keeps working. Same value, so nothing stored needs re-encrypting.
 
 function key(): Buffer | null {
-  const raw = process.env.MASTER_ENCRYPTION_KEY || process.env.CALENDAR_TOKEN_KEY || '';
+  const raw = process.env.MASTER_ENCRYPTION_KEY || '';
   if (!raw) return null;
   const k = Buffer.from(raw, 'base64');
   return k.length === 32 ? k : null;

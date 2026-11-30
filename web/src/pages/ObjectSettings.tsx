@@ -63,7 +63,7 @@ export function ObjectSettings() {
       title="Objects"
       description={<>
         Objects are the kinds of records the CRM keeps, such as contacts or deals. Create a custom object for anything else you track,
-        then give it properties. New objects can be linked to any other object.
+        then give it properties. New objects can be associated with any other object.
       </>}
       actions={<button className="btn primary" onClick={() => setEditing('new')}><Plus size={14} /> Create object</button>}
     >

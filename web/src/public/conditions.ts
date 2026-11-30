@@ -1,7 +1,7 @@
 // Show-when conditions on form fields. Mirrors conditionMet/visibleFields in
 // api/src/forms.ts, which has the final say on submit.
 
-export type FieldType = 'text' | 'email' | 'phone' | 'textarea' | 'number' | 'select' | 'multiselect' | 'checkbox' | 'date' | 'datetime';
+export type FieldType = 'text' | 'textarea' | 'number' | 'select' | 'multiselect' | 'checkbox' | 'date' | 'datetime';
 
 export type ConditionOperator =
   | 'is_any_of' | 'is_none_of' | 'is_checked' | 'is_not_checked' | 'is_before' | 'is_after' | 'is_on' | 'is_empty' | 'is_not_empty';

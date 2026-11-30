@@ -79,7 +79,7 @@ export async function templateRoutes(app: FastifyInstance) {
     return { record_id: recordId, html: out.html, warnings: out.warnings };
   });
 
-  // A quote drawn as the customer sees it (its linked template, else the
+  // A quote drawn as the customer sees it (its associated template, else the
   // default; the published version), for the Preview tab of its record page.
   // Anyone who can see the quote may; getRecord refuses the rest.
   app.get<{ Params: IdParams }>('/v1/quotes/:id/preview', async (req, reply) => {

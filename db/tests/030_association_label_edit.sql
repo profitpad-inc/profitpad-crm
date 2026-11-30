@@ -46,23 +46,23 @@ begin
     perform meta.update_association_label(v_label, '{"max_from_per_to": 1}');
   exception when others then v_failed := position('remove some' in sqlerrm) > 0;
   end;
-  if not v_failed then raise exception 'a limit below current links was not refused'; end if;
+  if not v_failed then raise exception 'a limit below current associations was not refused'; end if;
   perform meta.update_association_label(v_label, '{"max_to_per_from": 1}');
   perform meta.update_association_label(v_label, '{"max_to_per_from": null}');
   if (select max_to_per_from is not null from meta.pc_0004 where pc_0004_id = v_label) then
     raise exception 'clearing a limit failed';
   end if;
 
-  -- archived: links stay, new ones are refused, restoring allows them again
+  -- archived: associations stay, new ones are refused, restoring allows them again
   perform meta.update_association_label(v_other, '{"record_status": "archived"}');
   v_failed := false;
   begin
     perform meta.associate('contacts', v_contact1, 'companies', v_company, v_other);
   exception when others then v_failed := position('archived' in sqlerrm) > 0;
   end;
-  if not v_failed then raise exception 'an archived label accepted a new link'; end if;
+  if not v_failed then raise exception 'an archived label accepted a new association'; end if;
   if (select count(*) from crm.pc_0005 where label_id = v_label) <> 2 then
-    raise exception 'links were lost';
+    raise exception 'associations were lost';
   end if;
   perform meta.update_association_label(v_other, '{"record_status": "active"}');
   perform meta.associate('contacts', v_contact1, 'companies', v_company, v_other);

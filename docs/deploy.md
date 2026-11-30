@@ -214,7 +214,7 @@ Locally: `brew install tesseract`.
 ## 20. Address autocomplete (migration 0069) and the encryption key rename
 
 1. Migration `0069_address_autocomplete.sql` is already applied to the server DB.
-2. In `deploy/.env` on the server, rename `CALENDAR_TOKEN_KEY=` to `MASTER_ENCRYPTION_KEY=` and keep the same value (a new value would make every stored secret unreadable: calendar connections, the Anthropic and Google Maps keys, integration secret headers and webhook signing secrets). The API still reads the old name when the new one is missing, so the order of this step and the deploy does not matter.
+2. In `deploy/.env` on the server, rename `CALENDAR_TOKEN_KEY=` to `MASTER_ENCRYPTION_KEY=` and keep the same value (a new value would make every stored secret unreadable: calendar connections, the Anthropic and Google Maps keys, integration secret headers and webhook signing secrets). The API no longer reads the old name.
 3. Rebuild and restart the API (`docker compose up -d --build`), then deploy the UI.
 4. An admin adds the Google Maps key in Settings > Address autocomplete (Places API (New) turned on for it, restricted by API rather than by website, since the calls come from the API server).
 

@@ -4,7 +4,7 @@
   time, Berry compliance, country of origin, pricing basis and shipping (address,
   size, weight); line items add Berry, origin, lead time and customizations;
   estimated freight shows under the total, apart from the quote's amount; a
-  kit contents list shows the linked BOM's parts (names and quantities only,
+  kit contents list shows the associated BOM's parts (names and quantities only,
   never costs); notes and special terms close the page. Installed by the
   defense package (templates/defense-quote.liquid) as the default quote template.
 {%- endcomment -%}
@@ -38,8 +38,8 @@
   {%- if l.discount and l.discount != 0 -%}{%- assign has_discount = true -%}{%- endif -%}
   {%- if l.berry_compliant -%}{%- assign has_berry = true -%}{%- endif -%}
 {%- endfor -%}
-{%- assign partner = linked.partnerships | first -%}
-{%- assign kit = linked.boms | first -%}
+{%- assign partner = associated.partnerships | first -%}
+{%- assign kit = associated.boms | first -%}
 {%- assign kit_parts = queries.kit_parts -%}
 {%- if quote.ship_units == "cm_kg" -%}{%- assign len_unit = "cm" -%}{%- assign wt_unit = "kg" -%}{%- else -%}{%- assign len_unit = "in" -%}{%- assign wt_unit = "lb" -%}{%- endif -%}
 {%- assign signing = quote.signing_fields | parse_json -%}

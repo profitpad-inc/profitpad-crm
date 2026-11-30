@@ -8,7 +8,7 @@ import { ApiError, badRequest, fromPg } from './errors.js';
 import { authenticateOAuthToken, requireObjectPermission, requireScope, type Principal } from './auth.js';
 import { getRegistry, type ObjectDef, type OptionDef } from './registry.js';
 import {
-  assertAccessible, assertUserLinkable, createRecord, drainCalcQueue, getRecord, objectForWrite, searchRecords, updateRecord, visibleProperties
+  assertAccessible, assertUserAssociable, createRecord, drainCalcQueue, getRecord, objectForWrite, searchRecords, updateRecord, visibleProperties
 } from './records.js';
 import { OPERATORS } from './search.js';
 import { mcpResourceMetadataUrl, mcpResourceUrl, SCOPES } from './oauth.js';
@@ -24,7 +24,7 @@ import {
   createView, listViewErrors, listViews, loadView, parseQueries, publishView, revertDraft, runQuery, runViewQuery, saveDraft, viewOut,
   viewSummary, publishState, sourceExcerpt, type ViewRow
 } from './views.js';
-import { CHECK_SIZES_TEXT, FEATURE_LINKS, GUIDE_TOPICS, viewGuide } from './views-guide.js';
+import { CHECK_SIZES_TEXT, FEATURE_ASSOCIATIONS, GUIDE_TOPICS, viewGuide } from './views-guide.js';
 import { EXAMPLE_KEYS, loadExample } from './view-examples.js';
 import { renderView } from './render.js';
 import {
@@ -145,9 +145,9 @@ const filterGroupsArg = z.array(z.object({
     values: z.array(z.unknown()).optional(),
     case_sensitive: z.boolean().optional().describe('Text only. false: eq, neq, in, not_in ignore case. true: contains, not_contains, starts_with, ends_with match case. Omitted: equality exact, the others ignore case.'),
     association: z.object({ object: z.string(), label_id: z.string().optional() }).optional()
-      .describe('Filter on linked records instead: property is a property of this other object (api_name), and the record matches when at least one linked record of it (that you can read; with label_id, linked under that label) meets the condition. E.g. deals whose company is in Canada: {"property": "address_country", "operator": "in", "values": ["CA"], "association": {"object": "companies"}}. property "__count" filters on how many linked records there are: has_property (any), not_has_property (none), or eq/neq/gt/gte/lt/lte/between a whole number. Search, exports and table views only.')
+      .describe('Filter on associated records instead: property is a property of this other object (api_name), and the record matches when at least one associated record of it (that you can read; with label_id, associated under that label) meets the condition. E.g. deals whose company is in Canada: {"property": "address_country", "operator": "in", "values": ["CA"], "association": {"object": "companies"}}. property "__count" filters on how many associated records there are: has_property (any), not_has_property (none), or eq/neq/gt/gte/lt/lte/between a whole number. Search, exports and table views only.')
   }))
-})).optional().describe('Filters within a group are ANDed; groups are ORed. between uses values [low, high]; in/not_in use values. property "__list" filters on list membership: in (in any of these lists) or not_in (in none of them), values the list ids (object lists, of the same object; with association, the linked records\' lists).');
+})).optional().describe('Filters within a group are ANDed; groups are ORed. between uses values [low, high]; in/not_in use values. property "__list" filters on list membership: in (in any of these lists) or not_in (in none of them), values the list ids (object lists, of the same object; with association, the associated records\' lists).');
 
 export function buildServer(p: Principal, icons: { src: string; mimeType: string; sizes: string[] }[], req?: FastifyRequest): McpServer {
   const server = new McpServer(
@@ -176,17 +176,17 @@ export function buildServer(p: Principal, icons: { src: string; mimeType: string
     }];
     // associations in the shorter form: most objects can be associated with nearly everything
     return [...readable.map((o) => {
-      const linked = o.links_to.filter((n) => names.has(n) && n !== o.api_name);
+      const associated = o.associates_with.filter((n) => names.has(n) && n !== o.api_name);
       const others = readable.filter((x) => x.api_name !== o.api_name).map((x) => x.api_name);
-      const not = others.filter((n) => !linked.includes(n));
-      const system = o.system_links.filter((n) => names.has(n));
+      const not = others.filter((n) => !associated.includes(n));
+      const system = o.system_associations.filter((n) => names.has(n));
       return {
         api_name: o.api_name,
         label: o.label_plural,
         description: o.description,
         ...(o.icon ? { icon: o.icon } : {}),
         ...(o.aliases.length ? { aliases: o.aliases } : {}),
-        ...(linked.length === 0 ? { associates_with: [] } : not.length === 0 ? { associates_with: 'all' } : not.length < linked.length ? { associates_with_all_except: not } : { associates_with: linked }),
+        ...(associated.length === 0 ? { associates_with: [] } : not.length === 0 ? { associates_with: 'all' } : not.length < associated.length ? { associates_with_all_except: not } : { associates_with: associated }),
         ...(system.length ? { associated_only_by_crm: system } : {})
       };
     }), ...knowledge];
@@ -217,9 +217,9 @@ export function buildServer(p: Principal, icons: { src: string; mimeType: string
       label: obj.label_singular,
       ...(obj.icon ? { icon: obj.icon } : {}),
       ...(obj.aliases.length ? { aliases: obj.aliases } : {}),
-      associates_with: obj.links_to,
-      ...(obj.system_links.length ? { associated_only_by_crm: obj.system_links } : {}),
-      ...(FEATURE_LINKS[obj.api_name] ? { how_associated: FEATURE_LINKS[obj.api_name] } : {}),
+      associates_with: obj.associates_with,
+      ...(obj.system_associations.length ? { associated_only_by_crm: obj.system_associations } : {}),
+      ...(FEATURE_ASSOCIATIONS[obj.api_name] ? { how_associated: FEATURE_ASSOCIATIONS[obj.api_name] } : {}),
       search_properties: obj.search_properties,
       properties: visibleProperties(obj, p).map((pr) => ({
         api_name: pr.api_name,
@@ -314,7 +314,7 @@ export function buildServer(p: Principal, icons: { src: string; mimeType: string
     requireScope(p, 'write');
     const obj = await objectForWrite(object);
     if (obj.api_name === 'comments') throw badRequest('comments are added with add_comment, on the record they are about');
-    for (const a of associations ?? []) await assertUserLinkable(obj, a.object);
+    for (const a of associations ?? []) await assertUserAssociable(obj, a.object);
     return once(p, 'create_record', client_request_id, async () => {
       const id = await withTx({ principal: p, source: 'mcp' }, (c) => createRecord(c, obj, p, properties, associations ?? []));
       await drainCalcQueue();
@@ -338,7 +338,7 @@ export function buildServer(p: Principal, icons: { src: string; mimeType: string
 
   server.registerTool('list_owner_rotations', {
     title: 'List owner rotations',
-    description: 'The CRM\'s owner rotations (round robins, managed in Settings > Owner rotations): id and name. Use assign_with_owner_rotation to give a record the next owner from one. With the Owner rotations permission you can also read and manage them: get_owner_rotation, create_owner_rotation, update_owner_rotation, archive_owner_rotation, add_owner_rotation_member, update_owner_rotation_member, remove_owner_rotation_member, get_owner_rotation_log, get_owner_rotation_report.',
+    description: 'The CRM\'s owner rotations (round robins, managed in Settings > Owner rotations): id and name. Use assign_with_owner_rotation to give a record the next owner from one. With the Owner rotations permission you can also read and manage them: get_owner_rotation, create_owner_rotation, update_owner_rotation, archive_owner_rotation, list_archived_owner_rotations, restore_owner_rotation, add_owner_rotation_member, update_owner_rotation_member, remove_owner_rotation_member, get_owner_rotation_log, get_owner_rotation_report.',
     annotations: { readOnlyHint: true }
   }, async () => run(() => rotationsForPicker(pool)));
 
@@ -366,7 +366,7 @@ export function buildServer(p: Principal, icons: { src: string; mimeType: string
 
   server.registerTool('update_owner_rotation', {
     title: 'Update owner rotation',
-    description: 'Changes an owner rotation; only what is given changes. paused with paused_until (ISO time, null = until resumed) and pause_reason. shares: every member id to a whole percent, adding up to 100 (weighted rotations). order: every member id, first to last (in_order rotations). Needs the Owner rotations permission; confirm with the user first.',
+    description: 'Changes an owner rotation; only what is given changes. paused with paused_until (ISO time, null = until resumed) and pause_reason; a paused rotation gives records from n8n, the API and the MCP no owner, but booking pages using it keep taking bookings. shares: every member id to a whole percent, adding up to 100 (weighted rotations). order: every member id, first to last (in_order rotations). Needs the Owner rotations permission; confirm with the user first.',
     inputSchema: z.object({
       rotation_id: rotationIdArg,
       name: z.string().optional(),
@@ -387,9 +387,24 @@ export function buildServer(p: Principal, icons: { src: string; mimeType: string
     return out;
   }));
 
+  server.registerTool('list_archived_owner_rotations', {
+    title: 'List archived owner rotations',
+    description: 'Archived owner rotations (not in list_owner_rotations): id, name, when archived, how many records reached it, and the booking pages still set to it (they take no bookings until it is restored). Needs the Owner rotations permission.',
+    inputSchema: z.object({}),
+    annotations: { readOnlyHint: true }
+  }, async () => run(() => rotationOps.listArchived(p)));
+
+  server.registerTool('restore_owner_rotation', {
+    title: 'Restore owner rotation',
+    description: 'Brings an archived owner rotation back as it was (members, order, pause): it takes records again and booking pages set to it take bookings again. rotation_id from list_archived_owner_rotations. Needs the Owner rotations permission; confirm with the user first.',
+    inputSchema: z.object({ rotation_id: z.string().describe('From list_archived_owner_rotations') }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
+    scopeChallenge: writeChallenge
+  }, async ({ rotation_id }) => run(() => rotationOps.restore(p, rotation_id)));
+
   server.registerTool('archive_owner_rotation', {
     title: 'Archive owner rotation',
-    description: 'Archives an owner rotation: it stops taking records, its log is kept, and booking pages using it stop taking bookings. Needs the Owner rotations permission; confirm with the user first.',
+    description: 'Archives an owner rotation: it stops taking records, its log is kept, and booking pages using it stop taking bookings (tell the user which ones, from get_owner_rotation booking_pages, before archiving). Needs the Owner rotations permission; confirm with the user first.',
     inputSchema: z.object({ rotation_id: rotationIdArg }),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
     scopeChallenge: writeChallenge
@@ -478,7 +493,7 @@ export function buildServer(p: Principal, icons: { src: string; mimeType: string
     requireScope(p, 'write');
     const obj = await objectForWrite(args.object);
     const to = await objectForWrite(args.to_object);
-    await assertUserLinkable(obj, to.api_name);
+    await assertUserAssociable(obj, to.api_name);
     requireObjectPermission(p, obj, 'edit');
     await assertAccessible(pool, obj, p, [args.id], 'edit');
     await assertAccessible(pool, to, p, [args.to_id]);
@@ -1108,7 +1123,7 @@ function registerAdminTools(server: McpServer, p: Principal, req?: FastifyReques
 
   server.registerTool('get_document_template_data', {
     title: 'Get document template data',
-    description: 'The data a template gets for a record (record, lines, company, contact, linked, queries, org, today): what the template can show. Without record_id, the newest record of the template\'s object.',
+    description: 'The data a template gets for a record (record, lines, company, contact, associated, queries, org, today): what the template can show. Without record_id, the newest record of the template\'s object.',
     inputSchema: z.object({ template: templateArg, record_id: z.string().optional(), published: z.boolean().optional().describe('Use the published data sources') }),
     annotations: { readOnlyHint: true }
   }, async ({ template, record_id, published }) => run(async () => {
@@ -1179,7 +1194,7 @@ function registerAdminTools(server: McpServer, p: Principal, req?: FastifyReques
 
   server.registerTool('list_landing_pages', {
     title: 'List landing pages',
-    description: 'Public pages written in HTML (website pages, demo pages for clients), opened at /p/page/#slug without signing in. Lists every one: name, slug, url, draft_url, status (draft or published) and whether the draft has unpublished changes. Read view_guide topic landing_pages before building one.',
+    description: 'Public pages written in HTML (website pages, demo pages for clients), opened at /p/page/<slug> without signing in. Lists every one: name, slug, url, draft_url, status (draft or published) and whether the draft has unpublished changes. Read view_guide topic landing_pages before building one.',
     annotations: { readOnlyHint: true }
   }, async () => run(async () => (await listPages()).map((pg) => pageOut(pg, false))));
 
@@ -1219,7 +1234,7 @@ function registerAdminTools(server: McpServer, p: Principal, req?: FastifyReques
     inputSchema: z.object({
       client_request_id: clientRequestIdArg,
       name: z.string(),
-      slug: z.string().optional().describe('Page address: lowercase letters, digits, dashes, 3 to 60. The page opens at /p/page/#<slug>'),
+      slug: z.string().optional().describe('Page address: lowercase letters, digits, dashes, 3 to 60. The page opens at /p/page/<slug>'),
       description: z.string().optional().describe('For the team; never shown on the page'),
       html: z.string().optional(),
       ...seoArgs

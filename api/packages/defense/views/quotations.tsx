@@ -297,12 +297,12 @@ function Builder({ open, onClose }) {
     let id = editing
     if (id) await updateRecord('quotes', id, props)
     else {
-      const links = [{ object: 'companies', id: companyId }]
-      if (contactId) links.push({ object: 'contacts', id: contactId })
-      if (f.deal_id) links.push({ object: 'deals', id: f.deal_id })
-      if (f.partnership_id) links.push({ object: 'partnerships', id: f.partnership_id })
-      if (f.bom_id) links.push({ object: 'boms', id: f.bom_id })
-      id = (await createRecord('quotes', props, links)).id
+      const associations = [{ object: 'companies', id: companyId }]
+      if (contactId) associations.push({ object: 'contacts', id: contactId })
+      if (f.deal_id) associations.push({ object: 'deals', id: f.deal_id })
+      if (f.partnership_id) associations.push({ object: 'partnerships', id: f.partnership_id })
+      if (f.bom_id) associations.push({ object: 'boms', id: f.bom_id })
+      id = (await createRecord('quotes', props, associations)).id
     }
     if (editing) {
       const was = q || {}

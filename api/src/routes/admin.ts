@@ -148,7 +148,7 @@ interface SharingRuleBody {
 const RULE_ACCESS = ['read', 'edit'];
 
 // Checks a sharing rule against the registry: the filter must compile on the
-// object, and each linked object needs an association label to it.
+// object, and each associated object needs an association label to it.
 async function validateSharingRule(db: Db, b: SharingRuleBody): Promise<SharingRule> {
   if (typeof b.name !== 'string' || b.name.trim() === '') throw badRequest('name is required');
   if (!b.object) throw badRequest('object is required');
@@ -158,24 +158,24 @@ async function validateSharingRule(db: Db, b: SharingRuleBody): Promise<SharingR
   if (!Array.isArray(b.filter_groups) || b.filter_groups.length === 0) throw badRequest('filter_groups needs at least one group');
   compileFilterGroups(anchor, b.filter_groups, [], noneHidden);
   const associations: SharingRule['associations'] = [];
-  for (const [i, link] of (b.associations ?? []).entries()) {
-    if (!link?.object) throw badRequest(`associations[${i}].object is required`);
-    const other = await getObject(link.object);
-    const linkAccess = link.access ?? 'read';
-    if (!RULE_ACCESS.includes(linkAccess)) throw badRequest(`associations[${i}].access must be read or edit`);
-    const labelId = link.label_id ?? null;
+  for (const [i, assoc] of (b.associations ?? []).entries()) {
+    if (!assoc?.object) throw badRequest(`associations[${i}].object is required`);
+    const other = await getObject(assoc.object);
+    const assocAccess = assoc.access ?? 'read';
+    if (!RULE_ACCESS.includes(assocAccess)) throw badRequest(`associations[${i}].access must be read or edit`);
+    const labelId = assoc.label_id ?? null;
     const { rows } = await db.query(
       `select 1 from meta.pc_0004 where record_status = 'active' and ($3::text is null or pc_0004_id = $3)
          and ((from_object_type = $1 and to_object_type = $2) or (from_object_type = $2 and to_object_type = $1)) limit 1`,
       [anchor.object_type_id, other.object_type_id, labelId]
     );
     if (rows.length === 0) {
-      throw badRequest(labelId ? `association label ${labelId} does not link ${anchor.api_name} and ${other.api_name}` : `${other.api_name} cannot be linked to ${anchor.api_name}`);
+      throw badRequest(labelId ? `association label ${labelId} does not associate ${anchor.api_name} and ${other.api_name}` : `${other.api_name} cannot be associated with ${anchor.api_name}`);
     }
     if (associations.some((a) => a.object_type_id === other.object_type_id && a.label_id === labelId)) {
       throw badRequest(`${other.api_name} is listed twice`);
     }
-    associations.push({ object_type_id: other.object_type_id, label_id: labelId, access: linkAccess });
+    associations.push({ object_type_id: other.object_type_id, label_id: labelId, access: assocAccess });
   }
   return { id: 0, name: b.name.trim(), anchor, filterGroups: b.filter_groups, access, associations };
 }

@@ -264,7 +264,7 @@ function DealPanel({ deal, stages, users, roadblocks, me, base, onClose, onSaved
           {alerting && <RedStarForm deal={deal} users={users} roadblocks={roadblocks} me={me} onDone={() => { setAlerting(false); escalations.refresh() }} />}
           <div>
             <div className="sp-section">Points of contact</div>
-            {contacts.loading ? <Loading /> : contacts.error ? <ErrorBox error={contacts.error} /> : !contacts.data.length ? <Empty>No contacts linked. Link them on the deal's page.</Empty> : (
+            {contacts.loading ? <Loading /> : contacts.error ? <ErrorBox error={contacts.error} /> : !contacts.data.length ? <Empty>No contacts associated. Associate them on the deal's page.</Empty> : (
               <Stack gap={8}>
                 {contacts.data.map((c) => (
                   <div key={c.id + (c.label ?? '')}>

@@ -90,7 +90,6 @@ test('the manifest check covers the default menu', () => {
   assert.throws(() => checkManifest('x', nav([], { bottom: [{ type: 'menu' }, { type: 'home' }] })), /only be the first/);
   assert.throws(() => checkManifest('x', nav([], { bottom: [{ type: 'menu' }, { type: 'divider' }] })), /dividers/);
   assert.throws(() => checkManifest('x', nav([{ type: 'menu' }])), /unknown nav item/);
-  assert.throws(() => checkManifest('x', nav([], { bottom_left: 'menu' })), /bottom_left is gone/);
 });
 
 test('the defense menu points only at its own views, core views and known objects', async () => {
@@ -188,7 +187,7 @@ test('the defense quote template parses, its query reads only part names and qua
   const html = await renderLiquid(source, {
     quote: { ...quote, _text: { ...text(quote), payment_terms: 'Net 30', berry_compliant: 'Yes', price_list: 'GSA' } },
     lines: [{ ...line, _text: { ...text(line), berry_compliant: 'No' } }],
-    linked: { partnerships: [{ name: 'Acme VAR' }], boms: [{ name: 'Sensor kit BOM' }] },
+    associated: { partnerships: [{ name: 'Acme VAR' }], boms: [{ name: 'Sensor kit BOM' }] },
     company: { name: 'US Army' }, contact: null, deal: null,
     queries: { kit_parts: [{ name: 'Tripod', sku: 'TP-2', quantity: 1, uom: null }] },
     org: { logo: null, theme: {} }, today: '2026-11-28', now: '2026-11-28T12:00:00Z'
@@ -200,7 +199,7 @@ test('the defense quote template parses, its query reads only part names and qua
   }
   // nothing defense-specific shows when the fields are empty
   const bare = await renderLiquid(source, {
-    quote: { id: '1', name: 'Plain', status: 'draft', currency: 'USD', amount: 0, _text: {} }, lines: [], linked: {}, company: null, contact: null, deal: null,
+    quote: { id: '1', name: 'Plain', status: 'draft', currency: 'USD', amount: 0, _text: {} }, lines: [], associated: {}, company: null, contact: null, deal: null,
     queries: { kit_parts: [] }, org: { logo: null, theme: {} }, today: '2026-11-28', now: '2026-11-28T12:00:00Z'
   });
   for (const gone of ['Terms and shipping', 'Kit contents', 'Estimated freight', 'Notes and special terms', 'Through partner']) assert.ok(!bare.includes(gone), `"${gone}" on an empty quote`);

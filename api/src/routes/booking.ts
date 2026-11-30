@@ -12,7 +12,7 @@ import { readEmailSettings, SettingsError, type BookingEmailKind, type EmailSett
 import { cancelReminders, queueBookingEmails } from '../calendar/booking-emails.js';
 import { wakeMailWorker } from '../mailbox/send.js';
 import { listSenders } from '../mailbox/senders.js';
-import { isAway, isPaused, pickMember } from '../rotations/pick.js';
+import { isAway, pickMember } from '../rotations/pick.js';
 import { advance, loadRotation, logAssignment, pickReason, type Rotation } from '../rotations/service.js';
 import { readVisitorId } from '../page-views.js';
 import { applySubmission, cleanAnswers, publicDefinition, readDefinition, summarize, type FormDefinition } from '../forms.js';
@@ -29,7 +29,7 @@ import { createZoomMeeting, deleteZoomMeeting, loadZoom, moveZoomMeeting, zoomRe
 // the host: the time is checked again against the calendar and CRM meetings,
 // each form is applied like a normal submit (contact upserted by email, its
 // properties overwritten), the event is created on the host's calendar (the
-// provider sends the invite) and the meeting is stored in calls, linked to the
+// provider sends the invite) and the meeting is stored in calls, associated with the
 // contact, the page and the submissions. If anything fails, nothing is kept.
 
 const BOOKING_PRINCIPAL: Principal = {
@@ -204,7 +204,6 @@ async function problems(db: Db, page: BookingPage): Promise<string[]> {
     const rot = await loadRotation(db, page.rotationId).catch(() => null);
     if (!rot) out.push('The owner rotation was removed; pick another or clear it.');
     else {
-      if (isPaused(rot, new Date())) out.push(`The owner rotation "${rot.name}" is paused.`);
       const on = rot.members.filter((m) => m.enabled);
       let withCalendar = 0;
       for (const m of on) if ((await hostConnections(db, m.userId)).length) withCalendar++;
@@ -409,10 +408,12 @@ async function rotationHosts(db: Db, rot: Rotation): Promise<Rotation['members']
   return out;
 }
 
-// Times any member could host (not on time off then); a paused rotation has none.
+// Times any member could host (not on time off then). Pausing a rotation only
+// stops n8n, the API and the MCP; booking pages keep taking bookings. An
+// archived rotation has no times.
 async function rotationSlots(db: Db, page: BookingPage, from: Date, to: Date, fresh: boolean): Promise<Date[]> {
   const rot = await loadRotation(db, page.rotationId!).catch(() => null);
-  if (!rot || isPaused(rot, new Date())) return [];
+  if (!rot) return [];
   const all = new Map<number, Date>();
   for (const m of await rotationHosts(db, rot)) {
     let slots: Date[];
@@ -443,7 +444,7 @@ async function chooseRotationHost(
   client: pg.PoolClient, page: BookingPage, start: Date, contactOwner: string | null
 ): Promise<RotationChoice> {
   const rot = await loadRotation(client, page.rotationId!, true).catch(() => null);
-  if (!rot || isPaused(rot, new Date())) throw new ApiError(503, 'this booking page is not taking bookings right now', 'unavailable');
+  if (!rot) throw new ApiError(503, 'this booking page is not taking bookings right now', 'unavailable');
   const free = new Set<string>();
   const day = { from: new Date(start.getTime() - 86400000), to: new Date(start.getTime() + 86400000) };
   for (const m of await rotationHosts(client, rot)) {
@@ -454,7 +455,8 @@ async function chooseRotationHost(
   if (rot.skipIfOwned && owner && free.has(owner.userId)) {
     return { rot, host: owner.userId, pick: { status: 'kept_existing', member: owner, skipped: [], boosted: false }, kept: true, setOwner: false };
   }
-  const pick = pickMember({ ...rot, skipIfOwned: false }, rot.members, { now: new Date(), at: start, currentOwner: null, available: (m) => free.has(m.userId) });
+  // a paused rotation still hosts booking pages
+  const pick = pickMember({ ...rot, paused: false, skipIfOwned: false }, rot.members, { now: new Date(), at: start, currentOwner: null, available: (m) => free.has(m.userId) });
   if (pick.status !== 'assigned' || !pick.member) throw new ApiError(409, 'that time was just taken, pick another', 'slot_taken');
   return { rot, host: pick.member.userId, pick, kept: false, setOwner: !contactOwner || !rot.skipIfOwned };
 }
@@ -831,7 +833,7 @@ export async function bookingRoutes(app: FastifyInstance) {
             origin,
             ip: req.ip,
             userAgent: (req.headers['user-agent'] ?? '').slice(0, 500) || null,
-            links: [{ object: 'booking_pages', id: page.id }],
+            associations: [{ object: 'booking_pages', id: page.id }],
             visitorId: readVisitorId(b.visitor_id)
           });
           contact ??= r.contact;

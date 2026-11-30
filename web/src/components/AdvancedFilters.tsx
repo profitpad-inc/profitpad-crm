@@ -22,7 +22,7 @@ import '../advanced-filters.css';
 // Lists (pages/ListPage.tsx) pass match, which flips the logic ("all":
 // AND between groups, OR inside) and shows a menu to choose it, and
 // allowCompare, which lets a condition compare with another property (of the
-// record or of its linked records) instead of a value.
+// record or of its associated records) instead of a value.
 
 const TYPE_ICONS: Record<FilterFieldType, typeof Type> = {
   text: Type, number: Hash, date: Calendar, datetime: CalendarClock, dropdown: ListChecks, email: Mail, phone: Phone, other: Paperclip
@@ -60,7 +60,7 @@ export interface AdvancedFiltersProps {
   maxGroups?: number;
   maxFilters?: number;
   // the name of the record a condition picks by its Record ID ("Associated deal:
-  // Record ID is 0000000012", from a record page's linked records card), once
+  // Record ID is 0000000012", from a record page's associated records card), once
   // known: the condition then reads "Associated deal: Acme renewal"
   recordName?: (f: Filter) => string | undefined;
 }
@@ -178,12 +178,12 @@ function ConditionSummary({ fields, field, filter, label, named, onRemove }: {
   fields: FilterField[]; field: FilterField | undefined; filter: Filter; label?: string; named?: string; onRemove: () => void;
 }) {
   const { subject, verb, value } = filterParts(filter, field, fields);
-  const linked = filter.association && !field?.count
+  const associated = filter.association && !field?.count
     ? `Associated ${(field?.group ?? filter.association.object).toLowerCase()}${label ? ` (${label})` : ''}: ` : '';
   return (
     <div className={`af-cond af-summary${field ? '' : ' missing'}`}>
       <span className="af-sentence">
-        {linked && <span className="af-muted-inline">{linked}</span>}
+        {associated && <span className="af-muted-inline">{associated}</span>}
         {named ? <strong>{named}</strong> : <><strong>{subject}</strong> {verb}{value && <> <strong>{value}</strong></>}</>}
       </span>
       <button type="button" className="af-icon af-remove" aria-label="Remove filter" title="Remove filter"
@@ -271,9 +271,9 @@ function Condition({ fields, field, filter, named, cls, labels, onChange, onRemo
 }
 
 // The other side of a comparison: a property of the same kind, of the record
-// itself or of its linked records (a condition already on linked records:
-// the record's own properties, or another property of that linked record),
-// and, when linked records are involved, whether any or every one must meet it.
+// itself or of its associated records (a condition already on associated records:
+// the record's own properties, or another property of that associated record),
+// and, when associated records are involved, whether any or every one must meet it.
 function CompareEditor({ fields, field, filter, cls, onChange }: {
   fields: FilterField[]; field: FilterField; filter: Filter; cls: { input?: string; select?: string }; onChange: (f: Filter) => void;
 }) {
@@ -288,8 +288,8 @@ function CompareEditor({ fields, field, filter, cls, onChange }: {
     ...targets.map((x) => ({ value: x.key, label: x.group ? `${x.group}: ${x.label}` : x.label })),
     ...(key && !targets.some((x) => x.key === key) ? [{ value: key, label: `${to.property} (not available)` }] : [])
   ];
-  const linked = filter.association?.object ?? to.association?.object;
-  const linkedGroup = linked ? (fields.find((x) => x.association?.object === linked)?.group ?? linked).toLowerCase() : '';
+  const associated = filter.association?.object ?? to.association?.object;
+  const associatedGroup = associated ? (fields.find((x) => x.association?.object === associated)?.group ?? associated).toLowerCase() : '';
   return (
     <>
       <Select className={cls.select} value={key} aria-label="Compared with" search
@@ -302,10 +302,10 @@ function CompareEditor({ fields, field, filter, cls, onChange }: {
           onChange({ ...filter, compare_to: next });
         }}
         options={options} />
-      {linked && to.property && (
-        <Select className={cls.select} value={to.quantifier ?? 'any'} aria-label="How many linked records"
+      {associated && to.property && (
+        <Select className={cls.select} value={to.quantifier ?? 'any'} aria-label="How many associated records"
           onChange={(v) => onChange({ ...filter, compare_to: { ...to, quantifier: v === 'all' ? 'all' : 'any' } })}
-          options={[{ value: 'any', label: `for any associated ${linkedGroup}` }, { value: 'all', label: `for every associated ${linkedGroup}` }]} />
+          options={[{ value: 'any', label: `for any associated ${associatedGroup}` }, { value: 'all', label: `for every associated ${associatedGroup}` }]} />
       )}
     </>
   );
@@ -461,7 +461,7 @@ function AddFilterButton({ label, small, onPick, ...source }: PickerSource & { l
 const ALL = '';
 
 // The property picker: two tabs, the record's own properties and
-// "Associated objects" (a row per linked object that opens its properties,
+// "Associated objects" (a row per associated object that opens its properties,
 // with a way back). Typing searches every object at once, grouped under each
 // object's name.
 type PickerRow =
@@ -477,7 +477,7 @@ function PropertyPicker({ anchor, button, fields: allFields, placeholder: basePl
   const [type, setType] = useState(ALL);
   // '' is the record's own properties, else the associated object (its group) being looked at
   const [object, setObject] = useState('');
-  const [tab, setTab] = useState<'own' | 'linked'>('own');
+  const [tab, setTab] = useState<'own' | 'associated'>('own');
   // pinned objects first (contacts, companies, deals in the CRM), then the rest alphabetically
   const groupObject = new Map(allFields.flatMap((f) => (f.group && f.association ? [[f.group, f.association.object] as const] : [])));
   const pinRank = (g: string) => {
@@ -489,7 +489,7 @@ function PropertyPicker({ anchor, button, fields: allFields, placeholder: basePl
   const plural = (g: string) => pluralOf.get(g) ?? g;
   const objectGroups = [...new Set(allFields.flatMap((f) => (f.group ? [f.group] : [])))]
     .sort((a, b) => pinRank(a) - pinRank(b) || plural(a).localeCompare(plural(b)));
-  const hasLinked = !!objectLabel && (objectGroups.length > 0 || !!loading);
+  const hasAssociated = !!objectLabel && (objectGroups.length > 0 || !!loading);
   const [active, setActive] = useState(0);
   const [pos, setPos] = useState<{ top: number; left: number; maxHeight: number }>({ top: anchor.bottom + 6, left: anchor.left, maxHeight: 420 });
   const popRef = useRef<HTMLDivElement>(null);
@@ -507,7 +507,7 @@ function PropertyPicker({ anchor, button, fields: allFields, placeholder: basePl
   const rows: PickerRow[] = [];
   if (object) {
     for (const f of scope) if (matches(f)) rows.push({ kind: 'field', field: f });
-  } else if (tab === 'own' || !hasLinked) {
+  } else if (tab === 'own' || !hasAssociated) {
     for (const f of scope) if (matches(f)) rows.push({ kind: 'field', field: f });
   } else {
     const objects = objectGroups.filter((g) => !q || plural(g).toLowerCase().includes(q) || g.toLowerCase().includes(q));
@@ -516,17 +516,17 @@ function PropertyPicker({ anchor, button, fields: allFields, placeholder: basePl
   }
   const pickable = rows.flatMap((r, i) => (r.kind === 'field' || r.kind === 'object' ? [i] : []));
   const placeholder = object ? `Search ${object.toLowerCase()} properties`
-    : hasLinked ? (tab === 'linked' ? 'Search associated objects' : `Search ${objectLabel!.toLowerCase()} properties`) : basePlaceholder;
-  // a linked object's icon, from its api name (fields carry it), else a generic one
+    : hasAssociated ? (tab === 'associated' ? 'Search associated objects' : `Search ${objectLabel!.toLowerCase()} properties`) : basePlaceholder;
+  // an associated object's icon, from its api name (fields carry it), else a generic one
   const iconFor = (group: string): ObjectIconType => {
     const name = allFields.find((f) => f.group === group)?.association?.object;
     return (name && objectIcon?.(name)) || Boxes;
   };
-  const showTabs = hasLinked && !object;
+  const showTabs = hasAssociated && !object;
 
   function open(group: string) {
     // back from an object returns to the list of objects
-    if (!group && object) setTab('linked');
+    if (!group && object) setTab('associated');
     setObject(group);
     setQuery('');
     setType(ALL);
@@ -598,7 +598,7 @@ function PropertyPicker({ anchor, button, fields: allFields, placeholder: basePl
           <button type="button" role="tab" aria-selected={tab === 'own'} className={tab === 'own' ? 'on' : undefined} onClick={() => { setTab('own'); inputRef.current?.focus(); }}>
             {objectLabel} properties
           </button>
-          <button type="button" role="tab" aria-selected={tab === 'linked'} className={tab === 'linked' ? 'on' : undefined} onClick={() => { setTab('linked'); setType(ALL); inputRef.current?.focus(); }}>
+          <button type="button" role="tab" aria-selected={tab === 'associated'} className={tab === 'associated' ? 'on' : undefined} onClick={() => { setTab('associated'); setType(ALL); inputRef.current?.focus(); }}>
             Associated objects
           </button>
         </div>
@@ -611,7 +611,7 @@ function PropertyPicker({ anchor, button, fields: allFields, placeholder: basePl
           <span className="af-picker-crumb-title">{object} properties</span>
         </div>
       )}
-      {types.length > 1 && !(showTabs && tab === 'linked') && (
+      {types.length > 1 && !(showTabs && tab === 'associated') && (
         <div className="af-picker-type">
           <SlidersHorizontal size={14} aria-hidden />
           <Select className="af-picker-type-select" value={type} aria-label="Field type" onChange={setType}
@@ -648,7 +648,7 @@ function PropertyPicker({ anchor, button, fields: allFields, placeholder: basePl
           );
         })}
         {pickable.length === 0 && !(loading && !q && !object) && (
-          <p className="af-muted af-picker-none">{!object && tab === 'linked' && hasLinked ? 'No associated objects match.' : 'No properties match.'}</p>
+          <p className="af-muted af-picker-none">{!object && tab === 'associated' && hasAssociated ? 'No associated objects match.' : 'No properties match.'}</p>
         )}
       </div>
     </div>,

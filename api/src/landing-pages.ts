@@ -11,7 +11,7 @@ import { applyEdits, sourceExcerpt, type SourceEdit } from './views.js';
 import { getBrowser, slot } from './render.js';
 
 // Landing pages (migration 0118): public pages written as plain HTML, opened
-// at /p/page/#<slug> without signing in. Admins' AI writes them through the
+// at /p/page/<slug> without signing in. Admins' AI writes them through the
 // API or MCP like custom views: a draft, published when the user says so.
 //
 // The page shell (web/p/page/, web/src/public/page.ts) asks
@@ -237,11 +237,10 @@ const contentBase = trim(process.env.PAGES_URL) || trim(process.env.PUBLIC_API_U
 
 // /p/page/<slug>: the shell with the page's title, description and preview
 // image in its <head> (served by the API, pageShellHtml), so search engines
-// and link previews see them. /p/page/#<slug> (the first form) still works.
+// and link previews see them. Drafts and preview links open there too.
 export const pageUrl = (slug: string) => `${uiBase}/p/page/${slug}`;
-export const pageHashUrl = (slug: string) => `${uiBase}/p/page/#${slug}`;
-export const pageDraftUrl = (slug: string) => `${uiBase}/p/page/?draft=1#${slug}`;
-export const pagePreviewUrl = (slug: string, token: string) => `${uiBase}/p/page/?preview=${token}#${slug}`;
+export const pageDraftUrl = (slug: string) => `${uiBase}/p/page/${slug}?draft=1`;
+export const pagePreviewUrl = (slug: string, token: string) => `${uiBase}/p/page/${slug}?preview=${token}`;
 const htmlUrl = (slug: string) => `${contentBase}/v1/public/pages/${encodeURIComponent(slug)}/html`;
 
 const hostOf = (url: string) => {
@@ -466,9 +465,8 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 export async function pageStats(idOrSlug: string, days = 30) {
   const page = await loadPage(pool, idOrSlug);
   const n = Math.min(Math.max(Math.round(days), 1), 365);
-  // form submissions record the shell's address: /p/page/<slug> or /p/page/...#<slug>
-  const slug = escapeRe(page.slug);
-  const pattern = `/p/page/(${slug}([/?#]|$)|[^#]*#${slug}$)`;
+  // form submissions record the shell's address, /p/page/<slug>
+  const pattern = `/p/page/${escapeRe(page.slug)}([/?#]|$)`;
   const { rows } = await pool.query(
     `with d as (select generate_series(current_date - ($2::int - 1), current_date, interval '1 day')::date as day),
      v as (select day, views from ui.landing_page_views where page_id = $1 and day > current_date - $2::int),
@@ -870,7 +868,6 @@ export function pageOut(pg: LandingPageRow, withHtml = true) {
     status: pg.status,
     url_path: `/p/page/${pg.slug}`,
     url: pageUrl(pg.slug),
-    hash_url: pageHashUrl(pg.slug),
     draft_url: pageDraftUrl(pg.slug),
     unpublished_changes: hasUnpublishedChanges(pg),
     published_at: pg.published_at,

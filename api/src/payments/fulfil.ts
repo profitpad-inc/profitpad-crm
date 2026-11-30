@@ -4,7 +4,7 @@ import { getObject } from '../registry.js';
 import { createRecord, updateRecord } from '../records.js';
 
 // Payment records made by the system: Stripe webhooks and e-Transfers a
-// customer reports from a public page. Payments are linked to the quote or
+// customer reports from a public page. Payments are associated with the quote or
 // invoice they pay (and its contacts and companies); markPaymentSucceeded is
 // the one place that marks an invoice paid or accepts a quote because of a
 // payment.
@@ -40,7 +40,7 @@ export const TABLE: Record<Payable, { table: string; id: string }> = {
   invoices: { table: 'pc_0023', id: 'pc_0023_id' }
 };
 
-export interface LinkedPayment {
+export interface AssociatedPayment {
   id: string;
   status: string | null;
   method: string | null;
@@ -50,7 +50,7 @@ export interface LinkedPayment {
 }
 
 // Payments made through these features (they have a purpose), newest first.
-export async function linkedPayments(db: pg.PoolClient | pg.Pool, object: Payable, recordId: string): Promise<LinkedPayment[]> {
+export async function associatedPayments(db: pg.PoolClient | pg.Pool, object: Payable, recordId: string): Promise<AssociatedPayment[]> {
   const { rows } = await db.query(
     `select p.pc_0024_id as id, p.status[1] as status, p.method[1] as method, p.purpose[1] as purpose, p.amount, p.paid_at
      from crm.associations_both a
@@ -78,7 +78,7 @@ export interface NewPayment {
   paymentIntentId?: string | null;
 }
 
-// Creates the payment linked to the quote or invoice and the contacts and
+// Creates the payment associated with the quote or invoice and the contacts and
 // companies on it.
 export async function createPayment(client: pg.PoolClient, p: NewPayment): Promise<string> {
   const { table } = TABLE[p.object];
@@ -87,7 +87,7 @@ export async function createPayment(client: pg.PoolClient, p: NewPayment): Promi
      where object_type_id = $1 and record_id = $2 and other_object_type_id in ('pc_0010', 'pc_0011')`,
     [table, p.recordId]
   );
-  const links = [
+  const associations = [
     { object: p.object, id: p.recordId },
     ...people.map((r) => ({ object: r.other_object_type_id === 'pc_0010' ? 'contacts' : 'companies', id: r.other_record_id as string }))
   ];
@@ -109,7 +109,7 @@ export async function createPayment(client: pg.PoolClient, p: NewPayment): Promi
       stripe_payment_intent_id: p.paymentIntentId ?? null,
       ...(p.status === 'succeeded' ? { paid_at: new Date().toISOString() } : {})
     },
-    links
+    associations
   );
 }
 
@@ -119,7 +119,7 @@ export async function setPaymentStatus(client: pg.PoolClient, paymentId: string,
 
 // A paid quote gets a paid invoice for what was paid, with no number (staff
 // fill it in): the deposit, or the full amount with the quote's lines copied.
-// Linked to the quote, the payment and the quote's deals, contacts and
+// Associated with the quote, the payment and the quote's deals, contacts and
 // companies.
 async function invoiceForQuotePayment(
   client: pg.PoolClient,

@@ -11,7 +11,7 @@ interface QuotePreviewOut {
   warnings: string[];
 }
 
-// A quote's Preview tab: the quote drawn by its document template (the linked
+// A quote's Preview tab: the quote drawn by its document template (the associated
 // one, else the default), as the customer sees it on their page and in the PDF
 // (GET /v1/quotes/:id/preview). Drawn again when the quote changes, or on Refresh
 // (a changed line does not always touch the quote itself).

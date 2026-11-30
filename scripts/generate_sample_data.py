@@ -199,8 +199,8 @@ class Generator:
     def __init__(self, api_key):
         self.key = api_key
         self.ids = {}
-        self.links = []  # (from_object, from_id, to_object, to_id, label_id)
-        self.accept_later = []  # quotes accepted after their line items are linked
+        self.associations = []  # (from_object, from_id, to_object, to_id, label_id)
+        self.accept_later = []  # quotes accepted after their line items are associated
 
     def call(self, method, path, body=None):
         return request(self.key, method, path, body)
@@ -227,13 +227,13 @@ class Generator:
             raise ApiError("PUT /v1/files/%s/content -> %s: %s" % (start["id"], err.code, err.read().decode(errors="replace")))
         return start["id"]
 
-    def link(self, from_obj, from_id, to_obj, to_id, label_id=None):
-        self.links.append((from_obj, from_id, to_obj, to_id, label_id))
+    def associate(self, from_obj, from_id, to_obj, to_id, label_id=None):
+        self.associations.append((from_obj, from_id, to_obj, to_id, label_id))
 
-    def link_some(self, from_obj, to_obj, lo, hi, label_id=None):
+    def associate_some(self, from_obj, to_obj, lo, hi, label_id=None):
         for fid in self.ids[from_obj]:
             for tid in random.sample(self.ids[to_obj], min(len(self.ids[to_obj]), random.randint(lo, hi))):
-                self.link(from_obj, fid, to_obj, tid, label_id)
+                self.associate(from_obj, fid, to_obj, tid, label_id)
 
     def owners(self):
         return [[u] for u in self.ids["users"]]
@@ -264,7 +264,7 @@ class Generator:
 
         self.create("teams", [{"name": n, "description": "%s team" % n} for n in ["Sales", "Support", "Operations"]])
         for uid in self.ids["users"]:
-            self.link("users", uid, "teams", random.choice(self.ids["teams"]), label("users", "teams", "Team"))
+            self.associate("users", uid, "teams", random.choice(self.ids["teams"]), label("users", "teams", "Team"))
 
         # companies and contacts
         companies = []
@@ -309,11 +309,11 @@ class Generator:
         people_at = {co: [] for co in company_ids}
         for cid in contact_ids:
             people_at[company_of[cid]].append(cid)
-            self.link("contacts", cid, "companies", company_of[cid])
-        # a few colleagues linked to each other
+            self.associate("contacts", cid, "companies", company_of[cid])
+        # a few colleagues associated with each other
         pairs = [p[:2] for p in people_at.values() if len(p) >= 2][:5]
         for a, b in pairs:
-            self.link("contacts", a, "contacts", b)
+            self.associate("contacts", a, "contacts", b)
 
         def colleagues(cid, lo, hi):
             """cid plus up to hi - 1 others at the same company (at least lo in all when there are enough)."""
@@ -331,7 +331,7 @@ class Generator:
                     for i, p in enumerate(PRODUCTS[:COUNTS["products"]])]
         self.create("products", products)
         active_products = [(pid, p) for pid, p in zip(self.ids["products"], products) if p["active"] == "true"]
-        line_rows, line_links = [], []  # line_links[i] = (product id, parent object, parent index)
+        line_rows, line_associations = [], []  # line_associations[i] = (product id, parent object, parent index)
 
         def pick_lines():
             """1 to 4 (product id, product, quantity, discount) for a deal, order or cart"""
@@ -343,7 +343,7 @@ class Generator:
             total = 0
             for pid, p, qty, discount in picked:
                 line_rows.append({"name": p["name"], "sku": p["sku"], "quantity": qty, "unit_price": p["unit_price"], "discount": discount})
-                line_links.append((pid, parent, index))
+                line_associations.append((pid, parent, index))
                 total += qty * p["unit_price"] - discount
             return round(total, 2)
 
@@ -365,9 +365,9 @@ class Generator:
         deal_ids = self.create("deals", deals)
         deals_of = {cid: [] for cid in contact_ids}
         for did, co, people in zip(deal_ids, deal_company, deal_contacts):
-            self.link("deals", did, "companies", co)
+            self.associate("deals", did, "companies", co)
             for cid in people:
-                self.link("deals", did, "contacts", cid)
+                self.associate("deals", did, "contacts", cid)
                 deals_of[cid].append(did)
 
         def maybe_deal(cid):
@@ -382,8 +382,8 @@ class Generator:
                                  "created_at": iso(past(200))} for people in ticket_contacts])
         for tid, people in zip(self.ids["tickets"], ticket_contacts):
             for cid in people:
-                self.link("tickets", tid, "contacts", cid)
-            self.link("tickets", tid, "companies", company_of[people[0]])
+                self.associate("tickets", tid, "contacts", cid)
+            self.associate("tickets", tid, "companies", company_of[people[0]])
 
         services = []
         for _ in range(COUNTS["services"]):
@@ -392,7 +392,7 @@ class Generator:
                              "description": sentence(), "status": random.choice(["planned", "active", "completed", "cancelled"]),
                              "start_date": day(start), "end_date": day(start + timedelta(days=365)), "owner": owner()})
         self.create("services", services)
-        self.link_some("services", "companies", 1, 1)
+        self.associate_some("services", "companies", 1, 1)
 
         # quotes: one per deal that got as far as a proposal, with the deal's line
         # items; the status follows the deal's stage
@@ -404,15 +404,15 @@ class Generator:
             quote_status.append(status)
             row = {"name": "Quote Q-%s-%03d" % (RUN.upper(), q), "expiration_date": day(future(60)),
                    "amount": add_lines("quotes", q, deal_lines[n]), "currency": "USD"}
-            # an accepted quote takes no new line items: it is accepted after they are linked
+            # an accepted quote takes no new line items: it is accepted after they are associated
             if status != "accepted":
                 row["status"] = status
             quotes.append(row)
         quote_ids = self.create("quotes", quotes)
         self.accept_later = [qid for qid, st in zip(quote_ids, quote_status) if st == "accepted"]
         for qid, n in zip(quote_ids, quoted):
-            self.link("quotes", qid, "deals", deal_ids[n])
-            self.link("quotes", qid, "contacts", deal_contacts[n][0])
+            self.associate("quotes", qid, "deals", deal_ids[n])
+            self.associate("quotes", qid, "contacts", deal_contacts[n][0])
 
         # invoices: for won deals (any deal when none was won), same lines and amount
         won = [n for n, d in enumerate(deals) if d["stage"] == "closed_won"] or list(range(len(deals)))
@@ -425,9 +425,9 @@ class Generator:
         self.create("invoices", invoices)
         invoice_ids = self.ids["invoices"]
         for iid, n in zip(invoice_ids, invoiced):
-            self.link("invoices", iid, "deals", deal_ids[n])
-            self.link("invoices", iid, "companies", deal_company[n])
-            self.link("invoices", iid, "contacts", deal_contacts[n][0])
+            self.associate("invoices", iid, "deals", deal_ids[n])
+            self.associate("invoices", iid, "companies", deal_company[n])
+            self.associate("invoices", iid, "contacts", deal_contacts[n][0])
 
         # payments: one per open or paid invoice, for its amount, from its contact
         paid = [i for i, st in enumerate(invoice_status) if st in ("open", "paid")][:COUNTS["payments"]]
@@ -436,27 +436,27 @@ class Generator:
                                   "method": random.choice(["card", "ach", "check", "cash", "other"]), "paid_at": iso(past(120))}
                                  for k, i in enumerate(paid)])
         for pid, i in zip(self.ids["payments"], paid):
-            self.link("payments", pid, "invoices", invoice_ids[i])
-            self.link("payments", pid, "contacts", deal_contacts[invoiced[i]][0])
+            self.associate("payments", pid, "invoices", invoice_ids[i])
+            self.associate("payments", pid, "contacts", deal_contacts[invoiced[i]][0])
 
         cart_people = [random.choice(contact_ids) for _ in range(COUNTS["carts"])]
         self.create("carts", [{"name": "Cart %d" % i, "status": random.choice(["open", "abandoned", "converted"]),
                                "amount": add_lines("carts", i, pick_lines()), "currency": "USD"} for i in range(COUNTS["carts"])])
         for cart, cid in zip(self.ids["carts"], cart_people):
-            self.link("carts", cart, "contacts", cid)
+            self.associate("carts", cart, "contacts", cid)
 
         order_people = [random.choice(contact_ids) for _ in range(COUNTS["orders"])]
         self.create("orders", [{"name": "Order %d" % (7000 + i), "order_number": "ORD-%s-%04d" % (RUN.upper(), i),
                                 "status": random.choice(["pending", "processing", "fulfilled", "cancelled"]),
                                 "amount": add_lines("orders", i, pick_lines()), "currency": "USD"} for i in range(COUNTS["orders"])])
         for oid, cid in zip(self.ids["orders"], order_people):
-            self.link("orders", oid, "contacts", cid)
-            self.link("orders", oid, "companies", company_of[cid])
+            self.associate("orders", oid, "contacts", cid)
+            self.associate("orders", oid, "companies", company_of[cid])
 
         self.create("lines", line_rows)
-        for lid, (pid, parent, index) in zip(self.ids["lines"], line_links):
-            self.link("lines", lid, "products", pid)
-            self.link("lines", lid, parent, self.ids[parent][index])
+        for lid, (pid, parent, index) in zip(self.ids["lines"], line_associations):
+            self.associate("lines", lid, "products", pid)
+            self.associate("lines", lid, parent, self.ids[parent][index])
 
         # activities: each about one contact (sometimes a colleague too), owned by
         # the contact's owner, and about one of that contact's deals now and then
@@ -475,12 +475,12 @@ class Generator:
         self.create("calls", calls)
         for call, (people, did) in zip(self.ids["calls"], call_about):
             for cid in people:
-                self.link("calls", call, "contacts", cid)
+                self.associate("calls", call, "contacts", cid)
             if did:
-                self.link("calls", call, "deals", did)
+                self.associate("calls", call, "deals", did)
 
         # emails: threads between a contact and the contact's owner; the addresses
-        # are theirs, and the email is linked to the people on it and their company
+        # are theirs, and the email is associated with the people on it and their company
         threads = []
         for t in range(30):
             cid = random.choice(with_email)
@@ -505,18 +505,18 @@ class Generator:
         for i, eid in enumerate(self.ids["emails"]):
             cid, cc, _ = threads[i % len(threads)]
             for c in [cid] + cc:
-                self.link("emails", eid, "contacts", c)
-            self.link("emails", eid, "companies", company_of[cid])
+                self.associate("emails", eid, "contacts", c)
+            self.associate("emails", eid, "companies", company_of[cid])
 
         def about_contacts(obj, rows_for):
             """creates obj rows, each about one contact (and maybe one of their deals)"""
             about = [random.choice(contact_ids) for _ in range(COUNTS[obj])]
             self.create(obj, [rows_for(cid) for cid in about])
             for rid, cid in zip(self.ids[obj], about):
-                self.link(obj, rid, "contacts", cid)
+                self.associate(obj, rid, "contacts", cid)
                 did = maybe_deal(cid)
                 if did:
-                    self.link(obj, rid, "deals", did)
+                    self.associate(obj, rid, "deals", did)
 
         about_contacts("notes", lambda cid: {"name": "Note", "body": "**%s**\n\n%s" % (random.choice(WORDS).capitalize(), sentence(15)),
                                              "owner": contact_of(cid)[1], "created_at": iso(past(200))})
@@ -532,10 +532,10 @@ class Generator:
         print("  %-32s %4d records" % ("files", len(self.ids["files"])))
         for fid in self.ids["files"]:
             cid = random.choice(contact_ids)
-            self.link("files", fid, "contacts", cid)
+            self.associate("files", fid, "contacts", cid)
             did = maybe_deal(cid)
             if did:
-                self.link("files", fid, "deals", did)
+                self.associate("files", fid, "deals", did)
 
         self.email_marketing(contact_ids, contact_row, contact_email)
 
@@ -545,7 +545,7 @@ class Generator:
                           "definition": json.dumps({"fields": ["first_name", "last_name", "email"]})})
         self.create("forms", forms)
 
-        # a submission carries the name and email of the contact it is linked to
+        # a submission carries the name and email of the contact it is associated with
         submitters = [random.choice(with_email) for _ in range(COUNTS["form_submissions"])]
         subs = []
         for i, cid in enumerate(submitters):
@@ -555,10 +555,10 @@ class Generator:
                          "submission_values": json.dumps({"first_name": row["first_name"], "last_name": row["last_name"],
                                                           "email": contact_email[cid]})})
         self.create("form_submissions", subs)
-        # only the system links submissions to their forms (on a real submission),
+        # only the system associates submissions with their forms (on a real submission),
         # so these keep just their form_id
         for sid, cid in zip(self.ids["form_submissions"], submitters):
-            self.link("form_submissions", sid, "contacts", cid)
+            self.associate("form_submissions", sid, "contacts", cid)
 
         events = []
         for i in range(COUNTS["marketing_events"]):
@@ -575,8 +575,8 @@ class Generator:
              "registered_at": iso(past(120)), "attendance_seconds": random.randint(0, 7200)}
             for i in range(COUNTS["marketing_event_participations"])])
         for pid in self.ids["marketing_event_participations"]:
-            self.link("marketing_event_participations", pid, "marketing_events", random.choice(self.ids["marketing_events"]))
-            self.link("marketing_event_participations", pid, "contacts", random.choice(self.ids["contacts"]))
+            self.associate("marketing_event_participations", pid, "marketing_events", random.choice(self.ids["marketing_events"]))
+            self.associate("marketing_event_participations", pid, "contacts", random.choice(self.ids["contacts"]))
 
         keys = ["viewed_pricing", "started_trial", "downloaded_guide", "visited_portal", "opened_quote"]
         self.create("object_events", [{"name": k.replace("_", " ").capitalize(), "event_key": "%s.%s" % (k, RUN),
@@ -586,8 +586,8 @@ class Generator:
              "event_properties": json.dumps({"page": "/pricing", "seconds": random.randint(5, 300)}), "source": "website"}
             for i in range(COUNTS["object_event_occurrences"])])
         for oid in self.ids["object_event_occurrences"]:
-            self.link("object_event_occurrences", oid, "contacts", random.choice(self.ids["contacts"]))
-            self.link("object_event_occurrences", oid, "object_events", random.choice(self.ids["object_events"]))
+            self.associate("object_event_occurrences", oid, "contacts", random.choice(self.ids["contacts"]))
+            self.associate("object_event_occurrences", oid, "object_events", random.choice(self.ids["object_events"]))
 
         self.landing_pages()
         self.associate_all()
@@ -640,15 +640,15 @@ class Generator:
                      {"name": "Shared dashboards launch", "preheader": "Build a view once, share it with everyone"},
                      {"name": "Live demo invite", "preheader": "30 minutes, next Thursday"}]
         newsletter, nurture, launch, demo = self.create("email_campaigns", campaigns)
-        self.link("email_templates", tids["Monthly newsletter"], "email_campaigns", newsletter)
-        self.link("email_campaigns", newsletter, "lists", customers_list)
-        self.link("email_templates", tids["Welcome"], "email_campaigns", nurture)
-        self.link("email_campaigns", nurture, "lists", leads_list)
-        self.link("email_templates", tids["Product update"], "email_campaigns", launch)
-        self.link("email_campaigns", launch, "lists", customers_list)
-        self.link("email_templates", tids["Webinar invite"], "email_campaigns", demo)
-        self.link("email_campaigns", demo, "lists", leads_list)
-        self.link("email_campaigns", demo, "lists", customers_list)
+        self.associate("email_templates", tids["Monthly newsletter"], "email_campaigns", newsletter)
+        self.associate("email_campaigns", newsletter, "lists", customers_list)
+        self.associate("email_templates", tids["Welcome"], "email_campaigns", nurture)
+        self.associate("email_campaigns", nurture, "lists", leads_list)
+        self.associate("email_templates", tids["Product update"], "email_campaigns", launch)
+        self.associate("email_campaigns", launch, "lists", customers_list)
+        self.associate("email_templates", tids["Webinar invite"], "email_campaigns", demo)
+        self.associate("email_campaigns", demo, "lists", leads_list)
+        self.associate("email_campaigns", demo, "lists", customers_list)
 
         def first_step(cid):
             step = self.call("GET", "/v1/email/campaigns/%s/steps" % cid)["steps"][0]
@@ -671,7 +671,7 @@ class Generator:
             print("  could not set up the campaign emails: %s" % err)
 
     def accept_quotes(self):
-        """Quotes for won deals are accepted once their line items are linked."""
+        """Quotes for won deals are accepted once their line items are associated."""
         for qid in self.accept_later:
             try:
                 self.call("PATCH", "/v1/objects/quotes/%s" % qid, {"properties": {"status": "accepted"}})
@@ -696,10 +696,10 @@ class Generator:
         print("  %-32s %4d records (published)" % ("landing_pages", len(ids)))
 
     def associate_all(self):
-        print("Creating %d associations" % len(self.links))
+        print("Creating %d associations" % len(self.associations))
 
-        def one(link):
-            from_obj, from_id, to_obj, to_id, label_id = link
+        def one(association):
+            from_obj, from_id, to_obj, to_id, label_id = association
             body = {"label_id": label_id} if label_id else {}
             try:
                 self.call("PUT", "/v1/objects/%s/%s/associations/%s/%s" % (from_obj, from_id, to_obj, to_id), body)
@@ -708,8 +708,8 @@ class Generator:
                 return str(err)
 
         with ThreadPoolExecutor(max_workers=8) as pool:
-            errors = [e for e in pool.map(one, self.links) if e]
-        print("  %d created, %d failed" % (len(self.links) - len(errors), len(errors)))
+            errors = [e for e in pool.map(one, self.associations) if e]
+        print("  %d created, %d failed" % (len(self.associations) - len(errors), len(errors)))
         for e in errors[:5]:
             print("  failed:", e)
 

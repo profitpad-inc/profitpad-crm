@@ -24,7 +24,7 @@ export interface EmailRecordFields {
 }
 
 export async function insertEmailRecord(
-  client: pg.PoolClient, f: EmailRecordFields, links: { object: string; id: string }[]
+  client: pg.PoolClient, f: EmailRecordFields, associations: { object: string; id: string }[]
 ): Promise<string> {
   const { rows } = await client.query(
     `insert into crm.pc_0031 (name, subject, body, from_address, to_addresses, direction, status, stream, reply_token, owner, logged_via)
@@ -32,7 +32,7 @@ export async function insertEmailRecord(
     [f.subject.slice(0, 500), f.body, f.from, f.to, f.stream, f.replyToken, f.ownerUserId ? [f.ownerUserId] : null]
   );
   const id = rows[0].id as string;
-  for (const l of links) await client.query('select meta.associate($1, $2, $3, $4)', ['pc_0031', id, l.object, l.id]);
+  for (const l of associations) await client.query('select meta.associate($1, $2, $3, $4)', ['pc_0031', id, l.object, l.id]);
   return id;
 }
 

@@ -303,7 +303,7 @@ function Middle({ tab, recordId, activity, changes, composing, setComposing }) {
       {activity.loading ? <Loading /> : activity.error ? <ErrorBox error={activity.error} /> : !items.length ? (
         <div className="rp-empty-stream">
           <b>{kind ? `No ${TABS.find((t) => t.key === kind)?.label.toLowerCase()} yet` : 'No activity yet'}</b>
-          <div className="muted" style={{ marginTop: 8 }}>Calls, emails, notes and tasks linked to this {LABEL} show here, newest first.</div>
+          <div className="muted" style={{ marginTop: 8 }}>Calls, emails, notes and tasks associated with this {LABEL} show here, newest first.</div>
         </div>
       ) : (
         <div className="rp-box">{items.map((a) => <ActivityItem key={`${a.kind}:${a.id}`} item={a} />)}</div>

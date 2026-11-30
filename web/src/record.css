@@ -225,7 +225,7 @@
 }
 .record-page .activity-item.open:hover { background: var(--page-background); }
 /* above the sticky day headings only while the associations popover is open */
-.record-page .activity-item.open:has(.activity-links-pop) { z-index: 3; }
+.record-page .activity-item.open:has(.activity-associations-pop) { z-index: 3; }
 .record-page .activity-item.open:hover .activity-icon { box-shadow: 0 0 0 3px var(--page-background); }
 .activity-toggle {
   display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; padding: 0; border: 0; background: none;
@@ -259,30 +259,30 @@
 .activity-foot { display: flex; justify-content: flex-end; padding-top: 10px; border-top: 1px solid var(--hairline); }
 
 /* The associations popover on an opened activity */
-.activity-links { position: relative; }
-.activity-links-trigger { display: inline-flex; align-items: center; gap: 4px; padding: 2px 0; border: 0; background: none; font: inherit; font-weight: 600; color: var(--text); cursor: pointer; }
-.activity-links-pop {
+.activity-associations { position: relative; }
+.activity-associations-trigger { display: inline-flex; align-items: center; gap: 4px; padding: 2px 0; border: 0; background: none; font: inherit; font-weight: 600; color: var(--text); cursor: pointer; }
+.activity-associations-pop {
   position: absolute; right: 0; top: calc(100% + 6px); z-index: 20; display: grid; grid-template-columns: 170px minmax(0, 1fr);
   width: min(520px, calc(100vw - 48px)); max-height: 340px; background: var(--page-background);
   border: 1px solid var(--border); border-radius: var(--radius-lg); box-shadow: var(--shadow-pop); overflow: hidden;
 }
-.activity-links-pop.up { top: auto; bottom: calc(100% + 6px); }
-.activity-links-nav { display: flex; flex-direction: column; padding: 6px; border-right: 1px solid var(--border); overflow: auto; }
-.activity-links-nav button {
+.activity-associations-pop.up { top: auto; bottom: calc(100% + 6px); }
+.activity-associations-nav { display: flex; flex-direction: column; padding: 6px; border-right: 1px solid var(--border); overflow: auto; }
+.activity-associations-nav button {
   display: flex; justify-content: space-between; gap: 8px; padding: 7px 10px; border: 0; border-radius: var(--radius-sm);
   background: none; font: inherit; font-size: 13px; text-align: left; color: var(--text); cursor: pointer;
 }
-.activity-links-nav button:hover { background: var(--surface); }
-.activity-links-nav button.active { background: var(--surface); font-weight: 600; }
-.activity-links-nav .num { color: var(--muted-text); }
-.activity-links-list { display: flex; flex-direction: column; gap: 10px; padding: 10px 12px; overflow: auto; }
-.activity-links-list input { font-size: 13px; padding: 6px 10px; }
-.activity-links-head { font-size: 12px; font-weight: 600; color: var(--muted-text); margin-bottom: 2px; }
-.activity-links-row { display: flex; align-items: center; gap: 8px; padding: 4px 6px; margin: 0 -6px; border-radius: var(--radius-sm); font-size: 13.5px; }
-.activity-links-row:hover { background: var(--surface); }
-.activity-links-row input[type="checkbox"] { flex-shrink: 0; width: auto; margin: 0; }
-.activity-links-row a { color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.activity-links-row .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity-associations-nav button:hover { background: var(--surface); }
+.activity-associations-nav button.active { background: var(--surface); font-weight: 600; }
+.activity-associations-nav .num { color: var(--muted-text); }
+.activity-associations-list { display: flex; flex-direction: column; gap: 10px; padding: 10px 12px; overflow: auto; }
+.activity-associations-list input { font-size: 13px; padding: 6px 10px; }
+.activity-associations-head { font-size: 12px; font-weight: 600; color: var(--muted-text); margin-bottom: 2px; }
+.activity-associations-row { display: flex; align-items: center; gap: 8px; padding: 4px 6px; margin: 0 -6px; border-radius: var(--radius-sm); font-size: 13.5px; }
+.activity-associations-row:hover { background: var(--surface); }
+.activity-associations-row input[type="checkbox"] { flex-shrink: 0; width: auto; margin: 0; }
+.activity-associations-row a { color: var(--text); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.activity-associations-row .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .record-page .timeline > .empty-state { margin-top: 4px; }
 .record-page .timeline > .table-skeleton { margin-top: 4px; }
 
@@ -325,8 +325,8 @@
   padding-top: 0; display: grid; grid-template-columns: minmax(0, 150px) minmax(0, 1fr); gap: 2px 12px; align-items: start; min-height: 22px;
 }
 .change-what { font-weight: 600; font-size: 13.5px; overflow-wrap: anywhere; }
-.change-batch .change-values, .change-batch .change-links { margin-top: 0; }
-.change-batch .change-links { flex-direction: row; flex-wrap: wrap; gap: 2px 14px; }
+.change-batch .change-values, .change-batch .change-associations { margin-top: 0; }
+.change-batch .change-associations { flex-direction: row; flex-wrap: wrap; gap: 2px 14px; }
 @media (max-width: 640px) {
   .change-batch-head { flex-wrap: wrap; gap: 4px 10px; padding-right: 0; }
   .record-page .change-batch .change-body { grid-template-columns: minmax(0, 1fr); }
@@ -342,21 +342,21 @@
 }
 .change-actor { color: var(--text); font-weight: 500; font-size: 13px; }
 
-/* Links: the rail marker is the link icon itself, and the linked records read as a list of names */
-.record-page .link-dot { height: 26px; margin-top: 1px; color: var(--primary); }
-.record-page .link-dot::after { display: none; }
-.record-page .link-dot svg {
+/* Associations: the rail marker is the association icon itself, and the associated records read as a list of names */
+.record-page .association-dot { height: 26px; margin-top: 1px; color: var(--primary); }
+.record-page .association-dot::after { display: none; }
+.record-page .association-dot svg {
   width: 22px; height: 22px; padding: 4px; box-sizing: border-box; border-radius: 50%;
   background: var(--primary-soft); box-shadow: 0 0 0 3px var(--page-background);
 }
-.record-page .link-change.unlinked .link-dot { color: var(--muted-text); }
-.record-page .link-change.unlinked .link-dot svg { background: var(--surface); }
-.change-links { list-style: none; margin: 3px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13.5px; }
-.change-links li { display: flex; align-items: center; gap: 6px; min-width: 0; }
-.change-links a { color: var(--text); font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.change-links a:hover { color: var(--primary); }
-.change-links a.muted { color: var(--muted-text); font-weight: 400; }
-.link-change.unlinked .change-links a { color: var(--muted-text); text-decoration: line-through; text-decoration-color: var(--border); }
+.record-page .association-change.disassociated .association-dot { color: var(--muted-text); }
+.record-page .association-change.disassociated .association-dot svg { background: var(--surface); }
+.change-associations { list-style: none; margin: 3px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; font-size: 13.5px; }
+.change-associations li { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.change-associations a { color: var(--text); font-weight: 500; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.change-associations a:hover { color: var(--primary); }
+.change-associations a.muted { color: var(--muted-text); font-weight: 400; }
+.association-change.disassociated .change-associations a { color: var(--muted-text); text-decoration: line-through; text-decoration-color: var(--border); }
 .record-page .history-filters { gap: 8px; margin-bottom: 14px; align-items: stretch; }
 /* Write email, Log email, Clear: as tall as the search box and the time menu beside them */
 .record-page .history-filters .activity-create { align-items: stretch; }
@@ -389,7 +389,7 @@
   color: var(--muted-text); background: var(--surface);
 }
 
-/* lists of linked records run edge to edge, split by hairlines */
+/* lists of associated records run edge to edge, split by hairlines */
 .record-right .assoc-card { padding: 0; overflow: hidden; }
 .assoc-card > .card-head { margin: 0; padding: 10px 10px 10px 12px; }
 .assoc-card > .card-row { padding: 9px 12px 9px 14px; border-top: 1px solid var(--hairline); align-items: center; }
@@ -419,7 +419,7 @@
 .card-pick { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; }
 .card-pick:focus-visible { outline-offset: -2px; }
 .card-pick-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* association labels to put on the next link (Settings -> Association labels) */
+/* association labels to put on the next association (Settings -> Association labels) */
 .card-add-labels { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-bottom: 8px; }
 .card-add-labels > .small { margin-right: 4px; }
 .label-chip {
@@ -779,8 +779,8 @@ button.le-tile:hover { border-color: var(--primary); }
 }
 @media (max-width: 767px) {
   .activity-actions .btn-label { display: none; }
-  .activity-links-pop { grid-template-columns: 1fr; max-height: 60vh; }
-  .activity-links-nav { flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--border); }
+  .activity-associations-pop { grid-template-columns: 1fr; max-height: 60vh; }
+  .activity-associations-nav { flex-direction: row; flex-wrap: wrap; border-right: 0; border-bottom: 1px solid var(--border); }
   .record-page .record-middle { padding: 16px 16px 32px; }
   .record-page .ledger-day { position: static; margin-top: 14px; padding-top: 8px; }
   .record-page .timeline > .ledger-day:first-child, .record-page .history-filters + .ledger-day { margin-top: 0; padding-top: 8px; }
@@ -1055,7 +1055,7 @@ a.comment-author:hover { color: var(--primary); }
 .visit-page .page-view-where { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .page-view-campaign { overflow-wrap: anywhere; }
 
-/* a linked records card's table link sits right, before its + (RecordPage AssociationCard) */
+/* an associated records card's table link sits right, before its + (RecordPage AssociationCard) */
 .assoc-card > .card-head > .assoc-open { margin-left: auto; color: var(--muted-text); }
 .assoc-card > .card-head > .assoc-open:hover { color: var(--primary); }
 .assoc-card > .card-head > .assoc-open ~ .push-right,

@@ -20,7 +20,7 @@ import { parseCard, wordsFromTsv, wordsToLines } from './card-parse.js';
 // that as a file (kept on the contact), and asks this API to read it. Then it
 // shows what was read next to any contacts and companies that already match,
 // and saves: a new contact or blanks filled on an existing one, the card photo
-// on the contact, the company link, and with Trade Show Mode the contact's
+// on the contact, the association with the company, and with Trade Show Mode the contact's
 // participation in the event with a follow-up priority.
 //
 // Two readers, picked in Settings → Card scanner (auth.card_scan_settings):
@@ -397,7 +397,7 @@ const CONTACT_FIELDS = [
 ] as const;
 
 interface SaveBody {
-  // from /read: the scan record, marked saved and linked to what it became
+  // from /read: the scan record, marked saved and associated with what it became
   scan_id?: string | null;
   file_id?: string | null;
   contact_id?: string | null;
@@ -432,9 +432,8 @@ export function phoneLabel(label: string): string | undefined {
   return l;
 }
 
-// The card's main number (phone, phone_label) and its other numbers
-// (other_phones: [{label, number}]) as a phone list, numbers read in the
-// card's country first. Numbers that do not check out are dropped.
+// The review form's phone list (phone: [{value, label}]), numbers read in
+// the card's country first. Numbers that do not check out are dropped.
 function phoneEntries(input: Record<string, unknown>): MultiEntry[] {
   const country = clean(input.address_country).toUpperCase();
   const read = (n: string) => {
@@ -451,15 +450,9 @@ function phoneEntries(input: Record<string, unknown>): MultiEntry[] {
     const l = phoneLabel(clean(label));
     out.push(l ? { value: v, label: l } : { value: v });
   };
-  // the review form sends its edited list ([{value, label}]); older clients
-  // the main number as text plus other_phones
+  // the review form sends its edited list ([{value, label}])
   if (Array.isArray(input.phone)) {
     for (const e of input.phone.slice(0, 20)) if (e && typeof e === 'object') add((e as { value?: unknown }).value, (e as { label?: unknown }).label);
-    return out;
-  }
-  if (clean(input.phone)) add(input.phone, input.phone_label);
-  if (Array.isArray(input.other_phones)) {
-    for (const o of input.other_phones.slice(0, 10)) if (o && typeof o === 'object') add((o as { number?: unknown }).number, (o as { label?: unknown }).label);
   }
   return out;
 }
@@ -493,7 +486,7 @@ async function rowById(c: Db, obj: ObjectDef, id: string): Promise<Record<string
 
 const isEmpty = (v: unknown) => v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0);
 
-async function link(c: pg.PoolClient, from: ObjectDef, fromId: string, to: ObjectDef, toId: string) {
+async function associate(c: pg.PoolClient, from: ObjectDef, fromId: string, to: ObjectDef, toId: string) {
   await c.query('select meta.associate($1, $2, $3, $4, null)', [from.object_type_id, fromId, to.object_type_id, toId]);
 }
 
@@ -573,7 +566,7 @@ async function save(p: Principal, b: SaveBody) {
         }
         if (!companyId) companyId = await createRecord(c, companies, p, { name: clean(company.name), ...(domain ? { domain } : {}) });
       }
-      await link(c, contacts, contactId, companies, companyId);
+      await associate(c, contacts, contactId, companies, companyId);
     }
 
     let participationId: string | null = null;
@@ -601,7 +594,7 @@ async function save(p: Principal, b: SaveBody) {
     } else if (noteText) {
       await createRecord(c, notes, p, { body: noteText }, [{ object: 'contacts', id: contactId }]);
     }
-    // the scan record (only the person's own): what it was saved as, and links to it all
+    // the scan record (only the person's own): what it was saved as, and associations with it all
     const scanId = clean(b.scan_id);
     if (/^[0-9a-f]{10}$/.test(scanId)) {
       const { rows } = await c.query(
@@ -610,10 +603,10 @@ async function save(p: Principal, b: SaveBody) {
       );
       if (rows.length) {
         const scans = await getObject('card_scans');
-        await link(c, scans, scanId, contacts, contactId);
-        if (companyId) await link(c, scans, scanId, companies, companyId);
-        if (eventId) await link(c, scans, scanId, events, eventId);
-        if (participationId) await link(c, scans, scanId, participations, participationId);
+        await associate(c, scans, scanId, contacts, contactId);
+        if (companyId) await associate(c, scans, scanId, companies, companyId);
+        if (eventId) await associate(c, scans, scanId, events, eventId);
+        if (participationId) await associate(c, scans, scanId, participations, participationId);
       }
     }
     return { contact_id: contactId, created, company_id: companyId, event_id: eventId, participation_id: participationId };

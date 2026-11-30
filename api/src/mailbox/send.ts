@@ -14,7 +14,7 @@ import { isGmailTypo } from '../email-typo.js';
 import { newTrackToken, trackedHtml, trackingAvailable } from './tracking.js';
 
 // Writing and sending an email from a record page (POST /v1/mailboxes/send).
-// The email becomes an emails record (pc_0031) linked to the page's record,
+// The email becomes an emails record (pc_0031) associated with the page's record,
 // the contacts it goes to and its attachments, and an auth.mailbox_sends row.
 // "Send now" sends during the request; a scheduled one is sent by the worker
 // below. Content, recipients, status and times of a sent email change only
@@ -153,7 +153,7 @@ export async function createSend(p: Principal, b: SendInput): Promise<SendResult
   const contacts = await matchingContacts(pool, p, [...to, ...cc, ...bcc]);
   const emails = await getObject('emails');
   const emailId = await withTx({ principal: p, source: SOURCE }, async (client) => {
-    const links = [
+    const associations = [
       { object: pageObj.api_name, id: recordId },
       ...contacts.filter((id) => !(pageObj.api_name === 'contacts' && id === recordId)).map((id) => ({ object: 'contacts', id })),
       ...ids.map((id) => ({ object: 'files', id }))
@@ -171,7 +171,7 @@ export async function createSend(p: Principal, b: SendInput): Promise<SendResult
       reply_to: replyTo[0] ?? null,
       scheduled_at: scheduledAt?.toISOString() ?? null,
       owner: p.userId
-    }, links);
+    }, associations);
     // Sent as: One to one (read-only to people, so set here rather than above)
     await client.query(`update crm.${quoteIdent(emails.object_type_id)} set stream = '{one_to_one}' where ${quoteIdent(emails.id_column)} = $1`, [id]);
     await client.query(

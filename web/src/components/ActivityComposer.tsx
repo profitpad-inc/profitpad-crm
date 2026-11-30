@@ -30,8 +30,8 @@ const PLACEHOLDER: Record<ComposeObject, string> = {
   tasks: 'Notes… (# for a snippet)'
 };
 
-// A new call, email, note or task written in the activity stream and linked
-// to the page's record. focusKey: changes each time a button asks for it, so
+// A new call, email, note or task written in the activity stream and associated
+// with the page's record. focusKey: changes each time a button asks for it, so
 // the box comes into view and takes focus again (the name card is in another
 // column, above it on narrow screens).
 export function ActivityComposer({ object, page, pageLabel, focusKey, hidden, onSaved, onCancel, onDirty }: {

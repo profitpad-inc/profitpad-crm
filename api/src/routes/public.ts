@@ -283,7 +283,7 @@ export async function loadPublicQuote(key: string): Promise<PublicQuote> {
   if (!q || !['sent', 'pending_countersign', 'accepted', 'rejected', 'expired'].includes(q.status)) throw notFound('quote not found');
   const status = q.status === 'sent' && q.past_expiry ? 'expired' : q.status;
 
-  const { lines: withIds, company, contact } = await linkedParts('pc_0022', q.id);
+  const { lines: withIds, company, contact } = await associatedParts('pc_0022', q.id);
   const outLines = withIds.map(({ id: _id, ...l }) => l);
   const lineTotal = outLines.reduce((s, l) => s + (l.amount ?? 0), 0);
   const amount = q.amount !== null ? Number(q.amount) : outLines.length ? lineTotal : null;
@@ -317,7 +317,7 @@ export async function loadPublicQuote(key: string): Promise<PublicQuote> {
   };
 }
 
-// The quote drawn by its document template (the one linked to it, else the
+// The quote drawn by its document template (the one associated with it, else the
 // default; migration 0080 keeps an active default for quotes), or null when
 // none can draw it. The error goes to the log.
 async function quoteDocument(quoteId: string): Promise<{ template: TemplateRow; html: string } | null> {
@@ -331,9 +331,9 @@ async function quoteDocument(quoteId: string): Promise<{ template: TemplateRow; 
   }
 }
 
-// Lines, the first company and the first contact linked to a quote or invoice.
-async function linkedParts(table: 'pc_0022' | 'pc_0023', id: string) {
-  const linked = async (otherType: string, select: string, idCol: string) =>
+// Lines, the first company and the first contact associated with a quote or invoice.
+async function associatedParts(table: 'pc_0022' | 'pc_0023', id: string) {
+  const associated = async (otherType: string, select: string, idCol: string) =>
     (
       await pool.query(
         `select ${select} from crm.associations_both a
@@ -343,9 +343,9 @@ async function linkedParts(table: 'pc_0022' | 'pc_0023', id: string) {
         [table, id, otherType]
       )
     ).rows;
-  const lines = await linked('pc_0020', 'o.pc_0020_id as id, o.name, o.sku, o.quantity, o.unit_price, o.discount, o.amount', 'pc_0020_id');
-  const companies = await linked('pc_0011', 'o.name', 'pc_0011_id');
-  const contacts = await linked('pc_0010', "o.name, o.email -> 0 ->> 'value' as email", 'pc_0010_id');
+  const lines = await associated('pc_0020', 'o.pc_0020_id as id, o.name, o.sku, o.quantity, o.unit_price, o.discount, o.amount', 'pc_0020_id');
+  const companies = await associated('pc_0011', 'o.name', 'pc_0011_id');
+  const contacts = await associated('pc_0010', "o.name, o.email -> 0 ->> 'value' as email", 'pc_0010_id');
   return {
     lines: lines.map((l) => ({
       id: l.id as string,
@@ -366,7 +366,7 @@ export async function loadPublicInvoice(key: string): Promise<PublicInvoice> {
   );
   const i = rows[0];
   if (!i || !['open', 'paid'].includes(i.status)) throw notFound('invoice not found');
-  const { lines: withIds, company, contact } = await linkedParts('pc_0023', i.id);
+  const { lines: withIds, company, contact } = await associatedParts('pc_0023', i.id);
   const lines = withIds.map(({ id: _id, ...l }) => l);
   const lineTotal = lines.reduce((s, l) => s + (l.amount ?? 0), 0);
   const amount = i.amount !== null ? Number(i.amount) : lines.length ? lineTotal : null;

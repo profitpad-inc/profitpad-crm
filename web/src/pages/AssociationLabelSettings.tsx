@@ -10,11 +10,11 @@ import { SaveHint } from '../components/SaveHint';
 import { useDirty } from '../lib/use-dirty';
 import { EditPanel, EmptyState, SettingsPage, StatusPill, TableSkeleton } from '../components/settings';
 
-// Settings -> Association labels: names for the links between records
+// Settings -> Association labels: names for the associations between records
 // ("Billing company" on a contact, "Billing contact" on the company). Made
 // with meta.create_association_label, changed and archived with
 // meta.update_association_label (migration 0126). Built-in labels and the
-// plain link between two objects are listed elsewhere or not at all.
+// plain association between two objects are listed elsewhere or not at all.
 // Records get labels from the tag button on their association cards.
 
 interface Draft {
@@ -44,13 +44,13 @@ export function AssociationLabelSettings() {
   const [busy, setBusy] = useState(false);
 
   const byCode = useMemo(() => new Map(objects.map((o) => [o.object_type_id, o])), [objects]);
-  // objects people can link by hand, and what each may be linked to
-  const linkable = useMemo(
-    () => objects.filter((o) => o.links_to.some((t) => !o.system_links.includes(t))).sort((a, b) => a.label_plural.localeCompare(b.label_plural)),
+  // objects people can associate by hand, and what each may be associated with
+  const associable = useMemo(
+    () => objects.filter((o) => o.associates_with.some((t) => !o.system_associations.includes(t))).sort((a, b) => a.label_plural.localeCompare(b.label_plural)),
     [objects]
   );
   const targets = (from: ObjectSummary | undefined) => (from
-    ? from.links_to.filter((t) => !from.system_links.includes(t)).map((t) => objectByName.get(t)).filter((o): o is ObjectSummary => !!o)
+    ? from.associates_with.filter((t) => !from.system_associations.includes(t)).map((t) => objectByName.get(t)).filter((o): o is ObjectSummary => !!o)
       .sort((a, b) => a.label_plural.localeCompare(b.label_plural))
     : []);
 
@@ -97,9 +97,9 @@ export function AssociationLabelSettings() {
 
   async function setStatus(l: AssociationLabel, status: 'active' | 'archived') {
     if (status === 'archived') {
-      const used = l.link_count ?? 0;
+      const used = l.association_count ?? 0;
       const ok = await confirmDialog(
-        `${used ? `The ${used === 1 ? 'link that has it keeps' : `${used} links that have it keep`} it, ` : ''}but it can't be put on new links until it's restored.`,
+        `${used ? `The ${used === 1 ? 'association that has it keeps' : `${used} associations that have it keep`} it, ` : ''}but it can't be put on new associations until it's restored.`,
         { title: `Archive ${l.label}?`, confirmLabel: 'Archive' });
       if (!ok) return;
     }
@@ -136,9 +136,9 @@ export function AssociationLabelSettings() {
       className="wide"
       title="Association labels"
       description={<>
-        Labels say how two linked records relate, like a contact's <em>billing company</em> or a deal's <em>decision maker</em>.
-        A label can read differently from each side (a company's <em>billing contact</em>). Put them on links from the tag button on
-        a record's association cards, or pick them while associating. Records stay linked when their labels are taken off.
+        Labels say how two associated records relate, like a contact's <em>billing company</em> or a deal's <em>decision maker</em>.
+        A label can read differently from each side (a company's <em>billing contact</em>). Put them on associations from the tag button on
+        a record's association cards, or pick them while associating. Records stay associated when their labels are taken off.
       </>}
       actions={!d && <button className="btn primary" onClick={() => setDraft(emptyDraft(filter))}><Plus size={14} /> New label</button>}
     >
@@ -163,7 +163,7 @@ export function AssociationLabelSettings() {
                 <span>From object</span>
                 <Select value={d.from} onChange={(v) => setDraft({ ...d, from: v, to: '', symmetric: false })} search>
                   <option value="">Pick an object</option>
-                  {linkable.map((o) => <option key={o.api_name} value={o.api_name}>{o.label_plural}</option>)}
+                  {associable.map((o) => <option key={o.api_name} value={o.api_name}>{o.label_plural}</option>)}
                 </Select>
               </label>
               <label className="field">
@@ -184,13 +184,13 @@ export function AssociationLabelSettings() {
           <label>
             {d.symmetric
               ? `Label (what the ${one(toObj, 'records')}s are to each other)`
-              : `Label (what a ${one(toObj, 'linked record')} is to a ${one(fromObj, 'record')})`}
+              : `Label (what a ${one(toObj, 'record on the other side')} is to a ${one(fromObj, 'record')})`}
             <input value={d.label} maxLength={63} required autoFocus placeholder={same ? 'Manager' : 'Billing company'}
               onChange={(e) => setDraft({ ...d, label: e.target.value })} />
           </label>
           {!d.symmetric && (
             <label>
-              Label from the other side (what a {one(fromObj, 'record')} is to a {one(toObj, 'linked record')}, optional)
+              Label from the other side (what a {one(fromObj, 'record')} is to a {one(toObj, 'record on the other side')}, optional)
               <input value={d.inverse} maxLength={63} placeholder={same ? 'Report' : 'Billing contact'}
                 onChange={(e) => setDraft({ ...d, inverse: e.target.value })} />
             </label>
@@ -214,7 +214,7 @@ export function AssociationLabelSettings() {
           <Select value={filter} search aria-label="Filter by object"
             onChange={(v) => setParams((p) => { const n = new URLSearchParams(p); if (v) n.set('object', v); else n.delete('object'); return n; }, { replace: true })}>
             <option value="">All objects</option>
-            {linkable.map((o) => <option key={o.api_name} value={o.api_name}>{o.label_plural}</option>)}
+            {associable.map((o) => <option key={o.api_name} value={o.api_name}>{o.label_plural}</option>)}
           </Select>
         </div>
       )}
@@ -222,7 +222,7 @@ export function AssociationLabelSettings() {
       {labels && labels.length === 0 && !d && (
         <EmptyState icon={<Tags size={18} />} title="No association labels yet"
           action={<button className="btn primary" onClick={() => setDraft(emptyDraft(filter))}>New label</button>}>
-          Create one to say how linked records relate, like a contact's billing company.
+          Create one to say how associated records relate, like a contact's billing company.
         </EmptyState>
       )}
       {labels && labels.length > 0 && shown.length === 0 && (
@@ -232,7 +232,7 @@ export function AssociationLabelSettings() {
         <div className="access-table">
           <table className="grid">
             <thead>
-              <tr><th>Objects</th><th>Label</th><th>Limits</th><th>Links</th><th /></tr>
+              <tr><th>Objects</th><th>Label</th><th>Limits</th><th>Associations</th><th /></tr>
             </thead>
             <tbody>
               {shown.map((l) => {
@@ -259,7 +259,7 @@ export function AssociationLabelSettings() {
                       </span>
                     </td>
                     <td className="wrap">{limits.length ? limits.join(', ') : <span className="muted small">None</span>}</td>
-                    <td>{l.link_count ?? 0}</td>
+                    <td>{l.association_count ?? 0}</td>
                     <td className="row-actions">
                       {!native && (
                         <Menu align="right" trigger={(open) => <button className="icon-btn" onClick={open} aria-label={`Actions for ${l.label}`}><MoreHorizontal size={16} /></button>}>

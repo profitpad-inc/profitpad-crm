@@ -30,7 +30,7 @@ function readWrap(): boolean {
   }
 }
 
-const pagePath = (slug: string, draft = false) => `/p/page/${draft ? '?draft=1' : ''}#${slug}`;
+const pagePath = (slug: string, draft = false) => `/p/page/${slug}${draft ? '?draft=1' : ''}`;
 
 // A landing page's record page: a preview and the HTML (draft and
 // published), with Open, Copy link, Publish and Unpublish. Pages are usually

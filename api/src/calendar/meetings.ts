@@ -29,9 +29,9 @@ import { USER_MAILBOXES_SQL } from '../mailbox/addresses.js';
 // not declined it, and an active contact (by its primary or any additional
 // email) is its organizer or an attendee. It
 // becomes a calls record (call_type meeting, logged_via calendar) owned by the
-// calendar's user, linked to those contacts and their companies. The same
+// calendar's user, associated with those contacts and their companies. The same
 // meeting on a colleague's calendar is found by calendar_event_key and only
-// gains links. A meeting booked through a booking page is found by its event
+// gains associations. A meeting booked through a booking page is found by its event
 // id and left as it is (it only gets its key and platform).
 
 const SOURCE = 'calendar_sync';
@@ -99,7 +99,7 @@ export async function reconcileServiceCalendars(): Promise<void> {
 
 // ---- marking one event ---------------------------------------------------------------
 
-export type MarkOutcome = 'logged' | 'updated' | 'linked' | 'cancelled' | 'skipped';
+export type MarkOutcome = 'logged' | 'updated' | 'associated' | 'cancelled' | 'skipped';
 
 export interface MarkContext {
   conn: Connection;
@@ -145,8 +145,8 @@ async function companiesOf(c: pg.PoolClient, contacts: string[]): Promise<string
   return rows.map((r) => r.id as string);
 }
 
-async function linkAll(c: pg.PoolClient, callId: string, links: [string, string[]][]): Promise<void> {
-  for (const [code, ids] of links) for (const id of ids) await c.query('select meta.associate($1, $2, $3, $4)', ['pc_0030', callId, code, id]);
+async function associateAll(c: pg.PoolClient, callId: string, pairs: [string, string[]][]): Promise<void> {
+  for (const [code, ids] of pairs) for (const id of ids) await c.query('select meta.associate($1, $2, $3, $4)', ['pc_0030', callId, code, id]);
 }
 
 // Queues the recording and transcript of an online meeting (media.ts).
@@ -206,7 +206,7 @@ export async function markEvent(ctx: MarkContext, ev: CalendarEvent): Promise<Ma
         [existing.id, ev.key, platform ? [platform] : null]
       );
       await queueMedia(c, existing.id, ev.joinUrl, ev.end, mediaMailbox(ctx, ev));
-      return 'linked';
+      return 'associated';
     }
     if (ev.selfDeclined && !existing) return 'skipped';
 
@@ -245,12 +245,12 @@ export async function markEvent(ctx: MarkContext, ev: CalendarEvent): Promise<Ma
           attendees, body]
       );
       // marked meanwhile from a colleague's calendar
-      if (!made[0]) return 'linked';
+      if (!made[0]) return 'associated';
       id = made[0].id;
       outcome = 'logged';
     }
     const ids = contacts.map((x) => x.id);
-    await linkAll(c, id, [['pc_0010', ids], ['pc_0011', await companiesOf(c, ids)]]);
+    await associateAll(c, id, [['pc_0010', ids], ['pc_0011', await companiesOf(c, ids)]]);
     await queueMedia(c, id, ev.joinUrl, ev.end, mediaMailbox(ctx, ev));
     return outcome;
   });

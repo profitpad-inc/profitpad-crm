@@ -11,11 +11,11 @@ import { useDirty } from '../lib/use-dirty';
 
 // Settings → Roles: sharing rules widen which records a role's users see (or
 // edit) beyond their own or their team's: records of one object that match
-// conditions, plus records linked to them. See docs/architecture.md.
+// conditions, plus records associated with them. See docs/architecture.md.
 
 type Access = 'read' | 'edit';
 
-interface RuleLink {
+interface RuleAssociation {
   object: string;
   object_type_id: string;
   label_id: string | null;
@@ -29,7 +29,7 @@ interface SharingRule {
   object_type_id: string;
   filter_groups: FilterGroup[];
   access: Access;
-  associations: RuleLink[];
+  associations: RuleAssociation[];
   problem: string | null;
 }
 
@@ -39,7 +39,7 @@ interface Draft {
   object: string;
   filter_groups: FilterGroup[];
   access: Access;
-  associations: RuleLink[];
+  associations: RuleAssociation[];
 }
 
 const ACCESS_LABEL: Record<Access, string> = { read: 'view', edit: 'view and edit' };
@@ -47,7 +47,7 @@ const ACCESS_LABEL: Record<Access, string> = { read: 'view', edit: 'view and edi
 // activities are shared together, as one row
 const ACTIVITIES = ['calls', 'emails', 'notes', 'tasks'];
 
-interface LinkRow {
+interface AssociationRow {
   key: string;
   label: string;
   objects: ObjectSummary[];
@@ -71,7 +71,7 @@ export function describeRule(rule: Pick<Draft, 'object' | 'filter_groups' | 'acc
   const parts: string[] = [];
   if (names('read').length) parts.push(`view ${joinList(names('read'))}`);
   if (names('edit').length) parts.push(`view and edit ${joinList(names('edit'))}`);
-  if (parts.length) text += ` They can also ${joinList(parts)} linked to those ${plural}.`;
+  if (parts.length) text += ` They can also ${joinList(parts)} associated with those ${plural}.`;
   return text;
 }
 
@@ -204,19 +204,19 @@ function RuleEditor({ roleId, draft, setDraft, schema, onSave }: {
     api<{ results: AssociationLabel[] }>('GET', `/v1/association-labels?object=${draft.object}`).then((r) => setLabels(r.results)).catch(() => setLabels([]));
   }, [draft.object]);
 
-  // objects that can be linked to the rule's object, activities as one row
-  const rows = useMemo<LinkRow[]>(() => {
+  // objects that can be associated with the rule's object, activities as one row
+  const rows = useMemo<AssociationRow[]>(() => {
     if (!schema) return [];
     const byId = new Map(objects.map((o) => [o.object_type_id, o]));
-    const linked = new Map<string, ObjectSummary>();
+    const associated = new Map<string, ObjectSummary>();
     for (const l of labels) {
       const otherId = l.from_object_type === schema.object_type_id ? l.to_object_type : l.from_object_type;
       const o = byId.get(otherId);
-      if (o) linked.set(o.api_name, o);
+      if (o) associated.set(o.api_name, o);
     }
-    const list = [...linked.values()].sort((a, b) => a.label_plural.localeCompare(b.label_plural));
+    const list = [...associated.values()].sort((a, b) => a.label_plural.localeCompare(b.label_plural));
     const activities = list.filter((o) => ACTIVITIES.includes(o.api_name));
-    const out: LinkRow[] = list.filter((o) => !ACTIVITIES.includes(o.api_name)).map((o) => ({ key: o.api_name, label: o.label_plural, objects: [o] }));
+    const out: AssociationRow[] = list.filter((o) => !ACTIVITIES.includes(o.api_name)).map((o) => ({ key: o.api_name, label: o.label_plural, objects: [o] }));
     if (activities.length) out.push({ key: 'activities', label: `Activities (${joinList(activities.map((o) => o.label_plural.toLowerCase()))})`, objects: activities });
     return out;
   }, [labels, schema, objects]);
@@ -243,13 +243,13 @@ function RuleEditor({ roleId, draft, setDraft, schema, onSave }: {
     setDraft({ ...draft, object: name, filter_groups: [emptyGroup(s)], associations: [] });
   }
 
-  // rows act on "any label" links; links limited to one label (API-only) are kept
-  function rowAccess(row: LinkRow): Access | null {
-    const link = draft.associations.find((a) => a.label_id === null && row.objects.some((o) => o.api_name === a.object));
-    return link?.access ?? null;
+  // rows act on "any label" associations; associations limited to one label (API-only) are kept
+  function rowAccess(row: AssociationRow): Access | null {
+    const association = draft.associations.find((a) => a.label_id === null && row.objects.some((o) => o.api_name === a.object));
+    return association?.access ?? null;
   }
 
-  function setRow(row: LinkRow, access: Access | null) {
+  function setRow(row: AssociationRow, access: Access | null) {
     const names = row.objects.map((o) => o.api_name);
     const kept = draft.associations.filter((a) => a.label_id !== null || !names.includes(a.object));
     const added = access ? row.objects.map((o) => ({ object: o.api_name, object_type_id: o.object_type_id, label_id: null, access })) : [];
@@ -284,12 +284,12 @@ function RuleEditor({ roleId, draft, setDraft, schema, onSave }: {
 
       {rows.length > 0 && (
         <>
-          <p className="rule-subhead">Also share records linked to those {anchor?.label_plural.toLowerCase()}</p>
-          <div className="rule-links">
+          <p className="rule-subhead">Also share records associated with those {anchor?.label_plural.toLowerCase()}</p>
+          <div className="rule-associations">
             {rows.map((row) => {
               const access = rowAccess(row);
               return (
-                <div key={row.key} className="rule-link">
+                <div key={row.key} className="rule-association">
                   <label>
                     <input type="checkbox" checked={access !== null} onChange={(e) => setRow(row, e.target.checked ? 'read' : null)} />
                     {row.label}

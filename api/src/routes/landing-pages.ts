@@ -112,7 +112,7 @@ export async function landingPageRoutes(app: FastifyInstance) {
     return asset;
   });
 
-  // Where the draft is, for the page shell on /p/page/?draft=1#slug: a signed
+  // Where the draft is, for the page shell on /p/page/<slug>?draft=1: a signed
   // link good for an hour.
   app.get<{ Params: SlugParams }>('/v1/landing-pages/:slug/preview', async (req, reply) => {
     requireScope(req.principal!, 'schema');
@@ -135,7 +135,7 @@ export async function landingPageRoutes(app: FastifyInstance) {
     return publicPageOut(pg);
   });
 
-  // A shareable preview link (/p/page/?preview=<token>#slug): the current
+  // A shareable preview link (/p/page/<slug>?preview=<token>): the current
   // draft for anyone holding an unexpired, unrevoked token.
   app.get<{ Params: SlugParams; Querystring: { token?: string } }>('/v1/public/pages/:slug/preview', async (req, reply) => {
     reply.header('cache-control', 'private, no-store');
@@ -172,11 +172,21 @@ export async function landingPageRoutes(app: FastifyInstance) {
 // these here, web/Caddyfile): the built shell with the published page's
 // title, description, canonical address and preview image in its <head>, for
 // search engines and link previews. The shell then loads the page as usual.
+// A draft (?draft=1) or preview link (?preview=<token>) gets the plain shell,
+// which asks for the draft itself.
 export async function landingPageShellRoutes(app: FastifyInstance) {
-  app.get<{ Params: SlugParams }>('/p/page/:slug', async (req, reply) => {
+  app.get<{ Params: SlugParams; Querystring: { draft?: string; preview?: string } }>('/p/page/:slug', async (req, reply) => {
     const slug = req.params.slug.replace(/\/$/, '');
-    const pg = await findPage(slug);
     const shell = await loadShellHtml();
+    if (req.query.draft === '1' || req.query.preview) {
+      return reply
+        .header('content-type', 'text/html; charset=utf-8')
+        .header('referrer-policy', 'strict-origin-when-cross-origin')
+        .header('content-security-policy', 'frame-ancestors *')
+        .header('cache-control', 'private, no-store')
+        .send(shell);
+    }
+    const pg = await findPage(slug);
     reply
       .header('content-type', 'text/html; charset=utf-8')
       .header('referrer-policy', 'strict-origin-when-cross-origin')

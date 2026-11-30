@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { ArrowDown, ArrowUp, Pause, Play, Plus, Repeat, Trash2, Zap } from 'lucide-react';
+import { Archive, ArrowDown, ArrowUp, ArrowLeft, Pause, Play, Plus, Repeat, RotateCcw, Trash2, Zap } from 'lucide-react';
 import { api, type SearchResult } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { norm } from '../lib/use-dirty';
@@ -111,6 +111,15 @@ function isAway(m: Member, at = Date.now()): boolean {
 
 type Tab = 'people' | 'log' | 'report' | 'settings';
 
+interface ArchivedRotation {
+  id: number;
+  name: string;
+  archived_at: string;
+  records: number;
+  last_record_at: string | null;
+  booking_pages: { id: string; name: string | null; status: string | null }[];
+}
+
 export function OwnerRotationSettings() {
   const { toast } = useApp();
   const [params, setParams] = useSearchParams();
@@ -127,8 +136,11 @@ export function OwnerRotationSettings() {
     return next;
   }, { replace: true });
 
+  const [archived, setArchived] = useState<ArchivedRotation[] | null>(null);
+  const showArchived = params.get('view') === 'archived';
   const load = useCallback(() => {
     api<{ results: Rotation[] }>('GET', '/v1/owner-rotations').then((r) => setList(r.results)).catch((e) => setError((e as Error).message));
+    api<{ results: ArchivedRotation[] }>('GET', '/v1/owner-rotations/archived').then((r) => setArchived(r.results)).catch((e) => setError((e as Error).message));
   }, []);
   useEffect(load, [load]);
 
@@ -150,6 +162,20 @@ export function OwnerRotationSettings() {
     }
   }
 
+  async function restore(a: ArchivedRotation) {
+    const pages = a.booking_pages;
+    const ok = await confirmDialog(
+      `"${a.name}" comes back as it was: the same people, order and pause, and it takes records again.${pages.length ? ` ${pages.length === 1 ? 'The booking page set to it takes' : `The ${pages.length} booking pages set to it take`} bookings again.` : ''}`,
+      { title: 'Restore this rotation?', confirmLabel: 'Restore', details: pages.length ? <ul className="rot-pages">{pages.map((p) => <li key={p.id}>{p.name || `Booking page ${p.id}`}</li>)}</ul> : undefined }
+    );
+    if (!ok) return;
+    const r = await run(() => api<Rotation>('POST', `/v1/owner-rotations/${a.id}/restore`), 'Rotation restored');
+    if (r) {
+      setParams({ r: String(r.id) }, { replace: true });
+      load();
+    }
+  }
+
   async function create() {
     const name = creating?.trim();
     if (!name) return;
@@ -164,12 +190,19 @@ export function OwnerRotationSettings() {
   return (
     <SettingsPage
       title="Owner rotations"
-      description="Round robins that give new records an owner in turn. Booking pages can use one to pick who hosts each meeting (and owns the contact); n8n, the API and Claude use one for records from anywhere else."
-      actions={creating === null && <button className="btn primary" onClick={() => setCreating('')}><Plus size={14} /> New rotation</button>}
+      description="Round robins that give new records an owner in turn. Booking pages can use one to pick who hosts each meeting (and owns the contact); n8n, the API and AI (Claude, ChatGPT, Gemini, etc.) use one for records from anywhere else."
+      actions={showArchived
+        ? <button className="btn" onClick={() => setParams({}, { replace: true })}><ArrowLeft size={14} /> Back to rotations</button>
+        : <>
+          {archived && archived.length > 0 && <button className="btn" onClick={() => setParams({ view: 'archived' }, { replace: true })}><Archive size={14} /> Archived ({archived.length})</button>}
+          {creating === null && <button className="btn primary" onClick={() => setCreating('')}><Plus size={14} /> New rotation</button>}
+        </>}
     >
       {error && <div className="error">{error}</div>}
 
-      {creating !== null && (
+      {showArchived && <ArchivedList rows={archived} busy={busy} onRestore={restore} />}
+
+      {!showArchived && creating !== null && (
         <EditPanel
           title="New rotation"
           onSubmit={create}
@@ -182,14 +215,14 @@ export function OwnerRotationSettings() {
         </EditPanel>
       )}
 
-      {!list && !error && <TableSkeleton rows={3} />}
-      {list && list.length === 0 && creating === null && (
+      {!showArchived && !list && !error && <TableSkeleton rows={3} />}
+      {!showArchived && list && list.length === 0 && creating === null && (
         <EmptyState icon={<Repeat size={18} />} title="No owner rotations yet" action={<button className="btn primary" onClick={() => setCreating('')}>New rotation</button>}>
           Add the people who take new records, in order. Each new record goes to the next person who is on and not on time off.
         </EmptyState>
       )}
 
-      {list && current && (
+      {!showArchived && list && current && (
         <>
           {list.length > 1 && (
             <div className="settings-toolbar">
@@ -197,7 +230,7 @@ export function OwnerRotationSettings() {
                 options={list.map((r) => ({ value: String(r.id), label: r.name }))} />
             </div>
           )}
-          <RotationHeader r={current} busy={busy} run={run} onChange={replace} onArchived={() => { setParam('r', null); load(); }} />
+          <RotationHeader r={current} busy={busy} run={run} onChange={replace} />
           <div className="segmented rot-tabs" role="group" aria-label="Section">
             {(['people', 'log', 'report', 'settings'] as Tab[]).map((t) => (
               <button key={t} type="button" aria-pressed={tab === t} onClick={() => setParam('tab', t === 'people' ? null : t)}>
@@ -208,7 +241,7 @@ export function OwnerRotationSettings() {
           {tab === 'people' && <People r={current} busy={busy} run={run} onChange={replace} />}
           {tab === 'log' && <Log r={current} />}
           {tab === 'report' && <ReportTab r={current} />}
-          {tab === 'settings' && <RotationSettings r={current} busy={busy} run={run} onChange={replace} />}
+          {tab === 'settings' && <RotationSettings r={current} busy={busy} run={run} onChange={replace} onArchived={() => { setParams({}, { replace: true }); load(); }} />}
         </>
       )}
     </SettingsPage>
@@ -217,7 +250,38 @@ export function OwnerRotationSettings() {
 
 type Run = <T>(fn: () => Promise<T>, message?: string) => Promise<T | null>;
 
-function RotationHeader({ r, busy, run, onChange, onArchived }: { r: Rotation; busy: boolean; run: Run; onChange: (r: Rotation) => void; onArchived: () => void }) {
+// ---- Archived ------------------------------------------------------------------------
+
+function ArchivedList({ rows, busy, onRestore }: { rows: ArchivedRotation[] | null; busy: boolean; onRestore: (a: ArchivedRotation) => void }) {
+  return (
+    <SettingsSection title="Archived rotations" description="Archived rotations take no records and their booking pages take no bookings. Restore one to use it again as it was; its log was kept.">
+      {!rows && <TableSkeleton rows={2} />}
+      {rows && rows.length === 0 && <EmptyState compact title="No archived rotations">Rotations you archive show up here.</EmptyState>}
+      {rows && rows.length > 0 && (
+        <div className="rot-table">
+          <table className="grid">
+            <thead><tr><th>Name</th><th>Archived</th><th>Records</th><th>Booking pages set to it</th><th /></tr></thead>
+            <tbody>
+              {rows.map((a) => (
+                <tr key={a.id}>
+                  <td>{a.name}</td>
+                  <td>{when(a.archived_at)}</td>
+                  <td>{a.records}{a.last_record_at ? <span className="muted"> (last {when(a.last_record_at)})</span> : null}</td>
+                  <td>{a.booking_pages.length
+                    ? <span className="rot-warn">{a.booking_pages.map((p, i) => <span key={p.id}>{i > 0 && ', '}<Link to={`/objects/booking_pages/${p.id}`}>{p.name || `Booking page ${p.id}`}</Link></span>)} (not taking bookings)</span>
+                    : <span className="muted">None</span>}</td>
+                  <td className="rot-actions"><button className="btn small" disabled={busy} onClick={() => onRestore(a)}><RotateCcw size={13} /> Restore</button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </SettingsSection>
+  );
+}
+
+function RotationHeader({ r, busy, run, onChange }: { r: Rotation; busy: boolean; run: Run; onChange: (r: Rotation) => void }) {
   const next = r.members.find((m) => m.user_id === r.next_user_id);
   async function resume() {
     const out = await run(() => api<Rotation>('PATCH', `/v1/owner-rotations/${r.id}`, { paused: false, paused_until: null, pause_reason: null }), 'Rotation running');
@@ -233,7 +297,7 @@ function RotationHeader({ r, busy, run, onChange, onArchived }: { r: Rotation; b
           </div>
           {!r.running && (
             <div className="thing-sub">
-              Paused{r.paused_until ? ` until ${when(r.paused_until)}` : ''}{r.pause_reason ? `: ${r.pause_reason}` : ''}. New records are logged but get no owner.
+              Paused{r.paused_until ? ` until ${when(r.paused_until)}` : ''}{r.pause_reason ? `: ${r.pause_reason}` : ''}. Records from n8n, the API and AI are logged but get no owner. Booking pages keep taking bookings.
             </div>
           )}
           <div className="thing-meta">
@@ -258,13 +322,6 @@ function RotationHeader({ r, busy, run, onChange, onArchived }: { r: Rotation; b
           {r.running
             ? <Link className="btn small" to={`?r=${r.id}&tab=settings`}><Pause size={13} /> Pause</Link>
             : <button className="btn small" disabled={busy} onClick={resume}><Play size={13} /> Resume</button>}
-          <button className="btn small ghost danger-text" disabled={busy} onClick={async () => {
-            const ok = await confirmDialog(
-              `"${r.name}" stops taking records. Its log is kept.${r.booking_pages.length ? ' Booking pages using it stop taking bookings until they pick another rotation or go back to a single host.' : ''}`,
-              { title: 'Archive this rotation?', confirmLabel: 'Archive', danger: true }
-            );
-            if (ok && (await run(() => api('DELETE', `/v1/owner-rotations/${r.id}`), 'Rotation archived')) !== null) onArchived();
-          }}>Archive</button>
         </div>
       </div>
     </div>
@@ -640,7 +697,7 @@ function ReportTab({ r }: { r: Rotation }) {
 
 // ---- Settings -------------------------------------------------------------------------
 
-function RotationSettings({ r, busy, run, onChange }: { r: Rotation; busy: boolean; run: Run; onChange: (r: Rotation) => void }) {
+function RotationSettings({ r, busy, run, onChange, onArchived }: { r: Rotation; busy: boolean; run: Run; onChange: (r: Rotation) => void; onArchived: () => void }) {
   const start = useMemo(() => ({ name: r.name, skip: r.skip_if_owned }), [r]);
   const [v, setV] = useState(start);
   useEffect(() => setV(start), [start]);
@@ -651,6 +708,8 @@ function RotationSettings({ r, busy, run, onChange }: { r: Rotation; busy: boole
   useEffect(() => setPause(pauseStart), [pauseStart]);
   const pauseDirty = norm(pause) !== norm(pauseStart);
 
+  const pages = r.booking_pages;
+  const pageLinks = pages.map((p) => <li key={p.id}><Link to={`/objects/booking_pages/${p.id}`}>{p.name || `Booking page ${p.id}`}</Link>{p.status && p.status !== 'published' ? ` (${p.status})` : ''}</li>);
   const endpoint = `${window.location.origin}/v1/owner-rotations/${r.id}/assign`;
   const curl = `curl -X POST ${endpoint} \\\n  -H "Authorization: Bearer <API key>" \\\n  -H "Content-Type: application/json" \\\n  -d '{"object": "contacts", "record_id": "<contact id>"}'`;
 
@@ -674,7 +733,7 @@ function RotationSettings({ r, busy, run, onChange }: { r: Rotation; busy: boole
 
       <SettingsSection
         title={r.running ? 'Pause' : 'Paused'}
-        description="While paused, records from n8n, the API and Claude are logged but get no owner, and booking pages using this rotation take no bookings."
+        description="While paused, records from n8n, the API and AI are logged but get no owner. Booking pages using this rotation keep taking bookings and giving out hosts as usual."
       >
         <form onSubmit={async (e) => {
           e.preventDefault();
@@ -703,11 +762,37 @@ function RotationSettings({ r, busy, run, onChange }: { r: Rotation; busy: boole
 
       <SettingsSection
         title="Assign from n8n or the API"
-        description={<>For records from anywhere other than a booking page: send the record to this address with an API key (Settings &gt; API keys) that can edit it. The answer says who got it. Claude can do the same through the MCP (assign_with_owner_rotation). Rotation id: <code>{r.id}</code>.</>}
+        description={<>For records from anywhere other than a booking page: send the record to this address with an API key (Settings &gt; API keys) that can edit it. The answer says who got it. AI (Claude, ChatGPT, Gemini, etc.) can do the same through the MCP (assign_with_owner_rotation). Rotation id: <code>{r.id}</code>.</>}
       >
         <CopyField value={endpoint} label="Address" />
         <pre className="rot-code">{curl}</pre>
         <p className="muted small">object defaults to contacts; any object with an owner works. The answer: {'{"status": "assigned", "owner": "<user id>", "owner_name": "…"}'}; status can also be kept_existing, paused, no_members or error.</p>
+      </SettingsSection>
+
+      <SettingsSection
+        title="Archive"
+        description="An archived rotation stops taking records for good: n8n, the API and AI get an error. It moves to Archived (top of this page), where it can be restored with its log."
+      >
+        {pages.length > 0 && (
+          <div className="callout warn">
+            <div className="callout-title">{pages.length === 1 ? 'A booking page uses this rotation' : `${pages.length} booking pages use this rotation`}</div>
+            <div>Archiving it breaks {pages.length === 1 ? 'that page' : 'those pages'}: visitors see no times and nobody can book until each page picks another rotation or a single host. To stop records from n8n, the API and AI while keeping booking pages working, pause it instead.</div>
+            <ul className="rot-pages">{pageLinks}</ul>
+          </div>
+        )}
+        <div className="actions">
+          <button className="btn danger" type="button" disabled={busy} onClick={async () => {
+            const ok = await confirmDialog(
+              pages.length
+                ? `${pages.length === 1 ? 'This booking page stops' : `These ${pages.length} booking pages stop`} working the moment "${r.name}" is archived. Visitors see no times and cannot book until ${pages.length === 1 ? 'the page picks' : 'each page picks'} another rotation or a single host.`
+                : `"${r.name}" stops taking records. Its log is kept.`,
+              pages.length
+                ? { title: 'Booking pages will stop working', confirmLabel: 'Archive and break booking pages', danger: true, details: <ul className="rot-pages">{pageLinks}</ul> }
+                : { title: 'Archive this rotation?', confirmLabel: 'Archive', danger: true }
+            );
+            if (ok && (await run(() => api('DELETE', `/v1/owner-rotations/${r.id}`), 'Rotation archived')) !== null) onArchived();
+          }}>Archive rotation</button>
+        </div>
       </SettingsSection>
     </>
   );

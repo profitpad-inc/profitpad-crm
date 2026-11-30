@@ -25,7 +25,7 @@ export const ROLE_PERMISSIONS = ['api_keys', 'integrations', 'users', 'roles', '
 export type RolePermission = (typeof ROLE_PERMISSIONS)[number];
 
 // A role's sharing rule (migration 0012): records of `anchor` matching
-// filterGroups, plus records of other objects linked to them.
+// filterGroups, plus records of other objects associated with them.
 export interface SharingRule {
   id: number;
   name: string;
@@ -551,15 +551,15 @@ export function sharingClauses(rules: SharingRule[], obj: ObjectDef, params: unk
       const clause = compileRule(rule, params, alias);
       if (clause) out.push(clause);
     }
-    for (const link of rule.associations) {
-      if (link.object_type_id !== obj.object_type_id || !allowed(link.access)) continue;
+    for (const assoc of rule.associations) {
+      if (assoc.object_type_id !== obj.object_type_id || !allowed(assoc.access)) continue;
       const s = `sr${rule.id}`;
       const sa = `sa${rule.id}`;
       const clause = compileRule(rule, params, s);
       if (!clause) continue;
       let label = '';
-      if (link.label_id) {
-        params.push(link.label_id);
+      if (assoc.label_id) {
+        params.push(assoc.label_id);
         label = ` and ${sa}.label_id = $${params.length}`;
       }
       const a = rule.anchor;

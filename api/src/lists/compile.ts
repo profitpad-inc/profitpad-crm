@@ -2,7 +2,7 @@ import { quoteIdent } from '../db.js';
 import { badRequest } from '../errors.js';
 import { getProperty, isSingleValue, type ObjectDef, type PropertyDef } from '../registry.js';
 import { isMultiType } from '../multi-values.js';
-import { compileFilter, linkedRecords, type AssociationFilterContext, type Filter, type LinkedRecords } from '../search.js';
+import { compileFilter, associatedRecords, type AssociationFilterContext, type Filter, type AssociatedRecords } from '../search.js';
 
 // A list's definition (lists.definition, migration 0154):
 //
@@ -21,10 +21,10 @@ import { compileFilter, linkedRecords, type AssociationFilterContext, type Filte
 //
 // matches contacts changed after any of their deals. The two sides:
 //   neither has an association      two properties of the record itself
-//   only compare_to has one         the record against its linked records
-//   only the condition has one      linked records against the record
-//   both name the same object       two properties of the same linked record
-// quantifier (any, the default, or all) says how many linked records must
+//   only compare_to has one         the record against its associated records
+//   only the condition has one      associated records against the record
+//   both name the same object       two properties of the same associated record
+// quantifier (any, the default, or all) says how many associated records must
 // meet it; "all" also needs at least one. Comparisons with an empty value
 // never match.
 
@@ -157,17 +157,17 @@ function compileCompare(
   const expr = (s: Side, a: string) => (fold ? `lower(${s.expr(a)})` : s.expr(a));
   const cmp = (la: string, ra: string) => `${expr(left, la)} ${SQL_OPS[c.operator]} ${expr(right, ra)}`;
 
-  const quantify = (links: LinkedRecords, pred: (o: string) => string) => quantifier === 'any'
-    ? links.anyLinked(pred)
-    : `(${links.anyLinked()} and not ${links.anyLinked((o) => `not coalesce(${pred(o)}, false)`)})`;
+  const quantify = (recs: AssociatedRecords, pred: (o: string) => string) => quantifier === 'any'
+    ? recs.anyAssociated(pred)
+    : `(${recs.anyAssociated()} and not ${recs.anyAssociated((o) => `not coalesce(${pred(o)}, false)`)})`;
 
   if (!c.association && !to.association) return cmp(alias, alias);
-  if (!c.association) return quantify(linkedRecords(obj, to.association, params, alias, ctx), (o) => cmp(alias, o));
-  if (!to.association) return quantify(linkedRecords(obj, c.association, params, alias, ctx), (o) => cmp(o, alias));
+  if (!c.association) return quantify(associatedRecords(obj, to.association, params, alias, ctx), (o) => cmp(alias, o));
+  if (!to.association) return quantify(associatedRecords(obj, c.association, params, alias, ctx), (o) => cmp(o, alias));
   if (to.association.object !== c.association.object) {
     throw badRequest('a comparison can reach one associated object: compare it with this record\'s own properties, or with another property of the same associated record');
   }
-  return quantify(linkedRecords(obj, c.association, params, alias, ctx), (o) => cmp(o, o));
+  return quantify(associatedRecords(obj, c.association, params, alias, ctx), (o) => cmp(o, o));
 }
 
 function compileCondition(

@@ -14,10 +14,10 @@ export interface ObjectDef {
   // the table has none. Search uses the column only when this matches what
   // the caller may search.
   search_text_properties?: string[] | null;
-  // objects this one may be linked to (meta.association_allowed), and those
-  // among them that only the system links (meta.association_system_only)
-  links_to: string[];
-  system_links: string[];
+  // objects this one may be associated with (meta.association_allowed), and those
+  // among them that only the system associates (meta.association_system_only)
+  associates_with: string[];
+  system_associations: string[];
   // other names people use for it (0047)
   aliases: string[];
   // Lucide icon name for menus (0116); null means the UI's default
@@ -84,9 +84,9 @@ export async function getRegistry(): Promise<Registry> {
   const [objects, properties, options, users, lists] = await Promise.all([
     pool.query(`select o.object_type_id, o.api_name, o.label_singular, o.label_plural, o.kind, o.description, o.record_status, o.search_properties, o.search_text_properties, o.aliases, o.icon,
                        array(select x.api_name from meta.pc_0001 x where x.schema_name = 'crm' and x.object_type_id <> 'pc_0005'
-                               and meta.association_allowed(o.object_type_id, x.object_type_id) order by x.object_type_id) as links_to,
+                               and meta.association_allowed(o.object_type_id, x.object_type_id) order by x.object_type_id) as associates_with,
                        array(select x.api_name from meta.pc_0001 x where x.schema_name = 'crm' and x.object_type_id <> 'pc_0005'
-                               and meta.association_system_only(o.object_type_id, x.object_type_id) order by x.object_type_id) as system_links
+                               and meta.association_system_only(o.object_type_id, x.object_type_id) order by x.object_type_id) as system_associations
                 from meta.pc_0001 o where o.schema_name = 'crm' and o.object_type_id <> 'pc_0005' order by o.object_type_id`),
     pool.query(`select pc_0002_id, object_type_id, api_name, label, description, type, options, calc_sql, calc_output_type,
                        calc_last_error, is_base, is_native, read_only, record_status

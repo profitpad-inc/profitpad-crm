@@ -8,14 +8,14 @@ import { Select } from './Select';
 import { Loading } from './Loading';
 
 // Record page card for quotes: which document template draws the quote for
-// the customer (their page and the PDF). "Default (name)" links no template,
-// so the quote follows whatever the default is; another choice links that
-// template (a quote links to at most one, migration 0075).
+// the customer (their page and the PDF). "Default (name)" associates no template,
+// so the quote follows whatever the default is; another choice associates that
+// template (a quote is associated with at most one, migration 0075).
 export function QuoteTemplateCard({ quoteId, canEdit }: { quoteId: string; canEdit: boolean }) {
   const { toast } = useApp();
   const [templates, setTemplates] = useState<TemplateChoice[] | null>(null);
-  // the linked template's id, '' when the quote uses the default
-  const [linked, setLinked] = useState<string | null>(null);
+  // the associated template's id, '' when the quote uses the default
+  const [associated, setAssociated] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -24,23 +24,23 @@ export function QuoteTemplateCard({ quoteId, canEdit }: { quoteId: string; canEd
     Promise.all([
       loadTemplateChoices('quotes'),
       api<{ results: { record_id: string }[] }>('GET', `/v1/objects/quotes/${quoteId}/associations?to_object=document_templates`)
-    ]).then(([list, links]) => {
+    ]).then(([list, found]) => {
       if (cancelled) return;
       setTemplates(list);
-      setLinked(links.results[0]?.record_id ?? '');
+      setAssociated(found.results[0]?.record_id ?? '');
     }).catch((err) => !cancelled && setError((err as Error).message));
     return () => { cancelled = true; };
   }, [quoteId]);
 
   async function pick(next: string) {
-    if (linked === null || next === linked) return;
+    if (associated === null || next === associated) return;
     setBusy(true);
     setError(null);
     try {
-      // one template per quote: unlink the old one first
-      if (linked) await api('DELETE', `/v1/objects/quotes/${quoteId}/associations/document_templates/${linked}`);
+      // one template per quote: disassociate the old one first
+      if (associated) await api('DELETE', `/v1/objects/quotes/${quoteId}/associations/document_templates/${associated}`);
       if (next) await api('PUT', `/v1/objects/quotes/${quoteId}/associations/document_templates/${next}`, {});
-      setLinked(next);
+      setAssociated(next);
       toast('Template changed');
     } catch (err) {
       setError((err as Error).message);
@@ -50,9 +50,9 @@ export function QuoteTemplateCard({ quoteId, canEdit }: { quoteId: string; canEd
   }
 
   if (error && templates === null) return null;
-  // a linked template that is no longer published (archived, say) is not used:
+  // an associated template that is no longer published (archived, say) is not used:
   // the quote falls back to the default until another is picked
-  const current = linked && templates?.some((t) => t.id === linked) ? linked : '';
+  const current = associated && templates?.some((t) => t.id === associated) ? associated : '';
   const shown = templates?.find((t) => (current ? t.id === current : t.isDefault));
   return (
     <div className="card">
@@ -60,7 +60,7 @@ export function QuoteTemplateCard({ quoteId, canEdit }: { quoteId: string; canEd
         <span className="card-icon"><FileCode2 size={15} strokeWidth={1.75} /></span>
         <h3>Template</h3>
       </div>
-      {templates === null || linked === null ? (
+      {templates === null || associated === null ? (
         <Loading className="muted small" />
       ) : (
         <>

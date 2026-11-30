@@ -158,8 +158,8 @@ export function MergeRecordsModal({ object, schema, record, onClose, onMerged }:
     >
       {explain && (
         <div className="merge-explain">
-          The primary record stays and keeps its ID. The other {singular} is marked as merged into it: its links,
-          activities and associations move to the primary, and opening its old ID opens the primary. Each property
+          The primary record stays and keeps its ID. The other {singular} is marked as merged into it: its
+          associations and activities move to the primary, and opening its old ID opens the primary. Each property
           keeps the value you pick here; properties not listed keep the primary's value, else the other's.
           A merge can't be undone.
         </div>

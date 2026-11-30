@@ -57,13 +57,13 @@ import { HIDDEN_PROPS } from '../lib/hidden-props';
 
 // a contact's additional emails, as stored ("a@x.com; b@y.com")
 
-// one label of a link; side: which end of the link this record is (a label reads from its "from" end)
-interface LinkLabel { label_id: string; label: string | null; side: 'from' | 'to' }
+// one label of an association; side: which end of the association this record is (a label reads from its "from" end)
+interface AssociationLabelRef { label_id: string; label: string | null; side: 'from' | 'to' }
 
 export interface Associated {
   object: string;
-  records: { record: CrmRecord; labels: (string | null)[]; links: LinkLabel[] }[];
-  // every linked record of the object, loaded or not, and the cursor to the next page
+  records: { record: CrmRecord; labels: (string | null)[]; associations: AssociationLabelRef[] }[];
+  // every associated record of the object, loaded or not, and the cursor to the next page
   total?: number;
   next?: string | null;
 }
@@ -79,7 +79,7 @@ interface ActivityPageResponse {
   thread_sizes: Record<string, number>;
 }
 // The activities a page shows as cards rather than in its stream (everywhere
-// else the stream pages them in itself and loadLinked skips them).
+// else the stream pages them in itself and loadAssociated skips them).
 function activityCards(object: string): string[] {
   if (object === 'comments') return [...ACTIVITY_OBJECTS];
   if (object === 'forms') return ['form_submissions'];
@@ -119,7 +119,7 @@ const ACTIVITY_PROPS: Record<string, string[]> = {
     'customer_signed_at', 'requires_countersign', 'countersigned_at', 'countersigner_name'],
   lines: ['quantity', 'amount']
 };
-// Read along with linked quotes and invoices so their card rows can offer the customer's link.
+// Read along with associated quotes and invoices so their card rows can offer the customer's link.
 const LINK_PROPS: Record<string, string[]> = { quotes: ['status', 'public_key', 'slug'], invoices: ['status', 'public_key', 'slug'] };
 // The statuses the customer's page opens for (api/src/routes/public.ts loadPublicQuote / loadPublicInvoice).
 const LIVE: Record<string, { path: string; statuses: string[] }> = {
@@ -192,58 +192,58 @@ function recordLock(object: string, record: CrmRecord, associated: Associated[])
 }
 
 // How many records of an object a card loads at first, and how many more each
-// "Show more" adds (GET .../linked/:other, api/src/linked.ts)
-const LINKED_PAGE = 10;
-const LINKED_MORE = 25;
-const LINKED_MAX = 1000;
-// read whole (up to LINKED_MAX): the line card lists every line, quote
+// "Show more" adds (GET .../associated/:other)
+const ASSOCIATED_PAGE = 10;
+const ASSOCIATED_MORE = 25;
+const ASSOCIATED_MAX = 1000;
+// read whole (up to ASSOCIATED_MAX): the line card lists every line, quote
 // responses show in the stream, and a line's lock reads its quotes
-const LINKED_FULL = ['lines', 'quotes'];
+const ASSOCIATED_FULL = ['lines', 'quotes'];
 
-// One page of one object's records linked to a record, with the name
+// One page of one object's records associated with a record, with the name
 // properties (and the few more some objects show).
-export async function loadLinkedPage(object: string, id: string, other: string, limit: number, after?: string | null): Promise<Required<Associated>> {
+export async function loadAssociatedPage(object: string, id: string, other: string, limit: number, after?: string | null): Promise<Required<Associated>> {
   const s = await getSchema(other);
   const wanted = new Set([...nameProperties(s.properties), ...(ACTIVITY_PROPS[other] ?? []), ...(LINK_PROPS[other] ?? [])]);
   const props = s.properties.filter((p) => wanted.has(p.api_name)).map((p) => p.api_name);
-  const q = new URLSearchParams({ properties: (props.length ? props : ['created_at']).join(','), limit: String(Math.min(LINKED_MAX, Math.max(1, limit))) });
+  const q = new URLSearchParams({ properties: (props.length ? props : ['created_at']).join(','), limit: String(Math.min(ASSOCIATED_MAX, Math.max(1, limit))) });
   if (after) q.set('after', after);
-  const res = await api<{ total: number; next: string | null; results: { record: CrmRecord; links: LinkLabel[] }[] }>(
-    'GET', `/v1/objects/${object}/${encodeURIComponent(id)}/linked/${other}?${q.toString()}`
+  const res = await api<{ total: number; next: string | null; results: { record: CrmRecord; associations: AssociationLabelRef[] }[] }>(
+    'GET', `/v1/objects/${object}/${encodeURIComponent(id)}/associated/${other}?${q.toString()}`
   );
   return {
     object: other,
     total: res.total,
     next: res.next,
-    records: res.results.map((r) => ({ record: r.record, labels: r.links.map((l) => l.label), links: r.links }))
+    records: res.results.map((r) => ({ record: r.record, labels: r.associations.map((l) => l.label), associations: r.associations }))
   };
 }
 
-// The active records linked to one record that the caller may read, grouped
-// by object: each object's first page (sizes[object], else LINKED_PAGE; the
-// LINKED_FULL objects whole), with its total. Objects in skip are not read
+// The active records associated with one record that the caller may read, grouped
+// by object: each object's first page (sizes[object], else ASSOCIATED_PAGE; the
+// ASSOCIATED_FULL objects whole), with its total. Objects in skip are not read
 // (the stream pages its own activities); comments never are (their own thread).
 // size, when given, is every object's page size.
-export async function loadLinked(object: string, id: string, opts: { skip?: readonly string[]; sizes?: Record<string, number>; size?: number } = {}): Promise<Associated[]> {
-  const summary = await api<{ results: { object: string; total: number }[] }>('GET', `/v1/objects/${object}/${encodeURIComponent(id)}/linked`);
+export async function loadAssociated(object: string, id: string, opts: { skip?: readonly string[]; sizes?: Record<string, number>; size?: number } = {}): Promise<Associated[]> {
+  const summary = await api<{ results: { object: string; total: number }[] }>('GET', `/v1/objects/${object}/${encodeURIComponent(id)}/associated`);
   const groups = await Promise.all(summary.results
     .filter((s) => s.object !== 'comments' && !(opts.skip ?? []).includes(s.object))
     .map(async (s) => {
-      const size = opts.size ?? (LINKED_FULL.includes(s.object) ? LINKED_MAX : opts.sizes?.[s.object] ?? LINKED_PAGE);
+      const size = opts.size ?? (ASSOCIATED_FULL.includes(s.object) ? ASSOCIATED_MAX : opts.sizes?.[s.object] ?? ASSOCIATED_PAGE);
       // an object whose read fails is left out, not the whole list
-      return loadLinkedPage(object, id, s.object, size).catch(() => null);
+      return loadAssociatedPage(object, id, s.object, size).catch(() => null);
     }));
   return groups.filter((g): g is Required<Associated> => g !== null);
 }
 
-// Every linked record of every object, all pages (cloning; an activity's links).
-export async function loadAllLinked(object: string, id: string): Promise<Associated[]> {
-  const groups = await loadLinked(object, id, { size: LINKED_MAX });
+// Every associated record of every object, all pages (cloning; an activity's associations).
+export async function loadAllAssociated(object: string, id: string): Promise<Associated[]> {
+  const groups = await loadAssociated(object, id, { size: ASSOCIATED_MAX });
   return Promise.all(groups.map(async (g) => {
     let next = g.next ?? null;
     const records = [...g.records];
     while (next) {
-      const page = await loadLinkedPage(object, id, g.object, LINKED_MAX, next);
+      const page = await loadAssociatedPage(object, id, g.object, ASSOCIATED_MAX, next);
       records.push(...page.records);
       next = page.next;
     }
@@ -251,7 +251,7 @@ export async function loadAllLinked(object: string, id: string): Promise<Associa
   }));
 }
 
-interface CloneLinkGroup {
+interface CloneAssociationGroup {
   object: string;
   label: string;
   records: { id: string; name: string }[];
@@ -260,7 +260,7 @@ interface CloneLinkGroup {
 // In the clone confirmation (its own React root, so no app context): a
 // switch per associated object. kept collects the objects switched on, read
 // by cloneRecord once the dialog is confirmed.
-function CloneLinkPicker({ groups, kept }: { groups: CloneLinkGroup[]; kept: Set<string> }) {
+function CloneAssociationPicker({ groups, kept }: { groups: CloneAssociationGroup[]; kept: Set<string> }) {
   const [on, setOn] = useState<Set<string>>(() => new Set(kept));
   function toggle(o: string, value: boolean) {
     const next = new Set(on);
@@ -271,8 +271,8 @@ function CloneLinkPicker({ groups, kept }: { groups: CloneLinkGroup[]; kept: Set
   }
   return (
     <>
-      <p className="muted clone-links-head">Keep these associations on the copy:</p>
-      <ul className="clone-links">
+      <p className="muted clone-associations-head">Keep these associations on the copy:</p>
+      <ul className="clone-associations">
         {groups.map((g) => {
           const names = g.records.slice(0, 3).map((r) => r.name).join(', ');
           const more = g.records.length - 3;
@@ -280,7 +280,7 @@ function CloneLinkPicker({ groups, kept }: { groups: CloneLinkGroup[]; kept: Set
             <li key={g.object}>
               <label>
                 <input type="checkbox" checked={on.has(g.object)} onChange={(e) => toggle(g.object, e.target.checked)} />
-                <span className="clone-links-text">
+                <span className="clone-associations-text">
                   <span>{g.label} ({g.records.length})</span>
                   <span className="muted">{names}{more > 0 ? ` and ${more} more` : ''}</span>
                 </span>
@@ -348,30 +348,30 @@ export function RecordPage() {
   const onStreamLoaded = useCallback((keys: string[]) => {
     setStreamKeys((prev) => (prev.join(',') === keys.join(',') ? prev : keys));
   }, []);
-  // how many of each object the cards hold, so a reload (a link added, a live
+  // how many of each object the cards hold, so a reload (an association added, a live
   // update) keeps what "Show more" opened
-  const linkedSizes = useRef<{ of: string; sizes: Record<string, number> }>({ of: '', sizes: {} });
-  // the cards' linked records, a page per object; the stream pages its own activities
+  const associatedSizes = useRef<{ of: string; sizes: Record<string, number> }>({ of: '', sizes: {} });
+  // the cards' associated records, a page per object; the stream pages its own activities
   const loadAssociations = useCallback(async () => {
     const of = `${object}/${id}`;
-    if (linkedSizes.current.of !== of) linkedSizes.current = { of, sizes: {} };
+    if (associatedSizes.current.of !== of) associatedSizes.current = { of, sizes: {} };
     const streamed = ACTIVITY_OBJECTS.filter((o) => !activityCards(object).includes(o));
-    const groups = await loadLinked(object, id, { skip: streamed, sizes: linkedSizes.current.sizes });
-    if (linkedSizes.current.of !== of) return;
+    const groups = await loadAssociated(object, id, { skip: streamed, sizes: associatedSizes.current.sizes });
+    if (associatedSizes.current.of !== of) return;
     setAssociated(groups);
   }, [object, id]);
   // the next page of one card's records
-  const loadMoreLinked = useCallback(async (other: string) => {
+  const loadMoreAssociated = useCallback(async (other: string) => {
     const of = `${object}/${id}`;
     const group = associated.find((a) => a.object === other);
     if (!group?.next) return;
-    const page = await loadLinkedPage(object, id, other, LINKED_MORE, group.next);
-    if (linkedSizes.current.of !== of) return;
+    const page = await loadAssociatedPage(object, id, other, ASSOCIATED_MORE, group.next);
+    if (associatedSizes.current.of !== of) return;
     setAssociated((prev) => prev.map((a) => {
       if (a.object !== other) return a;
       const have = new Set(a.records.map((r) => r.record.id));
       const records = [...a.records, ...page.records.filter((r) => !have.has(r.record.id))];
-      linkedSizes.current.sizes[other] = records.length;
+      associatedSizes.current.sizes[other] = records.length;
       return { ...a, records, total: page.total, next: page.next };
     }));
   }, [object, id, associated]);
@@ -442,18 +442,18 @@ export function RecordPage() {
 
   // a new record with the same values, without unique ones (the API leaves them
   // out); the confirmation lists the filled ones that stay behind and has a
-  // switch per associated object whose links the copy keeps (all off)
+  // switch per associated object whose associations the copy keeps (all off)
   async function cloneRecord() {
     if (!schema || !record) return;
     const skipped = schema.properties.filter((p) => p.record_status === 'active'
       && p.options.unique === true
       && formatValue(p, record.properties[p.api_name]) !== '');
     const singular = schema.label_singular.toLowerCase();
-    const systemLinks = objectByName.get(object)?.system_links ?? [];
+    const systemAssociations = objectByName.get(object)?.system_associations ?? [];
     // read in full here: the page holds a page of each card's records and none of the stream's activities
-    const everyLink = await loadAllLinked(object, id).catch(() => associated);
-    const groups: CloneLinkGroup[] = everyLink
-      .filter((g) => g.records.length > 0 && !systemLinks.includes(g.object))
+    const everyAssociation = await loadAllAssociated(object, id).catch(() => associated);
+    const groups: CloneAssociationGroup[] = everyAssociation
+      .filter((g) => g.records.length > 0 && !systemAssociations.includes(g.object))
       .map((g) => ({ object: g.object, label: objectByName.get(g.object)?.label_plural ?? g.object, records: g.records.map((r) => ({ id: r.record.id, name: recordName(r.record) })) }));
     const kept = new Set<string>();
     const details = (skipped.length > 0 || groups.length > 0) && (
@@ -466,7 +466,7 @@ export function RecordPage() {
             </ul>
           </>
         )}
-        {groups.length > 0 && <CloneLinkPicker groups={groups} kept={kept} />}
+        {groups.length > 0 && <CloneAssociationPicker groups={groups} kept={kept} />}
       </>
     );
     const message = `Creates a new ${singular} with the same property values as ${recordName(record)}.`
@@ -498,13 +498,13 @@ export function RecordPage() {
 
   // admins only: wipes every value and the history, keeping only the id
   async function removeForGood() {
-    if (!(await confirmDialog('Every value, link and change history is erased for good. This cannot be undone.', { title: 'Permanently delete this record?', confirmLabel: 'Delete permanently', danger: true }))) return;
+    if (!(await confirmDialog('Every value, association and change history is erased for good. This cannot be undone.', { title: 'Permanently delete this record?', confirmLabel: 'Delete permanently', danger: true }))) return;
     await api('POST', `/v1/objects/${object}/${id}/permanently-delete`, { confirm: id });
     toast('Permanently deleted');
     navigate(`/objects/${object}?status=archived`);
   }
 
-  // Live updates: this record and everything linked to it (activities
+  // Live updates: this record and everything associated with it (activities
   // included, so their edits and comments show). Another person's change
   // flashes the changed properties and names them; a value being edited here
   // is never replaced (PropertyList says it changed instead).
@@ -522,12 +522,12 @@ export function RecordPage() {
   // What is on screen, most likely seen first, up to the API's 200
   // (MAX_WATCH in api/src/live.ts): the record, an opened activity, the
   // stream's newest loaded activities, the cards' records, then the rest of
-  // the stream. A new link writes this record's own history, so a record
-  // linked by someone else still reloads the page.
+  // the stream. A new association writes this record's own history, so a record
+  // associated by someone else still reloads the page.
   const watch = useMemo(() => {
     if (!recordId_) return [];
     const cardKeys = (full: boolean) => associated
-      .filter((a) => LINKED_FULL.includes(a.object) === full)
+      .filter((a) => ASSOCIATED_FULL.includes(a.object) === full)
       .flatMap((a) => a.records.map((r) => `${a.object}:${r.record.id}`));
     const keys = [`${object}:${recordId_}`, ...openedActivity, ...streamKeys.slice(0, 100), ...cardKeys(false), ...cardKeys(true), ...streamKeys.slice(100)];
     return [...new Set(keys)].slice(0, 200);
@@ -587,10 +587,10 @@ export function RecordPage() {
   if (!schema || !record) return <RecordSkeleton />;
   const name = recordName(record);
   const subtitle = ['email', 'domain', 'job_title'].map((k) => (k === 'email' ? primaryValue(record.properties[k]) : record.properties[k])).find((v) => typeof v === 'string' && v) as string | undefined;
-  const linksTo = objectByName.get(object)?.links_to ?? [];
+  const associatesWith = objectByName.get(object)?.associates_with ?? [];
   // every object that can hold line items (custom ones too) shows the card
-  const lineCard = object !== 'products' && object !== 'lines' && linksTo.includes('lines') ? ['lines'] : [];
-  const cards = [...new Set([...(DEFAULT_CARDS_FOR[object] ?? DEFAULT_CARDS).filter((o) => o !== object && objectByName.has(o) && linksTo.includes(o)), ...lineCard, ...associated.map((a) => a.object)])]
+  const lineCard = object !== 'products' && object !== 'lines' && associatesWith.includes('lines') ? ['lines'] : [];
+  const cards = [...new Set([...(DEFAULT_CARDS_FOR[object] ?? DEFAULT_CARDS).filter((o) => o !== object && objectByName.has(o) && associatesWith.includes(o)), ...lineCard, ...associated.map((a) => a.object)])]
     // a form lists its submissions, a booking page its meetings and a booking's submission its meeting
     // as a card; elsewhere they are activities
     .filter((o) => !(ACTIVITY_OBJECTS as readonly string[]).includes(o) || (object === 'forms' && o === 'form_submissions')
@@ -629,14 +629,14 @@ export function RecordPage() {
       await alertDialog((err as Error).message, { title: 'Could not sign in as this user' });
     }
   }
-  // views link to nothing, so they have no association cards: no right column.
+  // views associate with nothing, so they have no association cards: no right column.
   // Document templates use the room for their code and preview (the quotes
   // using a template show it on their own pages).
   const noRight = isUser || object === 'views' || object === 'document_templates' || object === 'landing_pages';
   // the pages with an activity stream get the name card's Call, Email, Note and Task buttons
   const hasStream = !isUser && !['forms', 'booking_pages', 'form_submissions'].includes(object);
   const composable = hasStream && record.record_status !== 'archived'
-    ? COMPOSE_OBJECTS.filter((o) => objectByName.has(o) && linksTo.includes(o)) : [];
+    ? COMPOSE_OBJECTS.filter((o) => objectByName.has(o) && associatesWith.includes(o)) : [];
   // opens the box on that activity's tab; a draft of another kind is only thrown away once confirmed
   async function startCompose(o: ComposeObject, mode?: 'send') {
     if (compose && (compose.object !== o || compose.mode !== mode) && composeDirty.current) {
@@ -672,7 +672,7 @@ export function RecordPage() {
     : object === 'quotes' ? <QuotePreview record={record} /> : undefined;
   const streamProps = { preview, object, id, record, associated, onChanged: loadAssociations, onLoaded: onStreamLoaded, schema, compose, onComposeDirty, canSend, onCompose: (o: ComposeObject | null, mode?: 'send') => { if (o) void startCompose(o, mode); else { composeDirty.current = false; setCompose(null); } } };
   const propertyList = <PropertyList schema={schema} record={record} lock={recordLock(object, record, associated)} onSaved={saved} flash={flash} changedBy={changedBy} />;
-  // the right column: this object's own cards (public link, signing, file, ...), then the linked records
+  // the right column: this object's own cards (public link, signing, file, ...), then the associated records
   const ownCards = (
     <>
       {(object === 'quotes' || object === 'invoices' || object === 'forms' || object === 'booking_pages') && <PublicLinkCard object={object} record={record} onChanged={setRecord} />}
@@ -683,28 +683,28 @@ export function RecordPage() {
       {object === 'files' && <FileCard record={record} />}
     </>
   );
-  const linkCards = (
+  const associationCards = (
     <>
-      {/* with the linked records: the Associations tab on phones and tablets */}
+      {/* with the associated records: the Associations tab on phones and tablets */}
       {object === 'lines' && <LineParentCard selfId={id} associated={associated} saves={lineSaves} onChanged={loadAssociations} />}
       {cards.map((o) => (
-        <AssociationCard key={o} self={object} selfId={id} selfRecord={record} other={o} items={groupOf(o)?.records ?? []} total={groupOf(o)?.total} hasMore={!!groupOf(o)?.next} onMore={() => loadMoreLinked(o)} lineCount={lineCount} linked={associated} onChanged={refresh} />
+        <AssociationCard key={o} self={object} selfId={id} selfRecord={record} other={o} items={groupOf(o)?.records ?? []} total={groupOf(o)?.total} hasMore={!!groupOf(o)?.next} onMore={() => loadMoreAssociated(o)} lineCount={lineCount} associated={associated} onChanged={refresh} />
       ))}
     </>
   );
-  // Phones: the properties and the linked records are tabs of the stream (Properties
+  // Phones: the properties and the associated records are tabs of the stream (Properties
   // first and the default) instead of a long stack above and below it. Tablets keep
-  // the properties on the left, and the linked records are the first tab instead of a
+  // the properties on the left, and the associated records are the first tab instead of a
   // row below both columns. Only the pages whose middle is the stream alone; editors
   // (forms, views, ...) keep the stack.
   const streamOnly = !noRight && hasStream && object !== 'email_campaigns';
   const tabbed = mobile && streamOnly;
-  // Email templates keep their linked records (the campaigns using them) in an
+  // Email templates keep their associated records (the campaigns using them) in an
   // Associations tab beside the preview on every screen, so the preview gets the room
   const assocAlways = object === 'email_templates';
   const assocTab = (narrow || assocAlways) && streamOnly;
-  const linkedCount = cards.reduce((n, o) => n + (groupOf(o)?.total ?? groupOf(o)?.records.length ?? 0), 0);
-  const associationsPanel: StreamPanel = { key: 'associations', label: 'Associations', count: linkedCount, content: <div className="record-right record-tab-panel">{linkCards}</div> };
+  const associatedCount = cards.reduce((n, o) => n + (groupOf(o)?.total ?? groupOf(o)?.records.length ?? 0), 0);
+  const associationsPanel: StreamPanel = { key: 'associations', label: 'Associations', count: associatedCount, content: <div className="record-right record-tab-panel">{associationCards}</div> };
   // an activity's comment thread is the stream's first tab, open by default
   // (form submissions keep theirs under the answers)
   const commentTab = hasStream && object !== 'form_submissions' && COMMENT_TARGETS.includes(object);
@@ -729,7 +729,7 @@ export function RecordPage() {
   const isView = object === 'views';
   const viewTabbed = mobile && isView;
   // Every other page on phones: Properties first, then its editor (or answers, sign-in
-  // history, ...), the linked records, and the activity tabs where it has a stream,
+  // history, ...), the associated records, and the activity tabs where it has a stream,
   // else Changes alone. Tablets and computers keep the columns.
   const userRoles = isUser && <UserRoles userId={record.id} onLoaded={(roles) => setUserSuperAdmin({ id: record.id, admin: roles.some((r) => r.is_admin) })} />;
   const archivedNote = (what: string, restoreTo: string) => <div className="card muted">Archived {what}. Restore this {restoreTo}.</div>;
@@ -752,7 +752,7 @@ export function RecordPage() {
     ...(noRight ? [] : [associationsPanel])
   ] : [];
   const propsInTab = tabbed || viewTabbed || phoneTabbed;
-  // Tablets, editor pages (forms, booking pages, ...): as on phones, the editor and the linked
+  // Tablets, editor pages (forms, booking pages, ...): as on phones, the editor and the associated
   // records are tabs of the middle column instead of a row below both columns; the properties
   // stay on the left
   const editorTabbed = narrow && !mobile && !noRight && !assocTab && !!editorPanel;
@@ -904,7 +904,7 @@ export function RecordPage() {
 
           {!noRight && !assocTab && !phoneTabbed && <aside className="record-right">
             {ownCards}
-            {linkCards}
+            {associationCards}
           </aside>}
         </>
       )}
@@ -1382,13 +1382,13 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const liveStamp = useLiveStamp();
-  const linksTo = objectByName.get(object)?.links_to ?? [];
+  const associatesWith = objectByName.get(object)?.associates_with ?? [];
   // file records lead with a Preview tab holding the file itself, landing pages
   // and quotes with theirs (preview)
   const previewFirst = object === 'files' || !!preview;
   const tabs: Tab[] = bare
     ? [...panels.map((p) => p.key), 'changes']
-    : [...(previewFirst ? ['preview' as const] : []), ...panels.map((p) => p.key), 'activity', ...ACTIVITY_OBJECTS.filter((o) => objectByName.has(o) && linksTo.includes(o)), ...(object === 'contacts' ? ['page_views' as const] : []), 'changes'];
+    : [...(previewFirst ? ['preview' as const] : []), ...panels.map((p) => p.key), 'activity', ...ACTIVITY_OBJECTS.filter((o) => objectByName.has(o) && associatesWith.includes(o)), ...(object === 'contacts' ? ['page_views' as const] : []), 'changes'];
   const codeOf = (o: string) => objectByName.get(o)?.object_type_id ?? '';
   const codes = ACTIVITY_OBJECTS.map(codeOf).filter(Boolean);
   const opened = ACTIVITY_OBJECTS.map((o) => ({ object: o, id: codeOf(o) ? params.get(codeOf(o)) : null })).find((x) => x.id) as { object: string; id: string } | undefined;
@@ -1405,7 +1405,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   const [days, setDays] = useState('');
 
   // A customer accepting, signing or declining a quote (on the quote's page
-  // and on the pages of records linked to it), taken from the quote's
+  // and on the pages of records associated with it), taken from the quote's
   // responded_* values, or customer_signed_at while it awaits a countersignature.
   const quotes = [
     ...(object === 'quotes' ? [record] : []),
@@ -1808,7 +1808,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
             {at && <time className="ledger-time" dateTime={at}>{open ? when(at) : timeOf(at)}</time>}
           </div>
           {open ? (
-            <ActivityExpanded object={o} id={r.id} initial={r} page={{ object, id }} onPageLinkChanged={changed}
+            <ActivityExpanded object={o} id={r.id} initial={r} page={{ object, id }} onPageAssociationChanged={changed}
               onCommentCount={(n) => setCommentCounts((m) => ({ ...m, [key]: n }))} highlightComment={params.get('comment')} />
           ) : (
             <>
@@ -1906,8 +1906,8 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
           {!feedLoading && !hasAny && !openedHidden && !feed.error && (
             <EmptyState icon={<Inbox size={18} />} title={tab === 'activity' ? 'No activity yet' : `No ${(objectByName.get(tab)?.label_plural ?? '').toLowerCase()} yet`}>
               {tab === 'activity'
-                ? `Calls, emails, notes and tasks linked to this ${schema.label_singular.toLowerCase()} show here, newest first.`
-                : `${objectByName.get(tab)?.label_plural} linked to this ${schema.label_singular.toLowerCase()} show here.`}
+                ? `Calls, emails, notes and tasks associated with this ${schema.label_singular.toLowerCase()} show here, newest first.`
+                : `${objectByName.get(tab)?.label_plural} associated with this ${schema.label_singular.toLowerCase()} show here.`}
             </EmptyState>
           )}
           {grouped ? byDay(threadGroups, (g) => g.at).map(({ day, rows }) => (
@@ -2005,7 +2005,7 @@ function ThreadIgnoreButton({ threadId, ignored: known, onChange }: { threadId: 
 
 // Several emails of one thread on the Emails tab: one entry with the newest
 // email's text; opened, every email of the thread here, oldest first, each
-// opening as usual, then the thread's emails linked elsewhere only.
+// opening as usual, then the thread's emails associated elsewhere only.
 function EmailThread<T extends { record: CrmRecord; at: string }>({ threadId, rows, open, onToggle, renderItem }: {
   threadId: string; rows: T[]; open: boolean; onToggle: () => void; renderItem: (row: T) => ReactNode;
 }) {
@@ -2048,7 +2048,7 @@ function EmailThread<T extends { record: CrmRecord; at: string }>({ threadId, ro
             {[...rows].reverse().map((x) => renderItem(x))}
             {elsewhere.length > 0 && (
               <div className="email-thread-elsewhere">
-                <div className="small muted">Also in this thread, linked to other records:</div>
+                <div className="small muted">Also in this thread, associated with other records:</div>
                 {elsewhere.map((e) => (
                   <Link key={e.id} to={`/objects/emails/${e.id}`} className="email-thread-extra">
                     <span>{senderName(e.from_address) || 'Email'}</span>
@@ -2069,7 +2069,7 @@ function EmailThread<T extends { record: CrmRecord; at: string }>({ threadId, ro
 
 // A record the user may not open, reached through an @mention: only its ID
 // and the activities they were tagged in (a note's body or a comment), each
-// with its comments. Nothing else about the record, and no links from the
+// with its comments. Nothing else about the record, and no associations from the
 // activities to other records (the API opens the activities alone).
 function MentionedOnly({ object, id, items, back }: { object: string; id: string; items: { object: string; id: string }[]; back: RecordBack['back'] | null }) {
   const { objectByName } = useApp();
@@ -2140,7 +2140,7 @@ function MentionedActivity({ object, id, highlight, quiet = false, pinned = fals
           <span className="activity-kind push-right">{objectByName.get(object)?.label_singular ?? object}</span>
           {at && <time className="ledger-time" dateTime={at}>{when(at)}</time>}
         </div>
-        <ActivityExpanded object={object} id={record.id} initial={record} page={{ object, id: record.id }} onPageLinkChanged={async () => undefined}
+        <ActivityExpanded object={object} id={record.id} initial={record} page={{ object, id: record.id }} onPageAssociationChanged={async () => undefined}
           highlightComment={highlight} restricted />
       </div>
     </div>
@@ -2228,11 +2228,11 @@ function HtmlBody({ html }: { html: string }) {
 }
 
 // An activity opened in place in the stream: the whole body, its fields and
-// what it is linked to.
-function ActivityExpanded({ object, id, initial, page, onPageLinkChanged, onCommentCount, highlightComment, restricted = false }: {
-  object: string; id: string; initial: CrmRecord; page: { object: string; id: string }; onPageLinkChanged: () => Promise<void>;
+// what it is associated with.
+function ActivityExpanded({ object, id, initial, page, onPageAssociationChanged, onCommentCount, highlightComment, restricted = false }: {
+  object: string; id: string; initial: CrmRecord; page: { object: string; id: string }; onPageAssociationChanged: () => Promise<void>;
   onCommentCount?: (n: number) => void; highlightComment?: string | null;
-  // opened through an @mention (MentionedOnly): no links to other records
+  // opened through an @mention (MentionedOnly): no associations with other records
   restricted?: boolean;
 }) {
   const [record, setRecord] = useState<CrmRecord>(initial);
@@ -2272,15 +2272,15 @@ function ActivityExpanded({ object, id, initial, page, onPageLinkChanged, onComm
   // of the line naming them that the log wrote into the body
   const showAttachments = object === 'emails' && p.logged_via === 'autolog' && !restricted;
   const [editing, setEditing] = useState(false);
-  // bumped when fetched attachments add links, so the links list reloads
-  const [linksKey, setLinksKey] = useState(0);
+  // bumped when fetched attachments add associations, so the associations list reloads
+  const [associationsKey, setAssociationsKey] = useState(0);
 
   async function saveBody(text: string) {
     const r = await api<CrmRecord>('PATCH', `/v1/objects/${object}/${id}`, { properties: { body: text || null } });
     setRecord((old) => ({ ...old, ...r, properties: { ...old.properties, ...r.properties } }));
     setEditing(false);
     // the stream's collapsed excerpt reads the page's copy
-    await onPageLinkChanged();
+    await onPageAssociationChanged();
   }
 
   return (
@@ -2306,9 +2306,9 @@ function ActivityExpanded({ object, id, initial, page, onPageLinkChanged, onComm
         <div className="muted small">{object === 'calls' ? 'No call notes' : 'No body'}</div>
       )}
       {showAttachments && (
-        <LoggedAttachments emailId={id} onFetched={async () => { setLinksKey((n) => n + 1); await onPageLinkChanged(); }} />
+        <LoggedAttachments emailId={id} onFetched={async () => { setAssociationsKey((n) => n + 1); await onPageAssociationChanged(); }} />
       )}
-      {object === 'emails' && !showAttachments && !restricted && <EmailFiles emailId={id} reloadKey={linksKey} />}
+      {object === 'emails' && !showAttachments && !restricted && <EmailFiles emailId={id} reloadKey={associationsKey} />}
       {fields.length > 0 && (
         <dl className="activity-fields">
           {fields.map((f) => (
@@ -2324,7 +2324,7 @@ function ActivityExpanded({ object, id, initial, page, onPageLinkChanged, onComm
       )}
       {!restricted && (
         <div className="activity-foot">
-          <ActivityLinks key={linksKey} object={object} id={id} page={page} onPageLinkChanged={onPageLinkChanged} />
+          <ActivityAssociations key={associationsKey} object={object} id={id} page={page} onPageAssociationChanged={onPageAssociationChanged} />
         </div>
       )}
     </div>
@@ -2338,7 +2338,7 @@ const ATTACHMENTS_LINE = /<p class="pc-email-attachments">[\s\S]*?<\/p>/;
 // An auto-logged email's attachments as tiles under its body. Once fetched
 // from the mailbox each tile shows its file in a popup (FilePreviewModal);
 // before that, a click fetches them (only on request, once), saving them as
-// files linked to the email and its records, and shows the one clicked.
+// files associated with the email and its records, and shows the one clicked.
 interface MailboxSource {
   attachments: string[];
   fetched_at: string | null;
@@ -2413,8 +2413,8 @@ function LoggedAttachments({ emailId, onFetched }: { emailId: string; onFetched:
   );
 }
 
-// The files linked to an email that was not auto-logged (one sent from the
-// CRM links its attachments to itself), as the same tiles under the body.
+// The files associated with an email that was not auto-logged (one sent from the
+// CRM associates its attachments with itself), as the same tiles under the body.
 function EmailFiles({ emailId, reloadKey }: { emailId: string; reloadKey: number }) {
   const [files, setFiles] = useState<{ id: string; name: string | null; size: number | null }[]>([]);
   const [preview, setPreview] = useState<string | null>(null);
@@ -2505,10 +2505,10 @@ function BodyEditor({ initial, mentions, placeholder, onSave, onCancel }: {
   );
 }
 
-// "N associations": a popover listing every record the activity is linked to.
-// Selected shows the current links; each object searches its records, and a
-// checkbox links or unlinks one. Links the system makes cannot be changed here.
-function ActivityLinks({ object, id, page, onPageLinkChanged }: { object: string; id: string; page: { object: string; id: string }; onPageLinkChanged: () => Promise<void> }) {
+// "N associations": a popover listing every record the activity is associated with.
+// Selected shows the current associations; each object searches its records, and a
+// checkbox associates or disassociates one. Associations the system makes cannot be changed here.
+function ActivityAssociations({ object, id, page, onPageAssociationChanged }: { object: string; id: string; page: { object: string; id: string }; onPageAssociationChanged: () => Promise<void> }) {
   const { objectByName } = useApp();
   const [groups, setGroups] = useState<Associated[] | null>(null);
   const [open, setOpen] = useState(false);
@@ -2521,7 +2521,7 @@ function ActivityLinks({ object, id, page, onPageLinkChanged }: { object: string
   const [error, setError] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement>(null);
 
-  const reload = useCallback(() => loadAllLinked(object, id).then(setGroups), [object, id]);
+  const reload = useCallback(() => loadAllAssociated(object, id).then(setGroups), [object, id]);
   useEffect(() => {
     reload().catch(() => setGroups([]));
   }, [reload]);
@@ -2559,12 +2559,12 @@ function ActivityLinks({ object, id, page, onPageLinkChanged }: { object: string
   }, [open, only, search]);
 
   const meta = objectByName.get(object);
-  const systemLinks = meta?.system_links ?? [];
-  const linkable = (meta?.links_to ?? [])
+  const systemAssociations = meta?.system_associations ?? [];
+  const associable = (meta?.associates_with ?? [])
     .filter((o) => objectByName.has(o) && o !== 'comments')
     .map((o) => ({ object: o, label: objectByName.get(o)?.label_plural ?? o }))
     .sort((a, b) => a.label.localeCompare(b.label));
-  const linked = (o: string) => groups?.find((g) => g.object === o)?.records.map((r) => r.record) ?? [];
+  const associatedOf = (o: string) => groups?.find((g) => g.object === o)?.records.map((r) => r.record) ?? [];
   const total = (groups ?? []).reduce((n, g) => n + g.records.length, 0);
   const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
   const secondary = (r: CrmRecord) => {
@@ -2573,27 +2573,27 @@ function ActivityLinks({ object, id, page, onPageLinkChanged }: { object: string
   };
   const matches = (r: CrmRecord) => words.every((w) => `${recordName(r)} ${secondary(r) ?? ''}`.toLowerCase().includes(w));
 
-  // Selected: the current links by object. An object: its linked records that
-  // match first, then search results not yet linked.
+  // Selected: the current associations by object. An object: its associated records that
+  // match first, then search results not yet associated.
   const shown = only
     ? [{
         object: only,
         label: objectByName.get(only)?.label_plural ?? only,
-        records: [...linked(only).filter(matches), ...(results ?? []).filter((r) => !linked(only).some((l) => l.id === r.id) && !(only === object && r.id === id))]
+        records: [...associatedOf(only).filter(matches), ...(results ?? []).filter((r) => !associatedOf(only).some((l) => l.id === r.id) && !(only === object && r.id === id))]
       }]
-    : linkable
-        .map((l) => ({ ...l, records: linked(l.object).filter(matches) }))
+    : associable
+        .map((l) => ({ ...l, records: associatedOf(l.object).filter(matches) }))
         .filter((g) => g.records.length > 0);
 
-  async function toggle(other: string, targetId: string, isLinked: boolean) {
+  async function toggle(other: string, targetId: string, isAssociated: boolean) {
     const key = `${other}-${targetId}`;
     setBusy(key);
     setError(null);
     try {
-      await api(isLinked ? 'DELETE' : 'PUT', `/v1/objects/${object}/${id}/associations/${other}/${targetId}`, isLinked ? undefined : {});
+      await api(isAssociated ? 'DELETE' : 'PUT', `/v1/objects/${object}/${id}/associations/${other}/${targetId}`, isAssociated ? undefined : {});
       await reload();
-      // the stream on this page lists the activity only while it links here
-      if (other === page.object && targetId === page.id) await onPageLinkChanged();
+      // the stream on this page lists the activity only while it is associated here
+      if (other === page.object && targetId === page.id) await onPageAssociationChanged();
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -2603,8 +2603,8 @@ function ActivityLinks({ object, id, page, onPageLinkChanged }: { object: string
 
   if (groups === null) return <Loading inline className="muted small" label="Loading associations…" />;
   return (
-    <div className="activity-links" ref={ref}>
-      <button className="activity-links-trigger" aria-expanded={open} onClick={() => {
+    <div className="activity-associations" ref={ref}>
+      <button className="activity-associations-trigger" aria-expanded={open} onClick={() => {
         if (!open && ref.current) {
           const r = ref.current.getBoundingClientRect();
           const below = window.innerHeight - r.bottom - 8;
@@ -2616,34 +2616,34 @@ function ActivityLinks({ object, id, page, onPageLinkChanged }: { object: string
         {total} association{total === 1 ? '' : 's'} <ChevronDown size={14} />
       </button>
       {open && (
-        <div className={`activity-links-pop${up ? ' up' : ''}`} role="dialog" aria-label="Associations">
-          <nav className="activity-links-nav">
+        <div className={`activity-associations-pop${up ? ' up' : ''}`} role="dialog" aria-label="Associations">
+          <nav className="activity-associations-nav">
             <button className={only === '' ? 'active' : ''} onClick={() => setOnly('')}><span>Selected</span><span className="num">{total}</span></button>
-            {linkable.map((l) => (
+            {associable.map((l) => (
               <button key={l.object} className={only === l.object ? 'active' : ''} onClick={() => setOnly(l.object)}>
-                <span>{l.label}</span><span className="num">{linked(l.object).length}</span>
+                <span>{l.label}</span><span className="num">{associatedOf(l.object).length}</span>
               </button>
             ))}
           </nav>
-          <div className="activity-links-list">
+          <div className="activity-associations-list">
             <input type="search" placeholder={only ? `Search ${(objectByName.get(only)?.label_plural ?? only).toLowerCase()}` : 'Search current associations'}
               value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search associations" autoFocus />
             {error && <div className="error">{error}</div>}
             {only && results === null && <TableSkeleton rows={3} />}
             {shown.length === 0 || (only && results !== null && shown[0].records.length === 0) ? (
-              <div className="muted small">{!only && total === 0 && !words.length ? 'Not linked to anything yet. Pick an object to link one.' : 'No matches.'}</div>
+              <div className="muted small">{!only && total === 0 && !words.length ? 'No associations yet. Pick an object to associate one.' : 'No matches.'}</div>
             ) : shown.map((g) => {
-              const editable = !systemLinks.includes(g.object);
+              const editable = !systemAssociations.includes(g.object);
               return (
-                <div key={g.object} className="activity-links-group">
-                  <div className="activity-links-head">{g.label}</div>
+                <div key={g.object} className="activity-associations-group">
+                  <div className="activity-associations-head">{g.label}</div>
                   {g.records.map((r) => {
-                    const isLinked = linked(g.object).some((l) => l.id === r.id);
+                    const isAssociated = associatedOf(g.object).some((l) => l.id === r.id);
                     return (
-                      <div key={r.id} className="activity-links-row">
-                        <input type="checkbox" checked={isLinked} disabled={!editable || busy === `${g.object}-${r.id}`}
-                          onChange={() => toggle(g.object, r.id, isLinked)}
-                          aria-label={`${isLinked ? 'Unlink' : 'Link'} ${recordName(r)}`}
+                      <div key={r.id} className="activity-associations-row">
+                        <input type="checkbox" checked={isAssociated} disabled={!editable || busy === `${g.object}-${r.id}`}
+                          onChange={() => toggle(g.object, r.id, isAssociated)}
+                          aria-label={`${isAssociated ? 'Disassociate' : 'Associate'} ${recordName(r)}`}
                           title={editable ? undefined : 'Set by the system'} />
                         <Link to={`/objects/${g.object}/${r.id}`}>{recordName(r)}</Link>
                         {secondary(r) && <span className="muted small">{secondary(r)}</span>}
@@ -2706,35 +2706,35 @@ export function isoLocal(iso: string): string {
 }
 
 // What an association history value holds (meta.record_history, property 'association').
-interface LinkValue {
+interface AssociationValue {
   label_id: string;
   record_id: string;
   association_id: string;
   object_type_id: string;
 }
 
-const isLinkValue = (v: unknown): v is LinkValue =>
-  !!v && typeof v === 'object' && typeof (v as LinkValue).record_id === 'string' && typeof (v as LinkValue).object_type_id === 'string';
+const isAssociationValue = (v: unknown): v is AssociationValue =>
+  !!v && typeof v === 'object' && typeof (v as AssociationValue).record_id === 'string' && typeof (v as AssociationValue).object_type_id === 'string';
 
-// One entry on the Changes tab: a property change, or links (or unlinks) to
+// One entry on the Changes tab: a property change, or associations (or disassociations) with
 // one object made together by one actor in the same second.
 type ChangeEntry =
   | { kind: 'property'; row: HistoryRow }
-  | { kind: 'link'; row: HistoryRow; linked: boolean; objectType: string; links: LinkValue[] };
+  | { kind: 'association'; row: HistoryRow; associated: boolean; objectType: string; associations: AssociationValue[] };
 
 function changeEntries(rows: HistoryRow[]): ChangeEntry[] {
   const out: ChangeEntry[] = [];
   for (const row of rows) {
     const value = row.new_value ?? row.old_value;
-    if (row.property !== 'association' || !isLinkValue(value)) {
+    if (row.property !== 'association' || !isAssociationValue(value)) {
       out.push({ kind: 'property', row });
       continue;
     }
-    const linked = row.old_value === null;
+    const associated = row.old_value === null;
     const prev = out.at(-1);
-    if (prev?.kind === 'link' && prev.linked === linked && prev.objectType === value.object_type_id && prev.row.changed_by === row.changed_by &&
-      prev.row.via === row.via && prev.row.changed_at.slice(0, 19) === row.changed_at.slice(0, 19)) prev.links.push(value);
-    else out.push({ kind: 'link', row, linked, objectType: value.object_type_id, links: [value] });
+    if (prev?.kind === 'association' && prev.associated === associated && prev.objectType === value.object_type_id && prev.row.changed_by === row.changed_by &&
+      prev.row.via === row.via && prev.row.changed_at.slice(0, 19) === row.changed_at.slice(0, 19)) prev.associations.push(value);
+    else out.push({ kind: 'association', row, associated, objectType: value.object_type_id, associations: [value] });
   }
   return out;
 }
@@ -2795,7 +2795,7 @@ export function ChangeHistory({ object, id, schema, fixedProperty, renderValue, 
   const [error, setError] = useState<string | null>(null);
   const { me, objects } = useApp();
   const byCode = useMemo(() => new Map(objects.map((o) => [o.object_type_id, o])), [objects]);
-  // linked records' names (code:id) and association label names, filled in after the history loads
+  // associated records' names (code:id) and association label names, filled in after the history loads
   const [names, setNames] = useState<Map<string, string>>(new Map());
   const [labels, setLabels] = useState<Map<string, string | null>>(new Map());
 
@@ -2810,7 +2810,7 @@ export function ChangeHistory({ object, id, schema, fixedProperty, renderValue, 
     const wanted = new Map<string, Set<string>>();
     for (const h of history) {
       for (const v of [h.old_value, h.new_value]) {
-        if (h.property === 'association' && isLinkValue(v) && !names.has(`${v.object_type_id}:${v.record_id}`)) {
+        if (h.property === 'association' && isAssociationValue(v) && !names.has(`${v.object_type_id}:${v.record_id}`)) {
           wanted.set(v.object_type_id, (wanted.get(v.object_type_id) ?? new Set()).add(v.record_id));
         }
       }
@@ -2921,18 +2921,18 @@ export function ChangeHistory({ object, id, schema, fixedProperty, renderValue, 
                 </div>
                 <div className="change-batch-items">
                   {batch.map((e, i) => {
-                    if (e.kind === 'link') {
+                    if (e.kind === 'association') {
                       const other = byCode.get(e.objectType);
-                      const n = e.links.length;
+                      const n = e.associations.length;
                       const noun = n === 1 ? other?.label_singular ?? 'Record' : `${n} ${(other?.label_plural ?? 'records').toLowerCase()}`;
-                      const Icon = e.linked ? Link2 : Unlink;
+                      const Icon = e.associated ? Link2 : Unlink;
                       return (
-                        <div key={i} className={`ledger-entry link-change${e.linked ? '' : ' unlinked'}`}>
-                          <span className="change-dot link-dot" aria-hidden="true"><Icon size={12} /></span>
+                        <div key={i} className={`ledger-entry association-change${e.associated ? '' : ' disassociated'}`}>
+                          <span className="change-dot association-dot" aria-hidden="true"><Icon size={12} /></span>
                           <div className="change-body">
-                            <strong className="change-what">{noun} {e.linked ? 'associated' : 'disassociated'}</strong>
-                            <ul className="change-links">
-                              {e.links.map((l) => {
+                            <strong className="change-what">{noun} {e.associated ? 'associated' : 'disassociated'}</strong>
+                            <ul className="change-associations">
+                              {e.associations.map((l) => {
                                 const name = names.get(`${l.object_type_id}:${l.record_id}`);
                                 const label = labels.get(l.label_id);
                                 return (
@@ -3185,8 +3185,8 @@ function UserHistory({ object, id, schema }: { object: string; id: string; schem
   );
 }
 
-// A label a link from this record to `other` can carry, named as the other
-// record is to this one ("Billing company" on a contact). An object linked to
+// A label an association from this record to `other` can carry, named as the other
+// record is to this one ("Billing company" on a contact). An object associated with
 // itself offers both ends of a one-way label: reverse puts this record at the
 // label's "to" end ("Manager" / "Report").
 interface LabelChoice { key: string; id: string; text: string; reverse: boolean }
@@ -3208,10 +3208,10 @@ function labelChoices(labels: AssociationLabel[], selfCode: string, otherCode: s
   return out.sort((a, b) => a.text.localeCompare(b.text));
 }
 
-// the choices one existing link already has
-function appliedChoices(links: LinkLabel[], labels: AssociationLabel[], sameObject: boolean): Set<string> {
+// the choices one existing association already has
+function appliedChoices(associations: AssociationLabelRef[], labels: AssociationLabel[], sameObject: boolean): Set<string> {
   const out = new Set<string>();
-  for (const k of links) {
+  for (const k of associations) {
     const l = labels.find((x) => x.id === k.label_id);
     if (!l || l.is_default) continue;
     out.add(sameObject && !l.is_symmetric && k.side === 'to' ? `${l.id}:r` : l.id);
@@ -3219,12 +3219,12 @@ function appliedChoices(links: LinkLabel[], labels: AssociationLabel[], sameObje
   return out;
 }
 
-export function AssociationCard({ self, selfId, selfRecord, other, items, total, hasMore = false, onMore, lineCount, linked, onChanged }: {
-  self: string; selfId: string; selfRecord: CrmRecord; other: string; items: { record: CrmRecord; labels: (string | null)[]; links: LinkLabel[] }[]; lineCount: number;
-  // every linked record (items is the loaded part), and the next page's loader
+export function AssociationCard({ self, selfId, selfRecord, other, items, total, hasMore = false, onMore, lineCount, associated, onChanged }: {
+  self: string; selfId: string; selfRecord: CrmRecord; other: string; items: { record: CrmRecord; labels: (string | null)[]; associations: AssociationLabelRef[] }[]; lineCount: number;
+  // every associated record (items is the loaded part), and the next page's loader
   total?: number; hasMore?: boolean; onMore?: () => Promise<void>;
-  // everything the page's record is linked to (a deal's companies and contacts, offered to a new quote)
-  linked: Associated[];
+  // everything the page's record is associated with (a deal's companies and contacts, offered to a new quote)
+  associated: Associated[];
   onChanged: () => Promise<void>;
 }) {
   const { objectByName } = useApp();
@@ -3236,7 +3236,7 @@ export function AssociationCard({ self, selfId, selfRecord, other, items, total,
   // the line and field to highlight when the dialog is opened from a row
   const [lineTarget, setLineTarget] = useState<LineTarget | undefined>(undefined);
   const [createSchema, setCreateSchema] = useState<ObjectDef | null>(null);
-  // linked files' public links (only files whose public link is on)
+  // associated files' public links (only files whose public link is on)
   const [fileUrls, setFileUrls] = useState<Map<string, string>>(() => new Map());
   const fileIds = other === 'files' ? items.map((i) => i.record.id).join(',') : '';
   useEffect(() => {
@@ -3251,7 +3251,7 @@ export function AssociationCard({ self, selfId, selfRecord, other, items, total,
   const [results, setResults] = useState<CrmRecord[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [otherSchema, setOtherSchema] = useState<ObjectDef | null>(null);
-  // labels this pair of objects can use, and the ones picked for the next link
+  // labels this pair of objects can use, and the ones picked for the next association
   const [labels, setLabels] = useState<AssociationLabel[]>([]);
   const [picked, setPicked] = useState<string[]>([]);
   const selfCode = objectByName.get(self)?.object_type_id ?? '';
@@ -3299,13 +3299,13 @@ export function AssociationCard({ self, selfId, selfRecord, other, items, total,
     return () => clearTimeout(h);
   }, [adding, q, other, items, self, selfId]);
 
-  // one labelled link; a reverse choice is made from the other record's end
+  // one labelled association; a reverse choice is made from the other record's end
   const putLabel = (targetId: string, c: LabelChoice) => (c.reverse
     ? api('PUT', `/v1/objects/${other}/${targetId}/associations/${self}/${selfId}`, { label_id: c.id })
     : api('PUT', `/v1/objects/${self}/${selfId}/associations/${other}/${targetId}`, { label_id: c.id }));
 
-  // the plain link first, so the records stay linked whatever labels come and go
-  async function link(targetId: string) {
+  // the plain association first, so the records stay associated whatever labels come and go
+  async function associate(targetId: string) {
     setError(null);
     try {
       await api('PUT', `/v1/objects/${self}/${selfId}/associations/${other}/${targetId}`, {});
@@ -3316,7 +3316,7 @@ export function AssociationCard({ self, selfId, selfRecord, other, items, total,
       await onChanged();
     } catch (err) {
       setError((err as Error).message);
-      // the link (and any labels before the one refused) went through
+      // the association (and any labels before the one refused) went through
       await onChanged();
     }
   }
@@ -3325,7 +3325,7 @@ export function AssociationCard({ self, selfId, selfRecord, other, items, total,
     setError(null);
     try {
       if (on) {
-        // keep the plain link, so taking off the last label leaves the records linked
+        // keep the plain association, so taking off the last label leaves the records associated
         await api('PUT', `/v1/objects/${self}/${selfId}/associations/${other}/${targetId}`, {});
         await api('DELETE', `/v1/objects/${self}/${selfId}/associations/${other}/${targetId}?label_id=${encodeURIComponent(c.id)}`);
       } else {
@@ -3337,8 +3337,8 @@ export function AssociationCard({ self, selfId, selfRecord, other, items, total,
     await onChanged();
   }
 
-  async function unlink(targetId: string) {
-    if (!(await confirmDialog('The records stay; only the link between them is removed.', { title: 'Remove this association?', confirmLabel: 'Remove', danger: true }))) return;
+  async function disassociate(targetId: string) {
+    if (!(await confirmDialog('The records stay; only the association between them is removed.', { title: 'Remove this association?', confirmLabel: 'Remove', danger: true }))) return;
     await api('DELETE', `/v1/objects/${self}/${selfId}/associations/${other}/${targetId}`);
     // removing a line from a deal, quote, ... offers the new total as its amount
     if (other === 'lines' && AMOUNT_PARENTS.includes(self)) {
@@ -3364,10 +3364,10 @@ export function AssociationCard({ self, selfId, selfRecord, other, items, total,
 
   if (!meta) return null;
   const Icon = objectIcon(other);
-  // links the system makes (a form and its submissions) cannot be added or removed here
+  // associations the system makes (a form and its submissions) cannot be added or removed here
   // an accepted quote's lines are locked (migration 0073)
   const linesLocked = self === 'quotes' && other === 'lines' && isAcceptedQuote(selfRecord);
-  const editable = !(objectByName.get(self)?.system_links ?? []).includes(other) && !linesLocked;
+  const editable = !(objectByName.get(self)?.system_associations ?? []).includes(other) && !linesLocked;
   // new lines are made here (product or custom), not picked; a product's lines are made on their parent
   const newLines = other === 'lines' && self !== 'products';
   // a line has one product
@@ -3382,8 +3382,8 @@ export function AssociationCard({ self, selfId, selfRecord, other, items, total,
       <div className="card-head">
         <span className="card-icon"><Icon size={15} strokeWidth={1.75} /></span>
         <h3>{meta.label_plural}</h3>
-        <span className="card-count" aria-label={`${count} linked`}>{count}</span>
-        {/* the table cannot filter on links to its own object (companies to companies) */}
+        <span className="card-count" aria-label={`${count} associated`}>{count}</span>
+        {/* the table cannot filter on associations with its own object (companies to companies) */}
         {items.length > 0 && selfCode && other !== self && (
           <Link className="icon-btn assoc-open" to={associatedTableUrl(other, self, selfCode, selfId)}
             aria-label={`Open these ${meta.label_plural.toLowerCase()} in a table`} title={`Open in the ${meta.label_plural} table`}>
@@ -3428,15 +3428,15 @@ export function AssociationCard({ self, selfId, selfRecord, other, items, total,
           object={createSchema}
           associations={[{ object: self, id: selfId }]}
           copyLines={fromDeal ? { object: self, id: selfId, count: lineCount, label: (objectByName.get(self)?.label_singular ?? self).toLowerCase() } : undefined}
-          copyLinks={fromDeal ? {
+          copyAssociations={fromDeal ? {
             label: (objectByName.get(self)?.label_singular ?? self).toLowerCase(),
             groups: ['companies', 'contacts']
-              .filter((o) => objectByName.get(other)?.links_to.includes(o))
+              .filter((o) => objectByName.get(other)?.associates_with.includes(o))
               .map((o) => ({
                 object: o,
                 singular: (objectByName.get(o)?.label_singular ?? o).toLowerCase(),
                 plural: (objectByName.get(o)?.label_plural ?? o).toLowerCase(),
-                records: (linked.find((g) => g.object === o)?.records ?? []).map((x) => ({ id: x.record.id, name: recordName(x.record) }))
+                records: (associated.find((g) => g.object === o)?.records ?? []).map((x) => ({ id: x.record.id, name: recordName(x.record) }))
               }))
               .filter((g) => g.records.length > 0)
           } : undefined}
@@ -3472,7 +3472,7 @@ export function AssociationCard({ self, selfId, selfRecord, other, items, total,
           )}
           <input autoFocus placeholder={`Search ${meta.label_plural.toLowerCase()}`} value={q} onChange={(e) => setQ(e.target.value)} />
           {results.map((r) => (
-            <button key={r.id} className="card-pick" onClick={() => link(r.id)}>{recordName(r)}</button>
+            <button key={r.id} className="card-pick" onClick={() => associate(r.id)}>{recordName(r)}</button>
           ))}
         </div>
       )}
@@ -3482,8 +3482,8 @@ export function AssociationCard({ self, selfId, selfRecord, other, items, total,
           No {meta.label_plural.toLowerCase()} yet.
         </div>
       )}
-      {items.map(({ record, labels: names, links }) => {
-        const applied = appliedChoices(links, labels, self === other);
+      {items.map(({ record, labels: names, associations }) => {
+        const applied = appliedChoices(associations, labels, self === other);
         const to = campaignEmails && typeof record.properties.to_addresses === 'string' ? record.properties.to_addresses : null;
         return (
         <div key={record.id} className="card-row">
@@ -3527,7 +3527,7 @@ export function AssociationCard({ self, selfId, selfRecord, other, items, total,
             </Menu>
           )}
           {editable && (
-            <button className={`icon-btn faint-btn${choices.length > 0 ? '' : ' push-right'}`} onClick={() => unlink(record.id)} aria-label="Remove association">
+            <button className={`icon-btn faint-btn${choices.length > 0 ? '' : ' push-right'}`} onClick={() => disassociate(record.id)} aria-label="Remove association">
               <X size={14} />
             </button>
           )}
@@ -3539,7 +3539,7 @@ export function AssociationCard({ self, selfId, selfRecord, other, items, total,
         <div className="card-empty">
           {loadingMore ? <Loading inline /> : (
             <button className="link-btn" onClick={() => void more()}>
-              Show {Math.min(LINKED_MORE, count - items.length)} more of {count - items.length}
+              Show {Math.min(ASSOCIATED_MORE, count - items.length)} more of {count - items.length}
             </button>
           )}
         </div>
@@ -3548,8 +3548,8 @@ export function AssociationCard({ self, selfId, selfRecord, other, items, total,
   );
 }
 
-// The other object's table, filtered to the records linked to this one: a
-// condition on the linked records' Record ID (each object's id property is
+// The other object's table, filtered to the records associated with this one: a
+// condition on the associated records' Record ID (each object's id property is
 // "<code>_id"), which the table's Filters panel shows and can change.
 function associatedTableUrl(other: string, self: string, selfCode: string, selfId: string): string {
   const q = new URLSearchParams();
@@ -3632,7 +3632,7 @@ function PublishedLinkIcons({ url }: { url: string }) {
 // its amount.
 function LineParentCard({ selfId, associated, saves, onChanged }: { selfId: string; associated: Associated[]; saves: number; onChanged: () => Promise<void> }) {
   const { objectByName } = useApp();
-  const parentObjects = (objectByName.get('lines')?.links_to ?? []).filter((o) => o !== 'products' && objectByName.has(o));
+  const parentObjects = (objectByName.get('lines')?.associates_with ?? []).filter((o) => o !== 'products' && objectByName.has(o));
   const parent = associated.filter((a) => parentObjects.includes(a.object)).flatMap((a) => a.records.map((r) => ({ object: a.object, record: r.record })))[0];
   const [target, setTarget] = useState(parentObjects.includes('deals') ? 'deals' : parentObjects[0] ?? '');
   const [q, setQ] = useState('');
@@ -3679,7 +3679,7 @@ function LineParentCard({ selfId, associated, saves, onChanged }: { selfId: stri
     return () => clearTimeout(h);
   }, [parent, target, q]);
 
-  async function link(targetId: string) {
+  async function associate(targetId: string) {
     setError(null);
     try {
       await api('PUT', `/v1/objects/lines/${selfId}/associations/${target}/${targetId}`, {});
@@ -3690,8 +3690,8 @@ function LineParentCard({ selfId, associated, saves, onChanged }: { selfId: stri
     }
   }
 
-  async function unlink() {
-    if (!parent || !(await confirmDialog('Only the link is removed.', { title: `Remove this line item from its ${objectByName.get(parent.object)?.label_singular.toLowerCase()}?`, confirmLabel: 'Remove', danger: true }))) return;
+  async function disassociate() {
+    if (!parent || !(await confirmDialog('Only the association is removed.', { title: `Remove this line item from its ${objectByName.get(parent.object)?.label_singular.toLowerCase()}?`, confirmLabel: 'Remove', danger: true }))) return;
     await api('DELETE', `/v1/objects/lines/${selfId}/associations/${parent.object}/${parent.record.id}`);
     await onChanged();
   }
@@ -3721,7 +3721,7 @@ function LineParentCard({ selfId, associated, saves, onChanged }: { selfId: stri
             <Link to={`/objects/${parent.object}/${parent.record.id}`}>{recordName(parent.record)}</Link>
             <div className="small muted">{objectByName.get(parent.object)?.label_singular}</div>
           </div>
-          <button className="icon-btn push-right faint-btn" onClick={unlink} aria-label="Remove from parent">
+          <button className="icon-btn push-right faint-btn" onClick={disassociate} aria-label="Remove from parent">
             <X size={14} />
           </button>
         </div>
@@ -3737,7 +3737,7 @@ function LineParentCard({ selfId, associated, saves, onChanged }: { selfId: stri
           />
           <input placeholder={`Search ${(objectByName.get(target)?.label_plural ?? '').toLowerCase()}`} value={q} onChange={(e) => setQ(e.target.value)} />
           {results.map((r) => (
-            <button key={r.id} className="card-pick" onClick={() => link(r.id)}>{recordName(r)}</button>
+            <button key={r.id} className="card-pick" onClick={() => associate(r.id)}>{recordName(r)}</button>
           ))}
         </div>
       )}

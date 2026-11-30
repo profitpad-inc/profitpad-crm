@@ -35,7 +35,7 @@ The template associated with the record (a quote can have at most one), else the
 
 ## data (see it with get_document_template_data)
 - record, and the same object under the singular name (quote): every property by api_name (a single-value dropdown as its value, numbers as numbers, dates YYYY-MM-DD, times ISO), id, and _text: each property as the CRM shows it (dropdown labels, money, long dates). public_key and customer_ip are never included.
-- lines: the line items, oldest first. company, contact, deal: the first associated one (or null). linked: every associated record by object api name (linked.companies, linked.products ...).
+- lines: the line items, oldest first. company, contact, deal: the first associated one (or null). associated: every associated record by object api name (associated.companies, associated.products ...).
 - queries: the template's data sources by name. SQL sources run read-only over view_data like view queries (view_guide topic sql) with :record_id bound to the record; their rows are lists. Integration sources ({"integration": "key", "data": {...}}) call an enabled view integration while drawing; string values in data may hold Liquid ({{ quote.name }}), and the answer's data is queries.<name>.
 - org: {logo (data URL or null), theme}. today (YYYY-MM-DD), now (ISO, UTC).
 
@@ -53,14 +53,14 @@ money: currency ("$1,240.00"), number: decimals ("1,240.5"), fixed: decimals ("1
 
 const LANDING_PAGES = `# Landing pages
 
-A landing page is a public page anyone can open without signing in: a website page, a demo page for a client, an event page. It is a record of the object "landing_pages" (/objects/landing_pages in the CRM) holding one HTML document, with a draft and a published version like a view. It opens at /p/page/<slug> (the url in every answer; the older /p/page/#<slug> form still works). It is not a custom view: no React, no queries, no CRM data, and it does not follow the CRM's styling. Write it like a stand-alone website page.
+A landing page is a public page anyone can open without signing in: a website page, a demo page for a client, an event page. It is a record of the object "landing_pages" (/objects/landing_pages in the CRM) holding one HTML document, with a draft and a published version like a view. It opens at /p/page/<slug> (the url in every answer). It is not a custom view: no React, no queries, no CRM data, and it does not follow the CRM's styling. Write it like a stand-alone website page.
 
 ## The HTML
 - A whole document: <!doctype html>, <html lang>, <head> with <meta charset="utf-8">, <meta name="viewport" content="width=device-width, initial-scale=1"> and a <title> (the browser tab shows it), then <body>. Put CSS in <style> and scripts in <script>, inline or from a CDN. Up to 1,000,000 characters. Images, logos, screenshots, video: upload_landing_page_asset (from a url or base64) returns a stable public https url to use in <img src> or CSS; list_landing_page_assets lists them. Never put big images in the HTML as data: URLs. SVG: inline in the HTML.
 - Anything a normal page can load works: Google Fonts, Tailwind from its CDN, analytics tags, chat widgets.
 - Embeds: <iframe> for YouTube (https://www.youtube.com/embed/<id>), Vimeo, Loom, Google Maps, Calendly, Typeform and the like, and the embed <script> snippets those services give. Give iframes allow="autoplay; fullscreen; picture-in-picture; clipboard-write; encrypted-media" and allowfullscreen when the service suggests it, and size them with CSS (aspect-ratio: 16 / 9; width: 100%).
 - The CRM's own forms and booking pages: <div data-pcrm-form="FORM_KEY_OR_SLUG"></div> or <div data-pcrm-booking="BOOKING_SLUG"></div> (the form or booking page must be published). list_forms and list_booking_pages give each one's key, status, fields and the exact embed snippet. No suitable form? create_form makes one (a draft; it fills contact properties, so leads land in the CRM); ask the user before publish_form. Booking pages are set up in the CRM by a person (they need a host's calendar). They are drawn right in the page, so your CSS can reach the form (the booking page keeps its own styles); the page needs no Embed domains entry. Do not add the website embed.js snippet yourself.
-- Links leave the page in the whole browser window (the page sits in a frame), except #anchors, which scroll within the page. target="_blank" opens a new tab. Links to /p/... (another landing page /p/page/#other, a form /p/form/#key) go to this CRM. Links carry the visitor's address params on by themselves (utm_source, gclid and any other ?param the page was opened with; a param the link already has keeps its value): never add a script that copies URL parameters onto links. data-pcrm-keep-href on a link leaves it as written. Page views are counted by the CRM itself (shown on the contact once they send a form): no tracking snippet needed.
+- Links leave the page in the whole browser window (the page sits in a frame), except #anchors, which scroll within the page. target="_blank" opens a new tab. Links to /p/... (another landing page /p/page/other, a form /p/form/#key) go to this CRM. Links carry the visitor's address params on by themselves (utm_source, gclid and any other ?param the page was opened with; a param the link already has keeps its value): never add a script that copies URL parameters onto links. data-pcrm-keep-href on a link leaves it as written. Page views are counted by the CRM itself (shown on the contact once they send a form): no tracking snippet needed.
 - Must look right on phones: test at ${CHECK_SIZES_TEXT}. No sideways scrolling.
 
 ## How it is served (what this means for the page)
@@ -513,7 +513,7 @@ export default function SlackNote() {
 // unlabeled unless said). Shown with the object in the schema topic and by
 // describe_object. Keep in step with the features (routes/booking.ts,
 // forms.ts, payments/fulfil.ts, migrations 0016, 0022, 0028).
-export const FEATURE_LINKS: Record<string, string> = {
+export const FEATURE_ASSOCIATIONS: Record<string, string> = {
   booking_pages: 'A meeting booked on a booking page is a calls record (call_type meeting) associated with the page. Only bookings make this association (users cannot add or remove it), so every call associated with a booking page was booked through it; to count bookings per page, count calls associated with it. A cancelled booking keeps its association with call status cancelled. The meeting is also associated with the contact (found or created by the attendee email) and with the form submissions of the page\'s forms.',
   calls: 'Meetings booked through a booking page are associated with that page (an association only bookings make), with the contact and with the form submissions. Other calls are associated by people as usual.',
   forms: 'Each submission is a form_submissions record associated with its form; only the form makes this association.',
@@ -546,7 +546,7 @@ function describeObject(o: ObjectDef, p: Principal, detailed: boolean): string {
   const lines = [`## ${o.api_name} (${o.label_plural}, code ${o.object_type_id}, id column ${o.id_column})`];
   if (o.description) lines.push(o.description);
   if (o.aliases.length) lines.push(`Also called: ${o.aliases.join(', ')}`);
-  if (FEATURE_LINKS[o.api_name]) lines.push(`How it is associated: ${FEATURE_LINKS[o.api_name]}`);
+  if (FEATURE_ASSOCIATIONS[o.api_name]) lines.push(`How it is associated: ${FEATURE_ASSOCIATIONS[o.api_name]}`);
   for (const pr of props) {
     let line = `- ${pr.api_name}: ${columnType(pr)}${pr.label !== pr.api_name ? `, "${pr.label}"` : ''}`;
     if (pr.type === 'phone') line += ', phone numbers (use PhoneInput for one)';
@@ -571,7 +571,7 @@ function describeObject(o: ObjectDef, p: Principal, detailed: boolean): string {
     if (detailed && pr.description) line += `. ${pr.description}`;
     lines.push(line);
   }
-  if (o.links_to.length) lines.push(`Can be associated with: ${o.links_to.join(', ')}`);
+  if (o.associates_with.length) lines.push(`Can be associated with: ${o.associates_with.join(', ')}`);
   return lines.join('\n');
 }
 

@@ -38,7 +38,7 @@ const PAGE = 100;
 const BULK_CHUNK = 500; // the API's limit per bulk call
 const MIN_WIDTH = 60;
 const MAX_WIDTH = 1000;
-// created another way (uploads, a parent record, a linked activity, the user form)
+// created another way (uploads, a parent record, an associated activity, the user form)
 const NO_IMPORT = ['files', 'lines', 'comments', 'users'];
 // objects built through the MCP rather than a builder: their list says so
 const MCP_KINDS: McpKind[] = ['landing_pages', 'views', 'email_templates', 'document_templates'];
@@ -78,7 +78,7 @@ function ObjectTableFor({ object }: { object: string }) {
   const [views, setViews] = useState<View[]>([]);
   const [labels, setLabels] = useState<AssociationLabel[]>([]);
   const [otherSchemas, setOtherSchemas] = useState<Record<string, ObjectDef>>({});
-  // lists, for the "List membership" filter (this object's and linked objects')
+  // lists, for the "List membership" filter (this object's and associated objects')
   const listChoices = useListChoices(objectByName.has('lists'));
   // sent email campaigns, for the "Email campaign: received" filters on contacts
   // (a campaign's record page links here with one); null while loading
@@ -198,9 +198,9 @@ function ObjectTableFor({ object }: { object: string }) {
     setSorts(activeView.sorts);
     // a link's ?filters= wins over the view's own (applied, not saved), and
     // its new conditions on this object's properties show as columns too
-    const linked = parseFilterParam(searchParams.get('filters'));
-    setColumns(linked ? withFilterColumns(activeView.columns, linked, activeView.filter_groups ?? []) : activeView.columns);
-    setFilterGroups(linked ?? activeView.filter_groups ?? []);
+    const fromUrl = parseFilterParam(searchParams.get('filters'));
+    setColumns(fromUrl ? withFilterColumns(activeView.columns, fromUrl, activeView.filter_groups ?? []) : activeView.columns);
+    setFilterGroups(fromUrl ?? activeView.filter_groups ?? []);
     setAppliedViewId(activeView.id);
     setDirty(false);
   }, [activeView?.id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -247,56 +247,56 @@ function ObjectTableFor({ object }: { object: string }) {
   // reach the search, keyed by their text so typing into a half-made one
   // doesn't fetch again
   // Filters on associated objects: their schemas load for objects the filters
-  // already use, and for every linked object once the picker opens. Objects
+  // already use, and for every associated object once the picker opens. Objects
   // the user cannot read fail and are left out.
-  const [wantAllLinked, setWantAllLinked] = useState(false);
+  const [wantAllAssociated, setWantAllAssociated] = useState(false);
   const [unreadable, setUnreadable] = useState<Set<string>>(() => new Set());
   const filterObjectsKey = [...new Set(filterGroups.flatMap((g) => g.filters.flatMap((f) => (f.association ? [f.association.object] : []))))].sort().join(',');
-  const linkedWanted = useMemo(() => {
+  const associatedWanted = useMemo(() => {
     if (!schema) return [];
     const used = filterObjectsKey ? filterObjectsKey.split(',') : [];
-    return [...new Set([...used, ...(wantAllLinked ? schema.links_to : [])])].filter((o) => o !== object);
-  }, [schema, filterObjectsKey, wantAllLinked, object]);
+    return [...new Set([...used, ...(wantAllAssociated ? schema.associates_with : [])])].filter((o) => o !== object);
+  }, [schema, filterObjectsKey, wantAllAssociated, object]);
   useEffect(() => {
-    linkedWanted.filter((o) => !otherSchemas[o] && !unreadable.has(o)).forEach((o) =>
+    associatedWanted.filter((o) => !otherSchemas[o] && !unreadable.has(o)).forEach((o) =>
       getSchema(o)
         .then((s) => setOtherSchemas((m) => ({ ...m, [o]: s })))
         .catch(() => setUnreadable((u) => new Set(u).add(o)))
     );
-  }, [linkedWanted]); // eslint-disable-line react-hooks/exhaustive-deps
-  const linkedLoading = linkedWanted.some((o) => !otherSchemas[o] && !unreadable.has(o));
-  const linkedKey = linkedWanted.filter((o) => otherSchemas[o]).sort().join(',');
+  }, [associatedWanted]); // eslint-disable-line react-hooks/exhaustive-deps
+  const associatedLoading = associatedWanted.some((o) => !otherSchemas[o] && !unreadable.has(o));
+  const associatedKey = associatedWanted.filter((o) => otherSchemas[o]).sort().join(',');
   const filterFields = useMemo(() => {
     if (!schema) return [];
     const own = fieldsFromSchema(schema.properties);
     const ownList = object === 'lists' ? null : listMembershipField(object, listChoices);
-    const linked = (linkedKey ? linkedKey.split(',') : []).flatMap((o) => {
+    const associatedFields = (associatedKey ? associatedKey.split(',') : []).flatMap((o) => {
       const a = { object: o, group: otherSchemas[o].label_singular, plural: otherSchemas[o].label_plural };
       const listField = listMembershipField(object, listChoices, a);
       return [...fieldsFromSchema(otherSchemas[o].properties, a), ...(listField ? [listField] : [])];
     });
     const campaign = object === 'contacts' ? campaignActivityFields(campaignChoices ?? []) : [];
-    return [...own, ...(ownList ? [ownList] : []), ...campaign, ...linked] as FilterField[];
-  }, [schema, linkedKey, listChoices, campaignChoices]); // eslint-disable-line react-hooks/exhaustive-deps
-  // Conditions "associated X's Record ID is <id>" (a record page's linked records
+    return [...own, ...(ownList ? [ownList] : []), ...campaign, ...associatedFields] as FilterField[];
+  }, [schema, associatedKey, listChoices, campaignChoices]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Conditions "associated X's Record ID is <id>" (a record page's associated records
   // card opens the table with one) read as that record's name: names loaded here
   const idFilterKey = [...new Set(filterGroups.flatMap((g) => g.filters.flatMap((f) => {
     const id = recordIdFilter(f);
     return id ? [`${f.association!.object}:${id}`] : [];
   })))].sort().join(',');
-  const [linkedNames, setLinkedNames] = useState<Map<string, string>>(() => new Map());
+  const [associatedNames, setAssociatedNames] = useState<Map<string, string>>(() => new Map());
   useEffect(() => {
     const byObject = new Map<string, string[]>();
     for (const k of idFilterKey ? idFilterKey.split(',') : []) {
       const [o, id] = k.split(':');
-      if (otherSchemas[o] && !linkedNames.has(k)) byObject.set(o, [...(byObject.get(o) ?? []), id]);
+      if (otherSchemas[o] && !associatedNames.has(k)) byObject.set(o, [...(byObject.get(o) ?? []), id]);
     }
     let live = true;
     for (const [o, ids] of byObject) {
       api<{ results: CrmRecord[] }>('POST', `/v1/objects/${o}/batch/read`, { ids, properties: nameProperties(otherSchemas[o].properties) })
         .then((r) => {
           if (!live) return;
-          setLinkedNames((m) => {
+          setAssociatedNames((m) => {
             const next = new Map(m);
             for (const rec of r.results) next.set(`${o}:${rec.requested_id ?? rec.id}`, recordName(rec));
             return next;
@@ -308,8 +308,8 @@ function ObjectTableFor({ object }: { object: string }) {
   }, [idFilterKey, otherSchemas]); // eslint-disable-line react-hooks/exhaustive-deps
   const filterRecordName = useCallback((f: Filter) => {
     const id = recordIdFilter(f);
-    return id ? linkedNames.get(`${f.association!.object}:${id}`) : undefined;
-  }, [linkedNames]); // eslint-disable-line react-hooks/exhaustive-deps
+    return id ? associatedNames.get(`${f.association!.object}:${id}`) : undefined;
+  }, [associatedNames]); // eslint-disable-line react-hooks/exhaustive-deps
   // the search waits for the objects its filters use, so it never runs without them
   const filtersWaiting = (filterObjectsKey ? filterObjectsKey.split(',') : []).some((o) => !otherSchemas[o] && !unreadable.has(o))
     || (object === 'contacts' && campaignChoices === null && objectByName.has('email_campaigns')
@@ -584,7 +584,7 @@ function ObjectTableFor({ object }: { object: string }) {
   }
 
   // A finished condition on one of this object's own properties (not a
-  // linked object's) that wasn't in the filters before adds that property as
+  // associated object's) that wasn't in the filters before adds that property as
   // a column, unless the table already shows it.
   function withFilterColumns(cols: Column[], groups: FilterGroup[], before: FilterGroup[]): Column[] {
     const own = (gs: FilterGroup[]) => gs.flatMap((g) => g.filters.filter((f) => !f.association).map((f) => f.property));
@@ -632,9 +632,9 @@ function ObjectTableFor({ object }: { object: string }) {
   useEffect(() => {
     if (urlFilters === syncedFilters.current || !activeView) return;
     syncedFilters.current = urlFilters;
-    const linked = parseFilterParam(urlFilters);
-    if (linked) setColumns((cols) => withFilterColumns(cols, linked, filterGroups));
-    setFilterGroups(linked ?? activeView.filter_groups ?? []);
+    const fromUrl = parseFilterParam(urlFilters);
+    if (fromUrl) setColumns((cols) => withFilterColumns(cols, fromUrl, filterGroups));
+    setFilterGroups(fromUrl ?? activeView.filter_groups ?? []);
   }, [urlFilters]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Drag a header's right edge to resize; the width is saved on mouse up.
@@ -1493,7 +1493,7 @@ function ObjectTableFor({ object }: { object: string }) {
         >
           <AdvancedFilters fields={filterFields} groups={filterGroups} onChange={changeFilters}
             searchPlaceholder={`Search ${schema.label_singular.toLowerCase()} properties`}
-            objectLabel={schema.label_singular} onPickerOpen={() => setWantAllLinked(true)} fieldsLoading={linkedLoading} objectIcon={objectIcon}
+            objectLabel={schema.label_singular} onPickerOpen={() => setWantAllAssociated(true)} fieldsLoading={associatedLoading} objectIcon={objectIcon}
             pinnedObjects={PINNED_FILTER_OBJECTS[object] ?? PINNED_FILTER_OBJECTS.default}
             associationLabels={filterLabelOptions} recordName={filterRecordName} />
         </FiltersPanel>
@@ -1955,7 +1955,7 @@ function BulkRemoveModal({ object, schema, target, onClose, onDone, onStarted }:
         </>
       }
     >
-      <p>Every value, link and change history of the selected {label} is erased for good. This cannot be undone.</p>
+      <p>Every value, association and change history of the selected {label} is erased for good. This cannot be undone.</p>
       {error && <div className="error">{error}</div>}
     </Modal>
   );

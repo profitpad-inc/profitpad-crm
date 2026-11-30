@@ -11,8 +11,8 @@ import { mentionableUsers } from './snippets.js';
 //
 // Calls, emails, notes, tasks, form submissions, marketing event participations
 // and object event occurrences can carry a thread of comments. Each comment is
-// a record linked to the one record it is on; only these functions make that
-// link, and the database refuses a comment on nothing (checked at commit).
+// a record associated with the one record it is on; only these functions make that
+// association, and the database refuses a comment on nothing (checked at commit).
 // Who sees comments follows the record they are on: anyone who can read it
 // (and has read on comments, unless an @mention opened the record) reads its
 // comments. Adding one needs create on comments. Authors change their own

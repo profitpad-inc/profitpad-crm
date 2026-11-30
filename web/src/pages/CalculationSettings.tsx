@@ -50,7 +50,7 @@ export function CalculationSettings() {
   }, [settings?.nightly_time_zone]);
   const hourOptions = useMemo<SelectOption[]>(() => Array.from({ length: 24 }, (_, h) => ({ value: String(h), label: hourLabel(h) })), []);
 
-  const description = 'Calculation properties update as soon as what they read changes. Every calculation is also recomputed once a night, to catch anything further away.';
+  const description = 'Calculation properties update as soon as what they read changes. Every calculation is also recomputed once a night, to catch changes more than three associations away.';
   if (!settings || !draft) {
     return <SettingsPage className="calc-settings" title="Calculations" description={description}>{error ? <div className="error">{error}</div> : <TableSkeleton rows={3} />}</SettingsPage>;
   }
@@ -100,9 +100,9 @@ export function CalculationSettings() {
       </SettingsSection>
 
       <SettingsSection title="Waiting" description="Records whose calculations are queued. Changed records and the records one association away go first; records two and three associations away, and the nightly run, follow once nothing else waits.">
-        <SettingRow label="Changed records and one away">{count(settings.waiting_now)}</SettingRow>
-        <SettingRow label="Two and three away, nightly run">{count(settings.waiting_later)}</SettingRow>
-        <SettingRow label="Changes not yet followed further" hint="Turned into queued records every 30 seconds.">{count(settings.chains_waiting)}</SettingRow>
+        <SettingRow label="Changed records and records one association away">{count(settings.waiting_now)}</SettingRow>
+        <SettingRow label="Records two or three associations away, and the nightly run">{count(settings.waiting_later)}</SettingRow>
+        <SettingRow label="Changes not yet followed through associations" hint="Every 30 seconds, the records two and three associations away from each change are queued.">{count(settings.chains_waiting)}</SettingRow>
       </SettingsSection>
 
       <SaveBar dirty={dirty} error={error}>

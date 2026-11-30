@@ -16,7 +16,7 @@ const stage = {
   ]
 } as unknown as PropertyDef;
 const props = [prop('name', 'text'), prop('amount', 'number'), prop('close_date', 'date'), prop('created_at', 'datetime'), stage];
-const obj = { api_name: 'deals', object_type_id: 'pc_0100', id_column: 'pc_0100_id', links_to: ['companies'], properties: props, byName: new Map(props.map((p) => [p.api_name, p])) } as unknown as ObjectDef;
+const obj = { api_name: 'deals', object_type_id: 'pc_0100', id_column: 'pc_0100_id', associates_with: ['companies'], properties: props, byName: new Map(props.map((p) => [p.api_name, p])) } as unknown as ObjectDef;
 
 function compile(f: Filter): { sql: string; params: unknown[] } {
   const params: unknown[] = [];
@@ -62,7 +62,7 @@ test('relative date operators take a whole number of days', () => {
 
 const companyProps = [prop('country', 'text'), prop('secret', 'text')];
 const companies = {
-  api_name: 'companies', label_plural: 'Companies', object_type_id: 'pc_0101', id_column: 'pc_0101_id', links_to: ['deals'], properties: companyProps,
+  api_name: 'companies', label_plural: 'Companies', object_type_id: 'pc_0101', id_column: 'pc_0101_id', associates_with: ['deals'], properties: companyProps,
   byName: new Map(companyProps.map((p) => [p.api_name, p]))
 } as unknown as ObjectDef;
 const ctx: AssociationFilterContext = {
@@ -71,10 +71,10 @@ const ctx: AssociationFilterContext = {
   isHidden: (p) => p.api_name === 'secret'
 };
 
-// links to companies stored one way only, as default labels are
+// associations with companies stored one way only, as default labels are
 const oneWay: AssociationFilterContext = { ...ctx, directions: new Map([['pc_0101', { forward: true, reverse: false }]]) };
 
-test('a filter on associated records is an exists over the links table, with access and the other object\'s property', () => {
+test('a filter on associated records is an exists over the associations table, with access and the other object\'s property', () => {
   const params: unknown[] = [];
   const sql = compileFilterGroups(obj, [{ filters: [{ property: 'country', operator: 'in', values: ['CA'], association: { object: 'companies', label_id: 'L1' } }] }], params, () => false, 't', oneWay)!;
   assert.equal(sql, '((exists (select 1 from crm.pc_0005 al4 join crm."pc_0101" ar4 on ar4."pc_0101_id" = al4.to_id'
@@ -83,31 +83,31 @@ test('a filter on associated records is an exists over the links table, with acc
   assert.deepEqual(params, ['pc_0100', 'pc_0101', 'L1', ['CA']]);
 });
 
-test('links stored both ways (or unknown) are searched in both directions', () => {
+test('associations stored both ways (or unknown) are searched in both directions', () => {
   const params: unknown[] = [];
   const sql = compileFilterGroups(obj, [{ filters: [{ property: 'country', operator: 'in', values: ['CA'], association: { object: 'companies' } }] }], params, () => false, 't', ctx)!;
   assert.match(sql, /^\(\(\(exists \(select 1 from crm\.pc_0005 al3 .* on ar3\."pc_0101_id" = al3\.to_id where al3\.from_object_type = \$1::text and al3\.from_id = t\."pc_0100_id" .*ar3\."country" = any \(\$3::text\[\]\)\) or exists \(select 1 from crm\.pc_0005 al4 .* on ar4\."pc_0101_id" = al4\.from_id where al4\.to_object_type = \$1::text and al4\.to_id = t\."pc_0100_id" and al4\.from_object_type = \$2::text .*ar4\."country" = any \(\$4::text\[\]\)\)\)\)\)$/);
   assert.deepEqual(params, ['pc_0100', 'pc_0101', ['CA'], ['CA']]);
 });
 
-test('association filters are refused without a context, on unlinkable objects and on hidden properties', () => {
+test('association filters are refused without a context, on objects it cannot be associated with and on hidden properties', () => {
   const f: Filter = { property: 'country', operator: 'has_property', association: { object: 'companies' } };
   assert.throws(() => compileFilterGroups(obj, [{ filters: [f] }], [], () => false), /not supported here/);
   assert.throws(() => compileFilterGroups(obj, [{ filters: [{ ...f, association: { object: 'tickets' } }] }], [], () => false, 't', ctx), /cannot be associated/);
   assert.throws(() => compileFilterGroups(obj, [{ filters: [{ ...f, property: 'secret' }] }], [], () => false, 't', ctx), /unknown property "secret"/);
 });
 
-test('property __count on an association filters on how many linked records there are', () => {
+test('property __count on an association filters on how many associated records there are', () => {
   const run = (f: Filter) => {
     const params: unknown[] = [];
     return { sql: compileFilterGroups(obj, [{ filters: [f] }], params, () => false, 't', oneWay)!, params };
   };
-  const linked = 'from crm.pc_0005 al3 join crm."pc_0101" ar3 on ar3."pc_0101_id" = al3.to_id'
+  const fromSql = 'from crm.pc_0005 al3 join crm."pc_0101" ar3 on ar3."pc_0101_id" = al3.to_id'
     + ' where al3.from_object_type = $1::text and al3.from_id = t."pc_0100_id" and al3.to_object_type = $2::text'
     + ' and ar3.record_status = \'active\' and ar3.owner_ok';
-  assert.equal(run({ property: '__count', operator: 'not_has_property', association: { object: 'companies' } }).sql, `((not exists (select 1 ${linked})))`);
+  assert.equal(run({ property: '__count', operator: 'not_has_property', association: { object: 'companies' } }).sql, `((not exists (select 1 ${fromSql})))`);
   assert.deepEqual(run({ property: '__count', operator: 'gte', value: 2, association: { object: 'companies' } }),
-    { sql: `(((select count(distinct u.id) from (select ar3."pc_0101_id" as id ${linked}) u) >= $3::integer))`, params: ['pc_0100', 'pc_0101', 2] });
+    { sql: `(((select count(distinct u.id) from (select ar3."pc_0101_id" as id ${fromSql}) u) >= $3::integer))`, params: ['pc_0100', 'pc_0101', 2] });
   assert.throws(() => run({ property: '__count', operator: 'contains', value: 'x', association: { object: 'companies' } }), /does not apply/);
   assert.throws(() => run({ property: '__count', operator: 'eq', value: -1, association: { object: 'companies' } }), /whole number/);
 });
@@ -115,7 +115,7 @@ test('property __count on an association filters on how many linked records ther
 const contactProps = [prop('name', 'text'), prop('first_name', 'text'), prop('last_name', 'text'), prop('email', 'email'), prop('phone', 'phone'),
   prop('created_at', 'datetime'), prop('updated_at', 'datetime')];
 const contacts = (built: string[] | null) => ({
-  api_name: 'contacts', object_type_id: 'pc_0010', id_column: 'pc_0010_id', links_to: [], properties: contactProps,
+  api_name: 'contacts', object_type_id: 'pc_0010', id_column: 'pc_0010_id', associates_with: [], properties: contactProps,
   byName: new Map(contactProps.map((p) => [p.api_name, p])),
   search_properties: ['name', 'first_name', 'last_name', 'email', 'phone'], search_text_properties: built
 } as unknown as ObjectDef);

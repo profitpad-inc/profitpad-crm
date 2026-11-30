@@ -20,14 +20,14 @@ export const LISTS_GUIDE = `Lists (object lists) are named sets of records of on
   match "any": any group can match, and ALL conditions in a group must (like search_records' filter_groups).
   No groups: every record. At most 10 groups of 20 conditions.
 - A condition is a search_records filter: {"property", "operator", "value" or "values", "case_sensitive", "association": {"object", "label_id"}}, same operators.
-- Membership of other lists: {"property": "__list", "operator": "in" | "not_in", "values": [list ids]}: in any of those lists, or in none of them (lists of the same object; with "association", lists of the linked records). Uses each list's members as of its last refresh. A list can't name itself. The same works in search_records filters.
-- What contacts did with email campaigns (contacts, or linked contacts with "association"): {"property": "__campaign_<event>", "operator": ..., "values": [email campaign ids]}. Events: sent (received it), delivered, opened, clicked, replied, unsubscribed, bounced, complained (marked as spam); opens and clicks by security scanners don't count. Operators: in (did it for any of these campaigns), not_in (was sent one of them and did it for none; for sent: was sent none of them), has_property (for any campaign), not_has_property (was sent some campaign and never did it; for sent: never sent one), last_n_days with "value" n (for any campaign in the last n days). Example, got the launch email but didn't open it: {"property": "__campaign_opened", "operator": "not_in", "values": ["<campaign id>"]}. The same works in search_records filters on contacts.
+- Membership of other lists: {"property": "__list", "operator": "in" | "not_in", "values": [list ids]}: in any of those lists, or in none of them (lists of the same object; with "association", lists of the associated records). Uses each list's members as of its last refresh. A list can't name itself. The same works in search_records filters.
+- What contacts did with email campaigns (contacts, or associated contacts with "association"): {"property": "__campaign_<event>", "operator": ..., "values": [email campaign ids]}. Events: sent (received it), delivered, opened, clicked, replied, unsubscribed, bounced, complained (marked as spam); opens and clicks by security scanners don't count. Operators: in (did it for any of these campaigns), not_in (was sent one of them and did it for none; for sent: was sent none of them), has_property (for any campaign), not_has_property (was sent some campaign and never did it; for sent: never sent one), last_n_days with "value" n (for any campaign in the last n days). Example, got the launch email but didn't open it: {"property": "__campaign_opened", "operator": "not_in", "values": ["<campaign id>"]}. The same works in search_records filters on contacts.
 - Or it compares with another property instead of a value, through compare_to (operators eq, neq, lt, lte, gt, gte; text only eq and neq; both sides the same kind: number, date, or text):
   this record's own properties: {"property": "close_date", "operator": "lt", "compare_to": {"property": "created_at"}}
-  against its linked records: contacts changed after any of their deals: {"property": "updated_at", "operator": "gt", "compare_to": {"property": "updated_at", "association": {"object": "deals"}, "quantifier": "any"}}
-  quantifier "all": every linked record (and at least one).
-  linked records against this record: {"property": "amount", "association": {"object": "deals"}, "operator": "gt", "compare_to": {"property": "annual_revenue"}}
-  two properties of the same linked record: both sides name the same association object.
+  against its associated records: contacts changed after any of their deals: {"property": "updated_at", "operator": "gt", "compare_to": {"property": "updated_at", "association": {"object": "deals"}, "quantifier": "any"}}
+  quantifier "all": every associated record (and at least one).
+  associated records against this record: {"property": "amount", "association": {"object": "deals"}, "operator": "gt", "compare_to": {"property": "annual_revenue"}}
+  two properties of the same associated record: both sides name the same association object.
   An empty value never matches.
 - refresh_schedule: 15_minutes, hourly (default), daily or manual. A dynamic list is worked out as the system (every record), within half a minute of being made or of its filters changing, then on its schedule; refresh_list does it now. member_count and last_refreshed_at say how it stands, refresh_error why the last one failed.
 - Try a definition with preview_list (count, a few records, and the SQL) before saving it.
@@ -54,7 +54,7 @@ export function registerListTools(server: McpServer, p: Principal): void {
 
   server.registerTool('lists_guide', {
     title: 'Lists guide',
-    description: 'How lists work: static and dynamic lists, the definition format (groups, match all or any, comparing properties with each other and with linked records), refresh schedules. Read before making or changing a list.',
+    description: 'How lists work: static and dynamic lists, the definition format (groups, match all or any, comparing properties with each other and with associated records), refresh schedules. Read before making or changing a list.',
     inputSchema: z.object({}),
     annotations: { readOnlyHint: true }
   }, async () => ({ content: [{ type: 'text', text: LISTS_GUIDE }] }));

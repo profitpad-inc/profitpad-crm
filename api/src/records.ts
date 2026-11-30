@@ -27,7 +27,7 @@ export interface RecordOut {
 // Mention access (migration 0085): a user @mentioned in a note's body, or in a
 // comment on one of these records, may read that record whatever their role
 // says. It reaches that record (and its comments) only: never the records it
-// is linked to, its associations, edits or deletes.
+// is associated with, its associations, edits or deletes.
 export const MENTION_GRANT_OBJECTS = new Set(['pc_0030', 'pc_0031', 'pc_0032', 'pc_0033', 'pc_0053', 'pc_0061', 'pc_0063']);
 
 export async function mentionGrant(db: Db, p: Principal, obj: ObjectDef, id: string): Promise<boolean> {
@@ -119,8 +119,8 @@ function validateSpecs(specs: unknown): AssociationSpec[] {
 
 // Loads associated records for many source records at once. Only active
 // associated records the caller may read are returned; hidden properties are
-// never included. Records with more than `limit` links per object get the
-// oldest `limit` links.
+// never included. Records with more than `limit` associations per object get the
+// oldest `limit` associations.
 export async function attachAssociations(db: Db, obj: ObjectDef, principal: Principal, records: RecordOut[], specs: AssociationSpec[]): Promise<void> {
   if (specs.length === 0 || records.length === 0) return;
   const ids = records.map((r) => r.id);
@@ -142,15 +142,15 @@ export async function attachAssociations(db: Db, obj: ObjectDef, principal: Prin
     );
     const bySource = new Map<string, Map<string, AssociatedOut>>();
     for (const row of rows) {
-      const linked = bySource.get(row.__source_id) ?? new Map<string, AssociatedOut>();
-      bySource.set(row.__source_id, linked);
+      const associatedById = bySource.get(row.__source_id) ?? new Map<string, AssociatedOut>();
+      bySource.set(row.__source_id, associatedById);
       const otherId = row[other.id_column] as string;
-      let entry = linked.get(otherId);
+      let entry = associatedById.get(otherId);
       if (!entry) {
-        if (linked.size >= limit) continue;
+        if (associatedById.size >= limit) continue;
         entry = { id: otherId, labels: [] };
         if (spec.properties) entry.properties = serialize(other, props, row).properties;
-        linked.set(otherId, entry);
+        associatedById.set(otherId, entry);
       }
       entry.labels.push({ label_id: row.__label_id, label: row.__label });
     }
@@ -196,7 +196,7 @@ export async function getRecord(
       continue;
     }
     const record = serialize(obj, props, rows[0]);
-    // what it is linked to stays behind the caller's role
+    // what it is associated with stays behind the caller's role
     if (viaMention) record.via_mention = true;
     else await attachAssociations(db, obj, principal, [record], associations);
     return record;
@@ -266,7 +266,7 @@ export async function batchReadRecords(
 
 
 // What filters on associated records need (see AssociationFilterContext): the
-// linked objects they name, each readable by the caller, with the caller's
+// associated objects they name, each readable by the caller, with the caller's
 // record access and hidden properties. principal null (checking a saved
 // filter's shape) skips the access checks. undefined when no filter needs one.
 export async function filterAssociationContext(obj: ObjectDef, groups: FilterGroup[] | undefined, principal: Principal | null): Promise<AssociationFilterContext | undefined> {
@@ -275,7 +275,7 @@ export async function filterAssociationContext(obj: ObjectDef, groups: FilterGro
   return associationContext(obj, names, principal);
 }
 
-// The same for any set of linked objects (by api_name): lists name theirs in
+// The same for any set of associated objects (by api_name): lists name theirs in
 // their definition (lists/compile.ts).
 export async function associationContext(obj: ObjectDef, names: string[], principal: Principal | null): Promise<AssociationFilterContext> {
   const objects = new Map<string, ObjectDef>();
@@ -285,8 +285,8 @@ export async function associationContext(obj: ObjectDef, names: string[], princi
     if (principal) requireObjectPermission(principal, other, 'read');
     objects.set(name, other);
   }
-  // which way the links are stored: from the labels between the two objects
-  // (archived ones too, their links remain)
+  // which way the associations are stored: from the labels between the two objects
+  // (archived ones too, their associations remain)
   const codes = [...new Set([...objects.values()].map((o) => o.object_type_id))];
   const { rows } = await pool.query(
     `select o as code, bool_or(l.from_object_type = $1 and l.to_object_type = o) as forward,
@@ -378,8 +378,8 @@ export async function matchingIdsSql(obj: ObjectDef, principal: Principal, req: 
 }
 
 // Checks file ids newly placed in a file property (files.ts registers it):
-// each must be a ready file the caller can already open, so linking a file
-// to a record never grants access to it.
+// each must be a ready file the caller can already open, so putting a file
+// on a record never grants access to it.
 type FileIdCheck = (db: Db, principal: Principal, ids: string[], property: string) => Promise<void>;
 let fileIdCheck: FileIdCheck | null = null;
 export function onFilePropertyWrite(check: FileIdCheck): void {
@@ -676,12 +676,12 @@ export async function drainCalcQueue(maxRounds = 1, maxPriority: 1 | 2 = 1): Pro
   return total;
 }
 
-// Callers may not add or remove links the system manages (a form and its
-// submissions). Pairs that cannot be linked at all are refused by the database.
-export async function assertUserLinkable(from: ObjectDef, toKey: string): Promise<void> {
+// Callers may not add or remove associations the system manages (a form and its
+// submissions). Pairs that cannot be associated at all are refused by the database.
+export async function assertUserAssociable(from: ObjectDef, toKey: string): Promise<void> {
   const to = await getObject(toKey);
-  if (from.system_links.includes(to.api_name)) {
-    throw badRequest(`links between ${from.api_name} and ${to.api_name} are made by the system and cannot be changed`);
+  if (from.system_associations.includes(to.api_name)) {
+    throw badRequest(`associations between ${from.api_name} and ${to.api_name} are made by the system and cannot be changed`);
   }
 }
 

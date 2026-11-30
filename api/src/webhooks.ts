@@ -25,8 +25,8 @@ export const EVENTS = {
   merged: 'Another record is merged into this one (record_id is the record kept, merged_ids the ones merged away)',
   archived: 'A record is archived',
   restored: 'An archived record is restored',
-  association_added: 'A link (association label) to another record is added; once per label',
-  association_removed: 'A link (association label) to another record is removed; once per label',
+  association_added: 'An association (association label) with another record is added; once per label',
+  association_removed: 'An association (association label) with another record is removed; once per label',
   property_changed: 'One of properties is populated or changed to another non-empty value (also on create when given a value); once per property',
   property_cleared: 'One of properties is emptied; once per property'
 } as const;
@@ -356,8 +356,8 @@ function summarize(reg: Registry, s: SubscriptionRow): string {
     merged: `${one} records are merged`,
     archived: `a ${one} is archived`,
     restored: `a ${one} is restored`,
-    association_added: `a ${one} is linked to ${s.target_object_type_id ? 'a ' + target : target}${label}`,
-    association_removed: `a ${one} is unlinked from ${s.target_object_type_id ? 'a ' + target : target}${label}`,
+    association_added: `a ${one} is associated with ${s.target_object_type_id ? 'a ' + target : target}${label}`,
+    association_removed: `a ${one} is disassociated from ${s.target_object_type_id ? 'a ' + target : target}${label}`,
     property_changed: `a ${one}'s ${props} is populated or changed`,
     property_cleared: `a ${one}'s ${props} is cleared`
   };
@@ -426,7 +426,7 @@ async function checkSubscription(reg: Registry, s: Omit<SubscriptionRow, 'id' | 
          and ((from_object_type = $2 and ($3::text is null or to_object_type = $3)) or (to_object_type = $2 and ($3::text is null or from_object_type = $3)))`,
       [s.label_id, s.object_type_id, s.target_object_type_id]
     );
-    if (!rows[0]) throw badRequest(`label ${s.label_id} does not link ${obj.api_name}${s.target_object_type_id ? ' and ' + reg.byKey.get(s.target_object_type_id)?.api_name : ''}`);
+    if (!rows[0]) throw badRequest(`label ${s.label_id} does not associate ${obj.api_name}${s.target_object_type_id ? ' and ' + reg.byKey.get(s.target_object_type_id)?.api_name : ''}`);
   }
   // compiling checks properties, operators and values
   compileFilterGroups(obj, s.filter_groups, [], noneHidden);
