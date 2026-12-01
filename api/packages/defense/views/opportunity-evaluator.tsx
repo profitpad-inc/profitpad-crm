@@ -1,19 +1,27 @@
 import { useState, useEffect, useCallback } from 'react'
 import {
   Page, Grid, Stack, Row, Card, Badge, Button, Select, TextInput, TextArea, Tabs, Loading, ErrorBox, Empty, FileInput, FileLink,
-  useQuery, useParams, setParams, createRecord, updateRecord, associateRecords, uploadFile, openRecord, callIntegration,
+  useQuery, useParams, setParams, createRecord, updateRecord, associateRecords, uploadFile, openRecord, runAutomation,
   formatDateTime, type BadgeTone
 } from '@pcrm/view'
 
 // Opportunity evaluator, as in Matt's app: the product catalog by category,
 // product upkeep, and an AI fit check of one product against an uploaded RFP
-// or requirements (the "opportunity-evaluator" integration: an n8n flow that
+// or requirements (the "defense-opportunity-evaluator" automation, which
 // asks Claude). Each evaluation is kept on a lead (fit score, risk, the full
 // answer and the document), which is also how leads pushed to the evaluator
 // from the Lead inbox arrive here. On Manage Products, adding or editing a
 // product opens a panel beside the cards (full screen on phones; Escape
 // closes). Address params: tab (catalog | manage | evaluator | history), cat,
 // product, lead, eval (a history entry), edit.
+
+// Runs one of the package's AI automations and gives back what it returned
+// ({ ok, ... }). A run that failed or was canceled throws its error.
+async function runAi(key: string, input: unknown): Promise<any> {
+  const r = await runAutomation(key, input)
+  if (r.status !== 'succeeded') throw new Error(r.error || `The ${key} automation did not finish (${r.status}).`)
+  return r.output
+}
 
 export const frame = 'fill'
 
@@ -409,7 +417,7 @@ function Evaluator({ params, products, cats }) {
         document = { name: file.name, mime_type: 'application/pdf', base64: url.slice(url.indexOf(',') + 1) }
       }
       setBusy('Claude is evaluating the fit…')
-      const res = await callIntegration('opportunity-evaluator', {
+      const data = await runAi('defense-opportunity-evaluator', {
         product: {
           id: product.id, name: product.name, category: product.category || '', description: product.description || '', specifications: product.specifications || '',
           key_features: lines(product.key_features).join('; '), compliance_standards: lines(product.compliance_standards).join('; ')
@@ -417,8 +425,7 @@ function Evaluator({ params, products, cats }) {
         requirements_text: text,
         document
       })
-      const data = res?.data
-      if (!data || data.ok !== true || !data.evaluation) throw new Error(data?.error || 'The evaluator gave no answer. Check that the integration is turned on.')
+      if (!data || data.ok !== true || !data.evaluation) throw new Error(data?.error || 'The evaluator gave no answer. Check that the Defense: Opportunity evaluator automation is published.')
       const ev = data.evaluation
       setDone({ ev, leadId: '', docId: '', title: product.name })
       setBusy('Saving to history…')

@@ -345,6 +345,7 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
 .select-menu .select-options button:hover { background: none; }
 .select-menu .select-options button.active { background: var(--surface); }
 .select-menu .select-options button.selected { font-weight: 500; }
+.select-hint { color: var(--muted-text); font-weight: 400; }
 .select-menu .select-options button svg { flex: none; color: var(--primary); }
 .select-none { margin: 0; padding: 7px 10px; color: var(--muted-text); }
 .select-loading { display: flex; justify-content: center; }
@@ -778,6 +779,23 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
 .landing-body { height: min(640px, 75vh); margin-top: 10px; }
 .landing-preview { display: block; width: 100%; height: 100%; border: 1px solid var(--border); border-radius: 6px; background: #fff; }
 .landing-body > .code-block { height: 100%; }
+/* Mobile preview tab (DevicePreview): device picker, size and rotate, then the page at that device's size, scaled to fit */
+.device-preview { display: flex; height: 100%; gap: 12px; }
+/* the controls sit beside the frame, so the frame gets the full height */
+.device-toolbar { flex: none; width: 200px; display: flex; flex-direction: column; gap: 8px; }
+.device-select { width: 100%; }
+.device-readout { display: flex; align-items: center; gap: 10px; }
+.device-readout .icon-btn { margin-left: auto; }
+@media (max-width: 767px) {
+  .device-preview { flex-direction: column; gap: 8px; }
+  .device-toolbar { width: auto; flex-direction: row; align-items: center; flex-wrap: wrap; gap: 10px; }
+  .device-select { width: 200px; }
+  .device-readout .icon-btn { margin-left: 0; }
+}
+.device-size { font-variant-numeric: tabular-nums; }
+.device-stage { flex: 1; min-height: 0; display: flex; justify-content: center; align-items: flex-start; overflow: hidden; background: var(--surface); border-radius: 6px; }
+.device-frame { flex: none; overflow: hidden; }
+.device-frame > .landing-preview { transform-origin: 0 0; }
 /* a view's React code (ViewCode): under its own tabs, so no gap above */
 .landing-body.code-body { margin-top: 0; }
 .landing-body > .code-block > .view-code { height: 100%; max-height: none; box-sizing: border-box; }

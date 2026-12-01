@@ -4,6 +4,9 @@ import { readdir, readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { checkManifest, fillSettings, loadManifest, loadTemplateFiles, readSettings, settingsIn, type Manifest } from './packages.js';
 import { checkTemplate, parseSources, renderLiquid } from './templates.js';
+import { compileAutomation, handoffGaps } from './automations/compile.js';
+import { parseConfig as parseAutomationConfig } from './automations/model.js';
+import type { Registry } from './registry.js';
 
 const API_RE = /^[a-z][a-z0-9_]{0,62}$/;
 const OPTION_RE = /^[A-Za-z0-9._]{1,63}$/;
@@ -137,19 +140,29 @@ test('install settings are checked and filled into integration addresses', () =>
   assert.equal(fillSettings('https://fixed.example.com/a', {}), 'https://fixed.example.com/a');
 });
 
-test('the defense integrations are the ones its views call, all behind the n8n address', async () => {
+test('the defense automations are the ones its views call, callable from views by everyone', async () => {
   const m = await loadManifest('defense');
-  const keys = new Set((m.integrations ?? []).map((i) => i.key));
+  assert.equal((m.integrations ?? []).length, 0, 'the defense package has no n8n integrations any more');
+  assert.equal((m.settings ?? []).length, 0);
+  const keys = new Set((m.automations ?? []).map((a) => a.key));
   const dir = fileURLToPath(new URL('../packages/defense/views/', import.meta.url));
   const called = new Set<string>();
   for (const f of (await readdir(dir)).filter((f) => f.endsWith('.tsx'))) {
-    for (const x of (await readFile(dir + f, 'utf8')).matchAll(/callIntegration\(\s*['"]([a-z0-9_-]+)['"]/g)) called.add(x[1]);
+    const src = await readFile(dir + f, 'utf8');
+    assert.ok(!/callIntegration\(/.test(src), `${f} still calls an integration`);
+    for (const x of src.matchAll(/runAi\(\s*['"]([a-z0-9-]+)['"]/g)) called.add(x[1]);
   }
   assert.deepEqual([...called].sort(), [...keys].sort());
-  for (const i of m.integrations ?? []) {
-    assert.deepEqual(settingsIn(i.url), ['n8n_url'], i.key);
-    assert.equal(i.audience, 'everyone', i.key);
-    assert.equal(i.secret_header, 'X-PCRM-Secret', i.key);
+  // no objects needed: these automations name no object scopes or triggers
+  const reg = { byKey: new Map() } as unknown as Registry;
+  const adir = fileURLToPath(new URL('../packages/defense/automations/', import.meta.url));
+  for (const a of m.automations ?? []) {
+    compileAutomation(await readFile(`${adir}${a.key}.ts`, 'utf8'));
+    const { config: raw } = JSON.parse(await readFile(`${adir}${a.key}.json`, 'utf8'));
+    const config = parseAutomationConfig(reg, raw);
+    assert.equal(config.callable.from_views, true, a.key);
+    assert.equal(config.callable.audience, 'everyone', a.key);
+    assert.deepEqual(handoffGaps(await readFile(`${adir}${a.key}.md`, 'utf8')), [], a.key);
   }
 });
 

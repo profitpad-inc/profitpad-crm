@@ -4,6 +4,7 @@ import { api, type CrmRecord } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { CodeBlock } from './CodeBlock';
 import { CodeTextarea } from './CodeTextarea';
+import { DevicePreview } from './DevicePreview';
 import { confirmDialog } from './confirm';
 import { Loading } from './Loading';
 import { McpNotice } from './McpNotice';
@@ -40,7 +41,7 @@ export function LandingPageCard({ record, onChanged }: { record: CrmRecord; onCh
   const { toast } = useApp();
   const [page, setPage] = useState<LandingPageOut | null>(null);
   const [which, setWhich] = useState<'draft' | 'published'>('draft');
-  const [tab, setTab] = useState<'preview' | 'html'>('preview');
+  const [tab, setTab] = useState<'desktop' | 'mobile' | 'html'>('desktop');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [wrap, setWrap] = useState(readWrap);
@@ -160,7 +161,8 @@ export function LandingPageCard({ record, onChanged }: { record: CrmRecord; onCh
         {which === 'draft' && !typing && (
           <button className="btn small template-edit" onClick={() => { setTab('html'); setEditing(true); }}><Pencil size={13} /> Edit</button>
         )}
-        <div className={`tab${tab === 'preview' ? ' active' : ''}`}><button onClick={() => setTab('preview')}>Preview</button></div>
+        <div className={`tab${tab === 'desktop' ? ' active' : ''}`}><button onClick={() => setTab('desktop')}>Desktop</button></div>
+        <div className={`tab${tab === 'mobile' ? ' active' : ''}`}><button onClick={() => setTab('mobile')}>Mobile</button></div>
         <div className={`tab${tab === 'html' ? ' active' : ''}`}><button onClick={() => setTab('html')}>HTML</button></div>
       </div>
       {typing ? (
@@ -183,9 +185,11 @@ export function LandingPageCard({ record, onChanged }: { record: CrmRecord; onCh
         <p className="muted">No HTML yet. Ask your AI to build this page through the CRM's MCP connection{which === 'draft' ? ', or press Edit to write it' : ''}.</p>
       ) : (
         <div ref={bodyRef} className="landing-body" style={bodyHeight ? { height: bodyHeight } : undefined}>
-          {tab === 'preview'
-            ? <iframe key={`${which}-${record.properties.updated_at as string}`} className="landing-preview" title="Page preview" src={previewSrc} />
-            : <CodeBlock text={html} wrap={wrap} lang="html" />}
+          {tab === 'html'
+            ? <CodeBlock text={html} wrap={wrap} lang="html" />
+            : tab === 'mobile'
+              ? <DevicePreview key={`${which}-m-${record.properties.updated_at as string}`} title="Mobile page preview" src={previewSrc} />
+              : <iframe key={`${which}-${record.properties.updated_at as string}`} className="landing-preview" title="Page preview" src={previewSrc} />}
         </div>
       )}
     </div>

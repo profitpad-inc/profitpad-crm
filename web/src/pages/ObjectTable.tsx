@@ -296,11 +296,11 @@ function ObjectTableFor({ object }: { object: string }) {
     if (!schema) return [];
     const own = fieldsFromSchema(schema.properties);
     const ownList = object === 'lists' ? null : listMembershipField(object, listChoices);
-    const ownAutomation = automationMembershipField(object, automationChoices ?? []);
+    const ownAutomation = automationMembershipField(automationChoices ?? []);
     const associatedFields = (associatedKey ? associatedKey.split(',') : []).flatMap((o) => {
       const a = { object: o, group: otherSchemas[o].label_singular, plural: otherSchemas[o].label_plural };
       const listField = listMembershipField(object, listChoices, a);
-      const automationField = automationMembershipField(object, automationChoices ?? [], a);
+      const automationField = automationMembershipField(automationChoices ?? [], a);
       return [...fieldsFromSchema(otherSchemas[o].properties, a), ...(listField ? [listField] : []), ...(automationField ? [automationField] : [])];
     });
     const campaign = object === 'contacts' ? campaignActivityFields(campaignChoices ?? []) : [];

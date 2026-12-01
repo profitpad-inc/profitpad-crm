@@ -227,7 +227,7 @@ Before creating, the guide tells the AI to call `list_automations` and compare t
 ## Packages and examples **(decided)**
 
 - Package manifests get `automations` (code, queries, handoff, triggers, scopes, folder), installed off and awaiting approval, like package integrations.
-- The defense package's n8n workflows (opportunity-evaluator, ai-report, bom-reader) are the first candidates to move over.
+- The defense package's AI features moved over on 2026-11-30 (package 0.3.0: `defense-opportunity-evaluator`, `defense-ai-report`, `defense-bom-reader`, `defense-rfp-generator`; see `api/packages/defense/DEFENSE_HANDOFF.md`).
 - The three examples above ship with every CRM, turned off.
 
 ## Strict mode

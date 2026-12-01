@@ -1,0 +1,9 @@
+{
+  "config": {
+    "callable": { "from_views": true, "audience": "everyone" },
+    "scopes": ["connection:anthropic"],
+    "timeout_seconds": 120,
+    "retries": 0
+  },
+  "queries": {}
+}

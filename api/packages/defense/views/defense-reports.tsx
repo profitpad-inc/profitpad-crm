@@ -1,16 +1,24 @@
 import { useState } from 'react'
 import {
   Page, Grid, Stack, Row, Card, Stat, Badge, Button, Select, TextInput, TextArea, Tabs, Loading, ErrorBox, Empty, RecordLink,
-  useQuery, useParams, setParams, updateRecord, navigate, callIntegration, useViewSetting,
+  useQuery, useParams, setParams, updateRecord, navigate, runAutomation, useViewSetting,
   formatDate, formatDateTime, formatNumber, type BadgeTone
 } from '@pcrm/view'
 
 // Reports, as in Matt's app: Quick Reports (pick one of six AI reports,
-// filter the pipeline, add notes, generate: the "ai-report" integration, an
-// n8n flow that asks Claude) and the Trade Show Follow-Up Plan (everyone met
+// filter the pipeline, add notes, generate: the "defense-ai-report"
+// automation, which asks Claude) and the Trade Show Follow-Up Plan (everyone met
 // at events through the card scanner, hottest first). The last report each
 // person generated stays on screen for them (useViewSetting).
 // Address params: tab (quick | trade_show), type, event, status.
+
+// Runs one of the package's AI automations and gives back what it returned
+// ({ ok, ... }). A run that failed or was canceled throws its error.
+async function runAi(key: string, input: unknown): Promise<any> {
+  const r = await runAutomation(key, input)
+  if (r.status !== 'succeeded') throw new Error(r.error || `The ${key} automation did not finish (${r.status}).`)
+  return r.output
+}
 
 const REPORTS = [
   { key: 'sales_projection', icon: '📈', label: 'Sales Projection', hint: '12-month forecast with pipeline analysis' },
@@ -149,9 +157,8 @@ function QuickReports({ params }) {
         stages: stages.data.filter((s) => sSel.includes(s.api_value)).map((s) => s.label),
         award_date_from: from || null, award_date_to: to || null
       }
-      const res = await callIntegration('ai-report', { report_type: type, filters, notes, data })
-      const out = res?.data
-      if (!out || out.ok !== true || !out.report) throw new Error(out?.error || 'The report service gave no answer. Check that the integration is turned on.')
+      const out = await runAi('defense-ai-report', { report_type: type, filters, notes, data })
+      if (!out || out.ok !== true || !out.report) throw new Error(out?.error || 'The report service gave no answer. Check that the Defense: AI report automation is published.')
       setLast({ type, at: new Date().toISOString(), report: out.report })
     } catch (e) {
       setError(/within|timeout|seconds/i.test(e.message) ? `${e.message}. Big pipelines can take most of a minute.` : e.message)

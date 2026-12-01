@@ -49,25 +49,47 @@ function compileListMembership(obj: ObjectDef, f: Filter, params: unknown[], ali
   return f.operator === 'in' ? exists : `not ${exists}`;
 }
 
-// The filter "property" for automation membership: in matches records an
-// automation enrolled (values: automation ids), whether its run is still
-// going or done, the same enrollments a record's Automations tab lists;
-// not_in records none of them enrolled. Records that already met a criteria
-// trigger when it was turned on (never run) don't count. With association, it
+// The filter "property" for what automations did to a record (values:
+// automation ids):
+//   in / not_in                    any of them ever enrolled the record (run
+//                                  going or done, the enrollments a record's
+//                                  Automations tab lists), or none of them did.
+//                                  Records that already met a criteria trigger
+//                                  when it was turned on (never run) don't count.
+//   modified_by / not_modified_by  any of them ever changed or created the
+//                                  record (its history), whatever object they
+//                                  are triggered on, or none of them did.
+//   enrolled_or_modified_by /      either of the above, or neither.
+//   not_enrolled_or_modified_by
+// History counts, so archived automations still match. With association, it
 // filters on associated records instead.
 export const AUTOMATION_MEMBERSHIP = '__automation';
+// the operators only "__automation" takes (on top of in and not_in)
+export const AUTOMATION_ONLY_OPERATORS = ['enrolled_or_modified_by', 'not_enrolled_or_modified_by', 'modified_by', 'not_modified_by'];
+export const AUTOMATION_OPERATORS = ['in', 'not_in', ...AUTOMATION_ONLY_OPERATORS];
 
 function compileAutomationMembership(obj: ObjectDef, f: Filter, params: unknown[], alias: string): string {
-  if (f.operator !== 'in' && f.operator !== 'not_in') throw badRequest('automation membership ("__automation") takes in or not_in');
+  if (!AUTOMATION_OPERATORS.includes(f.operator)) throw badRequest(`automation membership ("__automation") takes ${AUTOMATION_OPERATORS.join(', ')}`);
   const vals = f.values ?? (Array.isArray(f.value) ? f.value : undefined);
   if (!Array.isArray(vals) || vals.length === 0 || !vals.every((v) => typeof v === 'string' && v)) {
     throw badRequest('automation membership ("__automation") needs values: [automation ids]');
   }
   params.push(vals, obj.object_type_id);
-  const exists = `exists (select 1 from auth.automation_enrollments ae join crm.pc_0065 au on au.pc_0065_id = ae.automation_id`
-    + ` where ae.automation_id = any ($${params.length - 1}::text[]) and ae.object_type_id = $${params.length}::text and au.record_status = 'active'`
-    + ` and (ae.status = 'active' or ae.run_id is not null) and ae.record_id = ${alias}.${quoteIdent(obj.id_column)})`;
-  return f.operator === 'in' ? exists : `not ${exists}`;
+  const ids = `$${params.length - 1}::text[]`;
+  const object = `$${params.length}::text`;
+  const id = `${alias}.${quoteIdent(obj.id_column)}`;
+  const modified = `exists (select 1 from meta.record_history rh where rh.object_type_id = ${object} and rh.record_id = ${id} and rh.automation_id = any (${ids}))`;
+  const enrolled = `exists (select 1 from auth.automation_enrollments ae where ae.automation_id = any (${ids}) and ae.object_type_id = ${object}`
+    + ` and (ae.status = 'active' or ae.run_id is not null) and ae.record_id = ${id})`;
+  const either = `(${enrolled} or ${modified})`;
+  switch (f.operator) {
+    case 'in': return enrolled;
+    case 'not_in': return `not ${enrolled}`;
+    case 'modified_by': return modified;
+    case 'not_modified_by': return `not ${modified}`;
+    case 'enrolled_or_modified_by': return either;
+    default: return `not ${either}`;
+  }
 }
 const COUNT_OPERATORS = ['has_property', 'not_has_property', 'eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'between'];
 
@@ -116,7 +138,9 @@ export interface SearchRequest {
 export const OPERATORS = [
   'eq', 'neq', 'lt', 'lte', 'gt', 'gte', 'between', 'in', 'not_in',
   'has_property', 'not_has_property', 'contains', 'not_contains', 'starts_with', 'ends_with', 'contains_all',
-  'last_n_days', 'next_n_days', 'more_than_n_days_ago'
+  'last_n_days', 'next_n_days', 'more_than_n_days_ago',
+  // automation membership ("__automation") only
+  'enrolled_or_modified_by', 'not_enrolled_or_modified_by', 'modified_by', 'not_modified_by'
 ] as const;
 
 export function valueType(prop: PropertyDef): string {
@@ -178,7 +202,9 @@ export function compileFilter(
   if (isCampaignActivity(f.property)) return compileCampaignActivity(obj.object_type_id, f, params, alias);
   const prop = getProperty(obj, f.property);
   if (!prop || prop.record_status !== 'active' || isHidden(prop)) throw badRequest(`unknown property "${f.property}"`);
-  if (!(OPERATORS as readonly string[]).includes(f.operator)) throw badRequest(`unknown operator "${f.operator}"`);
+  if (!(OPERATORS as readonly string[]).includes(f.operator) || AUTOMATION_ONLY_OPERATORS.includes(f.operator)) {
+    throw badRequest(`unknown operator "${f.operator}"${AUTOMATION_ONLY_OPERATORS.includes(f.operator) ? ' (it applies to "__automation" only)' : ''}`);
+  }
   const col = `${alias}.${quoteIdent(prop.api_name)}`;
   const t = valueType(prop);
   const isArray = t === 'dropdown' || t === 'file' || prop.type === 'id_list';

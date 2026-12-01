@@ -169,7 +169,7 @@ export function Sidebar({ variant = 'rail' }: { variant?: 'rail' | 'drawer' }) {
 const MORE_MENU_HEIGHT = 580;
 
 // A More menu group with its links: the object groups from moreGroups, plus
-// "Custom views" (every view this user can open, A to Z) right after Data.
+// "Custom views" (every view this user can open, A to Z) last, below Custom objects.
 type MoreLink = { key: string; to: string; label: string; Icon: ComponentType<Omit<LucideProps, 'name'>>; iconName?: string | null };
 type MoreLinkGroup = { label: string; links: MoreLink[] };
 
@@ -189,11 +189,8 @@ function useMoreLinkGroups(objects: string[]): MoreLinkGroup[] {
       Icon: DEFAULT_VIEW_ICON,
       iconName: v.icon
     }));
-  if (views.length > 0) {
-    // after Data, which is the last built-in group, so before Custom objects
-    const at = groups.findIndex((g) => g.label === 'Custom objects');
-    groups.splice(at === -1 ? groups.length : at, 0, { label: 'Custom views', links: views });
-  }
+  // last, below Custom objects
+  if (views.length > 0) groups.push({ label: 'Custom views', links: views });
   return groups;
 }
 

@@ -192,32 +192,36 @@ export function listMembershipField(object: string, lists: ListChoice[], associa
 
 // ---- automation membership ------------------------------------------------------
 
-// The filter "property" for automation membership (api/src/search.ts):
-// enrolled by any of the picked automations (run going or done), or by none
-// of them. Offered for the record's own object and for associated objects,
-// from the published automations whose record or criteria triggers watch it.
+// The filter "property" for what automations did to a record
+// (api/src/search.ts): ever enrolled it, or ever changed or created it (an
+// automation on another object can change it too). Offered for the record's
+// own object and for associated objects, listing every automation.
 export const AUTOMATION_MEMBERSHIP = '__automation';
 
+// the first is the default
 const AUTOMATION_OPS: OperatorDef[] = [
-  { value: 'in', label: 'is enrolled in any of', input: 'option_list' },
-  { value: 'not_in', label: 'is enrolled in none of', input: 'option_list' }
+  { value: 'enrolled_or_modified_by', label: 'has ever been enrolled in or modified by any of', input: 'option_list' },
+  { value: 'not_enrolled_or_modified_by', label: 'has never been enrolled in or modified by any of', input: 'option_list' },
+  { value: 'in', label: 'has ever been enrolled in any of', input: 'option_list' },
+  { value: 'not_in', label: 'has never been enrolled in any of', input: 'option_list' },
+  { value: 'modified_by', label: 'has ever been modified by any of', input: 'option_list' },
+  { value: 'not_modified_by', label: 'has never been modified by any of', input: 'option_list' }
 ];
 
 export const isAutomationField = (field: FilterField) => (field.property ?? field.key) === AUTOMATION_MEMBERSHIP;
 
-export interface AutomationChoice { id: string; name: string; trigger_objects: string[] }
+export interface AutomationChoice { id: string; name: string }
 
 // The "Automation membership" field for an object's own records, or
-// (association) for its associated records of another object; null when no
-// automation enrolls that object's records.
-export function automationMembershipField(object: string, automations: AutomationChoice[], association?: { object: string; group: string; plural?: string }): FilterField | null {
-  const target = association?.object ?? object;
-  const options = automations.filter((a) => a.trigger_objects.includes(target)).map((a) => ({ value: a.id, label: a.name }));
+// (association) for its associated records of another object; null when
+// there are no automations.
+export function automationMembershipField(automations: AutomationChoice[], association?: { object: string; group: string; plural?: string }): FilterField | null {
+  const options = automations.map((a) => ({ value: a.id, label: a.name }));
   if (options.length === 0) return null;
   return {
     key: association ? `${association.object}.${AUTOMATION_MEMBERSHIP}` : AUTOMATION_MEMBERSHIP,
     label: 'Automation membership', type: 'dropdown', options, multi: true,
-    description: 'Whether an automation enrolled the record (still running or done)',
+    description: 'Whether an automation ever enrolled or modified the record',
     ...(association ? { property: AUTOMATION_MEMBERSHIP, association: { object: association.object }, group: association.group, groupPlural: association.plural } : {})
   };
 }

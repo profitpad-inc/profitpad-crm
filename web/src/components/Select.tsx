@@ -17,7 +17,8 @@ import { createPortal } from 'react-dom';
 // box is always there and the caller finds the choices (a server search): the
 // list shows `options` as given, and the box stays while they load.
 
-export interface SelectOption { value: string; label: string; disabled?: boolean }
+// hint: greyed text after the label, in brackets (not searched)
+export interface SelectOption { value: string; label: string; disabled?: boolean; hint?: string }
 
 const SEARCH_FROM = 11;
 
@@ -299,7 +300,7 @@ export function Select({ value: raw, onChange, options, children, id, className,
                   onMouseEnter={() => setActive(i)}
                   onClick={() => pick(o)}
                 >
-                  <span>{o.label || ' '}</span>
+                  <span>{o.label || ' '}{o.hint && <span className="select-hint"> ({o.hint})</span>}</span>
                   {o.value === value && (
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                       <path d="M20 6 9 17l-5-5" />

@@ -1,7 +1,7 @@
 {
   "name": "defense",
   "label": "Defense",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Business development for defense, public safety and federal sellers: a defense pipeline with PWIN and BANT scoring, contract vehicles and solicitations, compliance fields on products and quotes, partnerships, OEM integrations, proposals, BOMs, travel, marketing materials and opportunity discovery. Details in DEFENSE_HANDOFF.md beside this manifest.",
 
   "objects": [
@@ -390,28 +390,15 @@
     { "object": "opportunity_sources", "values": { "name": "CanadaBuys", "category": "international", "url": "https://canadabuys.canada.ca", "description": "Canadian government tenders" } }
   ],
 
-  "settings": [
-    { "key": "n8n_url", "label": "n8n address", "type": "url", "example": "https://n8n.example.com",
-      "description": "Where your n8n runs, with the four Defense CRM workflows (Opportunity evaluator, AI report, BOM reader, RFP generator). Leave blank to skip them: Opp. Evaluator, Reports, the BOM reader in Operations and the RFP Generator's AI buttons will not work until an install with the address adds them." }
-  ],
-
-  "integrations": [
-    { "key": "opportunity-evaluator", "label": "Opportunity evaluator (Claude)", "audience": "everyone", "secret_header": "X-PCRM-Secret",
-      "url": "{{setting:n8n_url}}/webhook/defense-crm-opportunity-evaluator",
-      "description": "Opp. Evaluator: a product and an RFP or requirements document (PDF as base64, or text) to Claude; answers { ok, evaluation } with a fit score, risk, strengths, gaps and next steps.",
-      "data_example": { "product": { "id": "0000000001", "name": "GOBI", "category": "", "description": "", "specifications": "", "key_features": "", "compliance_standards": "" }, "requirements_text": "", "document": null } },
-    { "key": "ai-report", "label": "AI report (Claude)", "audience": "everyone", "secret_header": "X-PCRM-Secret",
-      "url": "{{setting:n8n_url}}/webhook/defense-crm-ai-report",
-      "description": "Reports: a report type (sales_projection, pipeline_summary, win_loss, customer_segment, trade_show, bd_activity), filters, notes and the filtered pipeline to Claude; answers { ok, report }.",
-      "data_example": { "report_type": "pipeline_summary", "filters": null, "notes": "", "data": null } },
-    { "key": "bom-reader", "label": "BOM reader (Claude)", "audience": "everyone", "secret_header": "X-PCRM-Secret",
-      "url": "{{setting:n8n_url}}/webhook/defense-crm-bom-reader",
-      "description": "Operations: a BOM file (PDF as base64, or CSV text) to Claude; answers { ok, bom } with parts, quantities, costs and total COGS.",
-      "data_example": { "product_name": "", "document": null } },
-    { "key": "rfp-generator", "label": "RFP generator (Claude)", "audience": "everyone", "secret_header": "X-PCRM-Secret",
-      "url": "{{setting:n8n_url}}/webhook/defense-crm-rfp-generator",
-      "description": "RFP Generator: a proposal's details, notes for the AI and an optional previous proposal to follow (PDF as base64, or text) to Claude; answers { ok, content } with the proposal draft in markdown.",
-      "data_example": { "proposal": { "title": "", "solicitation_number": "", "customer_organization": "", "contract_type": "RFP", "due_date": "", "estimated_value": "" }, "context": "", "template": null } }
+  "automations": [
+    { "key": "defense-opportunity-evaluator", "name": "Defense: Opportunity evaluator", "folder": "Defense",
+      "description": "Opp. Evaluator and RFP Generator: a product and an RFP or requirements document (PDF or text) to Claude; answers { ok, evaluation } with a fit score, risk, strengths, gaps and next steps." },
+    { "key": "defense-ai-report", "name": "Defense: AI report", "folder": "Defense",
+      "description": "Reports: a report type, filters, notes and the filtered pipeline to Claude; answers { ok, report }." },
+    { "key": "defense-bom-reader", "name": "Defense: BOM reader", "folder": "Defense",
+      "description": "Operations: a BOM file (PDF or CSV) to Claude; answers { ok, bom } with parts, quantities, costs and total COGS." },
+    { "key": "defense-rfp-generator", "name": "Defense: RFP generator", "folder": "Defense",
+      "description": "RFP Generator: a proposal's details, notes and an optional previous proposal to Claude; answers { ok, content } with the draft in Markdown." }
   ],
 
   "views": [

@@ -2,18 +2,16 @@ import { useEffect, useState } from 'react';
 import { api, type SearchResult } from './api';
 import type { AutomationChoice, CampaignChoice, ListChoice } from './filters';
 
-// Published automations that enroll records (name and the objects their
-// triggers watch), for the "Automation membership" filter. Empty when there
-// are none or the user can't view automations; null until loaded.
+// Every automation (by name), for the "Automation membership" filter. Empty
+// when there are none or the user can't view automations; null until loaded.
 export function useAutomationChoicesLoading(enabled = true): AutomationChoice[] | null {
   const [automations, setAutomations] = useState<AutomationChoice[] | null>(null);
   useEffect(() => {
     if (!enabled) return;
     let live = true;
-    api<{ results: { id: string; name: string | null; trigger_objects?: string[] }[] }>('GET', '/v1/automations')
+    api<{ results: { id: string; name: string | null }[] }>('GET', '/v1/automations')
       .then((r) => live && setAutomations(r.results
-        .filter((a) => a.trigger_objects?.length)
-        .map((a) => ({ id: a.id, name: a.name ?? 'Untitled automation', trigger_objects: a.trigger_objects! }))
+        .map((a) => ({ id: a.id, name: a.name ?? 'Untitled automation' }))
         .sort((a, b) => a.name.localeCompare(b.name))))
       .catch(() => live && setAutomations([]));
     return () => { live = false; };

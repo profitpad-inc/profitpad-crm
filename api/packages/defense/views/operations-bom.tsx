@@ -1,18 +1,27 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import {
   Page, Stack, Row, Card, Badge, Button, Select, TextInput, TextArea, Loading, ErrorBox, Empty, FileInput, FileLink,
-  useQuery, useParams, setParams, createRecord, updateRecord, uploadFile, openRecord, callIntegration, editLineItems,
+  useQuery, useParams, setParams, createRecord, updateRecord, uploadFile, openRecord, runAutomation, editLineItems,
   formatMoney, formatNumber
 } from '@pcrm/view'
 
 // Operations, as in Matt's app: product BOMs with their cost of goods and a
 // margin projection matrix (the price that gives each margin, less each
-// discount). A BOM file (PDF or CSV) can be read by Claude (the "bom-reader"
-// integration, an n8n flow) to fill the COGS and add its parts as the BOM's
+// discount). A BOM file (PDF or CSV) can be read by Claude (the
+// "defense-bom-reader" automation) to fill the COGS and add its parts as the BOM's
 // line items. Adding or editing a BOM opens a panel beside the list (full
 // screen on phones; Escape closes), with its parts and margin matrix. Address
 // params: edit (a BOM id, or "new"), focus (parts: the panel
 // opens at the BOM's parts, which the CRM's line items editor changes).
+
+// Runs one of the package's AI automations and gives back what it returned
+// ({ ok, ... }). A run that failed or was canceled throws its error.
+async function runAi(key: string, input: unknown): Promise<any> {
+  const r = await runAutomation(key, input)
+  if (r.status !== 'succeeded') throw new Error(r.error || `The ${key} automation did not finish (${r.status}).`)
+  return r.output
+}
+
 export const frame = 'fill'
 
 const DISCOUNTS = [0, 5, 10, 15, 20, 25, 30]
@@ -193,9 +202,8 @@ function BomPanel({ row, cats, focus, onClose, onSaved, onPartsChanged }) {
       } else {
         document = { name: file.name, mime_type: file.type || 'text/csv', text: await readAs(file, 'text') }
       }
-      const res = await callIntegration('bom-reader', { product_name: f.name, document })
-      const data = res?.data
-      if (!data || data.ok !== true || !data.bom) throw new Error(data?.error || 'The BOM reader gave no answer. Check that the integration is turned on.')
+      const data = await runAi('defense-bom-reader', { product_name: f.name, document })
+      if (!data || data.ok !== true || !data.bom) throw new Error(data?.error || 'The BOM reader gave no answer. Check that the Defense: BOM reader automation is published.')
       setParsed(data.bom)
       if (data.bom.total_cogs != null) setF((x) => ({ ...x, total_cogs: String(data.bom.total_cogs) }))
     } catch (e) {

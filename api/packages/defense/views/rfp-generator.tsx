@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import {
   Page, Grid, Stack, Row, Card, Badge, Button, Tabs, Select, TextInput, TextArea, Markdown, Loading, ErrorBox, Empty, FileInput, FileLink,
-  useQuery, useParams, setParams, createRecord, updateRecord, associateRecords, uploadFile, getFileBlob, openRecord, callIntegration,
+  useQuery, useParams, setParams, createRecord, updateRecord, associateRecords, uploadFile, getFileBlob, openRecord, runAutomation,
   formatDate, formatMoney, type BadgeTone
 } from '@pcrm/view'
 
@@ -9,11 +9,19 @@ import {
 // a list on the left, and the open one in a panel beside it (full screen on
 // phones). The panel has two tabs. "Details and draft" holds the proposal's
 // fields, an optional previous proposal to follow, notes for the AI and the
-// draft, drawn as a document page (the "rfp-generator" integration: an n8n flow
-// that asks Claude). On a wide panel the fields and the page sit side by side.
+// draft, drawn as a document page (the "defense-rfp-generator" automation,
+// which asks Claude). On a wide panel the fields and the page sit side by side.
 // "Product fit" checks one catalog product against the proposal through the
-// "opportunity-evaluator" integration and keeps the result on the proposal.
+// "defense-opportunity-evaluator" automation and keeps the result on the proposal.
 // Address params: edit (a proposal id, or "new"), tab (fit). Escape closes.
+
+// Runs one of the package's AI automations and gives back what it returned
+// ({ ok, ... }). A run that failed or was canceled throws its error.
+async function runAi(key: string, input: unknown): Promise<any> {
+  const r = await runAutomation(key, input)
+  if (r.status !== 'succeeded') throw new Error(r.error || `The ${key} automation did not finish (${r.status}).`)
+  return r.output
+}
 
 export const frame = 'fill'
 
@@ -301,7 +309,7 @@ function ProposalPanel({ row, opts, products, companies, tab, onClose, onSaved }
       setBusy('Reading the template…')
       const template = await templateDocument()
       setBusy('Claude is drafting the proposal…')
-      const res = await callIntegration('rfp-generator', {
+      const data = await runAi('defense-rfp-generator', {
         proposal: {
           title: f.name.trim(), solicitation_number: f.solicitation_number, customer_organization: company,
           contract_type: opts('contract_type').find((o) => o.value === f.contract_type)?.label || f.contract_type,
@@ -310,12 +318,11 @@ function ProposalPanel({ row, opts, products, companies, tab, onClose, onSaved }
         context: f.ai_context,
         template
       })
-      const data = res?.data as any
-      if (!data || data.ok !== true || !data.content) throw new Error(data?.error || 'The generator gave no answer. Check that the RFP generator integration is turned on.')
+      if (!data || data.ok !== true || !data.content) throw new Error(data?.error || 'The generator gave no answer. Check that the Defense: RFP generator automation is published.')
       set('content')(String(data.content))
       setMode('rendered')
     } catch (e) {
-      setError(/not found|no integration|unknown integration/i.test(e.message) ? 'The RFP generator integration is not set up yet. An admin adds it in Settings, View integrations.' : e.message)
+      setError(/not found|not published/i.test(e.message) ? 'The Defense: RFP generator automation is not set up yet. An admin publishes it in Automations.' : e.message)
     } finally {
       setBusy('')
     }
@@ -328,7 +335,7 @@ function ProposalPanel({ row, opts, products, companies, tab, onClose, onSaved }
     setFitResult(null)
     try {
       setBusy('Claude is evaluating the fit…')
-      const res = await callIntegration('opportunity-evaluator', {
+      const data = await runAi('defense-opportunity-evaluator', {
         product: {
           id: product.id, name: product.name, category: product.category || '', description: product.description || '', specifications: product.specifications || '',
           key_features: lines(product.key_features).join('; '), compliance_standards: lines(product.compliance_standards).join('; ')
@@ -336,8 +343,7 @@ function ProposalPanel({ row, opts, products, companies, tab, onClose, onSaved }
         requirements_text: describe(f, opts, company),
         document: null
       })
-      const data = res?.data as any
-      if (!data || data.ok !== true || !data.evaluation) throw new Error(data?.error || 'The evaluator gave no answer. Check that the integration is turned on.')
+      if (!data || data.ok !== true || !data.evaluation) throw new Error(data?.error || 'The evaluator gave no answer. Check that the Defense: Opportunity evaluator automation is published.')
       setFitResult({ ev: data.evaluation, title: product.name })
       setFit(fitMarkdown(product, data.evaluation))
     } catch (e) {
