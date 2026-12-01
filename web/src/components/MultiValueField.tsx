@@ -57,7 +57,7 @@ const valueInputs = (el: HTMLElement | null) => (el ? [...el.querySelectorAll<HT
 // Editing: rows of value, label, make primary and remove, then "+ Add".
 // value and onChange carry the list as JSON (encodeEntries), like every
 // property editor's one string; the caller saves it.
-export function MultiValueEditor({ type, value, onChange, autoFocus, phoneSource, onSave, onCancel, classes }: {
+export function MultiValueEditor({ type, value, onChange, autoFocus, phoneSource, onSave, onCancel, classes, openLabelsOnTab }: {
   type: MultiType;
   value: string;
   onChange: (v: string) => void;
@@ -68,6 +68,8 @@ export function MultiValueEditor({ type, value, onChange, autoFocus, phoneSource
   onCancel?: () => void;
   // extra classes for the boxes (the custom view kit draws them as its own inputs)
   classes?: { input?: string; select?: string; error?: string };
+  // Tab from a box opens its label menu (the create panel)
+  openLabelsOnTab?: boolean;
 }) {
   const nextId = useRef(0);
   const presets = MULTI_LABELS[type];
@@ -178,6 +180,7 @@ export function MultiValueEditor({ type, value, onChange, autoFocus, phoneSource
                   <Select
                     value={r.label ?? ''}
                     className={classes?.select}
+                    openOnTab={openLabelsOnTab}
                     aria-label={`Label for ${noun} ${i + 1}`}
                     onChange={(v) => (v === CUSTOM ? set(r.id, { custom: true, label: '' }) : set(r.id, { label: v || undefined }))}
                     options={[{ value: '', label: 'No label' }, ...presets.map((p) => ({ value: p.key, label: p.label })), { value: CUSTOM, label: 'Custom…' }]}

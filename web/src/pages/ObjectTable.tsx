@@ -16,7 +16,7 @@ import { norm } from '../lib/use-dirty';
 import { SaveHint } from '../components/SaveHint';
 import { defaultSortDirection, displayName, displayValue, formatValue, nameProperties, objectIcon, recordName, valueType } from '../lib/display';
 import { CreateUserModal, preloadCreateUser } from '../components/CreateUserModal';
-import { CreateRecordModal } from '../components/CreateRecordModal';
+import { CreateRecordPanel } from '../components/CreateRecordPanel';
 import { ImportModal } from '../components/ImportModal';
 import { ExportModal } from '../components/ExportModal';
 import { AddLineModal } from '../components/AddLineModal';
@@ -1503,7 +1503,7 @@ function ObjectTableFor({ object }: { object: string }) {
         />
       )}
       {showCreate && object !== 'lines' && !(object === 'users' && canAddUsers) && (
-        <CreateRecordModal
+        <CreateRecordPanel
           object={schema}
           prefill={prefill}
           onClose={() => setShowCreate(false)}

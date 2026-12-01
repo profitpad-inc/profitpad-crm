@@ -18,6 +18,7 @@ import { decorateRegions, type PhoneRegions, type RawPhoneRegions } from '../pub
 import { dateTimeFmt, friendlyDate } from '../lib/date-format';
 import { displayPhone } from '../lib/phone-display';
 import { usePinElement } from '../lib/pin-editor';
+import { enterToNext, shiftEnterUp, submitShortcut, SUBMIT_KEYS } from '../lib/field-keys';
 import { ArrowDown, ArrowUp, ArrowUpDown, Check, Copy, Lock, Pencil, Search, X } from 'lucide-react';
 
 // What views import from '@pcrm/view': data hooks, actions, layout and UI
@@ -622,21 +623,40 @@ export function SplitView({ panel, panelWidth = 'min(520px, 46%)', children, sty
 // (error on the left, then your buttons, usually Cancel and Save). Escape
 // closes it (not while a date picker is open). Give it key={id} so opening
 // another record starts a fresh form.
-export function SidePanel({ title, badge, subtitle, onClose, onOpenRecord, actions, footer, error, children, style, className }: {
+// onSubmit makes it a form with the CRM create panel's keys (lib/field-keys.ts):
+// Enter to the next field, Shift+Enter back up (a new line in a TextArea),
+// landing on a dropdown opens it, Cmd/Ctrl+Enter calls onSubmit unless
+// submitDisabled, and the footer's left side says so while there is no error
+// ("⌘+Enter to <submitWord>": 'create' for a new record, 'save' by default).
+export function SidePanel({ title, badge, subtitle, onClose, onOpenRecord, actions, footer, error, onSubmit, submitDisabled, submitWord = 'save', children, style, className }: {
   title?: ReactNode; badge?: ReactNode; subtitle?: ReactNode; onClose?: () => void; onOpenRecord?: () => void;
-  actions?: ReactNode; footer?: ReactNode; error?: ReactNode; children?: ReactNode;
+  actions?: ReactNode; footer?: ReactNode; error?: ReactNode; onSubmit?: () => void; submitDisabled?: boolean; submitWord?: string; children?: ReactNode;
 } & Styled) {
   useEffect(() => {
     if (!onClose) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('.flatpickr-calendar.open')) return;
+      if (e.key !== 'Escape' || e.defaultPrevented || document.querySelector('.flatpickr-calendar.open, .select-menu')) return;
       onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
+  const panelRef = useRef<HTMLElement>(null);
+  const submitRef = useRef<() => void>(() => undefined);
+  submitRef.current = () => { if (onSubmit && !submitDisabled) onSubmit(); };
+  const isForm = !!onSubmit;
+  useEffect(() => {
+    if (!isForm) return;
+    const onKey = (e: KeyboardEvent) => { submitShortcut(e, () => submitRef.current()); };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [isForm]);
+  // the footer's primary button (Save or Create), where Enter after the last field lands
+  const primary = () => panelRef.current?.querySelector<HTMLElement>('.v-panel-foot .v-btn.primary') ?? null;
   return (
-    <section className={cx('v-panel', className)} style={style}>
+    <section className={cx('v-panel', className)} style={style} ref={panelRef}
+      onKeyDown={isForm ? (e) => enterToNext(e, panelRef.current, primary()) : undefined}
+      onKeyDownCapture={isForm ? (e) => shiftEnterUp(e, panelRef.current, primary()) : undefined}>
       <header className="v-panel-head">
         <div style={{ minWidth: 0 }}>
           <div className="v-row" style={{ gap: 8 }}>
@@ -654,7 +674,9 @@ export function SidePanel({ title, badge, subtitle, onClose, onOpenRecord, actio
       <div className="v-panel-body">{children}</div>
       {(footer || error) && (
         <footer className="v-panel-foot">
-          <div className="v-panel-error small">{error}</div>
+          {error || !isForm
+            ? <div className="v-panel-error small">{error}</div>
+            : <div className="v-panel-keys small muted" aria-hidden>{SUBMIT_KEYS} to {submitWord}</div>}
           {footer}
         </footer>
       )}
@@ -1372,6 +1394,7 @@ export function MultiValueInput({ type, value, onChange, style, className }: {
         onChange={(text) => onChange(decodeEntries(text))}
         phoneSource={VIEW_PHONE}
         classes={{ input: 'v-input', select: 'v-input v-select', error: 'v-field-error' }}
+        openLabelsOnTab
       />
     </div>
   );

@@ -45,7 +45,7 @@ function optionsFrom(children: ReactNode): SelectOption[] {
   return out;
 }
 
-export function Select({ value: raw, onChange, options, children, id, className, style, disabled, autoFocus, openOnMount, onBlur, title, face, search, onSearch, loading, 'aria-label': ariaLabel }: {
+export function Select({ value: raw, onChange, options, children, id, className, style, disabled, autoFocus, openOnMount, openOnTab, onBlur, title, face, search, onSearch, loading, 'aria-label': ariaLabel }: {
   value: string | number; onChange: (value: string) => void; options?: SelectOption[]; children?: ReactNode;
   id?: string; className?: string; style?: CSSProperties; disabled?: boolean; autoFocus?: boolean; onBlur?: () => void; title?: string;
   // shown on the closed button instead of the picked choice's label
@@ -54,6 +54,9 @@ export function Select({ value: raw, onChange, options, children, id, className,
   // that started the edit was already the click on the dropdown). Escape then
   // also reaches whatever is around it, so one press ends the edit.
   openOnMount?: boolean;
+  // open the list when the keyboard moves focus onto the button (Tab from the
+  // box before it), not on a click or when focus comes back from the list
+  openOnTab?: boolean;
   // force the search box on or off (default: on for long lists)
   search?: boolean;
   // options are still coming: show the spinner (Loading.tsx's ring, inlined so
@@ -262,6 +265,11 @@ export function Select({ value: raw, onChange, options, children, id, className,
           else openList();
         }}
         onKeyDown={onKey}
+        onFocus={openOnTab ? (e) => {
+          const from = e.relatedTarget as Node | null;
+          if (open || (from && popRef.current?.contains(from)) || !e.currentTarget.matches(':focus-visible')) return;
+          openList();
+        } : undefined}
         onBlur={leave}
       >
         <span className="select-face-label">{face ?? (loading ? spinner : current?.label ?? value)}</span>

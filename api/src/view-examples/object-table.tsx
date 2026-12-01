@@ -58,7 +58,8 @@ const FIELDS = [
   { key: 'owner', label: 'Owner', type: 'owner' }
 ]
 const isList = (f) => f.type === 'email' || f.type === 'phone'
-const isReady = (f) => !!(f.first_name?.trim() || f.last_name?.trim() || f.email?.length)
+// get_object_create_form's required_one_of for contacts: a name, an email or a phone
+const isReady = (f) => !!(f.first_name?.trim() || f.last_name?.trim() || f.email?.length || f.phone?.length)
 
 const CSS = `
 .ot-root { height: 100vh; display: flex; flex-direction: column; padding: 20px 24px 0; box-sizing: border-box; gap: 14px; }
@@ -181,10 +182,13 @@ function RecordForm({ id, r, options, owners, onClose, onSaved }) {
   return (
     <SidePanel
       title={isNew ? `Create ${LABEL}` : r.name || `Unnamed ${LABEL}`}
-      subtitle={isNew ? (isReady(form) ? null : 'Give a name or an email.') : [r.job_title, formatPhone(r.phone)].filter(Boolean).join(' · ') || null}
+      subtitle={isNew ? 'Give a name, an email or a phone.' : [r.job_title, formatPhone(r.phone)].filter(Boolean).join(' · ') || null}
       onClose={onClose}
       onOpenRecord={isNew ? undefined : () => openRecord(OBJECT, id)}
       error={error}
+      onSubmit={save}
+      submitDisabled={busy || !dirty || !isReady(form)}
+      submitWord={isNew ? 'create' : 'save'}
       footer={<>
         <Button onClick={onClose}>Cancel</Button>
         <Button variant="primary" disabled={busy || !dirty || !isReady(form)} onClick={save}>{busy ? 'Saving…' : isNew ? 'Create' : 'Save'}</Button>

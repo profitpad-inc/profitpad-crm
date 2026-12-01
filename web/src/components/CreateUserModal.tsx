@@ -8,7 +8,7 @@ import { useApp } from '../lib/app-context';
 // Create a user: first name, last name, email, phone and a role. The role is
 // a role assignment (the Users or Roles permission; Super Admin roles only
 // for Super Admins), not a property, so this is its own form
-// rather than the generic CreateRecordModal. The API requires the same four
+// rather than the generic CreateRecordPanel. The API requires the same four
 // (role goes in the create properties, see api/src/routes/users.ts).
 
 type FieldKey = 'first_name' | 'last_name' | 'email' | 'phone';
