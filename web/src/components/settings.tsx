@@ -43,9 +43,9 @@ export function SettingsSection({ title, description, actions, children, classNa
 }
 
 // One setting: what it is on the left, the control on the right (stacked on narrow screens).
-export function SettingRow({ label, hint, children, htmlFor }: { label: ReactNode; hint?: ReactNode; children?: ReactNode; htmlFor?: string }) {
+export function SettingRow({ label, hint, children, htmlFor, id }: { label: ReactNode; hint?: ReactNode; children?: ReactNode; htmlFor?: string; id?: string }) {
   return (
-    <div className="setting-row">
+    <div className="setting-row" id={id}>
       <div className="setting-row-label">
         {htmlFor ? <label htmlFor={htmlFor}>{label}</label> : <span>{label}</span>}
         {hint && <p>{hint}</p>}

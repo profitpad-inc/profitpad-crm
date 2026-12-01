@@ -5,7 +5,7 @@ import { ApiError, badRequest } from '../errors.js';
 import { apiBaseUrl, publicApiUrl, type Principal } from '../auth.js';
 import { open, seal, secretBoxReady } from '../secret-box.js';
 import { logEvent } from '../audit.js';
-import { serverInfo } from './postmark.js';
+import { inboundHookUrl, serverInfo, streamWebhooks, type PostmarkServer } from './postmark.js';
 import { isGmailTypo } from '../email-typo.js';
 import { checkFooter, DEFAULT_MARKETING_FOOTER, DEFAULT_TRANSACTIONAL_FOOTER } from './render.js';
 
@@ -140,6 +140,91 @@ function hookUrl(req: FastifyRequest | null, path: string, secret: string | null
   return u.toString();
 }
 
+// The Postmark server of the saved token, asked once per token and kept for
+// an hour; null without a token or when Postmark can't be asked.
+let serverCache: { token: string; at: number; value: PostmarkServer | null } | null = null;
+async function savedServer(token: string | null): Promise<PostmarkServer | null> {
+  if (!token) return null;
+  if (serverCache && serverCache.token === token && Date.now() - serverCache.at < 3_600_000) return serverCache.value;
+  let value: PostmarkServer | null = null;
+  try {
+    value = await serverInfo(token);
+  } catch {
+    // Postmark down, strict mode, a revoked token: the page just has no links
+  }
+  serverCache = { token, at: Date.now(), value };
+  return value;
+}
+
+// Links into Postmark's own settings for this server: the server's streams,
+// and the Webhooks tab of each stream the CRM sends on.
+async function postmarkLinks(s: EmailSettings) {
+  const server = await savedServer(s.token);
+  if (!server?.id) return null;
+  const base = `https://account.postmarkapp.com/servers/${server.id}`;
+  return {
+    server_id: server.id,
+    server_name: server.name,
+    streams: server.link ?? `${base}/streams`,
+    broadcast_webhooks: `${base}/streams/${encodeURIComponent(s.broadcast_stream)}/webhooks`,
+    transactional_webhooks: `${base}/streams/${encodeURIComponent(s.transactional_stream)}/webhooks`
+  };
+}
+
+// The triggers the CRM handles, which both streams' webhook should send
+export const WEBHOOK_TRIGGERS = ['Delivery', 'Bounce', 'SpamComplaint', 'Open', 'Click', 'SubscriptionChange'] as const;
+
+// Whether Postmark posts to the CRM, asked fresh each time (the admin may just
+// have set it up in Postmark): per stream, 'ok' (the CRM's address, with
+// today's password), 'old_password' (the CRM's address with another
+// password), or 'missing', plus the triggers still off. The inbound webhook
+// only while replies are on. Null without a token, a webhook password, or
+// when Postmark can't be asked.
+type HookState = 'ok' | 'old_password' | 'missing';
+async function webhookStatus(s: EmailSettings, req: FastifyRequest) {
+  const want = hookUrl(req, '/v1/postmark/webhook', s.webhook_secret);
+  if (!s.token || !want) return null;
+  const token = s.token;
+  const plain = (u: string) => { try { const x = new URL(u); return x.origin + x.pathname; } catch { return u; } };
+  const one = async (stream: string) => {
+    const hooks = await streamWebhooks(token, stream);
+    const exact = hooks.find((h) => h.url === want);
+    const same = exact ?? hooks.find((h) => plain(h.url) === plain(want));
+    const state: HookState = exact ? 'ok' : same ? 'old_password' : 'missing';
+    return { state, missing_triggers: same ? WEBHOOK_TRIGGERS.filter((t) => !same.triggers.includes(t)) : [] };
+  };
+  try {
+    const wantInbound = s.replies_enabled ? hookUrl(req, '/v1/postmark/inbound', s.webhook_secret) : null;
+    const [broadcast, transactional, inbound] = await Promise.all([
+      one(s.broadcast_stream),
+      one(s.transactional_stream),
+      wantInbound ? inboundHookUrl(token) : Promise.resolve(null)
+    ]);
+    const inboundState: HookState | null = !wantInbound ? null
+      : inbound === wantInbound ? 'ok' : inbound && plain(inbound) === plain(wantInbound) ? 'old_password' : 'missing';
+    const done = broadcast.state === 'ok' && !broadcast.missing_triggers.length && transactional.state === 'ok' && !transactional.missing_triggers.length
+      && (inboundState === null || inboundState === 'ok');
+    return { done, broadcast, transactional, inbound: inboundState };
+  } catch {
+    return null;
+  }
+}
+
+// When Postmark last reached the events webhook: calls with a wrong password
+// are refused before they are stored, so any row means the webhook works.
+async function lastWebhookAt(): Promise<string | null> {
+  const { rows } = await pool.query('select max(received_at) as at from auth.email_events');
+  return rows[0]?.at ? new Date(rows[0].at).toISOString() : null;
+}
+
+// settingsOut plus the Postmark links (one call to Postmark per token per
+// hour), whether its webhooks reach the CRM (asked every time) and when one
+// last did
+export async function settingsOutWithLinks(s: EmailSettings, req: FastifyRequest) {
+  const [postmark, webhooks, last_webhook_at] = await Promise.all([postmarkLinks(s), webhookStatus(s, req), lastWebhookAt()]);
+  return { ...settingsOut(s, req), postmark, webhooks, last_webhook_at };
+}
+
 export function settingsOut(s: EmailSettings, req: FastifyRequest) {
   return {
     enabled: s.enabled,
@@ -229,7 +314,9 @@ export async function saveEmailSettings(req: FastifyRequest, p: Principal, b: Bo
     const token = typeof b.server_token === 'string' ? b.server_token.trim() : '';
     if (!/^[A-Za-z0-9-]{20,80}$/.test(token)) throw badRequest('That does not look like a Postmark server token.', { property: 'server_token' });
     if (!secretBoxReady()) throw new ApiError(503, 'The server cannot store secrets: MASTER_ENCRYPTION_KEY is not set.', 'not_configured');
-    server = (await serverInfo(token)).name;
+    const info = await serverInfo(token);
+    server = info.name;
+    serverCache = { token, at: Date.now(), value: info };
     tokenChange = { sealed: seal(token), hint: token.slice(-4) };
   }
   // a webhook password is made with the first token, and on request

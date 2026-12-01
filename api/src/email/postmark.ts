@@ -40,7 +40,7 @@ export class PostmarkError extends Error {
   }
 }
 
-async function call<T>(token: string, method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+async function call<T>(token: string, method: 'GET' | 'POST', path: string, body?: unknown, timeoutMs = TIMEOUT_MS): Promise<T> {
   await requireVendor('postmark');
   let res: Response;
   try {
@@ -48,7 +48,7 @@ async function call<T>(token: string, method: 'GET' | 'POST', path: string, body
       method,
       headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'X-Postmark-Server-Token': token },
       body: body === undefined ? undefined : JSON.stringify(body),
-      signal: AbortSignal.timeout(TIMEOUT_MS)
+      signal: AbortSignal.timeout(timeoutMs)
     });
   } catch (err) {
     throw new PostmarkError(0, -1, `Postmark could not be reached: ${(err as Error).message}`);
@@ -76,11 +76,32 @@ export async function sendBatch(token: string, msgs: PostmarkMessage[]): Promise
   return call<PostmarkResult[]>(token, 'POST', '/email/batch', msgs);
 }
 
-// The server a token belongs to: used to check a token before it is saved.
-export async function serverInfo(token: string): Promise<{ name: string }> {
+// A stream's webhooks (GET /webhooks?MessageStream=): the address each posts
+// to and which triggers are on. Short timeout: the settings page waits on it.
+export interface PostmarkWebhook { url: string; triggers: string[] }
+export async function streamWebhooks(token: string, stream: string): Promise<PostmarkWebhook[]> {
+  const r = await call<{ Webhooks?: { Url?: string; Triggers?: Record<string, { Enabled?: boolean }> }[] }>(
+    token, 'GET', `/webhooks?MessageStream=${encodeURIComponent(stream)}`, undefined, 5_000);
+  return (r?.Webhooks ?? []).map((w) => ({
+    url: w.Url ?? '',
+    triggers: Object.entries(w.Triggers ?? {}).filter(([, t]) => t?.Enabled).map(([k]) => k)
+  }));
+}
+
+// The server's inbound webhook address (GET /server, InboundHookUrl), asked fresh.
+export async function inboundHookUrl(token: string): Promise<string | null> {
+  const s = await call<{ InboundHookUrl?: string }>(token, 'GET', '/server', undefined, 5_000);
+  return s?.InboundHookUrl || null;
+}
+
+// The server a token belongs to (GET /server): used to check a token before
+// it is saved, and for links into Postmark's own settings pages. ServerLink is
+// https://account.postmarkapp.com/servers/<ID>/streams.
+export interface PostmarkServer { id: number | null; name: string; link: string | null }
+export async function serverInfo(token: string): Promise<PostmarkServer> {
   try {
-    const s = await call<{ Name?: string }>(token, 'GET', '/server');
-    return { name: s?.Name ?? 'Postmark server' };
+    const s = await call<{ ID?: number; Name?: string; ServerLink?: string }>(token, 'GET', '/server');
+    return { id: typeof s?.ID === 'number' ? s.ID : null, name: s?.Name ?? 'Postmark server', link: typeof s?.ServerLink === 'string' ? s.ServerLink : null };
   } catch (err) {
     if (err instanceof PostmarkError) {
       const why = err.status === 401 ? 'Postmark did not accept that server token.' : `Postmark: ${err.message}`;

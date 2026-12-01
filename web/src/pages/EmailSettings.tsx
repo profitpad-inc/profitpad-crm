@@ -1,11 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type ReactNode } from 'react';
 import { CodeTextarea } from '../components/CodeTextarea';
 import { api } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { CopyField, SaveBar, SavedSecret, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
 import { confirmDialog } from '../components/confirm';
 import { EmailSubscriptionTypes } from '../components/EmailSubscriptionTypes';
-import { CheckCircle2, Circle } from 'lucide-react';
+import { CheckCircle2, Circle, ExternalLink } from 'lucide-react';
 import '../email.css';
 
 // Settings → Email (admins): the Postmark server token, the default sender,
@@ -38,7 +38,15 @@ interface State {
   default_reply_to: string | null;
   missing: string[];
   secrets_ready: boolean;
+  // links into Postmark for the saved token's server (null: no token, or Postmark not reachable)
+  postmark: { server_id: number; server_name: string; streams: string; broadcast_webhooks: string; transactional_webhooks: string } | null;
+  // whether Postmark's webhooks post to the CRM, asked fresh (null: no token, or Postmark not reachable)
+  webhooks: { done: boolean; broadcast: StreamHook; transactional: StreamHook; inbound: HookState | null } | null;
+  // when Postmark last reached the events webhook (null: never)
+  last_webhook_at: string | null;
 }
+type HookState = 'ok' | 'old_password' | 'missing';
+type StreamHook = { state: HookState; missing_triggers: string[] };
 
 const FIELDS = ['from_name', 'from_address', 'marketing_from_name', 'marketing_from_address', 'reply_domain', 'fallback_address', 'default_reply_to', 'mailing_address', 'broadcast_stream', 'transactional_stream'] as const;
 type Field = typeof FIELDS[number];
@@ -71,6 +79,18 @@ export function EmailSettings() {
     api<State>('GET', '/v1/email/settings')
       .then((s) => { setState(s); setDraft(draftOf(s)); })
       .catch((err) => setError((err as Error).message));
+  }, []);
+
+  // back from Postmark's tab: ask again whether its webhooks are set (only
+  // that part, so nothing being edited changes)
+  useEffect(() => {
+    const again = () => {
+      api<State>('GET', '/v1/email/settings')
+        .then((s) => setState((cur) => (cur ? { ...cur, webhooks: s.webhooks, postmark: s.postmark, last_webhook_at: s.last_webhook_at } : cur)))
+        .catch(() => {});
+    };
+    window.addEventListener('focus', again);
+    return () => window.removeEventListener('focus', again);
   }, []);
 
   async function put(body: Record<string, unknown>, done: string) {
@@ -141,12 +161,13 @@ export function EmailSettings() {
         ? <><StatusPill tone="on">Ready</StatusPill> <button className="btn" disabled={busy} onClick={sendTest}>Send me a test</button></>
         : <StatusPill tone={state.has_token ? 'pending' : 'off'}>{state.has_token ? 'Almost ready' : 'Not set up'}</StatusPill>}
     >
-      {(state.missing.length > 0 || !state.mailing_address) && <SetupSteps state={state} />}
+      {(state.missing.length > 0 || !state.mailing_address || (state.webhooks && !state.webhooks.done) || !state.last_webhook_at) && <SetupSteps state={state} />}
 
       <SettingsSection title="Postmark" description="Make a server in Postmark with a transactional stream and a broadcast stream, confirm your sending domain (DKIM and Return-Path), then paste the server's API token here.">
         <SettingRow
           label="Server API token"
           htmlFor="pm-token"
+          id="pm-token-row"
           hint={state.has_token
             ? 'Stored encrypted. It is never shown again, only its last four characters.'
             : 'Checked with Postmark before it is saved, then stored encrypted.'}
@@ -155,7 +176,14 @@ export function EmailSettings() {
             <div className="callout warn">This server can't store secrets yet (MASTER_ENCRYPTION_KEY is not set).</div>
           ) : (
             state.has_token && !replacing ? (
-              <SavedSecret last={state.token_hint} busy={busy} onReplace={() => setReplacing(true)} onRemove={removeToken} />
+              <>
+                <SavedSecret last={state.token_hint} busy={busy} onReplace={() => setReplacing(true)} onRemove={removeToken} />
+                {state.postmark && (
+                  <div className="email-pm-links">
+                    <PostmarkLink href={state.postmark.streams}>{state.postmark.server_name} in Postmark</PostmarkLink>
+                  </div>
+                )}
+              </>
             ) : (
               replacing ? (
                 <>
@@ -182,8 +210,8 @@ export function EmailSettings() {
             )
           )}
         </SettingRow>
-        <SettingRow label="Send email" hint={state.has_token ? 'Turn off to stop all email (campaigns wait) without removing the token.' : 'Add a token and a from address first.'}>
-          <label className="toggle"><input type="checkbox" role="switch" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} /> {draft.enabled ? 'On' : 'Off'}</label>
+        <SettingRow label="Send email" htmlFor="pm-enabled" hint={state.has_token ? 'Turn off to stop all email (campaigns wait) without removing the token.' : 'Add a token and a from address first.'}>
+          <label className="toggle"><input id="pm-enabled" type="checkbox" role="switch" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} /> {draft.enabled ? 'On' : 'Off'}</label>
         </SettingRow>
         <SettingRow label="Broadcast stream ID" htmlFor="pm-broadcast" hint="The stream campaigns use, as Postmark shows it. Set its unsubscribe handling to none: the CRM adds its own link.">
           <input id="pm-broadcast" value={draft.broadcast_stream} onChange={set('broadcast_stream')} />
@@ -219,9 +247,9 @@ export function EmailSettings() {
               hint={k === 'marketing'
                 ? <>Ends every campaign email, unless its template places <code>{'{{ unsubscribe_url }}'}</code> itself. Must keep the unsubscribe link; keep the mailing address too, the law asks for both.</>
                 : 'Ends tests, notices and other one-to-one email the CRM sends. No unsubscribe link.'}>
-              <CodeTextarea className="email-footer-code" rows={7} aria-label={k === 'marketing' ? 'Marketing footer HTML' : 'Transactional footer HTML'}
+              <CodeTextarea className="email-footer-code" rows={Math.min(20, Math.max(3, draft[`${k}_footer`].split('\n').length + 1))} aria-label={k === 'marketing' ? 'Marketing footer HTML' : 'Transactional footer HTML'}
                 value={draft[`${k}_footer`]} onChange={(e) => setDraft({ ...draft, [`${k}_footer`]: e.target.value })} />
-              <FooterPreview kind={k} source={draft[`${k}_footer`]} />
+              <FooterPreview kind={k} source={draft[`${k}_footer`]} mailingAddress={draft.mailing_address} />
               {!isDefault && (
                 <div className="key-row">
                   <button className="btn small" onClick={() => setDraft({ ...draft, [`${k}_footer`]: state[`default_${k}_footer`] })}>Back to the built-in footer</button>
@@ -236,9 +264,9 @@ export function EmailSettings() {
 
       <SettingsSection title="Replies" description="Whether replies to campaigns and tracked email come back into the CRM, where they show on the contact's timeline and in the campaign's Replied count.">
         <SettingRow label="Bring replies into the CRM" hint={draft.replies_enabled ? 'Replies come back through Postmark.' : 'Off: replies go to the default reply-to below, like any email, and the CRM does not see them.'}>
-          <label className="toggle"><input type="checkbox" role="switch" checked={draft.replies_enabled} onChange={(e) => setDraft({ ...draft, replies_enabled: e.target.checked })} /> {draft.replies_enabled ? 'On' : 'Off'}</label>
+          <label className="toggle"><input type="checkbox" role="switch" checked={draft.replies_enabled} onChange={(e) => setDraft({ ...draft, replies_enabled: e.target.checked })} /> {draft.replies_enabled ? 'On' : <>Off <span className="muted">(recommended)</span></>}</label>
         </SettingRow>
-        <div className="callout">
+        <div className="callout email-replies-callout">
           <strong>{draft.replies_enabled ? 'What this costs' : 'Why this is off'}</strong>
           <span>
             Postmark bills every email it receives the same as one it sends: each reply counts as one email against your monthly volume, and past it at your plan's overage rate (on Pro, $1.30 per 1,000 as of November 2026).
@@ -272,7 +300,15 @@ export function EmailSettings() {
       >
         {state.webhook_url && state.inbound_url ? (
           <>
-            <SettingRow label="Events webhook"><CopyField value={state.webhook_url} label="Events webhook address" secret /></SettingRow>
+            <SettingRow label="Events webhook" id="pm-webhooks-row">
+              <CopyField value={state.webhook_url} label="Events webhook address" secret />
+              {state.postmark && (
+                <div className="email-pm-links">
+                  <span><PostmarkLink href={state.postmark.broadcast_webhooks}>Broadcast stream webhooks</PostmarkLink>{state.webhooks && <HookBadge hook={state.webhooks.broadcast} />}</span>
+                  <span><PostmarkLink href={state.postmark.transactional_webhooks}>Transactional stream webhooks</PostmarkLink>{state.webhooks && <HookBadge hook={state.webhooks.transactional} />}</span>
+                </div>
+              )}
+            </SettingRow>
             {state.replies_enabled && <SettingRow label="Inbound webhook"><CopyField value={state.inbound_url} label="Inbound webhook address" secret /></SettingRow>}
           </>
         ) : (
@@ -291,11 +327,21 @@ export function EmailSettings() {
 // What is done and what is left before email can go out, as a checklist
 // rather than a warning: a saved token is progress, not a problem.
 function SetupSteps({ state }: { state: State }) {
-  const steps: { done: boolean; label: string; hint: string }[] = [
-    { done: state.has_token, label: 'Postmark server token', hint: state.has_token ? `Saved, ending in ${state.token_hint}.` : 'Paste it below.' },
-    { done: !!state.from_address, label: 'One-to-one from address', hint: state.from_address ?? 'Under Sender, on a domain confirmed in Postmark. Marketing can have its own.' },
-    { done: !!state.mailing_address, label: 'Mailing address', hint: state.mailing_address ? 'Added.' : 'Under Sender. Needed for campaigns, not for one-to-one email.' },
-    { done: state.enabled, label: 'Sending turned on', hint: state.enabled ? 'On.' : 'The Send email switch, then Save.' }
+  // target: the control each step is about; clicking the step scrolls to it
+  const steps: { done: boolean; label: string; hint: string; target: string; recommended?: boolean }[] = [
+    { done: state.has_token, label: 'Postmark server token', hint: state.has_token ? `Saved, ending in ${state.token_hint}.` : 'Paste it below.', target: 'pm-token' },
+    { done: !!state.from_address, label: 'One-to-one from address', hint: state.from_address ?? 'Under Sender, on a domain confirmed in Postmark. Marketing can have its own.', target: 'pm-from' },
+    { done: !!state.mailing_address, label: 'Mailing address', hint: state.mailing_address ? 'Added.' : 'Under Sender. Needed for campaigns, not for one-to-one email.', target: 'pm-mailing' },
+    { done: state.enabled, label: 'Sending turned on', hint: state.enabled ? 'On.' : 'The Send email switch, then Save.', target: 'pm-enabled' },
+    { done: !!state.webhooks?.done, label: 'Webhooks connected', hint: webhooksHint(state), target: 'pm-webhooks', recommended: true },
+    {
+      done: !!state.last_webhook_at, label: 'Webhook tested', target: 'pm-webhooks', recommended: true,
+      hint: state.last_webhook_at
+        ? `Postmark last reached the CRM ${new Date(state.last_webhook_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}.`
+        : state.missing.length === 0
+          ? 'Send yourself a test (the button at the top): its delivery comes back through the webhook and checks this off.'
+          : 'Once sending is on, send yourself a test: its delivery comes back through the webhook and checks this off.'
+    }
   ];
   const done = steps.filter((s) => s.done).length;
   return (
@@ -304,8 +350,10 @@ function SetupSteps({ state }: { state: State }) {
       <ul>
         {steps.map((s) => (
           <li key={s.label} className={s.done ? 'done' : ''}>
-            {s.done ? <CheckCircle2 size={16} aria-label="Done" /> : <Circle size={16} aria-label="To do" />}
-            <span><strong>{s.label}</strong> <span className="muted">{s.hint}</span></span>
+            <button type="button" className="email-setup-step" onClick={() => goTo(s.target)}>
+              {s.done ? <CheckCircle2 size={16} aria-label="Done" /> : <Circle size={16} aria-label="To do" />}
+              <span><strong>{s.label}</strong>{s.recommended && <span className="email-setup-tag">Recommended</span>} <span className="muted">{s.hint}</span></span>
+            </button>
           </li>
         ))}
       </ul>
@@ -313,26 +361,75 @@ function SetupSteps({ state }: { state: State }) {
   );
 }
 
-// The footer as it will look, with the saved mailing address and a sample
-// unsubscribe link (POST /v1/email/footers/preview), redrawn a moment after
-// typing stops. Shown in a sandboxed frame on the email's grey.
-function FooterPreview({ kind, source }: { kind: FooterKind; source: string }) {
+// The webhooks step: what is still to do in Postmark
+function webhooksHint(state: State): string {
+  const w = state.webhooks;
+  if (!state.has_token) return 'After the token: paste the events webhook into both streams in Postmark. Not needed to send, but without it deliveries, opens, clicks, bounces and unsubscribes never come back.';
+  if (!w) return 'Postmark could not be asked whether they are set. See Webhooks below.';
+  if (w.done) return state.replies_enabled ? 'Both streams and inbound post to the CRM.' : 'Both streams post to the CRM.';
+  const left: string[] = [];
+  const say = (name: string, h: StreamHook) => {
+    if (h.state === 'missing') left.push(`add it to the ${name} stream`);
+    else if (h.state === 'old_password') left.push(`update the ${name} stream's address (it has an old password)`);
+    else if (h.missing_triggers.length) left.push(`turn on ${h.missing_triggers.map(triggerName).join(', ')} on the ${name} stream`);
+  };
+  say('broadcast', w.broadcast);
+  say('transactional', w.transactional);
+  if (w.inbound === 'missing') left.push('add the inbound webhook');
+  if (w.inbound === 'old_password') left.push("update the inbound webhook's address (it has an old password)");
+  const text = left.join('; ');
+  return `Not needed to send, but without it deliveries, opens, clicks and bounces don't come back. Still to do: ${text}.`;
+}
+const triggerName = (t: string) => (t === 'SpamComplaint' ? 'Spam complaint' : t === 'SubscriptionChange' ? 'Subscription change' : t);
+
+// Whether one stream's webhook posts to the CRM
+function HookBadge({ hook }: { hook: StreamHook }) {
+  const ok = hook.state === 'ok' && !hook.missing_triggers.length;
+  const text = ok ? 'connected' : hook.state === 'missing' ? 'not set up' : hook.state === 'old_password' ? 'old password' : `missing ${hook.missing_triggers.map(triggerName).join(', ')}`;
+  return <span className={`email-hook-state${ok ? ' ok' : ''}`}>{text}</span>;
+}
+
+// A link to one of Postmark's own settings pages, in a new tab
+function PostmarkLink({ href, children }: { href: string; children: ReactNode }) {
+  return <a href={href} target="_blank" rel="noreferrer">{children} <ExternalLink size={12} aria-hidden /></a>;
+}
+
+// Scrolls a setup step's control into the middle of the screen and focuses it.
+// The token box is gone once a token is saved: then its row.
+function goTo(id: string) {
+  const control = document.getElementById(id);
+  const el = control ?? document.getElementById(`${id}-row`);
+  if (!el) return;
+  (el.closest('.setting-row') ?? el).scrollIntoView({ behavior: 'smooth', block: 'center' });
+  control?.focus({ preventScroll: true });
+}
+
+// The footer as it will look, with the mailing address in the box (so it
+// follows edits before and after Save) and a sample unsubscribe link
+// (POST /v1/email/footers/preview), redrawn a moment after typing stops.
+// Shown in a sandboxed frame on the email's grey, as tall as the footer.
+function FooterPreview({ kind, source, mailingAddress }: { kind: FooterKind; source: string; mailingAddress: string }) {
   const [html, setHtml] = useState<string | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
     const t = setTimeout(() => {
-      api<{ html: string }>('POST', '/v1/email/footers/preview', { kind, source })
+      api<{ html: string }>('POST', '/v1/email/footers/preview', { kind, source, mailing_address: mailingAddress })
         .then((r) => { if (!cancelled) { setHtml(r.html); setProblem(null); } })
         .catch((err) => { if (!cancelled) setProblem((err as Error).message); });
     }, 400);
     return () => { cancelled = true; clearTimeout(t); };
-  }, [kind, source]);
+  }, [kind, source, mailingAddress]);
   if (problem) return <div className="error small">{problem}</div>;
   if (html === null) return null;
   if (!html) return <p className="muted small">Nothing is added: the mailing address is empty.</p>;
+  // as tall as the footer: allow-same-origin only so its height can be read (no scripts run)
+  const fit = (e: { currentTarget: HTMLIFrameElement }) => {
+    const doc = e.currentTarget.contentDocument;
+    if (doc) e.currentTarget.style.height = `${Math.ceil(doc.documentElement.scrollHeight)}px`;
+  };
   return (
-    <iframe className="email-footer-preview" title={`${kind} footer preview`} sandbox=""
-      srcDoc={`<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;padding:8px 0 16px;background:#f3f4f6">${html}</body></html>`} />
+    <iframe className="email-footer-preview" title={`${kind} footer preview`} sandbox="allow-same-origin" onLoad={fit}
+      srcDoc={`<!doctype html><html><head><meta charset="utf-8"></head><body style="margin:0;padding:1px 0 16px;background:#f3f4f6">${html}</body></html>`} />
   );
 }

@@ -5,7 +5,7 @@ import { apiBaseUrl, hasPermission, requireObjectPermission, requireRecentSignIn
 import { canApprove } from '../approval.js';
 import { getObject } from '../registry.js';
 import { rateLimit } from './public.js';
-import { loadEmailSettings, marketingSender, saveEmailSettings, settingsOut, webhookAuthOk } from '../email/settings.js';
+import { loadEmailSettings, marketingSender, saveEmailSettings, settingsOutWithLinks, webhookAuthOk } from '../email/settings.js';
 import { sendEmail } from '../email/send.js';
 import { handleEvent, handleInbound, optOut } from '../email/events.js';
 import { readUnsubscribeToken, unsubscribePageUrl, unsubscribeToken } from '../email/links.js';
@@ -18,7 +18,7 @@ import { addTopic, contactTopics, leaveTopic, listTopics, setContactTopics, topi
 
 // Email through Postmark (api/src/email/*):
 //   Settings → Email                 GET/PUT /v1/email/settings, POST /v1/email/test,
-//                                    POST /v1/email/footers/preview {kind, source}
+//                                    POST /v1/email/footers/preview {kind, source, mailing_address?}
 //   subscription types               GET/POST /v1/email/subscription-types, PATCH .../:value
 //   campaigns                        /v1/email/campaigns/:id/{check,preview,test,send,send-more,cancel}
 //   a campaign's emails and A/B      GET/POST /v1/email/campaigns/:id/steps, PATCH/DELETE .../steps/:stepId,
@@ -123,20 +123,20 @@ export async function emailRoutes(app: FastifyInstance) {
   app.get('/v1/email/settings', async (req) => {
     const p = req.principal!;
     requireAdminUser(p);
-    return settingsOut(await loadEmailSettings(), req);
+    return settingsOutWithLinks(await loadEmailSettings(), req);
   });
 
   app.put<{ Body: Record<string, unknown> }>('/v1/email/settings', async (req) => {
     const p = req.principal!;
     requireAdminUser(p);
     requireRecentSignIn(p);
-    return settingsOut(await saveEmailSettings(req, p, req.body ?? {}), req);
+    return settingsOutWithLinks(await saveEmailSettings(req, p, req.body ?? {}), req);
   });
 
   // A footer as it would look (Settings → Email, Footers), before saving:
-  // the source given (empty: the built-in one) with the saved mailing address
-  // and a sample unsubscribe link.
-  app.post<{ Body: { kind?: unknown; source?: unknown } }>('/v1/email/footers/preview', async (req) => {
+  // the source given (empty: the built-in one) with the mailing address given
+  // (the one being edited; absent: the saved one) and a sample unsubscribe link.
+  app.post<{ Body: { kind?: unknown; source?: unknown; mailing_address?: unknown } }>('/v1/email/footers/preview', async (req) => {
     const p = req.principal!;
     requireAdminUser(p);
     const kind = req.body?.kind;
@@ -144,8 +144,11 @@ export async function emailRoutes(app: FastifyInstance) {
     const source = typeof req.body?.source === 'string' ? req.body.source : '';
     if (source.length > 20000) throw badRequest('The footer is too long (at most 20000 characters)', { property: 'source' });
     if (source.trim()) checkFooter(kind, source);
-    const s = await loadEmailSettings();
-    return { html: await renderFooter(kind, source, s.mailing_address, kind === 'marketing' ? `${apiBaseUrl(req)}/v1/public/unsubscribe/sample` : null) };
+    const given = req.body?.mailing_address;
+    if (given !== undefined && given !== null && typeof given !== 'string') throw badRequest('mailing_address must be text', { property: 'mailing_address' });
+    if (typeof given === 'string' && given.length > 2000) throw badRequest('The mailing address is too long (at most 2000 characters)', { property: 'mailing_address' });
+    const address = typeof given === 'string' ? (given.trim() || null) : given === null ? null : (await loadEmailSettings()).mailing_address;
+    return { html: await renderFooter(kind, source, address, kind === 'marketing' ? `${apiBaseUrl(req)}/v1/public/unsubscribe/sample` : null) };
   });
 
   // A test email to the signed-in admin, on the transactional stream.

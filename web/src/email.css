@@ -39,7 +39,15 @@ iframe.campaign-preview { display: block; width: 100%; min-height: 400px; border
 .email-setup { border: 1px solid var(--hairline); border-radius: var(--radius-lg); padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; max-width: 880px; }
 .email-setup-head { display: flex; align-items: baseline; gap: 10px; }
 .email-setup ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
-.email-setup li { display: flex; align-items: flex-start; gap: 8px; font-size: 14px; }
+.email-setup li { font-size: 14px; }
+.email-setup-step { display: flex; align-items: flex-start; gap: 8px; width: 100%; margin: -3px -6px; padding: 3px 6px; border: 0; border-radius: var(--radius); background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.email-setup-step:hover { background: var(--surface); }
+/* links into Postmark's own settings (Settings > Email) */
+.email-pm-links { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-top: 8px; font-size: 13px; }
+.email-pm-links a { display: inline-flex; align-items: center; gap: 4px; }
+.email-hook-state { margin-left: 8px; font-size: 12px; color: var(--muted-text); }
+.email-hook-state.ok { color: var(--money); }
+.email-setup-tag { margin-left: 8px; font-size: 11px; font-weight: 500; color: var(--primary); background: color-mix(in srgb, var(--primary) 10%, transparent); border-radius: 999px; padding: 1px 8px; vertical-align: 1px; }
 .email-setup li svg { flex: none; margin-top: 2px; color: var(--muted-text); }
 .email-setup li.done svg { color: var(--money); }
 
@@ -73,8 +81,8 @@ button.campaign-stat:focus-visible { outline: 2px solid var(--primary); outline-
 }
 
 /* Settings → Email, Footers: the HTML box and its preview */
-.email-footer-code textarea { min-height: 150px; font-size: 12px; }
-.email-footer-preview { display: block; width: 100%; height: 130px; margin-top: 8px; border: 1px solid var(--border, #e5e7eb); border-radius: 8px; background: #f3f4f6; }
+.email-footer-code textarea { font-size: 12px; }
+.email-footer-preview { display: block; width: 100%; height: 90px; margin-top: 8px; border: 1px solid var(--border, #e5e7eb); border-radius: 8px; background: #f3f4f6; }
 
 /* a campaign's emails and A/B variants (components/CampaignEmails.tsx) */
 .campaign-emails { gap: 12px; }
@@ -110,3 +118,5 @@ button.campaign-stat:focus-visible { outline: 2px solid var(--primary); outline-
 }
 .campaign-flag svg { vertical-align: -2px; }
 .campaign-preview-pick { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+/* the replies cost note sits close under its switch (Settings > Email > Replies) */
+.setting-row + .email-replies-callout { margin-top: -10px; }

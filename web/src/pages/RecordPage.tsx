@@ -1339,6 +1339,45 @@ const TASK_TONES: Record<string, Tone> = { not_started: 'off', in_progress: 'inf
 
 const VIA_LABELS: Record<HistoryVia, string> = { crm_ui: 'CRM UI', api: 'API', mcp: 'MCP', calculation: 'Calculation', automation: 'Automation', other: 'Other' };
 
+// the Activity tab's Created entry (StreamItem.object), never a real object name
+const CREATED_EVENT = '__created';
+
+// How a record came to be, from its history's sources (the setters of
+// crm.source in the API) and, failing those, the channel.
+const CREATED_FROM: Record<string, string> = {
+  public_form: 'from a form submission',
+  booking_page: 'from a booking page',
+  card_scanner: 'with the card scanner',
+  clone: 'by copying another record',
+  import: 'by an import',
+  mailbox_send: 'when an email was sent',
+  mailbox_sync: 'from a synced mailbox',
+  email: 'from an email',
+  postmark_inbound: 'from an email',
+  calendar_sync: 'from a synced calendar',
+  migration: 'when the CRM was set up',
+  setup: 'when the CRM was set up',
+  public_page: 'from a public page',
+  landing_page: 'from a landing page',
+  payments: 'from a payment',
+  stripe_webhook: 'from Stripe',
+  stripe_sync: 'from Stripe'
+};
+
+// "This contact was created by Ana Li in the CRM." Without a history row, the sentence says only that it was created.
+function createdSentence(label: string, row: HistoryRow | null): string {
+  const what = `This ${label.toLowerCase()} was created`;
+  if (!row) return `${what}.`;
+  if (row.via === 'automation') return `${what} by the ${row.automation_name ? `${row.automation_name} ` : ''}automation.`;
+  const how = CREATED_FROM[row.source]
+    ?? (row.via === 'crm_ui' ? 'in the CRM'
+      : row.via === 'api' ? `through the API${row.api_key_name ? ` (${row.api_key_name})` : ''}`
+        : row.via === 'mcp' ? 'through an AI app (MCP)'
+          : null);
+  const who = row.changed_by_name ? ` by ${row.changed_by_name}` : '';
+  return `${what}${who}${how ? ` ${how}` : ''}.`;
+}
+
 function activityTime(object: string, r: CrmRecord): string {
   const p = r.properties;
   const t = object === 'calls' ? p.started_at : object === 'emails' ? p.sent_at : object === 'tasks' ? p.due_at : object === 'form_submissions' ? p.submitted_at : null;
@@ -1466,11 +1505,37 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
     quoteResponse: false
   }));
 
+  // The record's creation, at the bottom of the Activity tab: when (its
+  // created_at), who and how (the history's first created_at row, which the
+  // history endpoint returns as the <code>_id row). Records made with history
+  // off have no such row and say only when.
+  const [creation, setCreation] = useState<{ key: string; row: HistoryRow | null } | null>(null);
+  const idProperty = `${record.object_type_id}_id`;
+  useEffect(() => {
+    if (!record.object_type_id) return;
+    let live = true;
+    const key = `${object}/${id}`;
+    api<{ results: HistoryRow[] }>('GET', `/v1/objects/${object}/${encodeURIComponent(id)}/history?property=${idProperty}&limit=1`)
+      .then((r) => { if (live) setCreation({ key, row: r.results[0] ?? null }); })
+      .catch(() => { if (live) setCreation({ key, row: null }); });
+    return () => { live = false; };
+  }, [object, id, idProperty, record.object_type_id]);
+  const createdAt = typeof record.properties.created_at === 'string' ? record.properties.created_at : creation?.row?.changed_at ?? null;
+  const creationNow = creation && creation.key === `${object}/${id}` ? creation : null;
+  const createdEvents = tab !== 'activity' || !createdAt || !creationNow ? [] : [{
+    object: CREATED_EVENT,
+    record,
+    at: createdAt,
+    quoteResponse: false,
+    text: createdSentence(schema.label_singular, creationNow.row)
+  }];
+
   // The calls, emails, notes, tasks and submissions come a page at a time from
   // the server (GET .../activities, api/src/activities.ts), filtered there:
   // the tab's type (or the Activity tab's type filter), the search words and
   // the time. Quote responses and visits are few and stay here.
-  type StreamItem = { object: string; record: CrmRecord; at: string; quoteResponse: boolean };
+  // text: the sentence of a Created entry
+  type StreamItem = { object: string; record: CrmRecord; at: string; quoteResponse: boolean; text?: string };
   const isStreamTab = tab === 'activity' || (ACTIVITY_OBJECTS as readonly string[]).includes(tab);
   // the type filter is for the Activity tab; the other tabs are one type already
   const kindFilter = tab === 'activity' ? kind : '';
@@ -1571,17 +1636,17 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   // quote responses and visits: filtered here, and only down to the oldest
   // activity loaded while more are still to come (so they fall in order)
   const oldestLoaded = feed.next ? feedItems[feedItems.length - 1]?.at ?? null : null;
-  const localItems = [...quoteEvents, ...visitEvents].filter((x) => {
+  const localItems: StreamItem[] = [...quoteEvents, ...visitEvents, ...createdEvents].filter((x: StreamItem) => {
     if (kindFilter && (x.quoteResponse ? 'quotes' : x.object) !== kindFilter) return false;
     if (oldestLoaded && x.at < oldestLoaded) return false;
     if (since !== null && !(x.at && localDate(x.at).getTime() >= since)) return false;
     if (words.length === 0) return true;
-    const text = searchText(x.object, x.record).toLowerCase();
+    const text = (x.text ?? searchText(x.object, x.record)).toLowerCase();
     return words.every((w) => text.includes(w));
   });
   // how many there are on this tab, whatever the filters (empty states, the filter row)
   const tabTotal = tab === 'activity'
-    ? Object.values(counts).reduce((n, c) => n + c, 0) + quoteEvents.length + visitEvents.length
+    ? Object.values(counts).reduce((n, c) => n + c, 0) + quoteEvents.length + visitEvents.length + createdEvents.length
     : counts[tab] ?? 0;
   const hasAny = tabTotal > 0;
   const kinds = [
@@ -1761,9 +1826,25 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
     }
   }
 
-  const renderItem = ({ object: o, record: r, at, quoteResponse }: StreamItem) => {
+  const renderItem = ({ object: o, record: r, at, quoteResponse, text }: StreamItem) => {
     const visit = o === 'page_views' ? visitById.get(r.id) : undefined;
     if (visit) return <VisitItem key={visit.id} visit={visit} />;
+    if (o === CREATED_EVENT) {
+      const PageIcon = objectIcon(object);
+      return (
+        <div key="created" className="activity-item created-item">
+          <span className="activity-icon"><PageIcon size={15} strokeWidth={1.75} /></span>
+          <div className="activity-body">
+            <div className="activity-head">
+              <strong>Created</strong>
+              <span className="activity-kind push-right">{schema.label_singular}</span>
+              <time className="ledger-time" dateTime={at}>{timeOf(at)}</time>
+            </div>
+            <div className="activity-text">{text}</div>
+          </div>
+        </div>
+      );
+    }
     const Icon = objectIcon(o);
     const p = r.properties;
     if (quoteResponse) {
