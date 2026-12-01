@@ -137,8 +137,11 @@ export function noPastDays(object: string | undefined, property: Property): bool
   return !!object && (NO_PAST_DAYS[object] ?? []).includes(property.api_name);
 }
 
-export function PropertyInput({ property, value, onChange, autoFocus, onCommit, object, onFill }: {
+export function PropertyInput({ property, value, onChange, autoFocus, onCommit, object, onFill, compact }: {
   property: Property; value: string; onChange: (v: string) => void; autoFocus?: boolean; onCommit?: (value?: string) => void;
+  // the create panel's rows (CreateRecordPanel.tsx): an empty box reads "--" like
+  // an empty property, and long text starts one line tall and grows as you type
+  compact?: boolean;
   // the object's api_name, for per-object rules such as no past quote expiration dates
   object?: string;
   // Text boxes of an address group (Settings → Address autocomplete) suggest
@@ -153,6 +156,7 @@ export function PropertyInput({ property, value, onChange, autoFocus, onCommit, 
     if (e.key === 'Enter' && !(e.target instanceof HTMLTextAreaElement) && onCommit) onCommit();
   };
   const blur = () => onCommit?.();
+  const placeholder = compact ? '--' : undefined;
   if (property.type === 'dropdown') {
     const options = (property.dropdown_options ?? []).filter((o) => o.record_status === 'active' || value.split(';').includes(o.api_value));
     if (property.options.single_value === true) {
@@ -191,9 +195,9 @@ export function PropertyInput({ property, value, onChange, autoFocus, onCommit, 
   if (property.type === 'email' || property.type === 'phone') {
     // the list is saved with a Save button (record page, table cell) or with
     // the form (Create); Enter saves where there is one
-    return <MultiValueEditor type={property.type} value={value} onChange={onChange} autoFocus={autoFocus} phoneSource={APP_PHONE} onSave={onCommit ? () => onCommit() : undefined} />;
+    return <MultiValueEditor type={property.type} value={value} onChange={onChange} autoFocus={autoFocus} phoneSource={APP_PHONE} onSave={onCommit ? () => onCommit() : undefined} openLabelsOnTab={compact} />;
   }
-  if (t === 'number') return <input type="number" step="any" value={value} onFocus={selectAll} onChange={(e) => onChange(e.target.value)} autoFocus={autoFocus} onKeyDown={keyDown} onBlur={blur} />;
+  if (t === 'number') return <input type="number" step="any" placeholder={placeholder} value={value} onFocus={selectAll} onChange={(e) => onChange(e.target.value)} autoFocus={autoFocus} onKeyDown={keyDown} onBlur={blur} />;
   if (t === 'date' || t === 'datetime') {
     return <DatePicker value={value} onChange={onChange} withTime={t === 'datetime'} autoFocus={autoFocus} onCommit={onCommit} noPastDays={noPastDays(object, property)} />;
   }
@@ -215,14 +219,14 @@ export function PropertyInput({ property, value, onChange, autoFocus, onCommit, 
     );
   }
   if (property.options.single_line === true || property.is_base) {
-    return <input value={value} onFocus={selectAll} onChange={(e) => onChange(e.target.value)} autoFocus={autoFocus} onKeyDown={keyDown} onBlur={blur} />;
+    return <input placeholder={placeholder} value={value} onFocus={selectAll} onChange={(e) => onChange(e.target.value)} autoFocus={autoFocus} onKeyDown={keyDown} onBlur={blur} />;
   }
   // code: monospace, no snippets (# is part of code)
   if (property.options.display === 'code') {
     return <TextArea className="code" snippets={false} rows={8} spellCheck={false} value={value} onChange={(e) => onChange(e.target.value)} autoFocus={autoFocus} onBlur={blur} />;
   }
   // multi-line text (call notes, email bodies, any long text): # offers snippets
-  return <TextArea rows={3} value={value} onFocus={selectAll} onChange={(e) => onChange(e.target.value)} autoFocus={autoFocus} onBlur={blur} />;
+  return <TextArea rows={compact ? 1 : 3} grow={compact} placeholder={placeholder} value={value} onFocus={selectAll} onChange={(e) => onChange(e.target.value)} autoFocus={autoFocus} onBlur={blur} />;
 }
 
 export function isEditable(p: Property): boolean {

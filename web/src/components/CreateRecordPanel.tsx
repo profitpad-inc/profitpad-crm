@@ -1,10 +1,15 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api, ApiError, type CrmRecord, type ObjectDef } from '../lib/api';
 import { useApp } from '../lib/app-context';
-import { Modal, PropertyInput, fromInput, isEditable } from './ui';
+import { PropertyInput, fromInput, isEditable } from './ui';
+import { confirmDialog } from './confirm';
+import { useLockPageScroll } from '../lib/pin-editor';
+import { useIsMobile } from '../lib/use-mobile';
+import { enterToNext, shiftEnterUp, submitShortcut, SUBMIT_KEYS } from '../lib/field-keys';
 import { Select } from './Select';
 import { loadTemplateChoices, templateOptions, TEMPLATE_OBJECTS, type TemplateChoice } from '../lib/templates';
 import '../lists.css';
+import '../create-panel.css';
 
 // New quotes expire this many days from today unless the user picks a date.
 const QUOTE_EXPIRY_DAYS = 30;
@@ -20,6 +25,11 @@ function daysFromToday(days: number): string {
 // Create form: the fields, their order and starting values come from the API
 // (create_form in the object's schema, api/src/native-ui.ts), which also
 // describes this form to AI view builders.
+// It opens as a card on the right that pushes the page over (the table stays
+// usable). Its fields look like the record page's properties: grey label over
+// a borderless value, a light tint on hover and the editing frame around the
+// field being typed in (styles in create-panel.css). Enter moves to the next
+// field, Cmd/Ctrl+Enter creates.
 
 // associations: records the new one is associated with (a quote made from a deal).
 // copyLines: offers to copy that record's line items onto the new one.
@@ -29,7 +39,7 @@ function daysFromToday(days: number): string {
 // currency); dropdown values this object does not offer are left out.
 // prefill: values the form opens with, still shown and changeable (a list's
 // object when another page asked for a contact list).
-export function CreateRecordModal({ object, onClose, onCreated, associations, copyLines, copyAssociations, startWith, prefill }: {
+export function CreateRecordPanel({ object, onClose, onCreated, associations, copyLines, copyAssociations, startWith, prefill }: {
   object: ObjectDef;
   onClose: () => void;
   onCreated: (r: CrmRecord) => void;
@@ -78,8 +88,50 @@ export function CreateRecordModal({ object, onClose, onCreated, associations, co
   // lists: a name and an object before Create; a static list has no refresh schedule
   const isList = object.api_name === 'lists';
   const required = isList ? ['name', 'list_object'] : [];
-  const missing = required.some((n) => !String(values[n] ?? '').trim());
+  const has = (name: string) => {
+    const p = fields.find((x) => x.api_name === name);
+    const v = values[name] ?? '';
+    return p ? fromInput(p, v) !== null : v.trim() !== '';
+  };
+  // contacts need at least one of these (the ones the form shows)
+  // at least one of these (api/src/native-ui.ts REQUIRED_ONE_OF, contacts' names, email and phone)
+  const oneOf = (form.required_one_of ?? []).filter((n) => fields.some((p) => p.api_name === n));
+  const missing = required.some((n) => !has(n)) || (oneOf.length > 0 && !oneOf.some(has));
+  const hint = isList ? 'Give the list a name and pick its object.' : oneOf.length ? form.hint : undefined;
   const listStatic = isList && values.list_type === 'static';
+
+  // what the form opened with, so closing only asks when something was typed
+  const [initial] = useState(values);
+  const dirty = template !== '' || Object.keys({ ...initial, ...values }).some((k) => (initial[k] ?? '') !== (values[k] ?? ''));
+  const closing = useRef(false);
+  async function close() {
+    if (busy || closing.current) return;
+    if (dirty && !created) {
+      closing.current = true;
+      const ok = await confirmDialog(`The ${object.label_singular.toLowerCase()} you started is not created yet.`, { title: 'Discard it?', confirmLabel: 'Discard', danger: true });
+      closing.current = false;
+      if (!ok) return;
+    }
+    onClose();
+  }
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  // Cmd+Enter (Mac) or Ctrl+Enter creates, from any box or open menu
+  const submitRef = useRef<() => void>(() => undefined);
+  submitRef.current = () => { if (!busy && !missing) void save(); };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (submitShortcut(e, () => submitRef.current())) return;
+      // Escape closes an open menu, picker or dialog first
+      if (e.key === 'Escape' && !document.querySelector('.select-menu, .menu, .modal, .flatpickr-calendar.open')) void closeRef.current();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, []);
+  const panelRef = useRef<HTMLElement>(null);
+  const createRef = useRef<HTMLButtonElement>(null);
+  // on a phone the page behind holds still
+  useLockPageScroll(useIsMobile());
 
   useEffect(() => {
     if (!TEMPLATE_OBJECTS.includes(object.api_name)) return;
@@ -136,59 +188,77 @@ export function CreateRecordModal({ object, onClose, onCreated, associations, co
     }
   }
 
+  const noun = object.label_singular.toLowerCase();
+  const title = `Create ${noun}`;
+  const shown = fields.filter((p) => !(listStatic && p.api_name === 'refresh_schedule'));
+  const hasExtras = (copyLines && copyLines.count > 0) || (copyAssociations && copyAssociations.groups.length > 0);
   return (
-    <Modal
-      title={`Create ${object.label_singular.toLowerCase()}`}
-      onClose={onClose}
-      footer={
-        <>
-          <button className="btn" onClick={onClose}>Cancel</button>
-          <button className="btn primary" onClick={save} disabled={busy || missing} title={missing ? 'Give the list a name and pick its object first' : undefined}>
-            {busy ? 'Creating…' : created ? 'Try copying again' : 'Create'}
-          </button>
-        </>
-      }
-    >
-      <div className="form">
-        {fields.filter((p) => !(listStatic && p.api_name === 'refresh_schedule')).map((p, i) => (
-          <label key={p.api_name} className="field">
-            <span title={p.description || undefined}>{p.label}{required.includes(p.api_name) && <span className="required-mark" aria-label="required"> *</span>}</span>
-            {object.api_name === 'lists' && p.api_name === 'list_object' ? (
-              <Select value={String(values[p.api_name] ?? '')} aria-label={p.label} search
-                onChange={(v) => setValues((s) => ({ ...s, [p.api_name]: v }))}
-                options={[{ value: '', label: 'Pick an object' }, ...listObjects]} />
-            ) : (
-              <PropertyInput property={p} object={object.api_name} value={values[p.api_name] ?? ''} autoFocus={i === 0} onChange={(v) => setValues((s) => ({ ...s, [p.api_name]: v }))}
-                onFill={(v) => { setValues((s) => ({ ...s, ...v })); setFilled((f) => new Set([...f, ...Object.keys(v)])); }}
-              />
-            )}
-            {isList && p.api_name === 'list_type' && <ListTypeHelp type={listStatic ? 'static' : 'dynamic'} />}
-            {error?.property === p.api_name && <div className="error prop-error" role="alert">{error.message}</div>}
-          </label>
-        ))}
-        {templates.length > 0 && (
-          <label className="field">
-            <span>Template</span>
-            <Select value={template} onChange={setTemplate} options={templateOptions(templates)} />
-          </label>
-        )}
-        {((copyLines && copyLines.count > 0) || (copyAssociations && copyAssociations.groups.length > 0)) && (
-          <div className="checks">
-            {copyLines && copyLines.count > 0 && (
-              <label><input type="checkbox" checked={copy} disabled={!!created} onChange={(e) => setCopy(e.target.checked)} /> Copy the {copyLines.label}'s {copyLines.count} line {copyLines.count === 1 ? 'item' : 'items'}</label>
-            )}
-            {copyAssociations?.groups.map((g) => (
-              <label key={g.object}>
-                <input type="checkbox" checked={!skipAssociations.has(g.object)} disabled={!!created}
-                  onChange={(e) => setSkipAssociations((s) => { const n = new Set(s); if (e.target.checked) n.delete(g.object); else n.add(g.object); return n; })} />
-                {' '}Associate the {copyAssociations.label}'s {g.records.length === 1 ? `${g.singular}: ${g.records[0].name}` : `${g.records.length} ${g.plural}: ${g.records.map((r) => r.name).join(', ')}`}
-              </label>
-            ))}
-          </div>
+    <aside className="create-panel" role="dialog" aria-label={title} ref={panelRef}
+      onKeyDown={(e) => enterToNext(e, panelRef.current, createRef.current)}
+      onKeyDownCapture={(e) => shiftEnterUp(e, panelRef.current, createRef.current)}>
+      <header className="create-panel-head">
+        <div className="create-panel-title">
+          <h2>{title}</h2>
+          {hint && <p>{hint}</p>}
+        </div>
+        <button className="btn" onClick={() => void close()}>Close</button>
+      </header>
+      <div className="create-panel-body">
+        <div className="create-panel-fields">
+          {shown.map((p, i) => (
+            <label key={p.api_name} className={`prop-row${error?.property === p.api_name ? ' has-error' : ''}`}>
+              <span className="prop-label" title={p.description || undefined}>
+                <span>{p.label}{required.includes(p.api_name) && <span className="required-mark" aria-label="required"> *</span>}</span>
+              </span>
+              <div className="prop-edit">
+                {object.api_name === 'lists' && p.api_name === 'list_object' ? (
+                  <Select value={String(values[p.api_name] ?? '')} aria-label={p.label} search
+                    onChange={(v) => setValues((s) => ({ ...s, [p.api_name]: v }))}
+                    options={[{ value: '', label: 'Pick an object' }, ...listObjects]} />
+                ) : (
+                  <PropertyInput compact property={p} object={object.api_name} value={values[p.api_name] ?? ''} autoFocus={i === 0} onChange={(v) => setValues((s) => ({ ...s, [p.api_name]: v }))}
+                    onFill={(v) => { setValues((s) => ({ ...s, ...v })); setFilled((f) => new Set([...f, ...Object.keys(v)])); }}
+                  />
+                )}
+              </div>
+              {isList && p.api_name === 'list_type' && <ListTypeHelp type={listStatic ? 'static' : 'dynamic'} />}
+              {error?.property === p.api_name && <div className="error prop-error" role="alert">{error.message}</div>}
+            </label>
+          ))}
+          {templates.length > 0 && (
+            <label className="prop-row">
+              <span className="prop-label"><span>Template</span></span>
+              <div className="prop-edit"><Select value={template} onChange={setTemplate} options={templateOptions(templates)} /></div>
+            </label>
+          )}
+        </div>
+        {hasExtras && (
+          <section className="create-panel-also">
+            <h3>Also</h3>
+            <div className="checks">
+              {copyLines && copyLines.count > 0 && (
+                <label><input type="checkbox" checked={copy} disabled={!!created} onChange={(e) => setCopy(e.target.checked)} /> Copy the {copyLines.label}'s {copyLines.count} line {copyLines.count === 1 ? 'item' : 'items'}</label>
+              )}
+              {copyAssociations?.groups.map((g) => (
+                <label key={g.object}>
+                  <input type="checkbox" checked={!skipAssociations.has(g.object)} disabled={!!created}
+                    onChange={(e) => setSkipAssociations((s) => { const n = new Set(s); if (e.target.checked) n.delete(g.object); else n.add(g.object); return n; })} />
+                  {' '}Associate the {copyAssociations.label}'s {g.records.length === 1 ? `${g.singular}: ${g.records[0].name}` : `${g.records.length} ${g.plural}: ${g.records.map((r) => r.name).join(', ')}`}
+                </label>
+              ))}
+            </div>
+          </section>
         )}
         {error && !error.property && <div className="error">{error.message}</div>}
       </div>
-    </Modal>
+      <footer className="create-panel-foot">
+        <span className="create-panel-keys" aria-hidden>{SUBMIT_KEYS} to create</span>
+        <button className="btn" onClick={() => void close()} disabled={busy}>Cancel</button>
+        <button className="btn primary" ref={createRef} onClick={() => void save()} disabled={busy || missing} title={missing ? hint : undefined}>
+          {busy ? 'Creating…' : created ? 'Try copying again' : 'Create'}
+        </button>
+      </footer>
+    </aside>
   );
 }
 

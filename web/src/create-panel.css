@@ -1,0 +1,86 @@
+/* Create panel (components/CreateRecordPanel.tsx): a card floating on the
+   right of the page that pushes the page over, so the table stays in view and
+   usable. The fields keep the record page's property look (record.css,
+   properties): grey label over a borderless value, a light tint on hover and
+   the editing frame while one has focus. It sits under the app's dialogs
+   (.overlay, z 50) so "Discard it?" shows on top. */
+:root { --create-panel-width: 440px; --create-panel-gap: 12px; }
+.create-panel {
+  position: fixed; top: var(--create-panel-gap); right: var(--create-panel-gap); bottom: var(--create-panel-gap); z-index: 44;
+  width: min(var(--create-panel-width), calc(100vw - 2 * var(--create-panel-gap)));
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--page-background); border: 1px solid var(--border); border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop); animation: create-panel-in 0.18s ease;
+}
+@keyframes create-panel-in { from { transform: translateX(24px); opacity: 0; } }
+/* wide screens: the page makes room instead of being covered */
+@media (min-width: 900px) {
+  .app:has(.create-panel) .main-col { margin-right: calc(var(--create-panel-width) + var(--create-panel-gap)); transition: margin-right 0.18s ease; }
+}
+
+.create-panel-head {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+  padding: 18px 20px 16px; border-bottom: 1px solid var(--border);
+}
+.create-panel-title { min-width: 0; }
+.create-panel-title h2 { margin: 0; font-size: 18px; }
+.create-panel-title p { margin: 4px 0 0; font-size: 13px; color: var(--muted-text); }
+.create-panel-head > .btn { flex: none; }
+.create-panel-body { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 14px 20px 24px; }
+.create-panel-foot {
+  display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 20px;
+  border-top: 1px solid var(--border);
+}
+.create-panel-keys { margin-right: auto; font-size: 12px; color: var(--muted-text); }
+@media (hover: none) { .create-panel-keys { display: none; } }
+
+/* the fields, in the record page's property format */
+.create-panel-fields { display: flex; flex-direction: column; gap: 2px; }
+.create-panel .prop-row { display: block; padding: 7px 8px; margin: 0 -8px; border-radius: var(--radius); cursor: text; transition: background 80ms; }
+.create-panel .prop-row:hover { background: var(--surface); }
+.create-panel .prop-label { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; margin-bottom: 3px; color: var(--muted-text); }
+.create-panel .prop-label > span { min-width: 0; overflow-wrap: anywhere; }
+.create-panel .prop-edit { font-size: 14px; line-height: 1.45; }
+
+/* the field being typed in, framed like a property being edited */
+.create-panel .prop-row:focus-within, .create-panel .prop-row.has-error {
+  background: var(--page-background);
+  box-shadow: 0 0 0 1px var(--primary-line), 0 0 0 4px var(--primary-soft);
+}
+.create-panel .prop-row.has-error:not(:focus-within) { box-shadow: 0 0 0 1px var(--danger); }
+
+/* the value has no box of its own and lines up with the label, as on the record page */
+.create-panel .prop-row :is(input:not([type='checkbox']):not([type='radio']):not([type='color']), textarea, .select-face, .rich-box),
+.create-panel .prop-row :is(input:not([type='checkbox']):not([type='radio']):not([type='color']), textarea, .select-face, .rich-box):focus {
+  border-color: transparent; background-color: transparent; box-shadow: none; outline: none; padding-left: 0;
+}
+/* a one-line value sits as close under its label as a property's value */
+.create-panel .prop-edit > :is(input, textarea, .select, .select-face) { padding-block: 1px; }
+.create-panel .prop-edit > .select > .select-face { padding-block: 1px; }
+.create-panel .prop-row :is(.rte, .code-editor, .ed-address, .hex-picker-input),
+.create-panel .prop-row :is(.rte, .code-editor, .ed-address, .hex-picker-input):focus-within {
+  border-color: transparent; background-color: transparent; box-shadow: none; outline: none;
+}
+/* placeholders as faint as an empty property's "--" */
+.create-panel .prop-row :is(input, textarea)::placeholder { color: var(--muted-text); opacity: 0.7; }
+.create-panel .prop-row .prop-edit > :is(input, textarea):focus::placeholder { color: transparent; }
+
+/* email and phone lists keep their rows tight inside the frame */
+.create-panel .prop-row .mv-table.editing td { padding-block: 0; }
+.create-panel .prop-row .mv-table.editing :is(input:not([type='checkbox']), .select-face) { padding-block: 4px; }
+.create-panel .prop-row .mv-add { height: 28px; padding-block: 0; margin-top: 6px; }
+
+/* the switches under "Also" */
+.create-panel-also { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--hairline, var(--border)); }
+.create-panel-also h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
+.create-panel-also .checks { gap: 8px; font-size: 14px; }
+
+/* phones: the whole screen */
+@media (max-width: 767px) {
+  .create-panel { inset: 0; width: 100vw; border: 0; border-radius: 0; z-index: 48; }
+  .create-panel-foot { padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .create-panel { animation: none; }
+  .app:has(.create-panel) .main-col { transition: none; }
+}

@@ -2,6 +2,7 @@ import { el, publicApi, PublicApiError, pageUrlWith, queryParamsFromLocation, ty
 import { visibleFields } from './conditions';
 import { CARET, composePhone, loadPhoneRegions, regionForNumber, regionLabel, regionShort, type PhoneRegion } from './phone-regions';
 import { DROPDOWN_CSS, enhanceSelect, type Dropdown } from './dropdown';
+import { formKeys } from './form-keys';
 import { isGmailTypo } from '../lib/email-typo';
 import { visitorField } from './visitor';
 
@@ -263,6 +264,8 @@ export function renderForm(container: HTMLElement, opts: {
   }
   form.noValidate = true;
   form.removeAttribute('action');
+  // Enter / Shift+Enter move between fields, Cmd/Ctrl+Enter sends (form-keys.ts)
+  formKeys(form);
   // every single-choice select opens the CRM's dropdown list
   const dropdowns: Dropdown[] = [...form.querySelectorAll('select')].filter((s) => !s.multiple).map((s) => enhanceSelect(s));
 
@@ -291,7 +294,8 @@ export function renderForm(container: HTMLElement, opts: {
     const box = el('div', { class: 'pcrm-entry' }, row, custom);
     input.before(box);
     row.append(input, select);
-    const face = enhanceSelect(select, { face: (s) => (s.value ? s.selectedOptions[0]?.textContent ?? '' : 'Label') });
+    // Tab from the address or number opens the label menu
+    const face = enhanceSelect(select, { face: (s) => (s.value ? s.selectedOptions[0]?.textContent ?? '' : 'Label'), openOnTab: true });
     dropdowns.push(face);
     select.addEventListener('change', () => {
       custom.hidden = select.value !== OTHER_LABEL;

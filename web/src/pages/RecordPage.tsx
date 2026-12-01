@@ -34,7 +34,7 @@ import { entriesOf, isMultiType, primaryValue } from '../lib/multi-values';
 import { HtmlEditorModal, HtmlValue } from '../components/HtmlEditor';
 import { AMOUNT_PARENTS, DISCOUNT_PARENTS, money, offerAmountUpdates, parentTotals, parentsOfLines, setParentAmount, type ParentTotals } from '../lib/lines';
 import { LineItemsEditor, type LineTarget } from '../components/LineItemsEditor';
-import { CreateRecordModal } from '../components/CreateRecordModal';
+import { CreateRecordPanel } from '../components/CreateRecordPanel';
 import { MergeRecordsModal } from '../components/MergeRecordsModal';
 import { COMMENT_TARGETS, Comments } from '../components/Comments';
 import { ActivityComposer, COMPOSE_OBJECTS, COMPOSE_VERB, type ComposeObject } from '../components/ActivityComposer';
@@ -3613,7 +3613,7 @@ export function AssociationCard({ self, selfId, selfRecord, other, items, total,
         />
       )}
       {dialog === 'create' && createSchema && (
-        <CreateRecordModal
+        <CreateRecordPanel
           object={createSchema}
           associations={[{ object: self, id: selfId }]}
           copyLines={fromDeal ? { object: self, id: selfId, count: lineCount, label: (objectByName.get(self)?.label_singular ?? self).toLowerCase() } : undefined}
