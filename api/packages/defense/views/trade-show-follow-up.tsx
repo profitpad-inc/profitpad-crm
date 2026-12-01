@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import {
   Page, Grid, Stack, Row, Card, Stat, Badge, Button, Select, TextInput, TextArea, Loading, ErrorBox, Empty,
-  useQuery, useParams, setParams, updateRecord, openRecord, navigate, formatDate, formatNumber, type BadgeTone
+  RecordLink, useQuery, useParams, setParams, updateRecord, openRecord, navigate, formatDate, formatNumber, type BadgeTone
 } from '@pcrm/view'
 
 // The follow-up plan from trade show mode in the card scanner: everyone met at
@@ -115,7 +115,7 @@ function PersonPanel({ p, priorities, followUps, onClose, onSaved }) {
         <dl className="sp-facts">
           <dt>Email</dt><dd>{p.email || '--'}</dd>
           <dt>Phone</dt><dd>{p.phone || '--'}</dd>
-          <dt>Company</dt><dd>{p.company || '--'}</dd>
+          <dt>Company</dt><dd>{p.company_id ? <RecordLink object="companies" id={p.company_id}>{p.company}</RecordLink> : p.company || '--'}</dd>
           <dt>Met at</dt><dd>{p.event || '--'}</dd>
           <dt>Scanned</dt><dd>{p.created_at ? formatDate(p.created_at) : '--'}</dd>
         </dl>

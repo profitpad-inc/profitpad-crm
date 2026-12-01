@@ -47,9 +47,9 @@ export default function ScenarioGenerator() {
 
   return (
     <Page title="Scenario generator" subtitle="Model a bid against cost to see margin, risk and competitive position"
-      actions={<Button small onClick={() => navigate('/objects/boms')}>All BOMs</Button>}>
+      actions={<Button small onClick={() => navigate('/view/#operations-bom')}>Operations</Button>}>
       {boms.error ? <ErrorBox error={boms.error} /> : boms.loading ? <Loading /> : !boms.data.length ? (
-        <Empty>No BOMs yet. Add a BOM with its Total COGS and target margin (BOMs in the menu), then come back.</Empty>
+        <Empty>No BOMs yet. Add a BOM with its Total COGS and target margin (Operations > Add BOM), then come back.</Empty>
       ) : (
         <Stack gap={12}>
           <Card title="Scenario">
@@ -79,7 +79,7 @@ export default function ScenarioGenerator() {
                 <span className="small muted">Target margin {target == null ? '--' : `${formatNumber(target, 1)}%`}</span>
                 {bom.msrp != null && <Button small onClick={() => setParams({ bid: String(bom.msrp) })}>Use MSRP</Button>}
                 {bom.gsa_price != null && <Button small onClick={() => setParams({ bid: String(bom.gsa_price) })}>Use GSA price</Button>}
-                <Button small onClick={() => openRecord('boms', bom.id)}>Open BOM</Button>
+                <Button small onClick={() => navigate(`/view/#operations-bom?edit=${bom.id}`)}>Open BOM</Button>
               </Row>
             )}
           </Card>

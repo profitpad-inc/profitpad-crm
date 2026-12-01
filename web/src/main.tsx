@@ -17,6 +17,8 @@ import { installTooltips } from './lib/tooltips';
 import { installNoAutofill } from './lib/no-autofill';
 import { Sidebar } from './components/Sidebar';
 import { BottomBar } from './components/MobileNav';
+import { Crumbs } from './components/Crumbs';
+import { TrailProvider } from './lib/trail';
 import { useIsMobile } from './lib/use-mobile';
 import { Login } from './pages/Login';
 import { Home } from './pages/Home';
@@ -39,18 +41,21 @@ import { Loading } from './components/Loading';
 function Layout() {
   const mobile = useIsMobile();
   return (
-    <div className={`app${mobile ? ' mobile' : ''}`}>
-      {!mobile && <Sidebar />}
-      <div className="main-col">
-        <SignedInAsBanner />
-        <StrictModeBanner />
-        <IdleSignOut />
-        <main className="main">
-          <Outlet />
-        </main>
+    <TrailProvider>
+      <div className={`app${mobile ? ' mobile' : ''}`}>
+        {!mobile && <Sidebar />}
+        <div className="main-col">
+          <SignedInAsBanner />
+          <StrictModeBanner />
+          <IdleSignOut />
+          <Crumbs mobile={mobile} />
+          <main className="main">
+            <Outlet />
+          </main>
+        </div>
+        {mobile && <BottomBar />}
       </div>
-      {mobile && <BottomBar />}
-    </div>
+    </TrailProvider>
   );
 }
 

@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import {
   Page, Stack, Row, Card, Table, Tabs, Badge, Button, Select, TextInput, TextArea, Loading, ErrorBox, Empty, RecordLink, ExternalLink,
-  useQuery, useParams, setParams, useMe, createRecord, updateRecord, associateRecords, openRecord,
+  useQuery, useParams, setParams, useMe, createRecord, updateRecord, associateRecords, openRecord, navigate,
   formatDate, formatNumber, type BadgeTone
 } from '@pcrm/view'
 
@@ -227,7 +227,7 @@ function LeadPanel({ lead, me, firstStage, onClose, onChanged, onCreated }) {
     })
     await associateRecords('leads', lead.id, 'deals', deal.id)
     await updateRecord('leads', lead.id, { status: 'pushed_to_pipeline' })
-    openRecord('deals', deal.id)
+    navigate(`/view/#defense-pipeline?mode=workspace&deal=${deal.id}`)
   })
   // a new lead is entered by hand: source manual, owned by whoever adds it
   const newForm = lead ? form : { ...form, save: () => form.save({ source: 'manual', ...(me.id ? { owner: me.id } : {}) }) }
@@ -240,7 +240,7 @@ function LeadPanel({ lead, me, firstStage, onClose, onChanged, onCreated }) {
       {lead && (
         <Stack gap={8} style={{ marginBottom: 16 }}>
           {lead.deal_id ? (
-            <Row gap={6}><span className="small">In the pipeline:</span><RecordLink object="deals" id={lead.deal_id}>open the opportunity</RecordLink></Row>
+            <Row gap={6}><span className="small">In the pipeline:</span><a className="v-link" href="#" onClick={(e) => { e.preventDefault(); navigate(`/view/#defense-pipeline?mode=workspace&deal=${lead.deal_id}`) }}>open the opportunity</a></Row>
           ) : (
             <Row gap={6}>
               <Button small variant="primary" disabled={busy || form.dirty} onClick={push} title={form.dirty ? 'Save your changes first' : undefined}>Push to pipeline</Button>

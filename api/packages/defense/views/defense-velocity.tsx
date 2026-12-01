@@ -30,14 +30,14 @@ export default function DefenseVelocity() {
   const err = spans.error || closed.error || stages.error
   const loading = spans.loading || closed.loading || stages.loading
   const closedColumns = [
-    { key: 'name', label: 'Opportunity', render: (r) => <RecordLink object="deals" id={r.id}>{r.name || '--'}</RecordLink> },
+    { key: 'name', label: 'Opportunity', render: (r) => <a className="v-link" href="#" onClick={(e) => { e.preventDefault(); navigate(`/view/#defense-pipeline?mode=workspace&deal=${r.id}`) }}>{r.name || '--'}</a> },
     { key: 'amount_base', label: `Value (${base})`, align: 'right' as const, render: (r) => (r.amount_base == null ? '--' : formatMoney(r.amount_base, base)) },
     { key: 'closed_at', label: 'Closed', render: (r) => (r.closed_at ? formatDate(r.closed_at) : '--'), hideOnMobile: true },
     { key: 'took', label: 'Days', align: 'right' as const, render: (r) => (r.took == null ? '--' : formatNumber(r.took, 0)) }
   ]
   return (
     <Page title="Opportunity velocity" subtitle="Defense pipeline: days in each stage, from the stage history"
-      actions={<Button small onClick={() => navigate('/view/#defense-pipeline')}>Back to pipeline</Button>}>
+      actions={<Button small onClick={() => navigate('/view/#defense-pipeline')}>Pipeline</Button>}>
       {err ? <ErrorBox error={err} /> : loading ? <Loading /> : (
         <Stack gap={12}>
           <Grid columns={4}>

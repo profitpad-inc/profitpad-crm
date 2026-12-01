@@ -105,10 +105,10 @@ test('the defense menu points only at its own views, core views and known object
     if (it.type === 'custom_view') assert.ok(slugs.has(it.slug) || it.slug === 'reporting', it.slug);
     if (it.type === 'object') assert.ok(objects.has(it.object), it.object);
   }
-  // the phone hotbar: Menu, then Business Dev, Tools and Resources (Operations stays in the sidebar), Business Dev led by the two dashboards
+  // the phone hotbar: Menu, then Business dev, Tools & more (tools and resources together) and Operations, Business dev led by the two dashboards
   const bottom = m.nav?.bottom ?? [];
   assert.equal(bottom[0]?.type, 'menu');
-  assert.deepEqual(bottom.slice(1).map((it) => (it.type === 'section' ? it.label : it.type)), ['Business Dev', 'Tools', 'Resources']);
+  assert.deepEqual(bottom.slice(1).map((it) => (it.type === 'section' ? it.label : it.type)), ['Business dev', 'Tools & more', 'Operations']);
   const bd = bottom[1]?.type === 'section' ? bottom[1].items.map((it) => (it.type === 'custom_view' ? it.slug : it.type)) : [];
   assert.deepEqual(bd.slice(0, 2), ['command-dashboard', 'my-dashboard']);
 });

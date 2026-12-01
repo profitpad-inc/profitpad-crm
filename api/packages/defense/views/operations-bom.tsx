@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import {
   Page, Stack, Row, Card, Badge, Button, Select, TextInput, TextArea, Loading, ErrorBox, Empty, FileInput, FileLink,
-  useQuery, useParams, setParams, createRecord, updateRecord, uploadFile, openRecord, runAutomation, editLineItems,
+  useQuery, useParams, navigate, setParams, createRecord, updateRecord, uploadFile, openRecord, runAutomation, editLineItems,
   formatMoney, formatNumber
 } from '@pcrm/view'
 
@@ -322,7 +322,7 @@ function BomPanel({ row, cats, focus, onClose, onSaved, onPartsChanged }) {
                         {parts.data.map((l) => (
                           <tr key={l.id}>
                             <td style={{ padding: '6px 8px', borderBottom: '1px solid var(--border)' }}>
-                              <div>{l.name || '--'}</div>
+                              <div>{l.product_id ? <a className="v-link" href="#" onClick={(e) => { e.preventDefault(); e.stopPropagation(); navigate(`/view/#product-pricing?edit=${l.product_id}`) }}>{l.name || '--'}</a> : l.name || '--'}</div>
                               {l.sku && <div className="small muted">{l.sku}</div>}
                             </td>
                             <td style={{ padding: '6px 8px', textAlign: 'right', borderBottom: '1px solid var(--border)' }}>{l.quantity == null ? '--' : formatNumber(l.quantity)}</td>
@@ -401,7 +401,7 @@ export default function OperationsBom() {
   const editing = params.edit === 'new' ? 'new' : boms.data.find((b) => b.id === params.edit) || null
   const close = useCallback(() => setParams({ edit: '', focus: '' }), [])
   return (
-    <Page className="sp-root" title="Operations: BOM & Margin Analysis" subtitle="Upload product BOMs and model margin projections at various discounts"
+    <Page className="sp-root" title="Operations" subtitle="Product BOMs and margin projections at various discounts"
       actions={<Button variant="primary" onClick={() => setParams({ edit: 'new' })}>+ Add BOM</Button>}>
       <style>{CSS}</style>
       {boms.error || cats.error ? <ErrorBox error={boms.error || cats.error} /> : boms.loading ? <Loading /> : (

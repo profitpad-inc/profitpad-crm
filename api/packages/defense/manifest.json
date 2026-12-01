@@ -1,7 +1,7 @@
 {
   "name": "defense",
   "label": "Defense",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Business development for defense, public safety and federal sellers: a defense pipeline with PWIN and BANT scoring, contract vehicles and solicitations, compliance fields on products and quotes, partnerships, OEM integrations, proposals, BOMs, travel, marketing materials and opportunity discovery. Details in DEFENSE_HANDOFF.md beside this manifest.",
 
   "objects": [
@@ -402,24 +402,24 @@
   ],
 
   "views": [
-    { "slug": "defense-pipeline", "name": "Defense pipeline", "icon": "kanban", "description": "Opportunities by stage on a board and in a workspace list, each opening a side panel to edit the deal, see contacts, time in stage and Red Star alerts, or add a new opportunity." },
+    { "slug": "defense-pipeline", "name": "Pipeline", "icon": "kanban", "description": "Opportunities by stage on a board and in a workspace list, each opening a side panel to edit the deal, see contacts, time in stage and Red Star alerts, or add a new opportunity." },
     { "slug": "defense-velocity", "name": "Opportunity velocity", "icon": "timer", "description": "Days in each stage, the bottleneck, and how long wins and losses took." },
     { "slug": "bant-calculator", "name": "BANT calculator", "icon": "calculator", "description": "Score an opportunity on Budget, Authority, Need and Timeline and push the PWIN to it." },
     { "slug": "command-dashboard", "name": "Command dashboard", "icon": "layout-dashboard", "description": "Pipeline value and PWIN, stages, award forecast, categories, regions, partnerships and cash flow." },
     { "slug": "my-dashboard", "name": "My dashboard", "icon": "house", "description": "Your numbers, quick links, calendar, action items, training and achievements." },
     { "slug": "scenario-generator", "name": "Scenario generator", "icon": "scale", "description": "Model a bid against a BOM's cost: margin, risk, competitive position and discounts." },
     { "slug": "opportunity-discovery", "name": "Opportunity discovery", "icon": "radar", "description": "Solicitation sources, the lead inbox and intel topics, each opening in a side panel to add or edit." },
-    { "slug": "partnerships", "name": "Partnerships", "icon": "handshake", "description": "Teaming partners, VARs and distributors by status, and OEM integrations on a board, each with a side panel to add or edit one." },
+    { "slug": "partnerships", "name": "Partnerships", "icon": "handshake", "description": "Teaming partners, VARs and distributors by status and product line, with a side panel to add or edit one." },
     { "slug": "org-chart", "name": "Org chart", "icon": "network", "description": "Customer contacts by organization, with a side panel to view and edit a contact, and our teams under their leads." },
     { "slug": "trade-show-follow-up", "name": "Trade show follow-up", "icon": "ticket", "description": "People met at events, hottest first, with their follow-up status and a side panel to update a follow-up." },
     { "slug": "travel-ops", "name": "Travel ops", "icon": "plane", "description": "Trips with itinerary, budget and approval, and expenses with receipts, each opening in a side panel to add or edit." },
     { "slug": "product-pricing", "name": "Product pricing", "icon": "tags", "description": "MSRP, GSA and distributor prices by product, margins and expiring price lists, with a side panel to add or edit a product." },
-    { "slug": "materials-library", "name": "Materials library", "icon": "book-open", "description": "Marketing materials and business documents by folder and type, with a side panel to edit one or upload new files, and to add, rename or remove folders." },
+    { "slug": "materials-library", "name": "Marketing materials", "icon": "book-open", "description": "Marketing materials and business documents by folder and type, with a side panel to edit one or upload new files, and to add, rename or remove folders." },
     { "slug": "quotations", "name": "Quotations", "icon": "file-text", "description": "Quote Tracker by period with totals; clicking a quote or New Quote opens the builder, with the CRM's line items editor, in a side panel beside it." },
-    { "slug": "oem-integrations", "name": "OEM Integrations", "icon": "link", "description": "Integration status with OEM partners: counters by status, cards by status, and a side panel to add or edit one." },
-    { "slug": "rfp-generator", "name": "RFP Generator", "icon": "file-pen-line", "description": "Proposals in a list with a side panel that drafts an RFP or RFQ response with Claude and checks a product's fit against it." },
-    { "slug": "opportunity-evaluator", "name": "Opportunity Evaluator", "icon": "sparkles", "description": "Product catalog by category, product upkeep, and a Claude fit check of a product against an uploaded RFP, with history." },
-    { "slug": "defense-reports", "name": "Reports", "icon": "chart-column", "description": "Six AI quick reports from the filtered pipeline, and the trade show follow-up plan." },
+    { "slug": "oem-integrations", "name": "OEM integrations", "icon": "link", "description": "Integration status with OEM partners: counters by status, cards by status, and a side panel to add or edit one." },
+    { "slug": "rfp-generator", "name": "RFP generator", "icon": "file-pen-line", "description": "Proposals in a list with a side panel that drafts an RFP or RFQ response with Claude and checks a product's fit against it." },
+    { "slug": "opportunity-evaluator", "name": "Opportunity evaluator", "icon": "sparkles", "description": "Product catalog by category, product upkeep, and a Claude fit check of a product against an uploaded RFP, with history." },
+    { "slug": "defense-reports", "name": "Reports", "icon": "chart-column", "description": "Six AI quick reports from the filtered pipeline." },
     { "slug": "operations-bom", "name": "Operations", "icon": "factory", "description": "Product BOMs with COGS and a margin projection matrix; Claude can read a BOM file for its COGS and parts." }
   ],
 
@@ -434,16 +434,16 @@
       {
         "type": "custom_view",
         "slug": "command-dashboard",
-        "label": "Dashboard"
+        "label": "Command dashboard"
       },
       {
         "type": "custom_view",
         "slug": "my-dashboard",
-        "label": "My Dashboard"
+        "label": "My dashboard"
       },
       {
         "type": "section",
-        "label": "Business Development",
+        "label": "Business development",
         "icon": "briefcase",
         "items": [
           {
@@ -464,12 +464,22 @@
           {
             "type": "custom_view",
             "slug": "oem-integrations",
-            "label": "OEM Integrations"
+            "label": "OEM integrations"
           },
           {
             "type": "custom_view",
             "slug": "defense-reports",
             "label": "Reports"
+          },
+          {
+            "type": "custom_view",
+            "slug": "trade-show-follow-up",
+            "label": "Trade show follow-up"
+          },
+          {
+            "type": "custom_view",
+            "slug": "opportunity-discovery",
+            "label": "Opportunity discovery"
           }
         ]
       },
@@ -481,26 +491,26 @@
           {
             "type": "custom_view",
             "slug": "bant-calculator",
-            "label": "BANT Calculator"
+            "label": "BANT calculator"
           },
           {
             "type": "custom_view",
             "slug": "rfp-generator",
-            "label": "RFP Generator"
+            "label": "RFP generator"
           },
           {
             "type": "custom_view",
             "slug": "scenario-generator",
-            "label": "Scenario Generator"
+            "label": "Scenario generator"
           },
           {
             "type": "custom_view",
             "slug": "opportunity-evaluator",
-            "label": "Opp. Evaluator"
+            "label": "Opportunity evaluator"
           },
           {
             "type": "card_scanner",
-            "label": "Card Scanner"
+            "label": "Card scanner"
           }
         ]
       },
@@ -517,17 +527,12 @@
           {
             "type": "custom_view",
             "slug": "product-pricing",
-            "label": "Product Pricing"
+            "label": "Product pricing"
           },
           {
             "type": "custom_view",
             "slug": "materials-library",
-            "label": "Marketing Materials"
-          },
-          {
-            "type": "object",
-            "object": "documents",
-            "label": "Documents"
+            "label": "Marketing materials"
           }
         ]
       },
@@ -539,7 +544,7 @@
           {
             "type": "custom_view",
             "slug": "org-chart",
-            "label": "Team Hierarchy"
+            "label": "Org chart"
           },
           {
             "type": "custom_view",
@@ -549,7 +554,7 @@
           {
             "type": "custom_view",
             "slug": "travel-ops",
-            "label": "Travel Ops"
+            "label": "Travel ops"
           }
         ]
       }
@@ -560,18 +565,18 @@
       },
       {
         "type": "section",
-        "label": "Business Dev",
+        "label": "Business dev",
         "icon": "briefcase",
         "items": [
           {
             "type": "custom_view",
             "slug": "command-dashboard",
-            "label": "Command Dashboard"
+            "label": "Command dashboard"
           },
           {
             "type": "custom_view",
             "slug": "my-dashboard",
-            "label": "My Dashboard"
+            "label": "My dashboard"
           },
           {
             "type": "custom_view",
@@ -591,51 +596,54 @@
           {
             "type": "custom_view",
             "slug": "oem-integrations",
-            "label": "OEM Integrations"
+            "label": "OEM integrations"
           },
           {
             "type": "custom_view",
             "slug": "defense-reports",
             "label": "Reports"
+          },
+          {
+            "type": "custom_view",
+            "slug": "trade-show-follow-up",
+            "label": "Trade show follow-up"
+          },
+          {
+            "type": "custom_view",
+            "slug": "opportunity-discovery",
+            "label": "Opportunity discovery"
           }
         ]
       },
       {
         "type": "section",
-        "label": "Tools",
+        "label": "Tools & more",
         "icon": "wrench",
         "items": [
           {
             "type": "custom_view",
             "slug": "bant-calculator",
-            "label": "BANT Calculator"
+            "label": "BANT calculator"
           },
           {
             "type": "custom_view",
             "slug": "rfp-generator",
-            "label": "RFP Generator"
+            "label": "RFP generator"
           },
           {
             "type": "custom_view",
             "slug": "scenario-generator",
-            "label": "Scenario Generator"
+            "label": "Scenario generator"
           },
           {
             "type": "custom_view",
             "slug": "opportunity-evaluator",
-            "label": "Opp. Evaluator"
+            "label": "Opportunity evaluator"
           },
           {
             "type": "card_scanner",
-            "label": "Card Scanner"
-          }
-        ]
-      },
-      {
-        "type": "section",
-        "label": "Resources",
-        "icon": "book-open",
-        "items": [
+            "label": "Card scanner"
+          },
           {
             "type": "object",
             "object": "contacts",
@@ -644,17 +652,34 @@
           {
             "type": "custom_view",
             "slug": "product-pricing",
-            "label": "Product Pricing"
+            "label": "Product pricing"
           },
           {
             "type": "custom_view",
             "slug": "materials-library",
-            "label": "Marketing Materials"
+            "label": "Marketing materials"
+          }
+        ]
+      },
+      {
+        "type": "section",
+        "label": "Operations",
+        "icon": "factory",
+        "items": [
+          {
+            "type": "custom_view",
+            "slug": "org-chart",
+            "label": "Org chart"
           },
           {
-            "type": "object",
-            "object": "documents",
-            "label": "Documents"
+            "type": "custom_view",
+            "slug": "operations-bom",
+            "label": "Operations"
+          },
+          {
+            "type": "custom_view",
+            "slug": "travel-ops",
+            "label": "Travel ops"
           }
         ]
       }

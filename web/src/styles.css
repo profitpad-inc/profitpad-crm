@@ -194,6 +194,17 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
 :root[data-mode='dark'] .signed-in-as button:hover:not(:disabled) { background: #1a4029; }
 .main { flex: 1; min-width: 0; overflow: auto; }
 
+/* where you are and how you got there (components/Crumbs.tsx): one line above the page */
+.crumbs { flex-shrink: 0; display: flex; align-items: center; gap: 4px; min-width: 0; padding: 6px 20px; border-bottom: 1px solid var(--border);
+  background: var(--page-background); color: var(--muted-text); font-size: 13px; white-space: nowrap; overflow: hidden; }
+.crumbs svg { flex-shrink: 0; opacity: 0.6; }
+.crumbs .crumb, .crumbs .crumb-section { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.crumbs .crumb-section { flex-shrink: 0; }
+.crumbs a.crumb { flex: 0 1 auto; color: var(--muted-text); font-weight: 500; padding: 2px 4px; margin: 0 -4px; border-radius: var(--radius-sm); }
+.crumbs a.crumb:hover { color: var(--text); background: var(--surface); text-decoration: none; }
+.crumbs .crumb.current { flex: 0 2 auto; color: var(--text); font-weight: 600; }
+@media (max-width: 767px) { .crumbs { padding: 6px 12px; } }
+
 /* sidebar */
 .sidebar {
   width: var(--sidebar-collapsed); flex-shrink: 0;

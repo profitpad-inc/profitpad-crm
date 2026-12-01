@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import {
   Page, Grid, Stack, Row, Card, Badge, Button, Tabs, Select, TextInput, TextArea, Markdown, Loading, ErrorBox, Empty, FileInput, FileLink,
-  useQuery, useParams, setParams, createRecord, updateRecord, associateRecords, uploadFile, getFileBlob, openRecord, runAutomation,
+  RecordLink, useQuery, useParams, setParams, createRecord, updateRecord, associateRecords, uploadFile, getFileBlob, openRecord, runAutomation,
   formatDate, formatMoney, type BadgeTone
 } from '@pcrm/view'
 
@@ -394,7 +394,7 @@ function ProposalPanel({ row, opts, products, companies, tab, onClose, onSaved }
               <h2 style={{ fontSize: 18, overflowWrap: 'anywhere' }}>{f.name.trim() || (row ? 'Untitled proposal' : 'New proposal')}</h2>
               {statusLabel && <Badge tone={STATUS_TONE[f.status]}>{statusLabel}</Badge>}
             </Row>
-            <div className="small muted" style={{ marginTop: 2 }}>{company || 'No customer organization yet'}</div>
+            <div className="small muted" style={{ marginTop: 2 }}>{company && /^[0-9a-f]{10}$/.test(f.company_id || '') ? <RecordLink object="companies" id={f.company_id}>{company}</RecordLink> : company || 'No customer organization yet'}</div>
           </div>
           <Row gap={6} wrap={false}>
             {row && <Button small onClick={() => openRecord('proposals', row.id)}>Open record</Button>}
@@ -539,7 +539,7 @@ export default function RfpGenerator() {
   const loading = rows.loading || options.loading || products.loading || companies.loading
   const close = useCallback(() => setParams({ edit: '', tab: '' }), [])
   return (
-    <Page className="rfp-root" title="📄 RFP / RFQ Generator" subtitle="AI-powered proposal generation from templates"
+    <Page className="rfp-root" title="RFP generator" subtitle="AI-powered proposal generation from templates"
       actions={<Button variant="primary" onClick={() => setParams({ edit: 'new', tab: '' })}>+ New proposal</Button>}>
       <style>{CSS}</style>
       {error ? <ErrorBox error={error} /> : loading ? <Loading /> : (

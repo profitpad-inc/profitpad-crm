@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import {
   Page, Grid, Stack, Row, Card, Badge, Button, Select, TextInput, TextArea, Tabs, Loading, ErrorBox, Empty, FileInput, FileLink,
-  useQuery, useParams, setParams, createRecord, updateRecord, associateRecords, uploadFile, openRecord, runAutomation,
+  useQuery, useParams, navigate, setParams, createRecord, updateRecord, associateRecords, uploadFile, openRecord, runAutomation,
   formatDateTime, type BadgeTone
 } from '@pcrm/view'
 
@@ -339,7 +339,7 @@ function Result({ ev, title, leadId = '', docId = '' }) {
             </div>
             {ev.summary && <div className="small">{ev.summary}</div>}
             <Row gap={6} wrap>
-              {leadId && <Button small onClick={() => openRecord('leads', leadId)}>Open lead</Button>}
+              {leadId && <Button small onClick={() => navigate(`/view/#opportunity-discovery?tab=leads&lead=${leadId}`)}>Open lead</Button>}
               {docId && <FileLink id={docId}>Requirements document</FileLink>}
             </Row>
           </Stack>
@@ -540,7 +540,7 @@ export default function OpportunityEvaluator() {
   const tab = ['manage', 'evaluator', 'history'].includes(params.tab) ? params.tab : 'catalog'
   const tabKey = tab === 'history' ? 'evaluator' : tab
   return (
-    <Page className={tab === 'manage' ? 'sp-root' : undefined} title="Opportunity Evaluator" subtitle="Browse products, manage details, and evaluate opportunity fit">
+    <Page className={tab === 'manage' ? 'sp-root' : undefined} title="Opportunity evaluator" subtitle="Browse products, manage details, and evaluate opportunity fit">
       <style>{CSS}</style>
       <>
         <Tabs tabs={[{ key: 'catalog', label: 'Product Catalog' }, { key: 'manage', label: 'Manage Products' }, { key: 'evaluator', label: 'Evaluator' }]}

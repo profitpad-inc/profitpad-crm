@@ -3,7 +3,8 @@ import { Link, useLocation } from 'react-router-dom';
 import { Folder, Menu as MenuIcon, Search } from 'lucide-react';
 import { useApp } from '../lib/app-context';
 import type { NavItem } from '../lib/api';
-import { isNavActive, navLink } from '../lib/nav';
+import { isNavActive, navHolds, navLink } from '../lib/nav';
+import { FRESH_TRAIL, useNavPlace } from '../lib/trail';
 import { ViewIcon } from '../lib/lucide-icons';
 import { SearchPalette } from './SearchPalette';
 import { Sidebar } from './Sidebar';
@@ -19,6 +20,8 @@ export function userDisplayName(me: ReturnType<typeof useApp>['me']): string {
 export function BottomBar() {
   const { bottomNav, objectByName, customViews } = useApp();
   const location = useLocation();
+  // where the bar shows you: this page, or the menu page you came from
+  const place = useNavPlace(bottomNav);
   const [searchOpen, setSearchOpen] = useState(false);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sectionOpen, setSectionOpen] = useState<number | null>(null);
@@ -37,7 +40,7 @@ export function BottomBar() {
             );
           }
           if (item.type === 'section') {
-            const holdsActive = item.items.some((child) => isNavActive(child, location));
+            const holdsActive = navHolds(item, place);
             return (
               <button
                 key={i}
@@ -54,7 +57,7 @@ export function BottomBar() {
           if (!link) return null;
           const { to, label, Icon, iconName } = link;
           return (
-            <Link key={i} to={to} className={`bottom-item${isNavActive(item, location) ? ' active' : ''}`}>
+            <Link key={i} to={to} state={FRESH_TRAIL} className={`bottom-item${isNavActive(item, place) ? ' active' : ''}`}>
               <ViewIcon icon={iconName} fallback={Icon} size={22} strokeWidth={1.75} />
               <span>{label}</span>
             </Link>
@@ -75,8 +78,9 @@ export function BottomBar() {
 // A hotbar section's links in a sheet that rises from above the bar. A tap outside, Escape or
 // following a link closes it; the bar stays usable underneath.
 function SectionSheet({ section, onClose }: { section: Extract<NavItem, { type: 'section' }>; onClose: () => void }) {
-  const { objectByName, customViews } = useApp();
+  const { bottomNav, objectByName, customViews } = useApp();
   const location = useLocation();
+  const place = useNavPlace(bottomNav);
   const [opened] = useState(location.key);
   useEffect(() => {
     if (location.key !== opened) onClose();
@@ -93,7 +97,7 @@ function SectionSheet({ section, onClose }: { section: Extract<NavItem, { type: 
     if (!link) return null;
     const { to, label, Icon, iconName } = link;
     return (
-      <Link key={i} to={to} className={`hotbar-sheet-item${isNavActive(item, location) ? ' active' : ''}`}>
+      <Link key={i} to={to} state={FRESH_TRAIL} className={`hotbar-sheet-item${isNavActive(item, place) ? ' active' : ''}`}>
         <ViewIcon icon={iconName} fallback={Icon} size={20} strokeWidth={1.75} />
         <span>{label}</span>
       </Link>

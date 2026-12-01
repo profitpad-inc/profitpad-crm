@@ -97,7 +97,7 @@ function Overview({ deals, stages, contacts, partnerships, base, params }) {
             hint={`${b.hint} · ${open.length ? formatPercent(rows.length / open.length) : '0%'} of open`} />
         })}
       </Grid>
-      <Card title="Pipeline stages" actions={<Button small onClick={() => navigate('/view/#defense-pipeline')}>View pipeline</Button>}>
+      <Card title="Pipeline stages" actions={<Button small onClick={() => navigate(params.region ? `/view/#defense-pipeline?region=${encodeURIComponent(params.region)}` : '/view/#defense-pipeline')}>View pipeline</Button>}>
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(110px, 1fr))', gap: 8 }}>
           {stages.map((s) => {
             const n = deals.filter((d) => d.stage === s.api_value).length
@@ -192,7 +192,7 @@ function CashFlow({ quotes, invoices, base }) {
       <Grid columns={2}>
         <Card title="Quotes" subtitle="Last 12 months, newest first">
           <Table rows={quotes} empty="No quotes in the last 12 months." columns={[
-            { key: 'name', label: 'Quote', render: (r) => <RecordLink object="quotes" id={r.id}>{r.name || '--'}</RecordLink> },
+            { key: 'name', label: 'Quote', render: (r) => <a className="v-link" href="#" onClick={(e) => { e.preventDefault(); navigate(`/view/#quotations?period=all&quote=${r.id}`) }}>{r.name || '--'}</a> },
             { key: 'created_at', label: 'Date', render: (r) => formatDate(r.created_at), hideOnMobile: true },
             { key: 'amount_base', label: 'Amount', align: 'right', render: (r) => (r.amount_base == null ? '--' : formatMoney(r.amount_base, base)) },
             { key: 'status', label: 'Status', render: (r) => <Badge tone={QUOTE_TONE[r.status]}>{r.status_label || '--'}</Badge> }
@@ -230,7 +230,7 @@ export default function CommandDashboard() {
     <Page title="Command dashboard" subtitle={`Defense pipeline${regionLabel ? ` in ${regionLabel}` : ''} · amounts in ${base}`}
       actions={<Row gap={6}>
         <Select small value={params.region || ''} placeholder="All regions" options={[...regions.data.map((r) => ({ value: r.api_value, label: r.label }))]} onChange={(v) => setParams({ region: v })} />
-        <Button small onClick={() => navigate('/view/#defense-pipeline')}>Pipeline</Button>
+        <Button small onClick={() => navigate(params.region ? `/view/#defense-pipeline?region=${encodeURIComponent(params.region)}` : '/view/#defense-pipeline')}>Pipeline</Button>
       </Row>}>
       <Stack gap={12}>
         <Tabs tabs={[{ key: 'overview', label: 'Overview' }, { key: 'cash', label: 'Cash flow' }]} value={tab} onChange={(k) => setParams({ tab: k === 'overview' ? '' : k })} />
