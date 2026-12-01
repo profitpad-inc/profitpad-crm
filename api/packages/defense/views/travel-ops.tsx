@@ -404,7 +404,7 @@ function Expenses({ params, me, expenses, trips, catOptions }) {
                 { key: 'name', label: 'Expense', render: (r) => <div><div style={{ fontWeight: 600 }}>{r.name || '--'}</div><div className="small muted">{[r.vendor, r.spent_by].filter(Boolean).join(' · ')}</div></div> },
                 { key: 'expense_date', label: 'Date', render: (r) => (r.expense_date ? formatDate(r.expense_date) : '--') },
                 { key: 'category_label', label: 'Category', hideOnMobile: true },
-                { key: 'trip_id', label: 'Trip', render: (r) => (r.trip_id ? trips.data.find((t) => t.id === r.trip_id)?.name ?? 'Trip' : '--'), hideOnMobile: true },
+                { key: 'trip_id', label: 'Trip', render: (r) => (r.trip_id ? <a className="v-link" href="#" onClick={(e) => { e.preventDefault(); e.stopPropagation(); setParams({ tab: '', expense: '', when: 'all', trip: r.trip_id }) }}>{trips.data.find((t) => t.id === r.trip_id)?.name ?? 'Trip'}</a> : '--'), hideOnMobile: true },
                 { key: 'receipt', label: 'Receipt', render: (r) => (r.receipt?.[0] ? <FileImage id={r.receipt[0]} width={36} height={36} /> : '--'), sortable: false, hideOnMobile: true },
                 { key: 'amount', label: 'Amount', align: 'right', render: (r) => usd(r.amount) }
               ]} />

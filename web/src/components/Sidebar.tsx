@@ -1,11 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type RefObject } from 'react';
 import type { LucideProps } from 'lucide-react';
-import { Link, useLocation } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { ChevronDown, ChevronRight, Ellipsis, Eye, Folder, PanelLeftClose, PanelLeftOpen, Search } from 'lucide-react';
 import { useApp } from '../lib/app-context';
 import type { NavItem } from '../lib/api';
 import { MORE_OFF, moreGroups, objectIcon } from '../lib/display';
-import { isNavActive, navLink } from '../lib/nav';
+import { isNavActive, navHolds, navLink } from '../lib/nav';
+import { FRESH_TRAIL, useNavPlace } from '../lib/trail';
 import { DEFAULT_VIEW_ICON, ViewIcon } from '../lib/lucide-icons';
 import { onFrameFocus } from '../lib/frame-focus';
 import { SearchPalette } from './SearchPalette';
@@ -51,7 +52,8 @@ export function Sidebar({ variant = 'rail' }: { variant?: 'rail' | 'drawer' }) {
   };
   const hoverFlyout = (key: string) => (drawer ? undefined : (e: React.MouseEvent<HTMLElement>) => openFlyout(key, e.currentTarget));
   const closeFlyout = () => setFlyout(null);
-  const location = useLocation();
+  // where the menu shows you: this page, or the menu page you came from
+  const location = useNavPlace(nav);
 
   useEffect(() => {
     try {
@@ -79,7 +81,7 @@ export function Sidebar({ variant = 'rail' }: { variant?: 'rail' | 'drawer' }) {
     if (item.type === 'divider') return <div key={key} className="nav-divider" />;
     if (item.type === 'section') {
       const open = flyout?.key === key;
-      const holdsActive = item.items.some((child) => child.type !== 'divider' && child.type !== 'section' && isNavActive(child, location));
+      const holdsActive = navHolds(item, location);
       return (
         <div key={key} className="nav-section">
           <button
@@ -106,7 +108,7 @@ export function Sidebar({ variant = 'rail' }: { variant?: 'rail' | 'drawer' }) {
     if (!link) return null;
     const { to, label, Icon, iconName } = link;
     return (
-      <Link key={key} to={to} className={`nav-item${isNavActive(item, location) ? ' active' : ''}`} title={expanded ? undefined : label}>
+      <Link key={key} to={to} state={FRESH_TRAIL} className={`nav-item${isNavActive(item, location) ? ' active' : ''}`} title={expanded ? undefined : label}>
         <ViewIcon icon={iconName} fallback={Icon} size={20} strokeWidth={1.75} />
         {expanded && <span>{label}</span>}
       </Link>
@@ -117,7 +119,7 @@ export function Sidebar({ variant = 'rail' }: { variant?: 'rail' | 'drawer' }) {
     <>
       <nav className={`sidebar${expanded ? ' expanded' : ''}${drawer ? ' drawer-menu' : ''}`}>
         <div className="sidebar-top">
-          <Link to={startTo} className="logo" title="ProfitPad CRM" aria-label="ProfitPad CRM"><BrandMark src={logo} size={28} /></Link>
+          <Link to={startTo} state={FRESH_TRAIL} className="logo" title="ProfitPad CRM" aria-label="ProfitPad CRM"><BrandMark src={logo} size={28} /></Link>
           <button className="nav-item" onClick={() => setSearchOpen(true)} title={expanded ? undefined : 'Search (⌘K)'}>
             <Search size={20} strokeWidth={1.75} />
             {expanded && <span>Search</span>}
@@ -150,7 +152,7 @@ export function Sidebar({ variant = 'rail' }: { variant?: 'rail' | 'drawer' }) {
               {expanded && <span>Collapse</span>}
             </button>
           )}
-          <Link to="/settings" className="avatar-btn" title={`${userName} · Settings`}>
+          <Link to="/settings" state={FRESH_TRAIL} className="avatar-btn" title={`${userName} · Settings`}>
             <UserAvatar userId={me.user?.id} name={userName} className="avatar" />
             {expanded && <span className="avatar-name">{userName}</span>}
           </Link>
@@ -203,7 +205,7 @@ function InlineMore({ objects }: { objects: string[] }) {
         <div key={g.label} className="nav-section">
           <div className="nav-section-head">{g.label}</div>
           {g.links.map((l) => (
-            <Link key={l.key} to={l.to} className="nav-item">
+            <Link key={l.key} to={l.to} state={FRESH_TRAIL} className="nav-item">
               <ViewIcon icon={l.iconName} fallback={l.Icon} size={20} strokeWidth={1.75} />
               <span>{l.label}</span>
             </Link>
@@ -261,7 +263,7 @@ function MoreMenu({ objects, anchorTop, onClose }: { objects: string[]; anchorTo
       </div>
       <div className="more-objects">
         {current?.links.map((l) => (
-          <Link key={l.key} to={l.to} className="more-object" onClick={onClose}>
+          <Link key={l.key} to={l.to} state={FRESH_TRAIL} className="more-object" onClick={onClose}>
             <ViewIcon icon={l.iconName} fallback={l.Icon} size={16} strokeWidth={1.75} />
             <span>{l.label}</span>
           </Link>
@@ -274,8 +276,8 @@ function MoreMenu({ objects, anchorTop, onClose }: { objects: string[]; anchorTo
 // A section's flyout: its links in one column, top aligned with the section's
 // button and moved up when it would run off the bottom of the window.
 function SectionMenu({ section, anchorTop, onClose }: { section: NavItem | undefined; anchorTop: number; onClose: () => void }) {
-  const { objectByName, customViews } = useApp();
-  const location = useLocation();
+  const { nav, objectByName, customViews } = useApp();
+  const location = useNavPlace(nav);
   const ref = useRef<HTMLDivElement>(null);
   const [top, setTop] = useState(Math.max(8, anchorTop - 16));
   useFlyoutClose(ref, onClose);
@@ -294,7 +296,7 @@ function SectionMenu({ section, anchorTop, onClose }: { section: NavItem | undef
         if (!link) return null;
         const { to, label, Icon, iconName } = link;
         return (
-          <Link key={i} to={to} className={`more-object${isNavActive(item, location) ? ' active' : ''}`} onClick={onClose}>
+          <Link key={i} to={to} state={FRESH_TRAIL} className={`more-object${isNavActive(item, location) ? ' active' : ''}`} onClick={onClose}>
             <ViewIcon icon={iconName} fallback={Icon} size={16} strokeWidth={1.75} />
             <span>{label}</span>
           </Link>

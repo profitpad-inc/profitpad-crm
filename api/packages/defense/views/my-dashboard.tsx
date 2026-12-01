@@ -23,24 +23,24 @@ const DEFAULT_LINKS = ['defense-pipeline', 'bant-calculator', 'command-dashboard
 
 const TRAINING = [
   { key: 'pipeline', title: 'Pipeline', steps: [
-    ['create', 'Create an opportunity', 'On the Defense pipeline, New opportunity. Set the customer, stage, value, owner and a next step with a date.'],
+    ['create', 'Create an opportunity', 'Pipeline > New opportunity. Set the customer, stage, value, owner and a next step with a date.'],
     ['move', 'Move it through stages', 'Drag its card to the next stage on the board.'],
     ['bant', 'Score it with BANT', 'BANT calculator: answer the 11 questions and update the opportunity. PWIN follows the score.'],
     ['workspace', 'Use the workspace', 'Workspace tab: filter by owner, region or category and pick an opportunity to see its contacts and history.'],
     ['redstar', 'Raise a Red Star alert', 'In the workspace, Red Star alert: pick the roadblocks and who to notify. Each person gets a task.']
   ] },
   { key: 'contacts', title: 'Contacts', steps: [
-    ['scan', 'Scan a business card', 'Contacts, Scan card. Review what was read, then save.'],
+    ['scan', 'Scan a business card', 'Tools > Card scanner. Review what was read, then save.'],
     ['tradeshow', 'Use trade show mode', 'On the scanner, turn on trade show mode and pick the event; each scan is added to the follow-up plan.'],
     ['followup', 'Work the follow-up plan', 'Trade show follow-up: mark people contacted or done.']
   ] },
   { key: 'quotes', title: 'Quotes', steps: [
-    ['quote', 'Create a quote from an opportunity', 'On the deal page, add a quote; its lines can come from your products.'],
+    ['quote', 'Create a quote from an opportunity', 'Quotations > New Quote: pick the opportunity; its lines can come from your products.'],
     ['send', 'Send it', 'Publish the quote and send the customer link.']
   ] },
   { key: 'travel', title: 'Travel', steps: [
-    ['trip', 'Plan a trip', 'Travel ops, Plan trip: dates, destination, estimated costs and approver.'],
-    ['expense', 'Log an expense with a receipt', 'Travel ops, Expenses: add one and attach a photo of the receipt.']
+    ['trip', 'Plan a trip', 'Travel ops > New trip: dates, destination, estimated costs and approver.'],
+    ['expense', 'Log an expense with a receipt', 'Travel ops > Expenses: add one and attach a photo of the receipt.']
   ] }
 ]
 
@@ -86,7 +86,7 @@ function monthBounds(ym) {
 // Deals open in the pipeline workspace and trips in Travel ops, each with the
 // record selected, rather than on their record pages.
 function dealHref(id) {
-  return `/view/#defense-pipeline?owner=me&mode=workspace&deal=${encodeURIComponent(id)}`
+  return `/view/#defense-pipeline?mode=workspace&deal=${encodeURIComponent(id)}`
 }
 function tripHref(id) {
   return `/view/#travel-ops?trip=${encodeURIComponent(id)}&when=all`

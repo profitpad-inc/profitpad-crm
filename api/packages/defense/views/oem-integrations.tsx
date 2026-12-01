@@ -176,7 +176,6 @@ function IntegrationCard({ r, on, onEdit, onChanged }) {
         <Row gap={6} style={{ borderTop: '1px solid var(--border)', paddingTop: 8 }}>
           <Button small onClick={onEdit}>Edit</Button>
           <Button small variant={starred ? 'danger' : undefined} onClick={star} title={starred ? 'High priority: click to set medium' : 'Mark high priority'}>{starred ? '★' : '☆'}</Button>
-          <Button small onClick={() => openRecord('oem_integrations', r.id)}>Open</Button>
         </Row>
       </Stack>
     </Card>
@@ -198,7 +197,7 @@ export default function OemIntegrations() {
     </ClickCard>
   )
   return (
-    <Page className="sp-root" title="OEM Integrations" subtitle="Track integration status with OEM partners"
+    <Page className="sp-root" title="OEM integrations" subtitle="Track integration status with OEM partners"
       actions={<Button variant="primary" onClick={() => setParams({ edit: 'new' })}>+ New integration</Button>}>
       <style>{CSS}</style>
       {rows.error || options.error ? <ErrorBox error={rows.error || options.error} /> : rows.loading || options.loading ? <Loading /> : (

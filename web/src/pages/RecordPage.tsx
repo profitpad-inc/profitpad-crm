@@ -1,3 +1,4 @@
+import { useCrumbLabel, useTrailBack } from '../lib/trail';
 import { Fragment, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Archive, ArrowDownLeft, ArrowRight, ArrowUpRight, AtSign, BellOff, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, EllipsisVertical, ExternalLink, File as FileIcon, History, Inbox, KeyRound, Link2, Lock, MapPin, MessageSquare, Mails, Paperclip, Pencil, Plus, Table2, Tag, Unlink, X } from 'lucide-react';
@@ -299,8 +300,8 @@ function CloneAssociationPicker({ groups, kept }: { groups: CloneAssociationGrou
 }
 
 // Where the back link goes when the record was opened from somewhere other
-// than its object's table (a custom view): navigation state, kept for this
-// record while its own address changes (tabs).
+// than its object's table: the page before it on the trail (lib/trail.tsx),
+// a view with its open panel, another record, or a table with its filters.
 export interface RecordBack {
   back: { to: string; label: string };
 }
@@ -309,13 +310,12 @@ export function RecordPage() {
   const { object = '', id = '' } = useParams();
   const navigate = useNavigate();
   const location = useLocation();
-  const backFor = useRef<{ record: string; back: RecordBack['back'] } | null>(null);
-  const given = (location.state as RecordBack | null)?.back;
-  if (given && typeof given.to === 'string' && given.to.startsWith('/')) backFor.current = { record: `${object}/${id}`, back: given };
-  const back = backFor.current?.record === `${object}/${id}` ? backFor.current.back : null;
+  const back = useTrailBack();
   const { objectByName, toast, me } = useApp();
   const [schema, setSchema] = useState<ObjectDef | null>(null);
   const [record, setRecord] = useState<CrmRecord | null>(null);
+  // the record's name on the trail and in the tab title
+  useCrumbLabel(record && record.id === id ? recordName(record) : null);
   const [associated, setAssociated] = useState<Associated[]>([]);
   const [error, setError] = useState<string | null>(null);
   // set when the user may not open this record but was @mentioned on it: the

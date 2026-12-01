@@ -346,7 +346,7 @@ export default function MaterialsLibrary() {
   const me = useMe()
   const tab = params.tab === 'documents' ? 'documents' : 'materials'
   return (
-    <Page className="sp-root" title="Materials library" subtitle="Marketing materials and business documents"
+    <Page className="sp-root" title="Marketing materials" subtitle="Marketing materials and business documents"
       actions={<Button small variant="primary" onClick={() => setParams({ edit: 'new' })}>{tab === 'documents' ? 'New document' : 'New material'}</Button>}>
       <style>{CSS}</style>
       <Tabs tabs={[{ key: 'materials', label: 'Marketing materials' }, { key: 'documents', label: 'Documents' }]} value={tab} onChange={(k) => setParams({ tab: k === 'materials' ? '' : k, folder: '', type: '', edit: '' })} />

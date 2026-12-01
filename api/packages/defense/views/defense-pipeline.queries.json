@@ -1,5 +1,5 @@
 {
-  "deals": "select d.pc_0012_id as id, d.name, d.stage, d.amount, d.currency, d.amount_base, d.weighted_amount, d.pwin, d.bant_total, d.product_category, d.product_category__label as category, d.customer_type, d.customer_type__label as customer_type_label, d.contract_vehicle__label as vehicle, d.region, d.region__label as region_label, d.owner, d.owner__label as owner_name, d.next_step, d.next_step_date, d.close_date, d.solicitation_number, d.updated_at, (select c.name from associations a join companies c on c.pc_0011_id = a.other_record_id where a.object = 'deals' and a.other_object = 'companies' and a.record_id = d.pc_0012_id order by c.name limit 1) as company from deals d where d.pipeline = 'defense' order by d.amount_base desc nulls last, d.name",
+  "deals": "select d.pc_0012_id as id, d.name, d.stage, d.amount, d.currency, d.amount_base, d.weighted_amount, d.pwin, d.bant_total, d.product_category, d.product_category__label as category, d.customer_type, d.customer_type__label as customer_type_label, d.contract_vehicle__label as vehicle, d.region, d.region__label as region_label, d.owner, d.owner__label as owner_name, d.next_step, d.next_step_date, d.close_date, d.solicitation_number, d.updated_at, (select c.name from associations a join companies c on c.pc_0011_id = a.other_record_id where a.object = 'deals' and a.other_object = 'companies' and a.record_id = d.pc_0012_id order by c.name limit 1) as company, (select c.pc_0011_id from associations a join companies c on c.pc_0011_id = a.other_record_id where a.object = 'deals' and a.other_object = 'companies' and a.record_id = d.pc_0012_id order by c.name limit 1) as company_id from deals d where d.pipeline = 'defense' order by d.amount_base desc nulls last, d.name",
   "stages": "select api_value, label, is_closed, is_won, color from property_options where object_type_id = 'pc_0012' and property = 'stage' and record_status = 'active' and 'defense' = any(parent_values) order by display_order",
   "filters": "select property, api_value, label from property_options where object_type_id = 'pc_0012' and property in ('product_category', 'customer_type', 'region') and record_status = 'active' order by property, display_order",
   "users": "select pc_0000_id as id, name from users where status = 'active' union select owner, owner__label from deals where owner is not null and pipeline = 'defense' order by 2",
@@ -23,5 +23,29 @@
     }
   },
   "roadblocks": "select api_value, label from property_options where object_type_id = '{{code:escalations}}' and property = 'roadblocks' and record_status = 'active' order by display_order",
-  "companies": "select c.pc_0011_id as id, c.name from companies c where c.name is not null order by c.name limit 2000"
+  "companies": "select c.pc_0011_id as id, c.name from companies c where c.name is not null order by c.name limit 2000",
+  "detail_quotes": {
+    "sql": "select distinct q.pc_0022_id as id, q.name, q.status__label as status_label, q.amount, q.currency, q.created_at from associations a join quotes q on q.pc_0022_id = a.other_record_id where a.object = 'deals' and a.other_object = 'quotes' and a.record_id = :deal order by q.created_at desc",
+    "params": {
+      "deal": "text"
+    }
+  },
+  "detail_trips": {
+    "sql": "select distinct t.{{id:trips}} as id, t.name, t.destination, t.start_date from associations a join trips t on t.{{id:trips}} = a.other_record_id where a.object = 'deals' and a.other_object = 'trips' and a.record_id = :deal order by t.start_date desc nulls last",
+    "params": {
+      "deal": "text"
+    }
+  },
+  "detail_partnerships": {
+    "sql": "select distinct p.{{id:partnerships}} as id, p.name, p.status__label as status_label from associations a join partnerships p on p.{{id:partnerships}} = a.other_record_id where a.object = 'deals' and a.other_object = 'partnerships' and a.record_id = :deal order by p.name",
+    "params": {
+      "deal": "text"
+    }
+  },
+  "detail_proposals": {
+    "sql": "select distinct p.{{id:proposals}} as id, p.name, p.status__label as status_label, p.due_date from proposals p join associations ap on ap.object = 'proposals' and ap.other_object = 'companies' and ap.record_id = p.{{id:proposals}} join associations ad on ad.object = 'deals' and ad.other_object = 'companies' and ad.record_id = :deal and ad.other_record_id = ap.other_record_id order by p.due_date desc nulls last, p.name",
+    "params": {
+      "deal": "text"
+    }
+  }
 }

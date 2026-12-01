@@ -7,7 +7,6 @@ import { useIsMobile } from '../lib/use-mobile';
 import { Modal } from '../components/ui';
 import { Loading } from '../components/Loading';
 import { useAddToMenu } from '../lib/use-add-to-menu';
-import type { RecordBack } from './RecordPage';
 import { fileInfo, fileLink, formatBytes, openFile, uploadFile } from '../lib/files';
 import type { BridgeMethod, FromFrame, Params, PreviewBox, PreviewContent, RuntimeError, ToFrame, ViewFile, ViewInit } from '../view-runtime/protocol';
 import { checkExternalUrl } from '../view-runtime/external-url';
@@ -214,6 +213,8 @@ export function CustomView() {
   const menu = useAddToMenu(view?.status === 'published' ? view.slug : null);
   // admins: the bar always shows on a draft, and on a published view only once they open it
   const [barOpen, setBarOpen] = useState(false);
+  // the history step a view added by opening a record (setParams below): its address and the one before it
+  const pushedOpen = useRef<{ slug: string; hash: string; backHash: string } | null>(null);
 
   useEffect(() => {
     setView(null);
@@ -226,7 +227,6 @@ export function CustomView() {
         setView(v);
         allowWrites.current = v.writes_allowed === true;
         setFrameKey((k) => k + 1);
-        document.title = `${v.name ?? v.slug} · ProfitPad CRM`;
       })
       .catch((e: Error) => live && setError(e instanceof ApiError && e.status === 404 ? 'This view does not exist or has not been published.' : e.message));
     return () => {
@@ -358,12 +358,6 @@ export function CustomView() {
     if (view) send({ type: 'pcrm:params', params });
   }, [paramKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // a record opened from the view: its back link returns here, to the same
-  // address (params keep an open panel or filters), not to the object's table
-  const backHere = (): RecordBack => ({
-    back: { to: `${location.pathname}${location.search}${location.hash}`, label: latest.current.view?.name ?? latest.current.slug ?? 'View' }
-  });
-
   // callId: the frame's id for this call, for upload progress messages
   const runCall = useCallback(async (method: BridgeMethod, args: unknown[], callId: number): Promise<unknown> => {
     const { slug: s, params: current, draft: d } = latest.current;
@@ -422,7 +416,8 @@ export function CustomView() {
       case 'setSetting':
         return api('PUT', `/v1/views/${str(s, 'slug')}/settings/${str(args[0], 'setting key')}${d ? '?draft=1' : ''}`, { value: args[1] ?? null });
       case 'openRecord':
-        navigate(`/objects/${str(args[0], 'object')}/${str(args[1], 'id')}`, { state: backHere() });
+        // the trail (lib/trail.tsx) brings the viewer back here, to this address with its open panel and filters
+        navigate(`/objects/${str(args[0], 'object')}/${str(args[1], 'id')}`);
         return null;
       case 'phoneRegions': {
         // a public route: without cookies, or the browser refuses the answer (no allow-credentials)
@@ -449,7 +444,7 @@ export function CustomView() {
         const path = args[0];
         // only places inside the CRM
         if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//')) throw new Error('navigate takes a path inside the CRM, like /objects/deals');
-        navigate(path, { state: backHere() });
+        navigate(path);
         return null;
       }
       case 'setParams': {
@@ -458,7 +453,23 @@ export function CustomView() {
           if (v === undefined || v === null || v === '') delete next[k];
           else next[k] = String(v);
         }
-        navigate({ pathname: location.pathname, search: location.search, hash: buildHash(s, next) }, { replace: true });
+        const hash = buildHash(s, next);
+        const was = buildHash(s, current);
+        // Opening a record inside the view (a param going from empty to a record id or "new": a panel, a picked
+        // row) adds a history step, so the browser's Back closes it instead of leaving the view; so does
+        // push: true. Everything else (filters, tabs, typing) replaces the address as before.
+        const opened = Object.keys(next).filter((k) => !current[k] && (/^[0-9a-f]{10}$/.test(next[k]) || next[k] === 'new'));
+        const push = opened.length > 0 || (args[1] as { push?: unknown } | undefined)?.push === true;
+        const open = pushedOpen.current;
+        // closing it again (back to exactly the address it was opened from) takes that step back, not a new one
+        if (open && open.slug === s && open.hash === was && open.backHash === hash) {
+          pushedOpen.current = null;
+          navigate(-1);
+          return null;
+        }
+        if (push && hash !== was) pushedOpen.current = { slug: s ?? '', hash, backHash: was };
+        else if (open && open.hash === was) pushedOpen.current = hash === was ? open : null;
+        navigate({ pathname: location.pathname, search: location.search, hash }, { replace: !push });
         return null;
       }
       case 'editLineItems': {

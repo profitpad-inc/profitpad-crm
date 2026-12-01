@@ -1,3 +1,4 @@
+import { FRESH_TRAIL } from '../lib/trail';
 import { useEffect, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Search } from 'lucide-react';
@@ -97,7 +98,7 @@ export function SearchPalette({ onClose }: { onClose: () => void }) {
 
   function go(path: string) {
     onClose();
-    navigate(path);
+    navigate(path, { state: FRESH_TRAIL });
   }
 
   return (

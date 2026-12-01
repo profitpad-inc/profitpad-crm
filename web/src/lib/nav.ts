@@ -43,3 +43,9 @@ export function isNavActive(item: NavItem, location: Location): boolean {
   if (item.type === 'view') return location.pathname.startsWith(`/objects/${item.object}`) && params.get('view') === String(item.view_id);
   return false;
 }
+
+// A link that is active, or a section with an active link anywhere inside it
+export function navHolds(item: NavItem, location: Location): boolean {
+  if (item.type === 'section') return item.items.some((child) => navHolds(child, location));
+  return isNavActive(item, location);
+}

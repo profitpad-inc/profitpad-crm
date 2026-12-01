@@ -137,7 +137,8 @@ export const openRecord = (object: string, id: string) => call<void>('openRecord
 // paths inside the CRM, like '/objects/deals' or '/view/#other-view'
 export const navigate = (path: string) => call<void>('navigate', [path]);
 // merges into the address params; undefined or '' removes a param
-export const setParams = (next: Record<string, string | number | undefined | null>) => call<void>('setParams', [next]);
+// push: true adds a browser history step (use it when opening a panel or a record inside the view, so Back closes it)
+export const setParams = (next: Record<string, string | number | undefined | null>, options?: { push?: boolean }) => call<void>('setParams', [next, options ?? {}]);
 export const createRecord = (object: string, properties: Record<string, unknown>, associations?: { object: string; id: string }[]) =>
   call<{ id: string; properties: Record<string, unknown> }>('createRecord', [object, properties, associations ?? []]);
 export const updateRecord = (object: string, id: string, properties: Record<string, unknown>) =>

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Page, Grid, Stack, Row, Card, Stat, Table, Badge, Button, Select, TextInput, TextArea, PhoneInput, Loading, ErrorBox, Empty,
-  useQuery, useParams, setParams, createRecord, updateRecord, associateRecords, openRecord, editLineItems,
+  RecordLink, useQuery, useParams, navigate, setParams, createRecord, updateRecord, associateRecords, openRecord, editLineItems,
   formatMoney, formatDate, formatNumber, type BadgeTone
 } from '@pcrm/view'
 
@@ -356,7 +356,7 @@ function Builder({ open, onClose }) {
           <h2 style={{ fontSize: 18, overflowWrap: 'anywhere' }}>{editing ? (f.name.trim() || q?.name || 'Quote') : 'New quote'}</h2>
           {editing && statusLabel && <Badge tone={STATUS_TONE[f.status]}>{statusLabel}</Badge>}
         </Row>
-        {editing && q?.customer && <div className="small muted" style={{ marginTop: 2 }}>{q.customer}</div>}
+        {editing && q?.customer && <div className="small muted" style={{ marginTop: 2 }}>{/^[0-9a-f]{10}$/.test(f.company_id || '') ? <RecordLink object="companies" id={f.company_id}>{q.customer}</RecordLink> : q.customer}</div>}
       </div>
       <Row gap={6} wrap={false}>
         {editing && <Button small onClick={() => openRecord('quotes', editing)}>Open record</Button>}
@@ -388,6 +388,7 @@ function Builder({ open, onClose }) {
             <Field label="Price list"><Select value={f.price_list} onChange={set('price_list')} placeholder="Select" options={opts('price_list')} /></Field>
             <Field label="Opportunity">
               <Select value={f.deal_id} onChange={set('deal_id')} placeholder="None" options={[{ value: NONE, label: 'None' }, ...deals.data.map((d) => ({ value: d.id, label: d.stage ? `${d.name} · ${d.stage}` : d.name }))]} />
+              {/^[0-9a-f]{10}$/.test(f.deal_id || '') && <div className="small" style={{ marginTop: 4 }}><a className="v-link" href="#" onClick={(e) => { e.preventDefault(); e.stopPropagation(); navigate(`/view/#defense-pipeline?mode=workspace&deal=${f.deal_id}`) }}>Open in pipeline</a></div>}
             </Field>
           </Grid>
         </Section>
@@ -401,7 +402,7 @@ function Builder({ open, onClose }) {
               </Stack>
             </Field>
             <Field label="Customer type"><Select value={f.customer_type} onChange={set('customer_type')} placeholder="Select type" options={opts('customer_type')} /></Field>
-            <Field label="Contact"><Select value={f.contact_id || NEW} onChange={pickContact} options={contactOptions} /></Field>
+            <Field label="Contact"><Select value={f.contact_id || NEW} onChange={pickContact} options={contactOptions} />{/^[0-9a-f]{10}$/.test(f.contact_id || '') && <div className="small" style={{ marginTop: 4 }}><RecordLink object="contacts" id={f.contact_id}>Open contact</RecordLink></div>}</Field>
             <Field label="Contact first name"><TextInput value={f.contact_first} onChange={set('contact_first')} /></Field>
             <Field label="Contact last name"><TextInput value={f.contact_last} onChange={set('contact_last')} /></Field>
             <Field label="Title"><TextInput value={f.contact_title} onChange={set('contact_title')} /></Field>
@@ -442,7 +443,7 @@ function Builder({ open, onClose }) {
           <Row gap={8} wrap>
             <Select style={{ minWidth: 'min(320px, 100%)' }} value={f.bom_id} onChange={set('bom_id')}
               options={[{ value: NONE, label: 'No kit BOM' }, ...boms.data.map((b) => ({ value: b.id, label: b.total_cogs != null ? `${b.name} · COGS ${formatMoney(b.total_cogs, 'USD')}` : b.name }))]} />
-            {f.bom_id && <Button small onClick={() => openRecord('boms', f.bom_id)}>Open BOM</Button>}
+            {f.bom_id && <Button small onClick={() => navigate(`/view/#operations-bom?edit=${f.bom_id}`)}>Open BOM</Button>}
           </Row>
         </Section>
 

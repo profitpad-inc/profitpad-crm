@@ -183,6 +183,10 @@ function DealPanel({ deal, stages, users, roadblocks, me, base, onClose, onSaved
   const contacts = useQuery('detail_contacts', { deal: deal.id })
   const since = useQuery('detail_stage_since', { deal: deal.id })
   const escalations = useQuery('detail_escalations', { deal: deal.id })
+  const quotes = useQuery('detail_quotes', { deal: deal.id })
+  const trips = useQuery('detail_trips', { deal: deal.id })
+  const partners = useQuery('detail_partnerships', { deal: deal.id })
+  const proposals = useQuery('detail_proposals', { deal: deal.id })
   const [alerting, setAlerting] = useState(false)
   const keys = ['stage', 'amount', 'pwin', 'close_date', 'next_step', 'next_step_date']
   const [f, setF] = useState(() => Object.fromEntries(keys.map((k) => [k, str(deal[k])])))
@@ -232,7 +236,7 @@ function DealPanel({ deal, stages, users, roadblocks, me, base, onClose, onSaved
           <h2 style={{ fontSize: 18, overflowWrap: 'anywhere' }}>{deal.name || 'Untitled opportunity'}</h2>
           <Row gap={8} align="center" style={{ marginTop: 4 }}>
             <PwinBadge pwin={deal.pwin} />
-            {deal.company && <span className="small muted">{deal.company}</span>}
+            {deal.company && (deal.company_id ? <RecordLink object="companies" id={deal.company_id}>{deal.company}</RecordLink> : <span className="small muted">{deal.company}</span>)}
           </Row>
         </div>
         <Row gap={6} wrap={false}>
@@ -275,6 +279,55 @@ function DealPanel({ deal, stages, users, roadblocks, me, base, onClose, onSaved
               </Stack>
             )}
           </div>
+          <div>
+            <div className="sp-section">Quotes</div>
+            {quotes.loading ? <Loading /> : quotes.error ? <ErrorBox error={quotes.error} /> : !quotes.data.length ? <Empty>No quotes yet. Build one in Quotations and pick this opportunity.</Empty> : (
+              <Stack gap={8}>
+                {quotes.data.map((q) => (
+                  <div key={q.id}>
+                    <Row gap={6}><a className="v-link" href="#" onClick={(e) => { e.preventDefault(); navigate(`/view/#quotations?period=all&quote=${q.id}`) }}>{q.name || '--'}</a>{q.status_label && <Badge>{q.status_label}</Badge>}</Row>
+                    <div className="small muted">{q.amount == null ? 'No amount yet' : formatMoney(q.amount, q.currency || 'USD')}</div>
+                  </div>
+                ))}
+              </Stack>
+            )}
+          </div>
+          {trips.data.length > 0 && (
+            <div>
+              <div className="sp-section">Trips</div>
+              <Stack gap={8}>
+                {trips.data.map((t) => (
+                  <div key={t.id}>
+                    <a className="v-link" href="#" onClick={(e) => { e.preventDefault(); navigate(`/view/#travel-ops?trip=${t.id}&when=all`) }}>{t.name || '--'}</a>
+                    <div className="small muted">{[t.destination, t.start_date ? formatDate(t.start_date) : null].filter(Boolean).join(' · ')}</div>
+                  </div>
+                ))}
+              </Stack>
+            </div>
+          )}
+          {partners.data.length > 0 && (
+            <div>
+              <div className="sp-section">Partnerships</div>
+              <Stack gap={8}>
+                {partners.data.map((p) => (
+                  <Row key={p.id} gap={6}><a className="v-link" href="#" onClick={(e) => { e.preventDefault(); e.stopPropagation(); navigate(`/view/#partnerships?edit=${p.id}`) }}>{p.name || '--'}</a>{p.status_label && <Badge>{p.status_label}</Badge>}</Row>
+                ))}
+              </Stack>
+            </div>
+          )}
+          {proposals.data.length > 0 && (
+            <div>
+              <div className="sp-section">Proposals for this customer</div>
+              <Stack gap={8}>
+                {proposals.data.map((p) => (
+                  <div key={p.id}>
+                    <Row gap={6}><a className="v-link" href="#" onClick={(e) => { e.preventDefault(); e.stopPropagation(); navigate(`/view/#rfp-generator?edit=${p.id}`) }}>{p.name || 'Untitled proposal'}</a>{p.status_label && <Badge>{p.status_label}</Badge>}</Row>
+                    {p.due_date && <div className="small muted">{`Due ${formatDate(p.due_date)}`}</div>}
+                  </div>
+                ))}
+              </Stack>
+            </div>
+          )}
           <div>
             <div className="sp-section">Red Star escalations</div>
             {escalations.loading ? <Loading /> : escalations.error ? <ErrorBox error={escalations.error} /> : !escalations.data.length ? <Empty>None raised.</Empty> : (
@@ -417,6 +470,7 @@ export default function DefensePipeline() {
       <Select small value={params.region || ''} placeholder="All regions" options={[...optionsFor('region')]} onChange={(v) => setParams({ region: v })} />
       <Select small value={params.owner || ''} placeholder="All owners" options={[...(me.id ? [{ value: 'me', label: 'Mine' }] : []), ...users.data.map((u) => ({ value: u.id, label: u.name }))]} onChange={(v) => setParams({ owner: v })} />
       {anyFilter && <Button small onClick={() => setParams({ category: '', ctype: '', region: '', owner: '' })}>Clear</Button>}
+      <Button small onClick={() => navigate('/view/#defense-velocity')}>Opportunity velocity</Button>
       <Button small variant="primary" onClick={() => setParams({ deal: 'new' })}>New opportunity</Button>
     </Row>
   )
@@ -424,7 +478,7 @@ export default function DefensePipeline() {
   const loading = deals.loading || stages.loading
   const err = deals.error || stages.error
   return (
-    <Page className="sp-root" title="Defense pipeline" subtitle={`${formatNumber(open.length)} open opportunities · ${formatMoney(open.reduce((s, d) => s + (Number(d.amount_base) || 0), 0), base)} in ${base}`} actions={actions}>
+    <Page className="sp-root" title="Pipeline" subtitle={`${formatNumber(open.length)} open opportunities · ${formatMoney(open.reduce((s, d) => s + (Number(d.amount_base) || 0), 0), base)} in ${base}`} actions={actions}>
       <style>{CSS}</style>
       <Grid columns={4}>
         {bandTotals.map((b) => (

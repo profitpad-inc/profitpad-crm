@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import {
-  Page, Grid, Stack, Row, Card, Stat, Tabs, Badge, Button, Select, TextInput, TextArea, Loading, ErrorBox, Empty, ScrollX,
-  useQuery, useParams, setParams, createRecord, updateRecord, openRecord, formatDate, formatNumber, type BadgeTone
+  Page, Grid, Stack, Row, Card, Stat, Badge, Button, Select, TextInput, TextArea, Loading, ErrorBox, Empty, RecordLink,
+  useQuery, useParams, setParams, createRecord, updateRecord, openRecord, navigate, formatDate, formatNumber, type BadgeTone
 } from '@pcrm/view'
 
 // Alliances: teaming partners, VARs and distributors by status and product
@@ -113,7 +113,7 @@ function PartnershipPanel({ row, opts, onClose, onSaved }) {
             <h2 style={{ fontSize: 18, overflowWrap: 'anywhere' }}>{f.name.trim() || (row ? 'Untitled partnership' : 'New partnership')}</h2>
             {statusLabel && <Badge tone={PARTNER_TONE[f.status]}>{statusLabel}</Badge>}
           </Row>
-          {sub && <div className="small muted" style={{ marginTop: 2 }}>{sub}</div>}
+          {sub && <div className="small muted" style={{ marginTop: 2 }}>{row?.company_id ? <><RecordLink object="companies" id={row.company_id}>{row.company}</RecordLink>{row.owner_name ? ` · ${row.owner_name}` : ''}</> : sub}</div>}
         </div>
         <Row gap={6} wrap={false}>
           {row && <Button small onClick={() => openRecord('partnerships', row.id)}>Open record</Button>}
@@ -221,164 +221,18 @@ function Partners({ params }) {
   )
 }
 
-const OEM_STATUS_TONE: Record<string, BadgeTone> = { scoping: 'primary', in_development: 'warning', testing: 'warning', active: 'money', on_hold: 'muted', cancelled: 'danger' }
-const OEM_BLANK = { name: '', integration_type: '', status: 'scoping', priority: 'medium', contact_name: '', contact_email: '', target_completion: '', go_live_date: '', description: '', value_proposition: '', next_steps: '', notes: '' }
-
-// The same panel as the OEM Integrations view, for a card on this board.
-function IntegrationPanel({ row, opts, onClose, onSaved }) {
-  const [f, setF] = useState(() => (row ? Object.fromEntries(Object.keys(OEM_BLANK).map((k) => [k, str(row[k])])) : { ...OEM_BLANK }))
-  const [busy, setBusy] = useState(false)
-  const [error, setError] = useState(null)
-  const set = (k) => (v) => setF((x) => ({ ...x, [k]: v }))
-  // Save stays greyed out until something changed
-  const [start] = useState(() => norm(f))
-  const dirty = norm(f) !== start
-  useEscape(onClose)
-  async function save() {
-    if (!f.name.trim()) return setError('Partner name is required.')
-    setBusy(true)
-    setError(null)
-    const props = Object.fromEntries(Object.entries(f).map(([k, v]) => [k, typeof v === 'string' && v.trim() === '' ? null : typeof v === 'string' ? v.trim() : v]))
-    try {
-      if (row) await updateRecord('oem_integrations', row.id, props)
-      else await createRecord('oem_integrations', props)
-      onSaved()
-    } catch (e) {
-      setError(e.message)
-      setBusy(false)
-    }
-  }
-  const statusLabel = opts('status').find((o) => o.value === f.status)?.label
-  const sub = [row?.company, f.contact_name.trim()].filter(Boolean).join(' · ')
-  return (
-    <section className="sp-panel" role="region" aria-label={row ? `OEM integration: ${f.name || 'untitled'}` : 'New OEM integration'}>
-      <header className="sp-head">
-        <div style={{ minWidth: 0 }}>
-          <Row gap={8} align="center">
-            <h2 style={{ fontSize: 18, overflowWrap: 'anywhere' }}>{f.name.trim() || (row ? 'Untitled integration' : 'New integration')}</h2>
-            {statusLabel && <Badge tone={OEM_STATUS_TONE[f.status]}>{statusLabel}</Badge>}
-          </Row>
-          {sub && <div className="small muted" style={{ marginTop: 2 }}>{sub}</div>}
-        </div>
-        <Row gap={6} wrap={false}>
-          {row && <Button small onClick={() => openRecord('oem_integrations', row.id)}>Open record</Button>}
-          <Button small onClick={onClose} aria-label="Close panel">✕</Button>
-        </Row>
-      </header>
-      <div className="sp-body">
-        <div className="sp-fields">
-          <Field label="Partner name *" wide><TextInput value={f.name} onChange={set('name')} /></Field>
-          <Field label="Integration type"><Select value={f.integration_type} onChange={set('integration_type')} placeholder="Select" options={opts('integration_type')} /></Field>
-          <Field label="Status"><Select value={f.status} onChange={set('status')} options={opts('status')} /></Field>
-          <Field label="Priority"><Select value={f.priority} onChange={set('priority')} options={opts('priority')} /></Field>
-          <Field label="Contact name"><TextInput value={f.contact_name} onChange={set('contact_name')} /></Field>
-          <Field label="Contact email" wide><TextInput value={f.contact_email} onChange={set('contact_email')} /></Field>
-          <Field label="Target completion"><TextInput type="date" value={f.target_completion} onChange={set('target_completion')} /></Field>
-          <Field label="Go-live date"><TextInput type="date" value={f.go_live_date} onChange={set('go_live_date')} /></Field>
-          <Field label="Description" wide><TextArea value={f.description} onChange={set('description')} rows={3} /></Field>
-          <Field label="Value proposition" wide><TextArea value={f.value_proposition} onChange={set('value_proposition')} rows={3} /></Field>
-          <Field label="Next steps" wide><TextArea value={f.next_steps} onChange={set('next_steps')} rows={3} /></Field>
-          <Field label="Notes" wide><TextArea value={f.notes} onChange={set('notes')} rows={3} /></Field>
-        </div>
-      </div>
-      <footer className="sp-foot">
-        <div className="grow">{error ? <ErrorBox error={error} /> : !f.name.trim() ? <span className="small muted">Add a partner name to save.</span> : null}</div>
-        <Button onClick={onClose}>Cancel</Button>
-        <Button variant="primary" disabled={busy || !dirty || !f.name.trim()} onClick={save}>{busy ? 'Saving…' : row ? 'Save changes' : 'Create integration'}</Button>
-      </footer>
-    </section>
-  )
-}
-
-function Integrations({ params }) {
-  const rows = useQuery('integrations')
-  const options = useQuery('integration_options')
-  const opts = (prop) => options.data.filter((o) => o.property === prop).map((o) => ({ value: o.api_value, label: o.label }))
-  const statuses = opts('status')
-  const editing = params.edit === 'new' ? 'new' : rows.data.find((r) => r.id === params.edit) || null
-  const close = useCallback(() => setParams({ edit: '' }), [])
-  const [dragId, setDragId] = useState(null)
-  const [error, setError] = useState(null)
-  async function move(status) {
-    const id = dragId
-    setDragId(null)
-    const row = rows.data.find((r) => r.id === id)
-    if (!row || row.status === status) return
-    setError(null)
-    try {
-      await updateRecord('oem_integrations', id, { status })
-      rows.refresh()
-    } catch (e) {
-      setError(e.message)
-    }
-  }
-  if (rows.error || options.error) return <ErrorBox error={rows.error || options.error} />
-  if (rows.loading || options.loading) return <Loading />
-  const today = new Date().toISOString().slice(0, 10)
-  return (
-    <div className={editing ? 'sp-layout open' : 'sp-layout'}>
-      <div className="sp-main">
-        <Stack gap={12}>
-          {error && <ErrorBox error={error} />}
-          <ScrollX header={
-            <div style={{ display: 'flex', gap: 12 }}>
-              {statuses.map((s) => (
-                <div key={s.value} style={{ width: COL, flex: 'none', padding: '6px 4px', background: 'var(--page-background)', fontWeight: 600 }}>
-                  {s.label} <span className="small muted">{rows.data.filter((r) => r.status === s.value).length}</span>
-                </div>
-              ))}
-            </div>
-          }>
-            <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start', paddingBottom: 16 }}>
-              {statuses.map((s) => (
-                <div key={s.value} onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); move(s.value) }}
-                  style={{ width: COL, flex: 'none', minHeight: 160, display: 'flex', flexDirection: 'column', gap: 8 }}>
-                  {rows.data.filter((r) => r.status === s.value).map((r) => {
-                    const on = editing !== 'new' && editing?.id === r.id
-                    return (
-                      <div key={r.id} draggable onDragStart={() => setDragId(r.id)} onClick={() => setParams({ edit: r.id })}
-                        role="button" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setParams({ edit: r.id }) } }}
-                        className={on ? 'sp-board-card sp-on' : 'sp-board-card'}
-                        style={{ opacity: dragId === r.id ? 0.4 : 1 }}>
-                        <div style={{ fontWeight: 600 }}>{r.name}</div>
-                        {r.company && <div className="small muted">{r.company}</div>}
-                        <Row gap={6}>
-                          {r.integration_type_label && <Badge>{r.integration_type_label}</Badge>}
-                          {r.priority && <Badge tone={PRIORITY_TONE[r.priority]}>{r.priority_label}</Badge>}
-                        </Row>
-                        {r.next_steps && <div className="small">{`Next: ${r.next_steps}`}</div>}
-                        {r.target_completion && <div className="small" style={{ color: r.target_completion < today && s.value !== 'active' ? 'var(--danger)' : 'var(--muted-text)' }}>{`Target ${formatDate(r.target_completion)}`}</div>}
-                      </div>
-                    )
-                  })}
-                </div>
-              ))}
-            </div>
-          </ScrollX>
-        </Stack>
-      </div>
-      {editing && (
-        <IntegrationPanel
-          key={editing === 'new' ? 'new' : editing.id}
-          row={editing === 'new' ? null : editing}
-          opts={opts}
-          onClose={close}
-          onSaved={() => { setParams({ edit: '' }); rows.refresh() }}
-        />
-      )}
-    </div>
-  )
-}
-
 export default function Partnerships() {
   const params = useParams()
-  const tab = params.tab === 'oem' ? 'oem' : 'partners'
   return (
-    <Page className="sp-root" title="Partnerships" subtitle="Teaming partners, VARs and distributors, and OEM integrations"
-      actions={<Button small variant="primary" onClick={() => setParams({ edit: 'new' })}>{tab === 'oem' ? 'New integration' : 'New partnership'}</Button>}>
+    <Page className="sp-root" title="Partnerships" subtitle="Teaming partners, VARs and distributors"
+      actions={
+        <Row gap={6}>
+          <Button small onClick={() => navigate('/view/#oem-integrations')}>OEM integrations</Button>
+          <Button small variant="primary" onClick={() => setParams({ edit: 'new' })}>New partnership</Button>
+        </Row>
+      }>
       <style>{CSS}</style>
-      <Tabs tabs={[{ key: 'partners', label: 'Partnerships' }, { key: 'oem', label: 'OEM integrations' }]} value={tab} onChange={(k) => setParams({ tab: k === 'partners' ? '' : k, status: '', cat: '', edit: '' })} />
-      {tab === 'partners' ? <Partners params={params} /> : <Integrations params={params} />}
+      <Partners params={params} />
     </Page>
   )
 }
