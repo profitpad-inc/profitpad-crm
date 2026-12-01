@@ -63,8 +63,12 @@ a:hover, .v-link:hover { text-decoration: underline; }
   /* a row of KPI tiles stays a row on phones, smaller, instead of a tall stack */
   .v-grid:not(:has(> :not(.v-stat))) { grid-template-columns: repeat(min(var(--v-cols, 2), 3), minmax(0, 1fr)); gap: 8px !important; }
   .v-grid > .v-stat { padding: 8px 10px; gap: 2px; }
-  .v-grid > .v-stat .v-stat-value { font-size: 18px; }
-  .v-grid > .v-stat .v-stat-label { overflow-wrap: anywhere; }
+  /* four or more tiles: two to a row, so an amount like $15,707,251.22 fits its tile */
+  .v-grid:not(:has(> :not(.v-stat))):has(> :nth-child(4)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .v-grid > .v-stat .v-stat-value { font-size: 18px; overflow-wrap: anywhere; }
+  /* the narrowest phones: a 14-character amount still fits half the width on one line */
+  @media (max-width: 359px) { .v-grid > .v-stat .v-stat-value { font-size: 16px; } }
+  .v-grid > .v-stat .v-stat-label { overflow-wrap: break-word; hyphens: auto; }
   .v-page { padding: 12px 12px 20px; }
 }
 

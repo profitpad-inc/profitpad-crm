@@ -13,16 +13,26 @@
 #                                        replaces the database (and the
 #                                        stored files) with a backup; see
 #                                        docs/self-hosting.md, "Backups"
+#   export [--encrypt|--no-encrypt]      one archive of everything (CSV per
+#                                        object, associations, a pg_dump,
+#                                        the stored files and a README) for
+#                                        a client who leaves; see
+#                                        docs/offboarding.md
 #
 # From the folder with docker-compose.yml:
 #   docker compose run --rm migrate add-admin you@example.com Your Name
 #   docker compose run --rm restore latest   (the restore service: this image
 #                                        as root, with the backup and files
 #                                        volumes mounted)
+#   sudo PCRM_EXPORT_DIR=/srv/handover docker compose run --rm export --encrypt
+#                                        (the export service: this image as
+#                                        root, the files volume read-only and
+#                                        PCRM_EXPORT_DIR at /export)
 #
 # Environment: POSTGRES_PASSWORD (superuser), PCRM_API_PASSWORD (the API's
 # database password, PGPASSWORD in .env), PGHOST (default db),
-# PCRM_BACKUP_PASSPHRASE (restore of .gpg backups).
+# PCRM_BACKUP_PASSPHRASE (restore of .gpg backups), PCRM_EXPORT_PASSPHRASE
+# (export --encrypt; asked for when empty).
 set -euo pipefail
 
 export PGHOST="${PGHOST:-db}"
@@ -181,8 +191,312 @@ SQL
     echo "Once the CRM looks right, drop the old database:"
     echo "  docker compose run --rm migrate psql -d postgres -c 'drop database \"$old\"'"
     ;;
+  export)
+    # One archive for a client who leaves (docs/offboarding.md), written to
+    # /export (PCRM_EXPORT_DIR on the host, mounted by the export service):
+    #   README.txt        what is in it and how to use it
+    #   objects.csv       every object, its CSV and how many records it has
+    #   properties.csv    every property: label, type, description
+    #   csv/<object>.csv  active and archived records, read through the
+    #                     crm.<object> views (dropdowns as value and __label)
+    #   csv/associations.csv
+    #   files_index.csv   each stored file: id, name, path in the archive and
+    #                     the records it belongs to
+    #   files/            the files volume as it is
+    #   database/profitpad_crm_db.dump   pg_dump -Fc of the whole database
+    #   database/roles.sql               roles to create before restoring it
+    #                                    anywhere else
+    #   SHA256SUMS        a checksum of every file above
+    # --encrypt: gpg AES-256 with PCRM_EXPORT_PASSPHRASE (asked for when
+    # empty); --no-encrypt: a plain .tar.gz. One of them is required unless
+    # PCRM_EXPORT_PASSPHRASE is set.
+    wait_for_db
+    mode=""
+    for a in "$@"; do
+      case "$a" in
+        --encrypt) mode=encrypt ;;
+        --no-encrypt) mode=plain ;;
+        *) die "usage: export [--encrypt|--no-encrypt]" ;;
+      esac
+    done
+    pass="${PCRM_EXPORT_PASSPHRASE:-}"
+    if [[ -z "$mode" ]]; then
+      [[ -n "$pass" ]] || die "say whether to encrypt the archive: export --encrypt (asks for a passphrase, or reads PCRM_EXPORT_PASSPHRASE) or export --no-encrypt"
+      mode=encrypt
+    fi
+    [[ -d /export && -w /export ]] || die "/export is not a writable folder; run the export service with PCRM_EXPORT_DIR set to a host folder that exists"
+    [[ -d /data/files ]] || die "the files volume is not mounted at /data/files (use the export service: docker compose run --rm export)"
+    if [[ "$mode" == encrypt ]]; then
+      if [[ -z "$pass" ]]; then
+        [[ -t 0 ]] || die "no PCRM_EXPORT_PASSPHRASE and no terminal to ask for one"
+        read -r -s -p "Passphrase for the archive: " pass; echo
+        read -r -s -p "The same passphrase again: " again; echo
+        [[ "$pass" == "$again" ]] || die "the two passphrases differ; nothing was written"
+        unset again
+      fi
+      [[ ${#pass} -ge 12 ]] || die "use a passphrase of at least 12 characters"
+    fi
+    busy="$(psql -X -At -d postgres -c "select count(*) from pg_stat_activity where datname = '$PGDATABASE'")"
+    if [[ "$busy" != 0 ]]; then
+      echo "export: note: $busy connection(s) to $PGDATABASE are open. The CSVs come from one snapshot, but"
+      echo "export: the dump and the files are read after them. For an export that matches throughout,"
+      echo "export: stop the CRM first: docker compose stop api web"
+    fi
+    stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+    name="profitpad_crm_export${PCRM_INSTANCE:+_$PCRM_INSTANCE}_$stamp"
+    umask 077
+    work="$(mktemp -d /tmp/pcrm-export.XXXXXX)"
+    trap 'rm -rf "$work"' EXIT
+    stage="$work/stage"
+    mkdir -p "$stage/csv" "$stage/database"
+    echo "export: records to CSV (one snapshot)"
+    # \copy writes relative to the current folder: the stage
+    (cd "$stage" && PGOPTIONS="-c client_min_messages=warning" psql -X -q -v ON_ERROR_STOP=1 -v work="$work" <<'SQL'
+set timezone = 'UTC';
+begin isolation level repeatable read;
+create temp table export_objects on commit drop as
+select o.object_type_id as code, o.api_name, o.label_singular, o.label_plural, o.kind, o.record_status
+from meta.objects o
+where o.schema_name = 'crm' and o.kind <> 'system'
+  and to_regclass(format('crm.%I', o.api_name)) is not null
+  and to_regclass(format('crm.%I', o.object_type_id)) is not null;
+create temp table export_names (object_type_id text, record_id text, name text, record_status text) on commit drop;
+create temp table export_file_owners (file_id text, object_type_id text, record_id text, how text) on commit drop;
+-- per object: its names (for associations.csv and files_index.csv), its CSV, and
+-- the files its file properties hold
+\pset tuples_only on
+\pset format unaligned
+\o :work/generated.sql
+select line from (
+  select 1 as step, o.api_name as k, format(
+    'insert into pg_temp.export_names select %L, %I, name, record_status from crm.%I where record_status in (''active'', ''archived'');',
+    o.code, o.code || '_id', o.code) as line
+  from pg_temp.export_objects o
+  union all
+  select 2, o.api_name, format(
+    '\copy (select %s from crm.%I where record_status in (''active'', ''archived'') order by created_at, %I) to %L with (format csv, header)',
+    (select string_agg(case when c.data_type = 'ARRAY' then format('array_to_string(%1$I, ''; '') as %1$I', c.column_name)
+                            else quote_ident(c.column_name) end, ', ' order by c.ordinal_position)
+       from information_schema.columns c where c.table_schema = 'crm' and c.table_name = o.api_name),
+    o.api_name, o.code || '_id', 'csv/' || o.api_name || '.csv')
+  from pg_temp.export_objects o
+  union all
+  select 3, o.api_name || '.' || c.column_name, format(
+    'insert into pg_temp.export_file_owners select %s, %L, %I, %L from crm.%I where record_status in (''active'', ''archived'') and %I is not null;',
+    case when c.data_type = 'ARRAY' then format('unnest(%I)', c.column_name) else quote_ident(c.column_name) end,
+    o.code, o.code || '_id', 'property: ' || coalesce(p.label, p.api_name), o.api_name, c.column_name)
+  from pg_temp.export_objects o
+  join meta.pc_0002 p on p.object_type_id = o.code and p.type = 'file' and p.record_status = 'active'
+  join information_schema.columns c on c.table_schema = 'crm' and c.table_name = o.api_name and c.column_name = p.api_name
+) g
+order by step, k;
+\o
+\pset tuples_only off
+\pset format aligned
+\i :work/generated.sql
+-- files associated with a record
+insert into pg_temp.export_file_owners
+select ab.record_id, ab.other_object_type_id, ab.other_record_id, 'association' || coalesce(' (' || nullif(ab.label, '') || ')', '')
+from crm.associations_both ab
+join pg_temp.export_names n on n.object_type_id = ab.other_object_type_id and n.record_id = ab.other_record_id
+where ab.object_type_id = 'pc_0050';
+create temp view export_objects_csv as
+select o.api_name as object, o.label_singular, o.label_plural, o.code, o.kind, o.record_status as object_status,
+  count(n.record_id) as records, 'csv/' || o.api_name || '.csv' as csv_file
+from pg_temp.export_objects o
+left join pg_temp.export_names n on n.object_type_id = o.code
+group by o.api_name, o.label_singular, o.label_plural, o.code, o.kind, o.record_status;
+create temp view export_properties_csv as
+select o.api_name as object, p.api_name as property, p.label, p.type, p.description, p.record_status as status,
+  p.read_only, p.is_native
+from meta.pc_0002 p
+join pg_temp.export_objects o on o.code = p.object_type_id
+where p.record_status <> 'deleted';
+create temp view export_associations_csv as
+select a.pc_0005_id as association_id,
+  fo.api_name as from_object, a.from_id, fnm.name as from_name,
+  l.label, coalesce(l.inverse_label, l.label) as inverse_label,
+  tob.api_name as to_object, a.to_id, tnm.name as to_name,
+  a.created_at
+from crm.pc_0005 a
+join pg_temp.export_names fnm on fnm.object_type_id = a.from_object_type and fnm.record_id = a.from_id
+join pg_temp.export_names tnm on tnm.object_type_id = a.to_object_type and tnm.record_id = a.to_id
+join meta.objects fo on fo.object_type_id = a.from_object_type
+join meta.objects tob on tob.object_type_id = a.to_object_type
+left join meta.pc_0004 l on l.pc_0004_id = a.label_id;
+create temp view export_files_csv as
+select f.pc_0050_id as file_id, f.name as file_name, f.mime_type, f.size_bytes,
+  f.record_status as file_status, array_to_string(f.status, '; ') as upload_status,
+  case when f.storage_key is not null then 'files/' || f.storage_key end as path_in_archive,
+  f.checksum as crm_checksum, f.created_at,
+  ob.api_name as belongs_to_object, w.record_id as belongs_to_id, n.name as belongs_to_name, w.how
+from crm.pc_0050 f
+left join (select distinct file_id, object_type_id, record_id, how from pg_temp.export_file_owners) w on w.file_id = f.pc_0050_id
+left join pg_temp.export_names n on n.object_type_id = w.object_type_id and n.record_id = w.record_id
+left join meta.objects ob on ob.object_type_id = w.object_type_id
+where f.record_status in ('active', 'archived');
+\copy (select * from pg_temp.export_objects_csv order by code) to 'objects.csv' with (format csv, header)
+\copy (select * from pg_temp.export_properties_csv order by object, property) to 'properties.csv' with (format csv, header)
+\copy (select * from pg_temp.export_associations_csv order by created_at, association_id) to 'csv/associations.csv' with (format csv, header)
+\copy (select * from pg_temp.export_files_csv order by created_at, file_id, belongs_to_object, belongs_to_id) to 'files_index.csv' with (format csv, header)
+-- for README.txt
+\pset tuples_only on
+\pset format unaligned
+\o :work/counts.txt
+select format('  %-44s %10s', csv_file, records) from pg_temp.export_objects_csv order by code;
+select format('  %-44s %10s', 'csv/associations.csv', count(*)) from pg_temp.export_associations_csv;
+select format('  %-44s %10s', 'files_index.csv (stored files)', count(distinct file_id)) from pg_temp.export_files_csv;
+\o :work/migration.txt
+select coalesce(max(filename), '') from meta.migrations;
+-- the roles the row-level security policies name, for restoring the dump
+-- into another Postgres (README.txt)
+\o database/roles.sql
+select '-- Roles the row-level security policies of this database name. Run this before';
+select '-- pg_restore into a Postgres other than a ProfitPad install (README.txt).';
+select format('do $r$ begin if not exists (select from pg_roles where rolname = %L) then create role %I nologin; end if; end $r$;', r.rolname, r.rolname)
+from (select distinct r.rolname from pg_policy p cross join unnest(p.polroles) as x(oid) join pg_roles r on r.oid = x.oid order by 1) r;
+\o
+commit;
+SQL
+    ) || die "writing the CSVs failed (see above); nothing was written to /export"
+    echo "export: database (pg_dump -Fc)"
+    pg_dump -Fc -d "$PGDATABASE" -f "$stage/database/profitpad_crm_db.dump" || die "pg_dump failed (see above); nothing was written to /export"
+    nfiles="$(find /data/files -type f | wc -l | tr -d ' ')"
+    fbytes="$(du -sb /data/files | cut -f1)"
+    pgver="$(psql -X -At -c 'show server_version' | cut -d' ' -f1)"
+    cat > "$stage/README.txt" <<EOF
+ProfitPad CRM export
+====================
+
+CRM address:     ${PCRM_URL:-(not recorded)}
+Install name:    ${PCRM_INSTANCE:-(default)}
+Exported at:     $stamp (UTC)
+Database:        $PGDATABASE, Postgres $pgver, last migration $(cat "$work/migration.txt")
+Encrypted:       $([[ "$mode" == encrypt ]] && echo "yes, the archive this folder came from (gpg, AES-256)" || echo "no")
+
+This folder holds everything the CRM stored: every record, every association
+between records, every uploaded file, and a full copy of the database.
+
+What is here
+------------
+
+README.txt
+  This file.
+
+objects.csv
+  One row per object (contacts, companies, deals, your custom objects and the
+  rest): its name, its CSV file and how many records went into it.
+
+properties.csv
+  One row per property of each object: its name in the CSVs, its label in
+  the CRM, its type and description. Archived properties are listed too;
+  their values are in the database dump, not in the CSVs.
+
+csv/<object>.csv
+  The records of one object, one row each, active and archived (the
+  record_status column says which). Merged and deleted records are not in
+  the CSVs; they are in the database dump.
+  - <object>_id (for example pc_0010_id) is the record's id. The same ids
+    appear in csv/associations.csv and files_index.csv.
+  - Dropdowns: the column holds the stored value and <property>__label the
+    text people saw in the CRM.
+  - Several values in one cell (multi-select dropdowns, file properties,
+    lists of ids) are separated by "; ".
+  - <property>__all columns (emails, phones) hold every value as JSON.
+  - Times are UTC, written as 2026-11-30 14:05:00+00.
+  - Files are UTF-8 CSV with a header row. In Excel use Data > From Text/CSV
+    and pick UTF-8, so accented letters come through.
+
+csv/associations.csv
+  One row per association between two records: from_object and from_id,
+  to_object and to_id, both records' names, and the association's label as
+  seen from each side (label from the "from" record, inverse_label from the
+  "to" record). Associations with a merged or deleted record are left out.
+
+files_index.csv
+  One row per stored file and record it belongs to: file_id, the file's
+  name, type and size, path_in_archive (where its bytes are in files/), and
+  belongs_to_object, belongs_to_id and belongs_to_name. "how" says whether
+  the file is associated with the record or held in one of its file
+  properties. A file that belongs to no record has one row with those
+  columns empty; a file that belongs to several records has one row each.
+  Files in files/ are stored under their id, without their name or
+  extension: use this list to find them. (csv/files.csv lists the same files
+  as CRM records, one row each, without the records they belong to.)
+
+files/
+  The stored files exactly as the CRM kept them ($nfiles files, $fbytes bytes):
+  files/blobs/<last two characters of the id>/<id>. files/uploads holds
+  uploads that never finished.
+
+database/profitpad_crm_db.dump
+  The whole database, made with pg_dump -Fc (Postgres $pgver): records in every
+  state, the history of every change, settings, users and roles, custom
+  views and automations, the security log. Restore it into Postgres $pgver or
+  newer:
+    createdb crm
+    psql -d crm -f database/roles.sql
+    pg_restore --no-owner --no-privileges -d crm database/profitpad_crm_db.dump
+  database/roles.sql creates the few roles (without logins) that the
+  database's row-level security policies name. Without them pg_restore
+  reports errors for those policies and skips them; every row still loads.
+  Into a new ProfitPad CRM install, use its restore command instead
+  (docs/self-hosting.md, "Restoring"), which keeps users and permissions.
+  Secrets the CRM stored for connected apps are encrypted with the install's
+  MASTER_ENCRYPTION_KEY (in its .env file), which is not in this export.
+
+SHA256SUMS
+  A SHA-256 checksum of every file above. To check that nothing changed:
+    sha256sum -c SHA256SUMS
+
+Counts
+------
+
+$(cat "$work/counts.txt")
+EOF
+    echo "export: checksums"
+    {
+      (cd "$stage" && find . -type f ! -name SHA256SUMS -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sed 's#  \./#  #')
+      (cd /data && find files -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum)
+    } > "$work/SHA256SUMS" || die "writing checksums failed"
+    mv "$work/SHA256SUMS" "$stage/SHA256SUMS"
+    out="/export/$name.tar.gz"
+    [[ "$mode" == encrypt ]] && out="$out.gpg"
+    echo "export: writing $(basename "$out")"
+    # tar exits 1 when a file changed while it was read: still a usable archive
+    pack() {
+      { tar -czf - --transform "s,^,$name/,S" -C "$stage" README.txt SHA256SUMS objects.csv properties.csv files_index.csv csv database \
+          -C /data files || [[ $? -eq 1 ]]; }
+    }
+    if [[ "$mode" == encrypt ]]; then
+      export GNUPGHOME="$work/gnupg"; mkdir -m 700 "$GNUPGHOME"
+      pack | gpg --batch --yes --quiet --pinentry-mode loopback --passphrase-fd 3 \
+        --symmetric --cipher-algo AES256 --compress-algo none --output "$out.partial" 3<<<"$pass" \
+        || { rm -f "$out.partial"; die "writing the archive failed (see above)"; }
+    else
+      pack > "$out.partial" || { rm -f "$out.partial"; die "writing the archive failed (see above)"; }
+    fi
+    mv "$out.partial" "$out"
+    (cd /export && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
+    chmod 600 "$out" "$out.sha256"
+    host_dir="${PCRM_EXPORT_DIR:-the export folder}"
+    echo
+    echo "Done: $host_dir/$(basename "$out") ($(stat -c %s "$out") bytes)"
+    echo "      $host_dir/$(basename "$out").sha256"
+    echo "SHA-256: $(cut -d' ' -f1 "$out.sha256")"
+    echo
+    if [[ "$mode" == encrypt ]]; then
+      echo "To open it: gpg --decrypt $(basename "$out") | tar -xzf -   (asks for the passphrase)"
+      echo "Send the passphrase separately from the archive."
+    else
+      echo "To open it: tar -xzf $(basename "$out")"
+      echo "This archive is NOT encrypted. Move it only over an encrypted connection."
+    fi
+    echo "Both files are owned by root, readable by root only. Hand them over, then delete"
+    echo "them from this server once the client confirms they arrived (docs/offboarding.md)."
+    ;;
   *)
-    sed -n '2,25p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'
     exit 1
     ;;
 esac

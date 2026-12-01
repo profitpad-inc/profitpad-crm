@@ -1,5 +1,7 @@
+import { readFile } from 'node:fs/promises';
 import type { FastifyInstance } from 'fastify';
-import { pool } from '../db.js';
+import { dbLoginState, pool } from '../db.js';
+import { reportingScope, setReportingUser } from '../reporting-scope.js';
 import { badRequest, forbidden } from '../errors.js';
 import { hasPermission, isSuperAdmin, requireRecentSignIn, type Principal } from '../auth.js';
 import { logEvent } from '../audit.js';
@@ -16,15 +18,39 @@ function requireSecurityAdmin(p: Principal): void {
   requireRecentSignIn(p);
 }
 
+// The last backup's result, written by the install's backup services
+// (deploy/install/docker-compose.yml, status.json); null when backups were
+// never set up or the file is not mounted (local development).
+const BACKUP_STATUS_FILE = process.env.PCRM_BACKUP_STATUS_FILE ?? '/data/backup-status/status.json';
+export async function backupStatus(file = BACKUP_STATUS_FILE): Promise<Record<string, unknown> | null> {
+  try {
+    const parsed = JSON.parse(await readFile(file, 'utf8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    const pick = (k: string) => (parsed[k] === undefined ? null : parsed[k]);
+    const size = (v: unknown) => (v && typeof v === 'object' ? { file: (v as { file?: unknown }).file ?? null, bytes: (v as { bytes?: unknown }).bytes ?? null } : null);
+    return {
+      state: pick('state'), started_at: pick('started_at'), finished_at: pick('finished_at'), last_success_at: pick('last_success_at'),
+      target: pick('target'), retention_days: pick('retention_days'), database: size(parsed.database), files: size(parsed.files),
+      warning: pick('warning'), error: pick('error')
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function overview() {
-  const [s, agreed, domains, used, reporting] = await Promise.all([
+  const [s, agreed, domains, used, reporting, scope, backup, filesNotPhi] = await Promise.all([
     securitySettings(),
     pool.query('select vendor, confirmed_by, confirmed_at, note from auth.vendor_agreements'),
     pool.query('select domain, added_by, added_at from auth.outbound_domains order by domain'),
     vendorsInUse(),
-    // the read-only reporting login reads every row, past roles and hidden
-    // properties (docs/RULES.md); Strict mode warns while it can sign in
-    pool.query("select rolcanlogin from pg_roles where rolname = 'reporting_reader'")
+    // the read-only reporting login reads as the user picked below (migration 0181)
+    pool.query("select rolcanlogin from pg_roles where rolname = 'reporting_reader'"),
+    reportingScope(),
+    backupStatus(),
+    // files not marked as PHI (migration 0176), for "Mark every file as PHI"
+    pool.query(`select count(*)::int as n from crm.pc_0050 where record_status in ('active', 'archived') and not coalesce(contains_phi, '{}') @> '{true}'`)
+      .then((r) => r.rows[0].n as number, () => null)
   ]);
   const byVendor = new Map(agreed.rows.map((r) => [r.vendor as string, r]));
   const vendors = (Object.keys(VENDORS) as Vendor[]).map((id) => {
@@ -50,7 +76,12 @@ async function overview() {
     // services set up and in use that Strict mode stops sending to
     locked: vendors.filter((v) => v.locked && v.in_use).map((v) => v.id),
     outbound_domains: domains.rows,
-    reporting_login: Boolean(reporting.rows[0]?.rolcanlogin)
+    reporting_login: Boolean(reporting.rows[0]?.rolcanlogin),
+    reporting_scope: scope,
+    // the API's own database login, and what it can do beyond pc_api
+    db_login: dbLoginState(),
+    backup,
+    files_not_phi: filesNotPhi
   };
 }
 
@@ -103,6 +134,21 @@ export async function strictModeRoutes(app: FastifyInstance) {
     await pool.query(`update auth.security_settings set ${sets.join(', ')}, updated_by = $${params.length}, updated_at = now() where id`, params);
     forgetSecuritySettings();
     await logEvent(req, 'settings.updated', { target: { type: 'setting', id: 'security' }, details });
+    return overview();
+  });
+
+  // Who the reporting login reads as (null: nobody, it reads no records)
+  app.put<{ Body: { user_id?: unknown } }>('/v1/security/reporting', async (req) => {
+    const p = req.principal!;
+    requireSecurityAdmin(p);
+    const userId = req.body?.user_id;
+    if (userId !== null && (typeof userId !== 'string' || !/^[0-9a-f]{10}$/.test(userId))) throw badRequest('user_id must be a user id, or null for nobody');
+    if (userId) {
+      const { rows } = await pool.query(`select 1 from crm.pc_0000 where pc_0000_id = $1 and record_status = 'active'`, [userId]);
+      if (!rows.length) throw badRequest('no active user with that id');
+    }
+    await setReportingUser(userId, p.actor);
+    await logEvent(req, 'settings.updated', { target: { type: 'setting', id: 'reporting_login' }, details: { user_id: userId } });
     return overview();
   });
 

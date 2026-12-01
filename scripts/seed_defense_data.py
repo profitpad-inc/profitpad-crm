@@ -158,7 +158,8 @@ class Seeder(base.Generator):
 
     def load_users(self):
         res = self.call("GET", "/v1/objects/users?limit=100")
-        self.users = [r["id"] for r in res.get("results", [])]
+        # people only: the built-in Automations user cannot own records
+        self.users = [r["id"] for r in res.get("results", []) if "automation" not in str((r.get("properties") or {}).get("user_type") or "")]
         print("  using %d existing users as owners" % len(self.users))
 
     def user(self):

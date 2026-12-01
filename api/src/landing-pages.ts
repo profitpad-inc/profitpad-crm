@@ -9,6 +9,7 @@ import { fetchPublic, publicHttpsUrl } from './safe-fetch.js';
 import { deriveKey } from './secret-box.js';
 import { applyEdits, sourceExcerpt, type SourceEdit } from './views.js';
 import { getBrowser, slot } from './render.js';
+import { cspSources, hostAllowed, ownOrigins, STRICT_MODE } from './strict-mode.js';
 
 // Landing pages (migration 0118): public pages written as plain HTML, opened
 // at /p/page/<slug> without signing in. Admins' AI writes them through the
@@ -551,10 +552,46 @@ export function draftPageOut(page: LandingPageRow) {
   return { slug: page.slug, title: pageTitle(page, page.draft_html), html_url: draftHtmlUrl(page), draft: true };
 }
 
+const originOf = (url: string) => {
+  try {
+    return url ? new URL(url).origin : '';
+  } catch {
+    return '';
+  }
+};
+
+// Strict mode (strict-mode.ts): what a page may load. 'self' is the host the
+// HTML comes from; the CRM's own addresses serve embed.js, CRM forms and
+// uploaded assets (/files/...); everything else only from the allowed domains
+// (Settings > Security), https only. Inline scripts and styles stay allowed
+// (the helper script and pages' own code), and so does eval (some embed
+// libraries need it): none of them can reach a host the list does not allow.
+function strictSources(domains: string[]): string[] {
+  return ["'self'", ...ownOrigins(), ...cspSources(domains)];
+}
+
+export function strictPageDirectives(domains: string[]): string[] {
+  const src = strictSources(domains).join(' ');
+  return [
+    `default-src ${src}`,
+    `script-src ${src} 'unsafe-inline' 'unsafe-eval'`,
+    `style-src ${src} 'unsafe-inline'`,
+    `img-src ${src} data: blob:`,
+    `font-src ${src} data:`,
+    `media-src ${src} data: blob:`,
+    `frame-src ${src}`,
+    `connect-src ${src}`,
+    `form-action ${src}`,
+    "object-src 'none'"
+  ];
+}
+
 // Sandbox flags for the HTML: scripts, forms, popups that open normally,
 // links that leave the page (on a click), video and downloads. Never
-// allow-same-origin on the CRM's own host.
-export function pageCsp(sameOrigin: boolean, draft: boolean): string {
+// allow-same-origin on the CRM's own host. strictDomains: in Strict mode the
+// allowed domains (strictSourceDomains), which also limits what the page may
+// load; null (Strict mode off) leaves loading open, as before.
+export function pageCsp(sameOrigin: boolean, draft: boolean, strictDomains: string[] | null = null): string {
   const flags = [
     'allow-scripts', 'allow-forms', 'allow-popups', 'allow-popups-to-escape-sandbox', 'allow-modals', 'allow-downloads',
     'allow-presentation', 'allow-pointer-lock', 'allow-orientation-lock', 'allow-top-navigation-by-user-activation',
@@ -563,7 +600,11 @@ export function pageCsp(sameOrigin: boolean, draft: boolean): string {
   // a published page may be framed anywhere (the shell itself can be embedded
   // on a website); a draft only by the CRM
   const ancestors = draft ? (uiOrigin ? `'self' ${uiOrigin}` : "'self'") : '*';
-  return `sandbox ${flags.join(' ')}; frame-ancestors ${ancestors}`;
+  return [
+    `sandbox ${flags.join(' ')}`,
+    ...(strictDomains ? strictPageDirectives(strictDomains) : []),
+    `frame-ancestors ${ancestors}`
+  ].join('; ');
 }
 
 // A small script put at the top of every page:
@@ -698,6 +739,14 @@ export function renderRequestAllowed(raw: string): boolean {
   return publicHttpsUrl(raw) !== null;
 }
 
+// Strict mode: the CRM's own addresses and the allowed domains only, as the
+// page's CSP lets a visitor's browser load. Always true outside Strict mode.
+async function renderHostAllowed(raw: string): Promise<boolean> {
+  if (!STRICT_MODE) return true;
+  if (ownOrigins().includes(originOf(raw))) return true;
+  return hostAllowed(raw);
+}
+
 export interface PageRenderOptions {
   width?: number;
   height?: number;
@@ -772,7 +821,8 @@ export async function renderPage(page: LandingPageRow, o: PageRenderOptions = {}
         const req = route.request();
         const url = req.url();
         if (url.startsWith('data:') || url.startsWith('blob:') || url === 'about:blank') return route.continue();
-        if (!renderRequestAllowed(url) || requests >= MAX_REQUESTS || totalBytes >= MAX_TOTAL_BYTES) {
+        // in Strict mode only what a visitor's browser may load (pageCsp)
+        if (!renderRequestAllowed(url) || !(await renderHostAllowed(url)) || requests >= MAX_REQUESTS || totalBytes >= MAX_TOTAL_BYTES) {
           blocked.add(url.slice(0, 200));
           return route.abort('blockedbyclient');
         }
@@ -844,7 +894,7 @@ export async function renderPage(page: LandingPageRow, o: PageRenderOptions = {}
           not_loaded_here: [...blocked].slice(0, 20),
           hidden_areas: hidden.length ? hidden : undefined,
           note: [
-            blocked.size ? 'not_loaded_here lists addresses this checker does not load (not https on a public host, or over its request limit). They may still work for visitors.' : '',
+            blocked.size ? `not_loaded_here lists addresses this checker does not load (not https on a public host, or over its request limit${STRICT_MODE ? ', or, in Strict mode, not on an allowed domain: visitors cannot load those either until an admin adds the domain in Settings > Security' : ''}). Apart from Strict mode ones, they may still work for visitors.` : '',
             hidden.length ? `hidden_areas lists large parts of the page that are invisible (opacity 0 or visibility hidden)${settle ? ' even after scrolling through the page' : ''}. If they are meant to appear on scroll, check them with full_page or scroll_y; if not, they are a bug.` : ''
           ].filter(Boolean).join(' ') || undefined
         }

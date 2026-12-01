@@ -240,6 +240,8 @@ begin
   perform meta._test_expect_error($$select meta._create_object_table('pc_0099', 'x', 'X', 'Xs', 'native', null)$$, 'permission denied');
 end $t$;
 reset role;
+-- the reporting login reads as an admin here (migration 0181)
+update auth.reporting_scope set access = 'all';
 set local role pc_reader;
 do $t$
 begin

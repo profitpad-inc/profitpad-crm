@@ -15,6 +15,7 @@ import { callFromTemplate, guardedLookup } from './integrations.js';
 import { formatProperty } from './format.js';
 import { getBrowser, slot } from './render.js';
 import { primaryValue } from './multi-values.js';
+import { hostAllowed, STRICT_MODE } from './strict-mode.js';
 
 // Document templates (migration 0075, pc_0057): how a record is drawn as a
 // document. Each template is for one object type (quotes for now) and is an
@@ -513,7 +514,9 @@ async function fillStrings(v: unknown, data: TemplateData): Promise<unknown> {
 const MAX_IMAGE = 3 * 1024 * 1024;
 const images = new Map<string, { url: string | null; at: number }>();
 
-function fetchImage(url: string, redirects = 2): Promise<string | null> {
+async function fetchImage(url: string, redirects = 2): Promise<string | null> {
+  // Strict mode: only allowed domains, redirects included
+  if (!(await hostAllowed(url))) return null;
   return new Promise((resolve) => {
     let u: URL;
     try {
@@ -598,18 +601,43 @@ export async function imageData(raw: string): Promise<string | null> {
 const IMG_SRC = /(<img\b[^>]*?\bsrc\s*=\s*)(["'])(https?:\/\/[^"']+)\2/gi;
 const CSS_URL = /url\(\s*(["']?)(https?:\/\/[^"')\s]+)\1\s*\)/gi;
 
+// In Strict mode an image on a domain that is not allowed (Settings >
+// Security) is neither fetched by the server nor left for the reader's
+// browser: its address becomes an empty image, since a template may put
+// record values in an image address (a barcode service, say).
+const BLANK_IMAGE = 'data:image/gif;base64,R0lGODlhAQABAAAAACH5BAEKAAEALAAAAAABAAEAAAICTAEAOw==';
+
 export async function inlineImages(html: string, warnings: string[]): Promise<string> {
   const urls = new Set<string>();
   for (const m of html.matchAll(IMG_SRC)) urls.add(m[3]);
   for (const m of html.matchAll(CSS_URL)) urls.add(m[2]);
   if (urls.size > 60) warnings.push(`the page has ${urls.size} outside images; only the first 60 are shown`);
   const found = new Map<string, string | null>();
-  await Promise.all([...urls].slice(0, 60).map(async (u) => found.set(u, await imageData(u))));
-  for (const [u, d] of found) if (!d) warnings.push(`image could not be loaded: ${u.slice(0, 200)}`);
+  await Promise.all([...urls].map(async (u, i) => {
+    const raw = u.replace(/&amp;/g, '&');
+    // bundled fonts and barcodes are drawn here, never fetched
+    if (STRICT_MODE && !localFont(raw) && !BARCODE_RE.test(raw) && !(await hostAllowed(raw))) {
+      warnings.push(`image not loaded: Strict mode is on and ${hostOf(u)} is not an allowed domain (Settings > Security): ${u.slice(0, 200)}`);
+      found.set(u, BLANK_IMAGE);
+      return;
+    }
+    if (i >= 60) return;
+    const d = await imageData(u);
+    if (!d) warnings.push(`image could not be loaded: ${u.slice(0, 200)}`);
+    found.set(u, d);
+  }));
   return html
     .replace(IMG_SRC, (all, pre, q, u) => (found.get(u) ? `${pre}${q}${found.get(u)}${q}` : all))
     .replace(CSS_URL, (all, _q, u) => (found.get(u) ? `url("${found.get(u)}")` : all));
 }
+
+const hostOf = (url: string) => {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return url.slice(0, 100);
+  }
+};
 
 // ---- drawing ---------------------------------------------------------------------------
 

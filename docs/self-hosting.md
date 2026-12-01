@@ -4,6 +4,8 @@ How to run your own copy of ProfitPad on one Linux server, from published images
 
 Storing health records (PHI)? Work through [hipaa.md](hipaa.md) as well: it is the checklist for the cloud account, the server, sign-in, Strict mode and integrations.
 
+Taking an install down for good (a client leaving)? [offboarding.md](offboarding.md): a full export for the client, `install.sh --destroy` on the server, the bucket, logs, disks and snapshots, and a certificate of destruction.
+
 ## What runs where
 
 Everything runs in Docker, from `docker-compose.yml`:
@@ -16,6 +18,7 @@ Everything runs in Docker, from `docker-compose.yml`:
 | `db` | Postgres 15, reachable only inside Docker |
 | `renderer` | headless Chromium; prints quote PDFs and renders custom views, with no internet access |
 | `backup`, `backup-bucket`, `restore` | nightly encrypted backups to your bucket, and restoring them ([Backups](#backups)); never started by `up`, the backup timer runs them |
+| `export` | one archive of everything (CSV per object, associations, the stored files, a `pg_dump`, a README) for a client who leaves ([offboarding.md](offboarding.md)); never started by `up` |
 
 Images come from `ghcr.io/profitpad-inc/profitpad-crm-*`. Data lives in Docker volumes: `pcrm_db_data` (the database), `pcrm_files` (uploads), `pcrm_caddy_data` (certificates), `pcrm_backup` (backups on their way to or from your bucket) and `pcrm_backup_status` (the last backup's result).
 
@@ -192,7 +195,9 @@ Each run writes its result to `status.json` on the `pcrm_backup_status` volume, 
 }
 ```
 
-`state` is `ok`, `error` (with `error` saying why) or `running`. `last_success_at` carries over from the last good run, so a failed night still shows when the last good backup was. A run that cannot start at all (Docker down, an image that cannot be pulled) writes nothing, so treat a `started_at` older than a day as a missed backup. To read it on the server: `sudo docker run --rm -v pcrm_backup_status:/s alpine cat /s/status.json`.
+`state` is `ok`, `error` (with `error` saying why) or `running`. `last_success_at` carries over from the last good run, so a failed night still shows when the last good backup was. A run that cannot start at all (Docker down, an image that cannot be pulled) writes nothing, so treat a `started_at` older than a day as a missed backup. To read it on the server: `sudo docker run --rm -v pcrm_backup_status:/s alpine cat /s/status.json`. Settings > Security > Backups shows the same, and flags a last good backup older than 36 hours.
+
+Database on another host: the API normally reaches Postgres over the install's private Docker network. If you point it at a database elsewhere, set `PCRM_DB_SSL=verify-full` (and `PCRM_DB_SSL_CA=/path/to/ca.pem` if the server's certificate is not from a public CA) or `PCRM_DB_SSL=require` in `.env`.
 
 ### Restoring
 

@@ -422,6 +422,40 @@
         "--strictPort"
       ],
       "port": 5227
+    },
+    {
+      "name": "api-phone-preview",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "PGHOST=127.0.0.1",
+        "PGPORT=5541",
+        "PGUSER=pc_migrator",
+        "PGDATABASE=profitpad_crm_db",
+        "PORT=3074",
+        "UI_URL=http://localhost:5241",
+        "npm",
+        "--prefix",
+        "api",
+        "start"
+      ],
+      "port": 3074
+    },
+    {
+      "name": "web-phone-preview",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "API_URL=http://127.0.0.1:3074",
+        "npm",
+        "--prefix",
+        "web",
+        "run",
+        "dev",
+        "--",
+        "--port",
+        "5241",
+        "--strictPort"
+      ],
+      "port": 5241
     }
   ]
 }

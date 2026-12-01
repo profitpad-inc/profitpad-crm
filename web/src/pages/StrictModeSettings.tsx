@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api } from '../lib/api';
+import { api, type SearchResult } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { confirmDialog, promptDialog } from '../components/confirm';
 import { EmptyState, SaveBar, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
@@ -32,7 +32,39 @@ interface State {
   locked: string[];
   outbound_domains: { domain: string; added_by: string; added_at: string }[];
   reporting_login: boolean;
+  // who the reporting login reads as (migration 0181)
+  reporting_scope: { user_id: string | null; user_name: string | null; access: 'all' | 'restricted' | 'none'; refreshed_at: string | null };
+  // the API's own database login (api/src/db.ts checkDbLogin)
+  db_login: { login: string; problems: string[] } | null;
+  // the last backup (deploy/install/docker-compose.yml, status.json); null: never set up
+  backup: BackupStatus | null;
+  // files not marked as PHI (null: no PHI files in this CRM)
+  files_not_phi: number | null;
 }
+
+interface BackupStatus {
+  state: 'ok' | 'error' | 'running' | null;
+  started_at: string | null;
+  finished_at: string | null;
+  last_success_at: string | null;
+  target: string | null;
+  retention_days: number | null;
+  database: { file: string | null; bytes: number | null } | null;
+  files: { file: string | null; bytes: number | null } | null;
+  warning: string | null;
+  error: string | null;
+}
+
+const bytesLabel = (n: number | null | undefined) => {
+  if (n === null || n === undefined) return null;
+  const units = ['bytes', 'KB', 'MB', 'GB', 'TB'];
+  let v = n;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return `${i === 0 ? v : v.toFixed(1)} ${units[i]}`;
+};
+// a backup older than this many hours is shown as overdue (the job runs nightly)
+const BACKUP_STALE_HOURS = 36;
 
 // minutes without use, and hours after signing in (migration 0178)
 const IDLE_CHOICES = [15, 30, 60, 120, 240, 480, 1440, 4320, 10080, 20160, 43200];
@@ -50,6 +82,8 @@ export function StrictModeSettings() {
   const [maxHours, setMaxHours] = useState<string>('');
   const [retention, setRetention] = useState<string>('');
   const [domain, setDomain] = useState('');
+  const [reportingUser, setReportingUser] = useState<string>('none');
+  const [users, setUsers] = useState<{ id: string; name: string }[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -58,11 +92,19 @@ export function StrictModeSettings() {
     setIdle(s.idle_minutes === null ? 'default' : String(s.idle_minutes));
     setMaxHours(s.max_session_hours === null ? 'default' : String(s.max_session_hours));
     setRetention(String(s.access_log_days));
+    setReportingUser(s.reporting_scope?.user_id ?? 'none');
   }, []);
 
   useEffect(() => {
     api<State>('GET', '/v1/security/settings').then(load).catch((err) => setError((err as Error).message));
   }, [load]);
+
+  useEffect(() => {
+    if (!canEdit) return;
+    api<SearchResult>('QUERY', '/v1/objects/users/search', { limit: 500, properties: ['name', 'email'], sorts: [{ property: 'name', direction: 'asc' }] })
+      .then((res) => setUsers(res.results.map((u) => ({ id: u.id, name: String(u.properties.name || u.properties.email || `User ${u.id}`) }))))
+      .catch(() => setUsers([]));
+  }, [canEdit]);
 
   async function call(method: string, path: string, body: unknown, done: string) {
     setBusy(true);
@@ -101,13 +143,66 @@ export function StrictModeSettings() {
     }
   }
 
+  async function markAllPhi(n: number) {
+    const ok = await confirmDialog(
+      `Mark all ${n} ${n === 1 ? 'file' : 'files'} not yet marked as PHI? Their public links stop working, and only people whose roles open PHI files can see them. Files are then unmarked one at a time, on each file.`,
+      { title: 'Mark every file as PHI', confirmLabel: 'Mark as PHI' }
+    );
+    if (!ok) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await api<{ marked: number }>('POST', '/v1/files/phi', { all: true });
+      load(await api<State>('GET', '/v1/security/settings'));
+      toast(`${res.marked} ${res.marked === 1 ? 'file' : 'files'} marked as PHI.`);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
   const description = 'How often people sign in, and settings for CRMs that hold sensitive data, such as health records. Strict mode is turned on by whoever runs the server, in the install settings.';
   if (!state) {
     return <SettingsPage title="Security" description={description}>{error ? <div className="error">{error}</div> : <TableSkeleton rows={4} />}</SettingsPage>;
   }
   const idleSaved = state.idle_minutes === null ? 'default' : String(state.idle_minutes);
   const maxSaved = state.max_session_hours === null ? 'default' : String(state.max_session_hours);
-  const dirty = idle !== idleSaved || maxHours !== maxSaved || retention !== String(state.access_log_days);
+  const reportingSaved = state.reporting_scope?.user_id ?? 'none';
+  const settingsDirty = idle !== idleSaved || maxHours !== maxSaved || retention !== String(state.access_log_days);
+  const reportingDirty = reportingUser !== reportingSaved;
+  const dirty = settingsDirty || reportingDirty;
+  const reportingOptions = [
+    { value: 'none', label: 'Nobody (reads no records)' },
+    ...(users ?? []).map((u) => ({ value: u.id, label: u.name })),
+    ...(reportingSaved !== 'none' && !(users ?? []).some((u) => u.id === reportingSaved)
+      ? [{ value: reportingSaved, label: state.reporting_scope?.user_name ?? `User ${reportingSaved}` }] : [])
+  ];
+  async function save() {
+    setBusy(true);
+    setError(null);
+    try {
+      let s: State | null = null;
+      if (settingsDirty) {
+        s = await api<State>('PUT', '/v1/security/settings', { idle_minutes: idle === 'default' ? null : Number(idle), max_session_hours: maxHours === 'default' ? null : Number(maxHours), access_log_days: Number(retention) });
+      }
+      if (reportingDirty) {
+        s = await api<State>('PUT', '/v1/security/reporting', { user_id: reportingUser === 'none' ? null : reportingUser });
+      }
+      if (s) load(s);
+      toast('Security settings saved.');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const backup = state.backup;
+  const backupSizes = [
+    backup?.database?.bytes != null ? `database ${bytesLabel(backup.database.bytes)}` : null,
+    backup?.files?.bytes != null ? `files ${bytesLabel(backup.files.bytes)}` : null
+  ].filter((x): x is string => x !== null);
+  const backupStale = backup?.last_success_at ? Date.now() - new Date(backup.last_success_at).getTime() > BACKUP_STALE_HOURS * 3600_000 : true;
   const withCurrent = (choices: number[], saved: number | null) => (saved === null || choices.includes(saved) ? choices : [...choices, saved].sort((a, b) => a - b));
 
   return (
@@ -128,9 +223,20 @@ export function StrictModeSettings() {
             Held back until an agreement is confirmed: {state.vendors.filter((v) => state.locked.includes(v.id)).map((v) => v.name).join(', ')}.
           </div>
         )}
-        {state.strict_mode && state.reporting_login && (
+        {state.files_not_phi !== null && (state.strict_mode || state.files_not_phi > 0) && (
+          <SettingRow
+            label="Files not marked as PHI"
+            hint="Files uploaded before PHI files existed, or uploaded as not PHI, open for anyone who can read them. In a CRM that holds health information, mark them all, then unmark the ones that hold none."
+          >
+            <span>
+              {state.files_not_phi}
+              {canEdit && state.files_not_phi > 0 && <> <button className="btn" disabled={busy} onClick={() => markAllPhi(state.files_not_phi!)}>Mark all as PHI</button></>}
+            </span>
+          </SettingRow>
+        )}
+        {state.db_login && state.db_login.problems.length > 0 && (
           <div className="callout warn">
-            The read-only reporting login (reporting_reader) can sign in to the database. It reads every record, whatever the roles and hidden properties allow. The server admin can turn it off with ALTER ROLE reporting_reader NOLOGIN.
+            The CRM connects to its database as {state.db_login.login}, which {state.db_login.problems.join(' and ')}. The server admin should connect it as pc_api_login, as the install kit does.{state.strict_mode ? '' : ' In Strict mode the CRM will not start this way.'}
           </div>
         )}
       </SettingsSection>
@@ -171,7 +277,7 @@ export function StrictModeSettings() {
 
       <SettingsSection
         title="Allowed domains"
-        description="In Strict mode, webhooks and view integrations only send to these domains (each covers its subdomains). Without Strict mode, this list is not used."
+        description="In Strict mode, webhooks and view integrations only send to these domains, and landing pages, images in the CRM and images in document templates only load from the CRM and these domains (each covers its subdomains). Without Strict mode, this list is not used."
       >
         {state.outbound_domains.length === 0
           ? <EmptyState compact title="No domains">Webhooks and view integrations send nothing while Strict mode is on.</EmptyState>
@@ -256,6 +362,47 @@ export function StrictModeSettings() {
         </SettingRow>
       </SettingsSection>
 
+      <SettingsSection
+        title="Reporting login"
+        description="The read-only database login for reporting tools (reporting_reader) sees what the person picked here may see: their records, and none of the properties their roles hide. Changes to their roles and teams reach it within a minute."
+      >
+        <SettingRow
+          label="Reads as"
+          htmlFor="reporting-user"
+          hint={state.reporting_login
+            ? 'The login is turned on for this database.'
+            : 'The login is off. The server admin turns it on with ALTER ROLE reporting_reader LOGIN PASSWORD.'}
+        >
+          {canEdit
+            ? <Select id="reporting-user" value={reportingUser} onChange={setReportingUser} loading={users === null} options={reportingOptions} />
+            : <span>{state.reporting_scope?.user_name ?? 'Nobody'}</span>}
+        </SettingRow>
+      </SettingsSection>
+
+      <SettingsSection title="Backups" description="Nightly encrypted backups of the database and stored files, to the bucket the server admin set up.">
+        {!backup
+          ? <EmptyState compact title="No backups reported">The server admin sets them up with PCRM_BACKUP_TARGET in the install settings (.env). Until then nothing is backed up here.</EmptyState>
+          : (
+            <>
+              <SettingRow label="Last good backup" hint={backup.target ? `To ${backup.target}${backup.retention_days ? `, kept ${backup.retention_days} days` : ''}.` : undefined}>
+                {backup.last_success_at
+                  ? <StatusPill tone={backupStale ? 'warn' : 'on'}>{when(backup.last_success_at)}</StatusPill>
+                  : <StatusPill tone="warn">None yet</StatusPill>}
+              </SettingRow>
+              <SettingRow label="Last run">
+                <span>
+                  {backup.state === 'running' ? 'Running' : backup.state === 'error' ? 'Failed' : 'Finished'}
+                  {backup.finished_at ? `, ${when(backup.finished_at)}` : backup.started_at ? `, started ${when(backup.started_at)}` : ''}
+                  {backupSizes.length > 0 && ` (${backupSizes.join(', ')})`}
+                </span>
+              </SettingRow>
+              {backup.state === 'error' && backup.error && <div className="callout warn">The last backup failed: {backup.error}</div>}
+              {backup.state !== 'error' && backupStale && backup.last_success_at && <div className="callout warn">No backup has finished in the last {BACKUP_STALE_HOURS} hours.</div>}
+              {backup.warning && <div className="callout warn">{backup.warning}</div>}
+            </>
+          )}
+      </SettingsSection>
+
       <SettingsSection title="Record views">
         <SettingRow
           label="Keep the log of who opened records for"
@@ -275,9 +422,8 @@ export function StrictModeSettings() {
 
       {canEdit && (
         <SaveBar dirty={dirty} error={error}>
-          <button className="btn" disabled={!dirty || busy} onClick={() => { setIdle(idleSaved); setMaxHours(maxSaved); setRetention(String(state.access_log_days)); }}>Discard</button>
-          <button className="btn primary" disabled={!dirty || busy}
-            onClick={() => call('PUT', '/v1/security/settings', { idle_minutes: idle === 'default' ? null : Number(idle), max_session_hours: maxHours === 'default' ? null : Number(maxHours), access_log_days: Number(retention) }, 'Security settings saved.')}>Save</button>
+          <button className="btn" disabled={!dirty || busy} onClick={() => { setIdle(idleSaved); setMaxHours(maxSaved); setRetention(String(state.access_log_days)); setReportingUser(reportingSaved); }}>Discard</button>
+          <button className="btn primary" disabled={!dirty || busy} onClick={save}>Save</button>
         </SaveBar>
       )}
       {!canEdit && error && <div className="error">{error}</div>}

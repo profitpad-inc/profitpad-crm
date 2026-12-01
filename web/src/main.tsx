@@ -30,6 +30,7 @@ import { CustomView } from './pages/CustomView';
 import { CardScanner } from './pages/CardScanner';
 import { SignedInAsBanner } from './components/SignedInAsBanner';
 import { StrictModeBanner } from './components/StrictModeBanner';
+import { StrictContentPolicy } from './components/StrictContentPolicy';
 import { IdleSignOut } from './components/IdleSignOut';
 import { applyMode, getColorMode, resolveMode } from './lib/theme';
 import { Loading } from './components/Loading';
@@ -47,6 +48,7 @@ function Layout() {
         <div className="main-col">
           <SignedInAsBanner />
           <StrictModeBanner />
+          <StrictContentPolicy />
           <IdleSignOut />
           <Crumbs mobile={mobile} />
           <main className="main">

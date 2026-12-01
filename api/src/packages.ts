@@ -9,7 +9,7 @@ import type { Principal } from './auth.js';
 import { checkUrl, KEY_RE } from './integrations.js';
 import { open, seal, secretBoxReady } from './secret-box.js';
 import { checkQueriesOn, checkViewOn, parseQueries } from './views.js';
-import { getRegistry } from './registry.js';
+import { getRegistry, type Registry } from './registry.js';
 import { compileAutomation } from './automations/compile.js';
 import { parseConfig as parseAutomationConfig } from './automations/model.js';
 import { checkTemplate, parseSources, sourcesText, TEMPLATE_OBJECTS } from './templates.js';
@@ -425,6 +425,9 @@ interface Ctx {
   settings: Record<string, string>;
   principal?: Principal;
   actor: string;
+  // read before the transaction starts (installPackage): the registry loads on other connections, which
+  // would wait forever on a table this install has already altered (users, when it adds a property to them)
+  registry?: Registry;
   secret?: InstallResult['secret'];
 }
 
@@ -729,7 +732,8 @@ async function loadAutomationFiles(name: string, key: string): Promise<{ source:
 // Automations, matched on key: one that exists is left alone. New ones go in
 // as drafts that are off, with a draft version, never published here.
 async function installAutomations(ctx: Ctx, m: Manifest): Promise<void> {
-  const reg = await getRegistry();
+  const reg = ctx.registry;
+  if (!reg) throw new Error('installAutomations needs ctx.registry');
   for (const a of m.automations ?? []) {
     const target = `${a.key} (${a.name})`;
     const files = await loadAutomationFiles(m.name, a.key);
@@ -997,10 +1001,11 @@ export async function installPackage(name: string, opts: { dryRun?: boolean; ctx
   const m = await loadManifest(name);
   const dryRun = opts.dryRun === true;
   const settings = readSettings(m, opts.settings);
+  const registry = m.automations?.length ? await getRegistry() : undefined;
   return withTx({ ...opts.ctx, source: 'package' }, async (c) => {
     const { rows: prev } = await c.query('select version from meta.packages where name = $1 for update', [m.name]);
     const ctx: Ctx = {
-      c, steps: [], items: [], dryRun, planned: new Map(), settings,
+      c, steps: [], items: [], dryRun, planned: new Map(), settings, registry,
       principal: opts.ctx.principal, actor: opts.ctx.principal?.actor ?? opts.ctx.actor ?? 'system:package'
     };
     await runManifest(ctx, m);

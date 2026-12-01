@@ -11,6 +11,8 @@
 #             nightly encrypted backups to your bucket and restoring them;
 #             never started by "up", run by the timer install.sh sets up
 #             (docs/self-hosting.md, "Backups")
+#   export    one archive of everything for a client who leaves; never
+#             started by "up" (docs/offboarding.md)
 #
 # Settings come from .env (addresses, sign-in, keys) and db.env (the Postgres
 # superuser password), both next to this file.
@@ -412,6 +414,40 @@ services:
     volumes:
       - pc_backup:/backup
       - ${PCRM_FILES_DIR:-pc_files}:/data/files
+    networks:
+      - db_net
+    logging: *logging
+
+  # ---- leaving ProfitPad (docs/offboarding.md) --------------------------------
+  # One archive of everything for the client to keep (db/entrypoint.sh,
+  # "export"): a CSV per object, associations, the stored files, a pg_dump
+  # and a README. Never started by "up" (profile export). Make the folder
+  # first; nothing is written anywhere else:
+  #   sudo mkdir -m 700 /srv/handover
+  #   sudo PCRM_EXPORT_DIR=/srv/handover docker compose run --rm export --encrypt
+  # --encrypt asks for a passphrase (or reads PCRM_EXPORT_PASSPHRASE);
+  # --no-encrypt writes a plain .tar.gz.
+  export:
+    image: ${PCRM_REGISTRY:-ghcr.io/profitpad-inc}/profitpad-crm-migrate:${PCRM_VERSION:-latest}
+    profiles: [export]
+    restart: "no"
+    user: root
+    env_file: db.env
+    environment:
+      PCRM_EXPORT_DIR: ${PCRM_EXPORT_DIR:-}
+      PCRM_EXPORT_PASSPHRASE: ${PCRM_EXPORT_PASSPHRASE:-}
+      PCRM_INSTANCE: ${PCRM_INSTANCE:-}
+      PCRM_URL: ${PCRM_URL:-}
+    entrypoint: ["/pcrm-db/entrypoint.sh", "export"]
+    volumes:
+      - ${PCRM_FILES_DIR:-pc_files}:/data/files:ro
+      # the host folder must exist: an unset PCRM_EXPORT_DIR fails here
+      # instead of writing into a folder nobody chose
+      - type: bind
+        source: ${PCRM_EXPORT_DIR:-./PCRM_EXPORT_DIR-is-not-set}
+        target: /export
+        bind:
+          create_host_path: false
     networks:
       - db_net
     logging: *logging

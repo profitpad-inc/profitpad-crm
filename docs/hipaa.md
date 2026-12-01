@@ -32,7 +32,8 @@ Vendor statements below were read on the vendors' own pages on 2026-11-30 and ar
 Strict mode makes the CRM refuse to send data out until an admin confirms an agreement with each outside service. While it is on (`api/src/strict-mode.ts`):
 
 - nothing is sent to an outside service until an admin confirms a data protection agreement (such as a BAA) with it, in Settings > Security;
-- webhooks and view integrations only reach domains an admin allowed;
+- webhooks and view integrations only reach domains an admin allowed, and landing pages, images in the CRM and images in document templates only load from the CRM and those domains (upload page assets to the CRM rather than allowing a CDN);
+- the CRM will not start if its database login can do more than the API needs (it must be `pc_api_login`, as the install kit sets it);
 - the MCP server and campaign tracking are off unless an admin turns them on;
 - (how often people sign in is set separately, by Super Admins in Settings > Security > Sign-in; Strict mode does not change it).
 
@@ -53,6 +54,8 @@ The CRM has no passwords: people sign in with Google or Microsoft, so **MFA is e
 - [ ] **Microsoft 365 / Entra ID:** either [security defaults](https://learn.microsoft.com/en-us/entra/fundamentals/security-defaults) (requires every user to register for MFA) or a Conditional Access policy that [requires MFA for all users](https://learn.microsoft.com/en-us/entra/identity/conditional-access/policy-all-users-mfa-strength). Conditional Access is a licensed Entra ID feature; which plans include it is **unverified** here, so check the client's licenses.
 - [ ] **Only the client's own accounts:** set `GOOGLE_ALLOWED_DOMAINS` or `MICROSOFT_ALLOWED_DOMAINS` (and `MICROSOFT_TENANT` to the client's tenant) in `.env`. For Google, make the OAuth consent screen "Internal".
 - [ ] **Roles:** give each user the narrowest role that works (Settings > Roles). Keep Super Admins to a few named people.
+- [ ] **Files already in the CRM:** Settings > Security > Strict mode shows how many files are not marked as PHI; "Mark all as PHI", then unmark the ones that hold none.
+- [ ] **Reporting login:** if a reporting tool reads the database as `reporting_reader`, pick in Settings > Security > Reporting login the person whose access it should have (nobody picked: it reads no records). Leave the login off (`NOLOGIN`, the default) unless it is needed.
 - [ ] **Leavers:** suspend them at the identity provider and deactivate them in Settings > Users on the same day.
 
 ## 5. Integrations
@@ -90,3 +93,11 @@ Each of these sends CRM data to another company. With PHI in the CRM, each needs
 - [ ] A BAA between the client and ProfitPad, if ProfitPad staff can reach the server or the data.
 - [ ] ProfitPad staff use named SSH keys or the provider's identity-aware access, under the client's cloud account, removable by the client.
 - [ ] Updates (`sudo bash install.sh`) are scheduled with the client, and each one is noted with the version.
+
+## 9. Leaving ProfitPad
+
+When the client stops using the CRM, or ends a contract under which ProfitPad manages it, follow [offboarding.md](offboarding.md):
+
+- [ ] **A full export first**, handed to the client and confirmed received and readable: a CSV per object, associations, the stored files with an index, and a `pg_dump` of the whole database, in one archive encrypted with a passphrase (`docker compose run --rm export --encrypt`).
+- [ ] **Then destruction of everything the install holds:** the containers, volumes and `.env` files on the server (`sudo bash install.sh --destroy`, which asks for the install's address to be typed), the backup bucket with every version, logs shipped to a log service, the server's disks and snapshots, and ProfitPad's access to the cloud account.
+- [ ] **A certificate of destruction** ([certificate-of-destruction.md](certificate-of-destruction.md)) recording what was destroyed, how, when, by whom and who witnessed it. The client's advisor reviews the procedure and the template against the BAA and their obligations before the first step.

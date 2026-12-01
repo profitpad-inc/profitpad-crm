@@ -7,6 +7,7 @@ import {
   restoreVersion, revertPageDraft, revokePreviewLink, sameOriginAllowed, savePageDraft, shellWithHead, unpublishPage, updatePageSettings,
   uploadAsset, type AssetInput, type LandingPageRow, type PageDraftInput, type PageSettingsInput
 } from '../landing-pages.js';
+import { strictSourceDomains } from '../strict-mode.js';
 
 type SlugParams = { slug: string };
 
@@ -154,9 +155,11 @@ export async function landingPageRoutes(app: FastifyInstance) {
     const token = typeof req.query.draft === 'string' ? req.query.draft : '';
     const draft = token !== '';
     const html = !pg ? null : draft ? (draftTokenOk(pg, token) ? pg.draft_html : null) : pg.status === 'published' ? pg.html : null;
+    // Strict mode: the page loads only from the CRM and the allowed domains
+    const strictDomains = await strictSourceDomains();
     reply
       .header('content-type', 'text/html; charset=utf-8')
-      .header('content-security-policy', pageCsp(sameOriginAllowed(req.headers.host), draft))
+      .header('content-security-policy', pageCsp(sameOriginAllowed(req.headers.host), draft, strictDomains))
       // embeds such as YouTube need to know which site they are on
       .header('referrer-policy', 'strict-origin-when-cross-origin')
       .header('cache-control', draft ? 'private, no-store' : 'public, max-age=30');

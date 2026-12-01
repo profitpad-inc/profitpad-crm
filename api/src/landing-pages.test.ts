@@ -27,6 +27,8 @@ test('pageCsp: sandboxed, same-origin only when allowed, drafts framed by the CR
   assert.match(crm, /frame-ancestors \*/);
   assert.match(lp.pageCsp(true, false), /allow-same-origin/);
   assert.match(lp.pageCsp(false, true), /frame-ancestors 'self' https:\/\/crm\.example\.com$/);
+  // outside Strict mode (no allow list) loading stays open, as before
+  assert.doesNotMatch(crm, /script-src|img-src|connect-src|default-src/);
 });
 
 test('preparePageHtml: helper script goes first in <head>, or at the top', () => {

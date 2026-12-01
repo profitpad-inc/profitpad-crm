@@ -69,6 +69,7 @@ Every call is logged in `meta.schema_changes` with the actor (`crm.actor`) and t
 ## 6. Reporting (read-only AI)
 
 - Log in as `reporting_reader` (member of `pc_reader`). It can read the `reporting` and `integrations` schemas only, with a 60 second statement timeout and read-only transactions.
+- It reads as one CRM user, picked by a Super Admin in Settings > Security > Reporting login (migration 0181): only the records that user may read, a property their roles hide reads as null (with its `__label` and `__all` columns), associations and page views only where the records are visible, `integrations.*` only for an admin. With nobody picked it reads no records. Any other login in `pc_reader` (and not in `pc_migrator`) is limited the same way. The API refreshes the scope every minute (`api/src/reporting-scope.ts`, `auth.reporting_scope`).
 - Use `reporting.<object>` views (active rows only, single dropdowns as text, `<property>__label` columns), `reporting.associations`, `reporting.properties`, `reporting.property_options`, `reporting.objects`.
 - Saved report views or helper tables built on top of `reporting.*` block property archiving/retyping (the database refuses with a dependency error). Remove or update them first.
 

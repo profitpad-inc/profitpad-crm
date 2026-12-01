@@ -10,7 +10,7 @@ import { getObject, getProperty, getRegistry, type ObjectDef } from '../registry
 import { clearAllowedOriginsCache, normalizeOrigin } from './public.js';
 import { ICON_NAMES } from '../icons.js';
 import { photoInfo } from '../user-photos.js';
-import { idleMinutesOverride, strictModeSummary } from '../strict-mode.js';
+import { idleMinutesOverride, strictModeSummary, strictImageSources } from '../strict-mode.js';
 
 // Admins: keys with the admin scope, or user keys whose roles include an admin role.
 export function isAdmin(p: Principal): boolean {
@@ -628,9 +628,13 @@ export async function tableViews(p: Principal, obj: ObjectDef) {
 
 export async function uiRoutes(app: FastifyInstance) {
   async function meSecurity(p: Principal) {
-    const [summary, idle] = await Promise.all([strictModeSummary(), idleMinutesOverride()]);
+    const [summary, idle, images] = await Promise.all([strictModeSummary(), idleMinutesOverride(), strictImageSources()]);
     return {
       strict_mode: summary.on,
+      // Strict mode: CSP sources the app may load images from besides itself
+      // (the CRM's own addresses and the allowed domains, https only;
+      // web/src/lib/strict-csp.ts); empty when Strict mode is off
+      image_sources: images ?? [],
       // only browser sessions sign out when idle
       idle_minutes: p.session ? idle : null,
       locked: isAdmin(p) ? summary.locked : []

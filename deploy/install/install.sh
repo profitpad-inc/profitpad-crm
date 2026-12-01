@@ -41,6 +41,11 @@
 # systemd timer, profitpad-crm-backup.timer (profitpad-crm-<instance>-backup
 # for a named install), that backs up and uploads every night at
 # PCRM_BACKUP_TIME (UTC, default 02:30). Without it, the timer is removed.
+#
+# sudo bash install.sh --destroy       deletes this install from the server for
+#                                      good (containers, volumes, .env, the
+#                                      backup timer) after you type its
+#                                      address; docs/offboarding.md
 set -euo pipefail
 
 repo=profitpad-inc/profitpad-crm
@@ -61,6 +66,158 @@ command -v openssl >/dev/null || die "openssl is not installed"
 
 # value of KEY in .env, if any
 env_value() { [[ -f .env ]] && grep -E "^$1=" .env | tail -n 1 | cut -d= -f2- || true; }
+
+# ---- install.sh --destroy (docs/offboarding.md) -----------------------------
+# Deletes this install from this server for good: its containers (with their
+# Docker logs), volumes (database, stored files, backup staging and status,
+# Caddy's certificates) and networks, a PCRM_FILES_DIR folder, the backup
+# timer, .env, db.env, the GCS key file and export archives in this folder.
+# It always asks for the install's address to be typed on a terminal first;
+# nothing skips that. It does not touch the backup bucket, the server's disk
+# and snapshots, logs shipped elsewhere or SSH keys: docs/offboarding.md.
+destroy_install() {
+  [[ $EUID -eq 0 ]] || die "run it as root: sudo bash install.sh --destroy"
+  [[ -f .env ]] || die "no .env in $PWD; run this in the folder of the install to destroy (usually /opt/profitpad-crm)"
+  [[ -f docker-compose.yml ]] || die "no docker-compose.yml in $PWD; run this in the install's folder"
+  local inst url site files_dir="" db_volume gcs_key target unit project prefix
+  inst="$(env_value PCRM_INSTANCE)"
+  url="$(env_value PCRM_URL)"
+  site="${url#*://}"; site="${site%%/*}"
+  [[ -n "$site" ]] || die "PCRM_URL is not set in .env, so there is no install name to confirm; nothing was removed"
+  prefix="pc${inst:+-$inst}"
+  db_volume="$(env_value PCRM_DB_VOLUME)"; db_volume="${db_volume:-pcrm${inst:+_$inst}_db_data}"
+  gcs_key="$(env_value PCRM_BACKUP_GCS_KEY_FILE)"
+  target="$(env_value PCRM_BACKUP_TARGET)"
+  unit="profitpad-crm${inst:+-$inst}-backup"
+  project="$(docker compose config 2>/dev/null | sed -n 's/^name: //p' | head -n 1 || true)"
+  [[ -n "$project" ]] || project="$(env_value COMPOSE_PROJECT_NAME)"
+  [[ -n "$project" ]] || project="$(basename "$PWD" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9_-')"
+
+  # A host folder for the stored files (PCRM_FILES_DIR), never a system folder
+  local fd; fd="$(env_value PCRM_FILES_DIR)"
+  if [[ "$fd" == */* ]]; then
+    files_dir="$(cd "$fd" 2>/dev/null && pwd -P || true)"
+    case "$files_dir" in
+      ""|/|/bin|/boot|/dev|/etc|/home|/lib*|/opt|/proc|/root|/run|/sbin|/srv|/sys|/tmp|/usr|/var|/var/lib|"$(pwd -P)")
+        [[ -z "$files_dir" ]] || die "PCRM_FILES_DIR is $files_dir; remove the stored files there by hand. Nothing was removed"
+        ;;
+    esac
+  elif [[ -n "$fd" ]]; then
+    die "PCRM_FILES_DIR in .env ($fd) is not a folder path; remove it from .env or by hand first. Nothing was removed"
+  fi
+
+  # What exists now: containers by name and those compose made from this folder
+  local containers=() volumes=() networks=() files=() units=() c v
+  while IFS= read -r c; do [[ -n "$c" ]] && containers+=("$c"); done < <(
+    {
+      for s in db api web migrate renderer; do
+        docker container inspect --format '{{.Name}}' "$prefix-$s" 2>/dev/null | sed 's#^/##' || true
+      done
+      docker ps -a --filter "label=com.docker.compose.project.working_dir=$PWD" --format '{{.Names}}' || true
+    } | sort -u)
+  for v in "$db_volume" "pcrm${inst:+_$inst}_files" "pcrm${inst:+_$inst}_caddy_data" "pcrm${inst:+_$inst}_caddy_config" \
+           "pcrm${inst:+_$inst}_backup" "pcrm${inst:+_$inst}_backup_status"; do
+    docker volume inspect "$v" >/dev/null 2>&1 && volumes+=("$v")
+  done
+  for v in db_net web_net renderer_net; do
+    docker network inspect "${project}_$v" >/dev/null 2>&1 && networks+=("${project}_$v")
+  done
+  for v in "/etc/systemd/system/$unit.timer" "/etc/systemd/system/$unit.service" \
+           "/var/lib/profitpad-crm/pg-installs/$prefix-db"; do
+    [[ -e "$v" ]] && units+=("$v")
+  done
+  for v in .env db.env .env.bak "$gcs_key"; do
+    [[ -n "$v" && -f "$v" ]] && files+=("$v")
+  done
+  while IFS= read -r v; do [[ -n "$v" ]] && files+=("$v"); done < <(
+    find . -maxdepth 2 -type f -name 'profitpad_crm_export_*' 2>/dev/null | sort || true)
+
+  echo
+  echo "DESTROY the ProfitPad CRM install $site"
+  echo "  server: $(hostname), folder: $PWD, install name: ${inst:-(default)}"
+  echo
+  echo "This deletes, with no way back:"
+  local x
+  for x in "${containers[@]+"${containers[@]}"}"; do echo "  container  $x (and its Docker log)"; done
+  for x in "${volumes[@]+"${volumes[@]}"}"; do echo "  volume     $x"; done
+  [[ -z "$files_dir" ]] || echo "  folder     $files_dir (stored files, PCRM_FILES_DIR)"
+  for x in "${networks[@]+"${networks[@]}"}"; do echo "  network    $x"; done
+  for x in "${units[@]+"${units[@]}"}"; do echo "  file       $x"; done
+  for x in "${files[@]+"${files[@]}"}"; do echo "  file       $PWD/${x#./}"; done
+  echo
+  echo "It does not touch (docs/offboarding.md lists each step):"
+  echo "  the backup bucket${target:+ ($target)}, the server's disks and snapshots, logs"
+  echo "  shipped to a log service, SSH keys, the published images (they hold no data)"
+  echo "  and docker-compose.yml, install.sh and any override file in this folder."
+  echo
+  echo "First: the client has the export and has confirmed it opens (docs/offboarding.md)."
+  echo
+  { : </dev/tty; } 2>/dev/null || die "no terminal: --destroy runs only when someone types the install's address. Nothing was removed"
+  local answer
+  read -r -p "Type the install's address ($site) to destroy it: " answer </dev/tty
+  [[ "$answer" == "$site" ]] || die "that is not $site; stopped, nothing was removed"
+
+  echo
+  echo "destroying $site on $(hostname), started $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  local left=0
+  gone() { echo "  removed  $*"; }
+  kept() { echo "  FAILED   $*" >&2; left=1; }
+  if [[ -f "/etc/systemd/system/$unit.timer" ]] && command -v systemctl >/dev/null; then
+    systemctl disable --now "$unit.timer" >/dev/null 2>&1 || true
+    systemctl stop "$unit.service" >/dev/null 2>&1 || true
+  fi
+  for x in "${containers[@]+"${containers[@]}"}"; do
+    docker rm -f -v "$x" >/dev/null 2>&1 && gone "container $x" || kept "container $x"
+  done
+  for x in "${volumes[@]+"${volumes[@]}"}"; do
+    docker volume rm "$x" >/dev/null 2>&1 && gone "volume $x" || kept "volume $x (docker volume rm $x)"
+  done
+  if [[ -n "$files_dir" ]]; then
+    rm -rf -- "$files_dir" && gone "folder $files_dir" || kept "folder $files_dir"
+  fi
+  for x in "${networks[@]+"${networks[@]}"}"; do
+    docker network rm "$x" >/dev/null 2>&1 && gone "network $x" || kept "network $x (docker network rm $x)"
+  done
+  for x in "${units[@]+"${units[@]}"}"; do
+    rm -f -- "$x" && gone "$x" || kept "$x"
+  done
+  [[ ${#units[@]} -eq 0 ]] || ! command -v systemctl >/dev/null || systemctl daemon-reload >/dev/null 2>&1 || true
+  for x in "${files[@]+"${files[@]}"}"; do
+    # shred first where it exists; on SSDs and cloud disks overwriting is not
+    # reliable, which is why the disk itself is deleted afterwards
+    if command -v shred >/dev/null; then
+      shred -u -- "$x" && gone "$PWD/${x#./} (overwritten with shred, then deleted)" || kept "$PWD/${x#./}"
+    else
+      rm -f -- "$x" && gone "$PWD/${x#./}" || kept "$PWD/${x#./}"
+    fi
+  done
+
+  echo
+  echo "checking"
+  for x in "${containers[@]+"${containers[@]}"}"; do
+    ! docker container inspect "$x" >/dev/null 2>&1 || kept "container $x still exists"
+  done
+  for x in "${volumes[@]+"${volumes[@]}"}"; do
+    ! docker volume inspect "$x" >/dev/null 2>&1 || kept "volume $x still exists"
+  done
+  [[ -z "$files_dir" || ! -e "$files_dir" ]] || kept "folder $files_dir still exists"
+  [[ ! -f .env && ! -f db.env ]] || kept ".env or db.env still exists"
+  echo "finished $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  if [[ $left -ne 0 ]]; then
+    echo "Some items were not removed (FAILED above). Remove them by hand and note it on the certificate." >&2
+    exit 1
+  fi
+  echo
+  echo "Done: the containers, volumes and secret files of $site are gone from this server."
+  echo "Next, from docs/offboarding.md: the backup bucket, logs shipped elsewhere, SSH keys,"
+  echo "then delete this server's disks and snapshots. Keep this output for the certificate."
+}
+
+case "${1:-}" in
+  "") ;;
+  --destroy) [[ $# -eq 1 ]] || die "--destroy takes nothing else"; destroy_install; exit 0 ;;
+  *) die "unknown option $1 (install.sh takes no options, or --destroy)" ;;
+esac
 
 # Postgres memory is worked out by the db container each time it starts
 # (docker-compose.yml). Installs from before that had it written into .env

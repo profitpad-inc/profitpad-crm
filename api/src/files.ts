@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { pool, quoteIdent, withTx, type Db } from './db.js';
 import { ApiError, badRequest, notFound } from './errors.js';
-import { apiBaseUrl, phiFilesFilter, propertyAccess, recordFilter, requireObjectPermission, requireScope, type AccessMode, type Principal } from './auth.js';
+import { apiBaseUrl, isSuperAdmin, phiFilesFilter, propertyAccess, recordFilter, requireObjectPermission, requireRecentSignIn, requireScope, type AccessMode, type Principal } from './auth.js';
 import { getObject, getProperty, getRegistry, type ObjectDef } from './registry.js';
 import { STRICT_MODE } from './strict-mode.js';
 import { logRecordRead } from './access-log.js';
@@ -610,6 +610,46 @@ export async function fileRoutes(app: FastifyInstance) {
     ));
     await logEvent(req, 'file.phi_changed', { target: { type: 'file', id: f.id }, details: { contains_phi: want } });
     return fileOut((await loadFile(pool, f.id))!, req);
+  });
+
+  // Marks many files as PHI at once, for files that were in the CRM before
+  // PHI files existed or were uploaded as not PHI (migration 0176). Only
+  // marking: unmarking stays one file at a time (PUT /v1/files/{id}/phi).
+  //   {"ids": [...]}   up to 500 files the caller may edit
+  //   {"all": true}    every active and archived file not marked yet; Super
+  //                    Admins only (Settings > Security)
+  app.post<{ Body: { ids?: unknown; all?: unknown } }>('/v1/files/phi', async (req) => {
+    const p = req.principal!;
+    requireScope(p, 'write');
+    const b = req.body ?? {};
+    let ids: string[];
+    if (b.all === true) {
+      if (p.oauth || !isSuperAdmin(p)) throw new ApiError(403, 'only Super Admins can mark every file as PHI', 'forbidden');
+      requireRecentSignIn(p);
+      const { rows } = await pool.query(
+        `select pc_0050_id as id from crm.pc_0050 where record_status in ('active', 'archived') and not coalesce(contains_phi, '{}') @> '{true}'`
+      );
+      ids = rows.map((r) => r.id);
+    } else if (Array.isArray(b.ids) && b.ids.length > 0 && b.ids.length <= 500 && b.ids.every((x) => typeof x === 'string')) {
+      ids = [...new Set(b.ids as string[])];
+      for (const id of ids) await fileFor(pool, p, id, 'edit');
+    } else {
+      throw badRequest('give ids (1 to 500 file ids) or all: true');
+    }
+    if (!ids.length) return { marked: 0 };
+    const { rows: done } = await withTx({ principal: p }, (c) => c.query(
+      `update crm.pc_0050 f set contains_phi = '{true}', public_token = null
+       from (select pc_0050_id, public_token from crm.pc_0050 where pc_0050_id = any ($1) for update) old
+       where f.pc_0050_id = old.pc_0050_id and not coalesce(f.contains_phi, '{}') @> '{true}'
+       returning f.pc_0050_id as id, old.public_token`,
+      [ids]
+    ));
+    for (const r of done) if (r.public_token) publicCache.delete(r.public_token);
+    await logEvent(req, 'file.phi_changed', {
+      target: { type: 'file', id: b.all === true ? 'all' : done.length === 1 ? done[0].id : 'many' },
+      details: { contains_phi: true, count: done.length, ids: done.length <= 50 ? done.map((r) => r.id) : undefined }
+    });
+    return { marked: done.length };
   });
 
   // Public links: anyone with the link. The name part is only for people

@@ -1,27 +1,49 @@
 import { Fragment } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronRight } from 'lucide-react';
+import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useTrail } from '../lib/trail';
+
+const RECORD_PAGE = /^\/objects\/[^/]+\/[^/]+$/;
+// a short name (Pipeline) is never squeezed to a few letters by a long one beside it
+const crumbClass = (label: string) => (label.length <= 14 ? 'crumb short' : 'crumb');
 
 // The bar above every page that says where you are and how you got there:
 // the menu section, then each page on the trail (links back), then this page.
 // Hidden when there is nothing to say (one page that is not inside a section).
-// On phones it shows only once there is a page to go back to.
+// On phones there is no room to repeat the page's own name above its title, so
+// the bar holds only the way back: the pages before this one, behind a back
+// chevron. A record already has a back link to the page before it, so there
+// the bar shows only once the trail is longer than that.
 export function Crumbs({ mobile }: { mobile: boolean }) {
   const { crumbs, section } = useTrail();
-  if (crumbs.length < 2 && (mobile || !section)) return null;
   const current = crumbs[crumbs.length - 1];
+  const before = crumbs.slice(0, -1);
+  if (mobile) {
+    if (before.length === 0 || (before.length === 1 && RECORD_PAGE.test(current.key))) return null;
+    return (
+      <nav className="crumbs phone" aria-label="The pages you came through">
+        <ChevronLeft size={16} aria-hidden />
+        {before.map((c, i) => (
+          <Fragment key={c.key}>
+            {i > 0 && <ChevronRight size={14} aria-hidden />}
+            <Link to={c.to} className={crumbClass(c.label)}>{c.label}</Link>
+          </Fragment>
+        ))}
+      </nav>
+    );
+  }
+  if (before.length === 0 && !section) return null;
   return (
     <nav className="crumbs" aria-label="You are here">
-      {section && !mobile && (
+      {section && (
         <>
           <span className="crumb-section">{section}</span>
           <ChevronRight size={14} aria-hidden />
         </>
       )}
-      {crumbs.slice(0, -1).map((c) => (
+      {before.map((c) => (
         <Fragment key={c.key}>
-          <Link to={c.to} className="crumb">{c.label}</Link>
+          <Link to={c.to} className={crumbClass(c.label)}>{c.label}</Link>
           <ChevronRight size={14} aria-hidden />
         </Fragment>
       ))}

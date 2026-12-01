@@ -55,10 +55,11 @@ import { startEmailWorker } from './email/campaigns.js';
 import { bulkJobRoutes, startBulkJobWorker } from './bulk-jobs.js';
 import { listRoutes } from './routes/lists.js';
 import { startListWorker } from './lists/worker.js';
-import { syncStrictMode } from './strict-mode.js';
+import { syncStrictMode, verifyDbLogin } from './strict-mode.js';
 import { strictModeRoutes } from './routes/security.js';
 import { logSafeRequest } from './log-redact.js';
 import { accessLogRoutes, startAccessLogPurge } from './access-log.js';
+import { startReportingScopeRefresh } from './reporting-scope.js';
 import { breakGlassRoutes } from './break-glass.js';
 import { allowRequest, limitBucket } from './rate-limit.js';
 import { automationRoutes } from './automations/routes.js';
@@ -332,6 +333,7 @@ function startCalcWorker(log: { error: (o: unknown, m: string) => void }) {
 }
 
 const app = await buildApp();
+await verifyDbLogin(app.log);
 await syncStrictMode(app.log);
 const worker = startCalcWorker(app.log);
 const stopFileSweeper = startFileSweeper(app.log);
@@ -347,6 +349,7 @@ const stopEmail = startEmailWorker(app.log);
 const stopBulkJobs = startBulkJobWorker(app.log);
 const stopLists = startListWorker(app.log);
 const stopAccessLogPurge = startAccessLogPurge(app.log);
+const stopReportingScope = startReportingScopeRefresh(app.log);
 await ensureAutomationUser().catch((err) => app.log.error(err, 'could not create the automation user'));
 await ensureExamples(app.log).catch((err) => app.log.error(err, 'could not add the example automations'));
 const stopAutomations = startAutomationWorker(app.log);
@@ -369,6 +372,7 @@ const shutdown = async () => {
   stopBulkJobs();
   stopLists();
   stopAccessLogPurge();
+  stopReportingScope();
   await app.close();
   await pool.end();
   process.exit(0);

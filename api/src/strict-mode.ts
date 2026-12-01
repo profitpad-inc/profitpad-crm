@@ -1,4 +1,4 @@
-import { pool } from './db.js';
+import { checkDbLogin, pool } from './db.js';
 import { ApiError } from './errors.js';
 
 // Strict mode (migration 0172, Settings > Security): for installs that hold
@@ -94,6 +94,9 @@ async function agreements(): Promise<Set<Vendor>> {
   return value;
 }
 
+// The allow list (Settings > Security). Also the hosts landing pages and the
+// CRM app may load scripts, styles, fonts, images, frames and connections
+// from in Strict mode (strictSourceDomains).
 async function outboundDomains(): Promise<string[]> {
   if (domainsCache && Date.now() - domainsCache.at < TTL_MS) return domainsCache.value;
   const { rows } = await pool.query('select domain from auth.outbound_domains order by domain');
@@ -132,6 +135,40 @@ export async function hostAllowed(url: string): Promise<boolean> {
     return false;
   }
   return (await outboundDomains()).some((d) => domainCovers(d, host));
+}
+
+// In Strict mode, the allowed domains as content sources (landing page CSP,
+// the app's image policy); null when Strict mode is off, meaning no limit.
+// The table's check constraint already keeps them to plain domain names; the
+// filter makes sure nothing else ever reaches a header.
+export const SOURCE_DOMAIN_RE = /^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/;
+export async function strictSourceDomains(): Promise<string[] | null> {
+  if (!STRICT_MODE) return null;
+  return (await outboundDomains()).filter((d) => SOURCE_DOMAIN_RE.test(d));
+}
+
+// CSP sources for allowed domains: https only, the domain and its subdomains.
+export const cspSources = (domains: string[]): string[] => domains.flatMap((d) => [`https://${d}`, `https://*.${d}`]);
+
+// The CRM's own public addresses (UI_URL, PUBLIC_API_URL, PAGES_URL) as
+// origins: always allowed as content sources, since they are this install.
+export function ownOrigins(): string[] {
+  const out = new Set<string>();
+  for (const v of [process.env.UI_URL, process.env.PUBLIC_API_URL, process.env.PAGES_URL]) {
+    try {
+      if (v?.trim()) out.add(new URL(v.trim()).origin);
+    } catch {
+      // not an address: skip it
+    }
+  }
+  return [...out];
+}
+
+// Strict mode: where the CRM app may load images from besides itself, data:
+// and blob: (/v1/me, web/src/lib/strict-csp.ts); null when Strict mode is off.
+export async function strictImageSources(): Promise<string[] | null> {
+  const domains = await strictSourceDomains();
+  return domains ? [...ownOrigins(), ...cspSources(domains)] : null;
 }
 
 // Call before a webhook or view integration sends to an admin-given URL.
@@ -179,6 +216,17 @@ export async function vendorsInUse(): Promise<Set<Vendor>> {
 }
 
 // ---- startup ----------------------------------------------------------------------------
+
+// The API's database login must be one that can only act as pc_api
+// (pc_api_login on installs). With more (pc_migrator, a superuser) it warns,
+// and Settings > Security shows it; in Strict mode it refuses to start.
+export async function verifyDbLogin(log: { warn: (msg: string) => void }): Promise<void> {
+  const { login, problems } = await checkDbLogin();
+  if (!problems.length) return;
+  const msg = `the API's database login ${login} ${problems.join(' and ')}; connect as pc_api_login instead (PGUSER and PGPASSWORD, db/bootstrap/001_api_login.sql)`;
+  if (STRICT_MODE) throw new Error(`Strict mode: ${msg}`);
+  log.warn(msg);
+}
 
 // Logs a change of Strict mode (the .env line added or removed) once, and
 // keeps the date it was turned on. Turning it on also switches the MCP server
