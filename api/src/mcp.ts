@@ -43,9 +43,6 @@ import { registerEmailTools } from './email/mcp-tools.js';
 import { registerListTools } from './lists/mcp-tools.js';
 import { registerAutomationTools } from './automations/mcp-tools.js';
 import { registerDisplayTools } from './display/mcp-tools.js';
-import {
-  auditIntegration, createIntegration, listIntegrations, maskUrl, testIntegration, testIntegrationUrl, updateIntegration, type AdminIntegration
-} from './integrations.js';
 import { describeCreateForm, listConfig } from './native-ui.js';
 import { approvalNextStep } from './approval.js';
 import { assignRecord, loadRotation, rotationId } from './rotations/service.js';
@@ -104,7 +101,7 @@ You can also add and change knowledge base articles. When the user tells you a l
 
 // for connections with the schema scope (admins)
 const ADMIN_INSTRUCTIONS = `
-You are connected as an admin. You can also build custom views (pages in the CRM made of React and read-only SQL, no deploy needed) and add, change and archive properties and dropdown options. Before building or changing a view, call view_guide (start with the overview) and follow it. You can also build landing pages: public pages written in plain HTML (website pages, demo pages for clients) at /p/page/<slug>, anyone can open them once published; read view_guide topic landing_pages first, and never publish one unless the user asked. Landing page tools: list_landing_pages, get_landing_page, create_landing_page, save_landing_page_draft, render_landing_page, update_landing_page, duplicate_landing_page, upload_landing_page_asset, list_landing_page_assets, list_forms, list_booking_pages, create_form, create_landing_page_preview_link, list_landing_page_versions, restore_landing_page_version, get_landing_page_stats, publish_landing_page. In views, every date or datetime box is the CRM's date picker, <DateInput> from @pcrm/view, never the browser's own <input type="date"> (saving refuses it); markdown is shown with <Markdown text />, never a hand-written parser or innerHTML; dropdowns are <Select>, never a raw <select>. Never publish a view unless the user asked you to publish it: after saving a draft, give them its draft_url to preview and ask whether to publish. Ask before changing properties. You can change the sidebar menus (the default menu, menu groups' and users' own) with get_nav_menus and update_nav_menu; confirm the change with the admin first. You can also set up webhooks (endpoints that receive record events, and their subscriptions), view integrations and embed domains (websites allowed to embed forms and booking pages). They send CRM data to outside addresses, so you can add them but never turn them on: what you add starts off, and changing where an enabled one sends data, or what it sends, turns it off again. Each result gives an approve_url; give it to the admin, who reviews and turns it on in the CRM. Confirm the URL and what will be sent with the admin before adding or changing one, and before deleting one.`;
+You are connected as an admin. You can also build custom views (pages in the CRM made of React and read-only SQL, no deploy needed) and add, change and archive properties and dropdown options. Before building or changing a view, call view_guide (start with the overview) and follow it. You can also build landing pages: public pages written in plain HTML (website pages, demo pages for clients) at /p/page/<slug>, anyone can open them once published; read view_guide topic landing_pages first, and never publish one unless the user asked. Landing page tools: list_landing_pages, get_landing_page, create_landing_page, save_landing_page_draft, render_landing_page, update_landing_page, duplicate_landing_page, upload_landing_page_asset, list_landing_page_assets, list_forms, list_booking_pages, create_form, create_landing_page_preview_link, list_landing_page_versions, restore_landing_page_version, get_landing_page_stats, publish_landing_page. In views, every date or datetime box is the CRM's date picker, <DateInput> from @pcrm/view, never the browser's own <input type="date"> (saving refuses it); markdown is shown with <Markdown text />, never a hand-written parser or innerHTML; dropdowns are <Select>, never a raw <select>. Never publish a view unless the user asked you to publish it: after saving a draft, give them its draft_url to preview and ask whether to publish. Ask before changing properties. You can change the sidebar menus (the default menu, menu groups' and users' own) with get_nav_menus and update_nav_menu; confirm the change with the admin first. You can also set up webhooks (endpoints that receive record events, and their subscriptions) and embed domains (websites allowed to embed forms and booking pages). They send CRM data to outside addresses, so you can add them but never turn them on: what you add starts off, and changing where an enabled one sends data, or what it sends, turns it off again. Each result gives an approve_url; give it to the admin, who reviews and turns it on in the CRM. Confirm the URL and what will be sent with the admin before adding or changing one, and before deleting one.`;
 
 const AUTOMATION_INSTRUCTIONS = `
 You can build automations: JavaScript the CRM runs on record changes, criteria, schedules, inbound webhooks or on request, so the user needs no n8n. Read automations_guide (overview first) before making or changing one. Before making one, call list_automations: if one already does it, say so; if one has the same trigger, ask whether to add this to it instead. Test with test_automation (dry run), show the flowchart with show_automation, and never publish or turn one on unless the user asked. Never ask for API keys or passwords in the chat: request_connection returns a link where the user pastes them in the CRM.`;
@@ -855,7 +852,7 @@ function registerAdminTools(server: McpServer, p: Principal, req?: FastifyReques
 
   server.registerTool('render_view', {
     title: 'Render custom view',
-    description: `Draws a view (the draft by default) in a headless browser as you, at a given screen size and scroll position, and returns a screenshot plus a report: the boxes of the elements on screen (tag, class, text, x, y, w, h in screenshot pixels, and issues: text_cut when text is wider than its box, overflow when content spills or scrolls, off_right past the screen edge), the console errors and failed queries of that render, and whether the frame is grow or fill. Use it after each change to check layout before asking the user to look, at each of these sizes: ${CHECK_SIZES_TEXT}. Views must look right on phones unless the user said a view is desktop only. The browser runs in timezone (default: your user's zone, else the one most users have; the report says which), so formatDateTime shows what that person sees. click runs up to 8 steps in order before the screenshot, each found by visible text or CSS selector: a click (a selected row, an open panel, a tab), or with type, typing into that box key by key so onChange and debounces run (an autocomplete). Selections kept in address params can be rendered with params instead. Record changes and uploadFile are refused (listed in not_run); getFiles, getFileBlob and useFileUrl / FileImage read real files as you, and openFile is listed in navigations. openUrl and ExternalLink open nothing: the address shows in navigations. callIntegration is refused unless you give integration_answers (a canned answer per key: nothing is sent, good for checking how results look) or call_integrations (keys really called, as the view would: the workflow really runs, so confirm with the admin first, as with test_integration); integration_calls in the report lists every call with the data the view sent and how it was answered. screenshot: false returns the report only (cheaper).`,
+    description: `Draws a view (the draft by default) in a headless browser as you, at a given screen size and scroll position, and returns a screenshot plus a report: the boxes of the elements on screen (tag, class, text, x, y, w, h in screenshot pixels, and issues: text_cut when text is wider than its box, overflow when content spills or scrolls, off_right past the screen edge), the console errors and failed queries of that render, and whether the frame is grow or fill. Use it after each change to check layout before asking the user to look, at each of these sizes: ${CHECK_SIZES_TEXT}. Views must look right on phones unless the user said a view is desktop only. The browser runs in timezone (default: your user's zone, else the one most users have; the report says which), so formatDateTime shows what that person sees. click runs up to 8 steps in order before the screenshot, each found by visible text or CSS selector: a click (a selected row, an open panel, a tab), or with type, typing into that box key by key so onChange and debounces run (an autocomplete). Selections kept in address params can be rendered with params instead. Record changes and uploadFile are refused (listed in not_run); getFiles, getFileBlob and useFileUrl / FileImage read real files as you, and openFile is listed in navigations. openUrl and ExternalLink open nothing: the address shows in navigations. runAutomation is refused unless you give automation_answers (a canned output per key: nothing runs, good for checking how results look) or call_automations (read-only automations really run, as the view would, as you); automation_calls in the report lists every call with the input the view sent and how it was answered. screenshot: false returns the report only (cheaper).`,
     inputSchema: z.object({
       view: viewArg,
       width: z.number().int().min(320).max(2400).optional().describe(`Screen width in pixels (default 1280). Check every view at each width of ${CHECK_SIZES_TEXT}`),
@@ -874,10 +871,10 @@ function registerAdminTools(server: McpServer, p: Principal, req?: FastifyReques
         wait_ms: z.number().int().min(0).max(5000).optional().describe('Wait after this step (default 100 ms, 500 after typing)')
       })).max(8).optional()
         .describe('Up to 8 steps before the screenshot, each {text} (visible text, first match) or {selector} (CSS), clicked, and with type typed into; the report says which worked'),
-      integration_answers: z.record(z.string(), z.unknown()).optional()
-        .describe('Canned answers by integration key: callIntegration(key) gets {status: 200, data: <this>} and nothing is sent'),
-      call_integrations: z.array(z.string()).max(5).optional()
-        .describe('Integration keys really called while rendering (enabled and approved ones only; the workflow really runs)')
+      automation_answers: z.record(z.string(), z.unknown()).optional()
+        .describe('Canned outputs by automation key: runAutomation(key) gets {run_id: null, status: "succeeded", output: <this>, error: null} and nothing runs'),
+      call_automations: z.array(z.string()).max(5).optional()
+        .describe('Automation keys really run while rendering, as you (read-only ones only: callable.read_only)')
     }),
     annotations: { readOnlyHint: true }
   }, async ({ view, ...opts }) => {
@@ -938,110 +935,6 @@ function registerAdminTools(server: McpServer, p: Principal, req?: FastifyReques
     annotations: { readOnlyHint: true }
   }, async ({ query }) => run(async () => findIcons(query)));
 
-  server.registerTool('list_view_integrations', {
-    title: 'List view integrations',
-    description: 'Lists the integrations views can call with callIntegration(key, data): outside endpoints such as n8n webhooks (key, label, description, audience, enabled, host and a masked url, data_example: the shape of data the other end expects, and the last call\'s status). Build data to match data_example. See view_guide topic integrations.',
-    annotations: { readOnlyHint: true }
-  }, async () => run(async () => (await listIntegrations(p)).map((i) => {
-    const admin = 'url' in i ? (i as AdminIntegration) : null;
-    return {
-      key: i.key, label: i.label, description: i.description, audience: i.audience, enabled: admin ? admin.enabled : true, interactive: i.interactive,
-      ...(admin ? {
-        ...maskUrl(admin.url), has_secret: admin.has_secret, last_called_at: admin.last_called_at, last_status: admin.last_status, last_error: admin.last_error,
-        awaiting_approval: admin.awaiting_approval, requested_by: admin.requested_by, requested_via: admin.requested_via, requested_at: admin.requested_at,
-        approved_by: admin.approved_by, approved_at: admin.approved_at,
-        ...('previous_approval' in admin ? { previous_approval: admin.previous_approval } : {}),
-        ...(admin.approve_url ? { approve_url: admin.approve_url } : {})
-      } : {}),
-      data_example: i.data_example
-    };
-  })));
-
-  const integrationFields = {
-    label: z.string().describe('Name people see, up to 100 characters'),
-    description: z.string().nullable().optional().describe('What it does and when to use it'),
-    url: z.string().describe('The endpoint: https on a public address (e.g. an n8n webhook URL)'),
-    data_example: z.unknown().optional().describe('An example of the data views send (the contract with the workflow); calls whose data does not match its shape are still sent, with a warning in the view\'s runtime errors. null removes it'),
-    audience: z.enum(['admins', 'everyone']).optional().describe('Who may call it from a view they can open (default admins)'),
-    enabled: z.boolean().optional().describe('Only false does anything: you can turn an integration off but not on. New ones start off until an admin turns them on (approve_url)'),
-    interactive: z.boolean().optional().describe('For calls made while the viewer types (autocomplete, lookups): up to 120 calls a minute per viewer instead of 30 (no integration asks the viewer before sending). Only for calls that send what the viewer typed or picked. Default false'),
-    secret_header: z.string().nullable().optional().describe('Header sent with every call, e.g. X-Webhook-Secret for n8n header auth (null removes it)'),
-    secret_value: z.string().optional().describe('The value of secret_header; never shown again')
-  };
-
-  server.registerTool('create_view_integration', {
-    title: 'Create view integration',
-    description: 'Adds an integration views can call. It sends CRM data to an outside address, so first show the admin the URL and the data it will receive and wait for their yes. It starts off: give the admin the approve_url from the answer to review and turn it on in the CRM (until then views cannot call it; test_integration still works). The endpoint gets a JSON POST {integration, data, view, user, sent_at}.',
-    inputSchema: z.object({ key: z.string().describe('2 to 40: lowercase letters, digits, - and _, starting with a letter; views call it by this'), ...integrationFields, client_request_id: clientRequestIdArg }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-    scopeChallenge: schemaChallenge
-  }, async ({ client_request_id, ...b }) => run(() => once(p, 'create_view_integration', client_request_id, async () => {
-    const out = await createIntegration(p, b);
-    await auditIntegration(p, 'integration.created', out.key, b);
-    return { ...out, url: undefined, ...maskUrl(out.url), ...approvalNextStep(out) };
-  })));
-
-  server.registerTool('update_view_integration', {
-    title: 'Update view integration',
-    description: 'Changes an integration (fields not given stay). Changing the url or audience changes where data goes or who sends it: confirm with the admin first, and know it turns the integration off until the admin approves again (approve_url in the answer). Other fields (label, description, data_example, interactive, secret) keep it as it is. Setting data_example alone is a safe way to record the contract.',
-    inputSchema: z.object({
-      key: z.string(),
-      label: integrationFields.label.optional(),
-      description: integrationFields.description,
-      url: integrationFields.url.optional(),
-      data_example: integrationFields.data_example,
-      audience: integrationFields.audience,
-      enabled: integrationFields.enabled,
-      interactive: integrationFields.interactive,
-      secret_header: integrationFields.secret_header,
-      secret_value: integrationFields.secret_value
-    }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true },
-    scopeChallenge: schemaChallenge
-  }, async ({ key, ...b }) => run(async () => {
-    const input = Object.fromEntries(Object.entries(b).filter(([, v]) => v !== undefined));
-    const { approved: _approved, ...out } = await updateIntegration(p, key, input);
-    await auditIntegration(p, 'integration.updated', out.key, input);
-    return { ...out, url: undefined, ...maskUrl(out.url), ...approvalNextStep(out) };
-  }));
-
-  server.registerTool('test_integration', {
-    title: 'Test view integration',
-    description: 'Sends data to an integration now, as you (view: null in the payload), and returns what the endpoint answered: status and data, or the error. Without data it sends the integration\'s data_example (or {"test": true}). Use it to check the workflow on the other end; it really runs that workflow (a Slack message is really posted), so say so to the admin first.',
-    inputSchema: z.object({ key: z.string(), data: z.unknown().optional() }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-    scopeChallenge: schemaChallenge
-  }, async ({ key, data }) => run(async () => {
-    try {
-      return { ok: true, ...(await testIntegration(p, key, data)) };
-    } catch (err) {
-      // a failed send is an answer to report, not a tool error
-      if (err instanceof ApiError && err.code === 'integration_failed') return { ok: false, error: err.message, ...((err.details as object | undefined) ?? {}) };
-      throw err;
-    }
-  }));
-
-  server.registerTool('test_integration_url', {
-    title: 'Test an integration URL',
-    description: 'Sends one call to an address that is not saved as an integration yet, from the CRM server (so it reaches what your own shell may not), and returns what it answered. The payload has the shape a real integration call has, {integration: key or null, data, view: null, user, sent_at}, plus dry_run: true. Use it to check an n8n webhook before asking the admin to save it with create_view_integration. It really runs the workflow on the other end and sends data there, so confirm the URL and the data with the admin first. Nothing is saved.',
-    inputSchema: z.object({
-      url: z.string().describe('https on a public address, e.g. an n8n webhook URL'),
-      data: z.unknown().optional().describe('What a view would send as data (default {"test": true})'),
-      key: z.string().optional().describe('The key you plan to give the integration, sent as integration'),
-      secret_header: z.string().optional().describe('Header to send, e.g. X-Webhook-Secret'),
-      secret_value: z.string().optional().describe('Its value; not stored')
-    }),
-    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
-    scopeChallenge: schemaChallenge
-  }, async (input) => run(async () => {
-    try {
-      return { ok: true, ...(await testIntegrationUrl(p, input)) };
-    } catch (err) {
-      if (err instanceof ApiError && err.code === 'integration_failed') return { ok: false, error: err.message, ...((err.details as object | undefined) ?? {}) };
-      throw err;
-    }
-  }));
-
   server.registerTool('try_view_query', {
     title: 'Try a view query',
     description: 'Runs SQL that is not saved anywhere, with your own access, under the same rules as view queries (view_guide topic sql). First 50 rows.',
@@ -1083,7 +976,7 @@ function registerAdminTools(server: McpServer, p: Principal, req?: FastifyReques
   // ---- document templates (templates.ts) --------------------------------------
   const templateArg = z.string().describe('The template\'s id (from list_document_templates)');
   const sourcesArg = z.record(z.string(), z.unknown()).optional()
-    .describe('Data sources by name: {"name": {"sql": "select ... where q.pc_0022_id = :record_id"}} or {"name": {"integration": "key", "data": {...}}}. Replaces all of them.');
+    .describe('Data sources by name: {"name": {"sql": "select ... where q.pc_0022_id = :record_id"}} or {"name": {"automation": "key", "input": {...}}} (a published read-only automation, run as the automation user; its output is the data). Replaces all of them.');
 
   server.registerTool('list_document_templates', {
     title: 'List document templates',

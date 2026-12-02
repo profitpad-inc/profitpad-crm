@@ -25,7 +25,7 @@ const PAUSE_AFTER_FAILURES = 5;
 const MAX_RUNS_PER_RECORD_MINUTE = 10;
 const CRITERIA_BATCH = 1000;
 // event-started runs wait while their automation is off; these always run
-const ON_REQUEST = new Set(['view', 'automation', 'mcp', 'manual', 'test', 'replay']);
+const ON_REQUEST = new Set(['view', 'template', 'automation', 'mcp', 'manual', 'test', 'replay']);
 
 type Log = { error: (o: unknown, m: string) => void; warn?: (o: unknown, m: string) => void };
 
@@ -244,6 +244,23 @@ export async function runAsPerson(p: Principal, a: AutomationRow, opts: { trigge
     automationId: a.id, trigger: opts.trigger, actsAs: p.userId, startedBy: p.actor, draft: !!opts.draft, dryRun: !!opts.dryRun,
     triggerDetail: opts.detail ?? {}, objectTypeId, recordId: opts.record?.id ?? null, input: opts.input ?? null
   });
+}
+
+// A document template's data source ({"automation": "key", "input": ...}):
+// the published version as the automation user, with its own scopes, since a
+// document is drawn for customers with no one signed in. Only read-only
+// automations (callable.read_only), so drawing a document changes nothing.
+export async function runForTemplate(key: string, input: unknown, template: { id: string; draft: boolean }) {
+  const a = await loadAutomation(key).catch(() => null);
+  const config = a?.published_config;
+  if (!a || !config) throw badRequest(`no published automation "${key}"`);
+  if (!config.callable.read_only) throw forbidden(`automation "${key}" is not read-only (callable.read_only), so document templates cannot use it`);
+  const r = await runNow({
+    automationId: a.id, trigger: 'template', actsAs: 'automation', startedBy: `document_template:${template.id}`,
+    triggerDetail: { template: template.id, draft: template.draft, read_only: true }, input: input ?? null
+  });
+  if (r.status === 'failed') throw new ApiError(502, `automation "${key}" failed: ${r.error}`, 'automation_failed', { run_id: r.run_id });
+  return r.output;
 }
 
 // A test that acts as the automation user (as a trigger would), with its

@@ -1,5 +1,6 @@
 import { queryParamsFromLocation } from './public-api';
-import { visitorId } from './visitor';
+import { existingVisitorId, forgetVisitor, visitorId } from './visitor';
+import { allowed, loadConfig, showBanner, storedChoice, type TrackingConfig } from './consent';
 
 // Landing page shell: /p/page/<slug> (admins: /p/page/<slug>?draft=1 for the
 // draft; anyone with a preview link: /p/page/<slug>?preview=<token>). Landing pages are plain HTML written through the API or MCP and do
@@ -103,7 +104,7 @@ async function load(): Promise<void> {
     parts.push(badge);
   }
   root.replaceChildren(...parts);
-  if (!draft && !previewToken) trackView(page.slug);
+  if (!draft && !previewToken) void consentThenTrack(page.slug);
 
   window.addEventListener('message', (e) => {
     if (e.source !== frame.contentWindow) return;
@@ -111,6 +112,8 @@ async function load(): Promise<void> {
     // the page reports its <title> (it may change it while running)
     if (d?.pcrmPage === 'title' && typeof d.title === 'string' && d.title.trim()) document.title = d.title.trim().slice(0, 200);
     if (d?.pcrmBridge === 'fetch') void answer(d, e.source as Window);
+    // a "Cookie settings" link in the page: parent.postMessage({ pcrmConsent: 'show' }, '*')
+    if ((d as { pcrmConsent?: unknown } | null)?.pcrmConsent === 'show' && !draft && !previewToken) void showConsent(page.slug);
   });
 }
 
@@ -136,6 +139,24 @@ function withVisitorParams(htmlUrl: string): string {
 }
 
 // ---- page views ---------------------------------------------------------------
+
+// Consent first (consent.ts): with the CRM set to ask (the banner, or the
+// website's own tool, which cannot reach the CRM's own pages), the banner shows
+// until the visitor answers, and nothing is stored or sent before a yes.
+let trackingConfig: TrackingConfig | null = null;
+async function consentThenTrack(pageSlug: string): Promise<void> {
+  trackingConfig = await loadConfig(API_BASE);
+  if (allowed(trackingConfig.consent)) return trackView(pageSlug);
+  forgetVisitor();
+  if (storedChoice() === 'no') return;
+  showBanner(trackingConfig, (yes) => { if (yes) trackView(pageSlug); });
+}
+
+async function showConsent(pageSlug: string): Promise<void> {
+  const cfg = trackingConfig ?? (await loadConfig(API_BASE));
+  if (cfg.consent === 'none') return;
+  showBanner(cfg, (yes) => { if (yes) trackView(pageSlug); });
+}
 
 // The published page counts as a view of this visitor (api/src/page-views.ts).
 // The id lives on the CRM's own address, like the hosted form page's, so a
@@ -193,8 +214,9 @@ async function answer(d: BridgeRequest, target: Window): Promise<void> {
         here.searchParams.delete('draft');
         here.searchParams.delete('preview');
         json.page_url = here.href;
-        // the frame has no storage of its own: this page's visitor id
-        const id = visitorId();
+        // the frame has no storage of its own: this page's visitor id, when
+        // the visitor accepted tracking
+        const id = existingVisitorId();
         if (id) json.visitor_id = id;
         else delete json.visitor_id;
         body = JSON.stringify(json);

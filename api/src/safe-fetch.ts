@@ -79,6 +79,9 @@ export interface PublicFetchOptions {
   maxBytes?: number;
   timeoutMs?: number;
   maxRedirects?: number;
+  // Called with each redirect target before it is fetched; throw to refuse it
+  // (automation fetch() in Strict mode: only allowed domains)
+  checkRedirect?: (url: URL) => Promise<void>;
 }
 
 const DROP_HEADERS = new Set(['content-encoding', 'content-length', 'transfer-encoding', 'connection', 'keep-alive', 'set-cookie', 'alt-svc']);
@@ -134,19 +137,23 @@ function once(url: URL, o: PublicFetchOptions, maxBytes: number, deadline: numbe
   });
 }
 
+type Send = typeof once;
+
 // Follows up to maxRedirects (default 5) redirects, each one checked again.
-export async function fetchPublic(raw: string, o: PublicFetchOptions = {}): Promise<PublicResponse> {
+// send is for tests only.
+export async function fetchPublic(raw: string, o: PublicFetchOptions = {}, send: Send = once): Promise<PublicResponse> {
   const maxBytes = o.maxBytes ?? 15 * 1024 * 1024;
   const deadline = Date.now() + (o.timeoutMs ?? 15_000);
   let url = publicHttpsUrl(raw);
   if (!url) throw badRequest('only https addresses on a public host name can be fetched');
   let opts = o;
   for (let hop = 0; ; hop++) {
-    const r = await once(url, opts, maxBytes, deadline);
+    const r = await send(url, opts, maxBytes, deadline);
     if (r.status >= 300 && r.status < 400 && r.location && r.status !== 304) {
       if (hop >= (o.maxRedirects ?? 5)) throw badRequest('too many redirects');
       const next = publicHttpsUrl(new URL(r.location, url).href);
       if (!next) throw badRequest(`redirected to an address that cannot be fetched (${r.location.slice(0, 200)})`);
+      if (o.checkRedirect) await o.checkRedirect(next);
       url = next;
       // like browsers: 303 (and 301/302 after a POST) become a GET without a body
       if (r.status === 303 || ((r.status === 301 || r.status === 302) && (opts.method ?? 'GET') === 'POST')) {

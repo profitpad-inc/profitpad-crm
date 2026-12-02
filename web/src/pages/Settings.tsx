@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  Menu as MenuIcon, List, X, Search, Copy, ArrowDown, ArrowUp, Boxes, Cable, CalendarDays, Coins, CreditCard, Globe, GripVertical, IdCard, KeyRound, Palette, PanelLeft, Plug, Plus, ScrollText,
+  Menu as MenuIcon, List, X, Search, Copy, ArrowDown, ArrowUp, Boxes, CalendarDays, Coins, CreditCard, Globe, GripVertical, IdCard, KeyRound, Palette, PanelLeft, Plug, Plus, ScrollText,
   BellRing, Folder, Hash, Mail, MapPin, ShieldCheck, SlidersHorizontal, Trash2, Upload, User, Users, Webhook
 } from 'lucide-react';
 import { BrandMark } from '../components/Logo';
@@ -25,7 +25,6 @@ import { CalendarSettings } from './CalendarSettings';
 import { PaymentSettings } from './PaymentSettings';
 import { PropertySettings } from './PropertySettings';
 import { ObjectSettings } from './ObjectSettings';
-import { IntegrationSettings } from './IntegrationSettings';
 import { WebhookSettings } from './WebhookSettings';
 import { CardScannerSettings } from './CardScannerSettings';
 import { CurrencySettings } from './CurrencySettings';
@@ -85,7 +84,6 @@ const GROUPS: { label: string; links: SettingsLink[] }[] = [
   ] },
   { label: 'Integrations', links: [
     { path: 'embed-domains', label: 'Embed domains', icon: <Globe size={16} />, gate: ['integrations'], element: <EmbedDomains /> },
-    { path: 'view-integrations', label: 'View integrations', icon: <Cable size={16} />, gate: ['integrations'], element: <IntegrationSettings /> },
     { path: 'webhooks', label: 'Webhooks', icon: <Webhook size={16} />, gate: ['integrations'], element: <WebhookSettings /> },
     { path: 'inbound-webhooks', label: 'Inbound webhooks', icon: <Inbox size={16} />, gate: ['integrations'], element: <InboundWebhookSettings /> },
     { path: 'connections', label: 'Connections', icon: <PlugZap size={16} />, gate: ['integrations'], element: <ConnectionSettings /> },

@@ -1,7 +1,7 @@
 import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto';
 
 // Encrypts secrets the API must read back later (calendar refresh tokens,
-// the Anthropic and Google Maps keys, view integration secret headers,
+// the Anthropic and Google Maps keys,
 // webhook signing secrets), so a copy of the database alone gives none of
 // them away. AES-256-GCM with the key in MASTER_ENCRYPTION_KEY (32 bytes,
 // base64; make one with `openssl rand -base64 32`). Stored as iv (12) + tag

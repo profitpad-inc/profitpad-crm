@@ -2,6 +2,7 @@ import { useMemo, useState, useEffect, useCallback } from 'react'
 import {
   Page, Grid, Stack, Row, Card, Stat, Table, Tabs, Badge, Button, Select, TextInput, TextArea, ScrollX, Loading, ErrorBox, Empty, RecordLink,
   useQuery, useParams, setParams, useMe, updateRecord, createRecord, openRecord, navigate,
+  runAutomation, composeEmail, copyText, escapeHtml,
   formatMoney, formatNumber, formatDate, type BadgeTone
 } from '@pcrm/view'
 
@@ -12,6 +13,17 @@ import {
 // New opportunity opens a blank panel. Address params: mode (board | workspace),
 // deal (a deal id, or "new"), category, ctype, region, owner.
 export const frame = 'fill'
+
+// Runs an automation and returns what it returned; throws the run's error when it failed
+async function runAi(key: string, input: unknown): Promise<any> {
+  const r = await runAutomation(key, input)
+  if (r.status !== 'succeeded') throw new Error(r.error || `The ${key} automation did not finish (${r.status}).`)
+  return r.output
+}
+
+// Claude's plain-text email body as HTML for the composer: blank lines split
+// paragraphs, single newlines become line breaks
+const bodyHtml = (text) => String(text || '').trim().split(/\n\s*\n/).map((p) => `<p>${escapeHtml(p).replace(/\n/g, '<br>')}</p>`).join('')
 
 const COL = 280
 const GAP = 12
@@ -37,6 +49,9 @@ const CSS = `
 .sp-section { font-size: 13px; font-weight: 700; margin: 4px 0 8px; }
 .dp-card { transition: border-color 0.12s; }
 .dp-card:hover { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)) !important; }
+.dp-quick { display: flex; gap: 6px; align-items: center; border-top: 1px solid var(--border); padding-top: 6px; cursor: default; }
+.dp-quick .v-select { flex: 1 1 0; min-width: 0; }
+.dp-mail .v-btn { padding-left: 8px; padding-right: 8px; }
 @media (max-width: 900px) {
   .sp-layout.open { grid-template-columns: minmax(0, 1fr); }
   .sp-panel { position: fixed; inset: 0; z-index: 40; border: 0; border-radius: 0; }
@@ -83,7 +98,14 @@ function PwinBadge({ pwin }) {
   return <Badge tone={b.tone}>{pwin == null ? 'No PWIN' : `${formatNumber(pwin)}% PWIN`}</Badge>
 }
 
-function DealCard({ deal, onDragStart, dragging, saving, onOpen, on }) {
+// clicks, keys and drags inside the card's quick controls never reach the card
+const stopAll = {
+  onClick: (e) => e.stopPropagation(),
+  onKeyDown: (e) => e.stopPropagation(),
+  onDragStart: (e) => { e.preventDefault(); e.stopPropagation() }
+}
+
+function DealCard({ deal, onDragStart, dragging, saving, onOpen, on, users, regions, poc, onAssign, onEmail }) {
   const overdue = deal.next_step_date && deal.next_step_date < new Date().toISOString().slice(0, 10)
   return (
     <div
@@ -114,7 +136,15 @@ function DealCard({ deal, onDragStart, dragging, saving, onOpen, on }) {
           {'Next: '}{deal.next_step}{deal.next_step_date ? ` (${formatDate(deal.next_step_date)})` : ''}
         </div>
       )}
-      <div className="small muted" style={{ borderTop: '1px solid var(--border)', paddingTop: 6 }}>{deal.owner_name || 'Unassigned'}</div>
+      <div className="dp-quick" {...stopAll}>
+        <Select small value={deal.owner || ''} placeholder="Unassigned" options={users.map((u) => ({ value: u.id, label: u.name }))}
+          onChange={(v) => { if (v !== (deal.owner || '')) onAssign(deal.id, { owner: v || null }) }} />
+        <Select small value={deal.region || ''} placeholder="No region" options={regions}
+          onChange={(v) => { if (v !== (deal.region || '')) onAssign(deal.id, { region: v || null }) }} />
+        <span className="dp-mail" title={poc ? `Email ${poc}` : 'Email (no point of contact email yet)'}>
+          <Button small title="Email the point of contact" ariaLabel="Email the point of contact" onClick={() => onEmail(deal.id, poc)}>✉</Button>
+        </span>
+      </div>
     </div>
   )
 }
@@ -126,10 +156,14 @@ function RedStarForm({ deal, users, roadblocks, me, onDone }) {
   const [notes, setNotes] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
+  const [warning, setWarning] = useState(null)
+  const [done, setDone] = useState(false)
   const toggle = (v) => setPicked((p) => (p.includes(v) ? p.filter((x) => x !== v) : [...p, v]))
   async function send() {
     setBusy(true)
     setError(null)
+    setWarning(null)
+    const labels = picked.map((v) => roadblocks.find((r) => r.api_value === v)?.label ?? v)
     try {
       await createRecord('escalations', {
         name: `Red Star: ${deal.name}`,
@@ -141,14 +175,50 @@ function RedStarForm({ deal, users, roadblocks, me, onDone }) {
       }, [{ object: 'deals', id: deal.id }])
       // each person notified gets a task, so the alert shows up in their work
       for (const uid of notified) {
-        await createRecord('tasks', { name: `Red Star: ${deal.name}`, owner: uid, body: [picked.map((v) => roadblocks.find((r) => r.api_value === v)?.label ?? v).join(', '), notes].filter(Boolean).join('\n\n') || null }, [{ object: 'deals', id: deal.id }])
+        await createRecord('tasks', { name: `Red Star: ${deal.name}`, owner: uid, body: [labels.join(', '), notes].filter(Boolean).join('\n\n') || null }, [{ object: 'deals', id: deal.id }])
       }
-      onDone()
     } catch (e) {
       setError(e.message)
-    } finally {
       setBusy(false)
+      return
     }
+    // the escalation stands even when the notification emails fail
+    let warn = null
+    if (notified.length) {
+      try {
+        const res = await runAi('defense-notify-team', {
+          users: notified,
+          subject: `Red Star: ${deal.name}`,
+          message: [
+            `Roadblocks: ${labels.join(', ') || 'none listed'}`,
+            notes.trim() ? `Notes: ${notes.trim()}` : null,
+            `Raised by: ${me.name || 'a teammate'}`
+          ].filter(Boolean).join('\n\n'),
+          link: `/view/#defense-pipeline?mode=workspace&deal=${deal.id}`,
+          link_label: 'Open the deal'
+        })
+        if (!res || res.ok !== true) throw new Error(res?.error || 'no answer')
+      } catch (e) {
+        warn = `The alert and tasks were saved, but the notification emails were not sent: ${e.message}`
+      }
+    }
+    setBusy(false)
+    if (warn) {
+      setWarning(warn)
+      setDone(true)
+    } else {
+      onDone()
+    }
+  }
+  if (done) {
+    return (
+      <Card title="Red Star alert sent">
+        <Stack gap={10}>
+          <div className="small" style={{ color: 'var(--warning)' }}>{warning}</div>
+          <Row gap={8}><Button onClick={onDone}>Done</Button></Row>
+        </Stack>
+      </Card>
+    )
   }
   return (
     <Card title="Red Star alert" subtitle="Immediate priority: tell the team what is in the way">
@@ -179,6 +249,93 @@ function RedStarForm({ deal, users, roadblocks, me, onDone }) {
   )
 }
 
+// the deal's point of contact: the contact labelled "Point of contact", else the first one
+const pickPoc = (rows) => rows.find((c) => String(c.label || '').trim().toLowerCase() === 'point of contact') ?? rows[0] ?? null
+
+// the deal fields Claude sees when drafting a follow-up
+const dealFacts = (deal, stages) => ({
+  name: deal.name, company: deal.company, stage: stages.find((s) => s.api_value === deal.stage)?.label ?? deal.stage,
+  amount: deal.amount, currency: deal.currency, pwin: deal.pwin, bant_score: deal.bant_total,
+  product_category: deal.category, customer_type: deal.customer_type_label, contract_vehicle: deal.vehicle,
+  region: deal.region_label, solicitation_number: deal.solicitation_number, next_step: deal.next_step,
+  next_step_date: deal.next_step_date, expected_award: deal.close_date, owner: deal.owner_name
+})
+
+function FollowUp({ deal, stages, contacts, notes }) {
+  const [purpose, setPurpose] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  const [draft, setDraft] = useState(null)
+  const [copied, setCopied] = useState(false)
+  const poc = pickPoc(contacts.data)
+  const ready = !contacts.loading && !notes.loading
+  async function draftIt() {
+    setBusy(true)
+    setError(null)
+    setCopied(false)
+    try {
+      const c = poc
+      const res = await runAi('defense-follow-up', {
+        deal: dealFacts(deal, stages),
+        contact: c ? { name: c.name, rank: c.rank ?? null, job_title: c.job_title ?? null, email: c.email ?? null } : null,
+        notes: notes.data.map((n) => String(n.body || '')).filter(Boolean),
+        ...(purpose.trim() ? { purpose: purpose.trim() } : {})
+      })
+      if (!res || res.ok !== true || !res.email) throw new Error(res?.error || 'The drafter gave no answer. Check that the Defense: follow-up automation is published.')
+      setDraft(res.email)
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  async function openInEmail() {
+    setError(null)
+    try {
+      await composeEmail('deals', deal.id, { ...(poc?.email ? { to: [poc.email] } : {}), subject: draft.subject, html: bodyHtml(draft.body) })
+    } catch (e) {
+      setError(e.message)
+    }
+  }
+  async function copy() {
+    try {
+      await copyText(`Subject: ${draft.subject}\n\n${draft.body}`)
+      setCopied(true)
+    } catch (e) {
+      setError(e.message)
+    }
+  }
+  return (
+    <div>
+      <div className="sp-section">Draft follow-up</div>
+      <Stack gap={8}>
+        <TextInput value={purpose} onChange={setPurpose} placeholder="What should it ask for? (optional)" />
+        <div className="small muted">
+          {poc
+            ? `To ${poc.name || 'the point of contact'}${poc.email ? ` (${poc.email})` : ', no email on file'}. Uses the deal and its ${formatNumber(notes.data.length)} newest notes.`
+            : 'No contact associated, so the draft has no addressee.'}
+        </div>
+        <Row gap={8}>
+          <Button small variant="primary" disabled={busy || !ready} onClick={draftIt}>{busy ? 'Drafting…' : draft ? 'Draft again' : 'Draft follow-up'}</Button>
+        </Row>
+        {error && <ErrorBox error={error} />}
+        {draft && (
+          <Card>
+            <Stack gap={8}>
+              <div><span className="small muted">Subject: </span><b>{draft.subject}</b></div>
+              <div style={{ whiteSpace: 'pre-wrap', fontSize: 13, lineHeight: 1.5 }}>{draft.body}</div>
+              <Row gap={8}>
+                <Button small variant="primary" onClick={openInEmail}>Open in email</Button>
+                <Button small onClick={copy}>{copied ? 'Copied' : 'Copy'}</Button>
+              </Row>
+            </Stack>
+          </Card>
+        )}
+      </Stack>
+    </div>
+  )
+}
+
 function DealPanel({ deal, stages, users, roadblocks, me, base, onClose, onSaved }) {
   const contacts = useQuery('detail_contacts', { deal: deal.id })
   const since = useQuery('detail_stage_since', { deal: deal.id })
@@ -187,6 +344,7 @@ function DealPanel({ deal, stages, users, roadblocks, me, base, onClose, onSaved
   const trips = useQuery('detail_trips', { deal: deal.id })
   const partners = useQuery('detail_partnerships', { deal: deal.id })
   const proposals = useQuery('detail_proposals', { deal: deal.id })
+  const notes = useQuery('detail_notes', { deal: deal.id })
   const [alerting, setAlerting] = useState(false)
   const keys = ['stage', 'amount', 'pwin', 'close_date', 'next_step', 'next_step_date']
   const [f, setF] = useState(() => Object.fromEntries(keys.map((k) => [k, str(deal[k])])))
@@ -266,6 +424,7 @@ function DealPanel({ deal, stages, users, roadblocks, me, base, onClose, onSaved
             </Row>
           </div>
           {alerting && <RedStarForm deal={deal} users={users} roadblocks={roadblocks} me={me} onDone={() => { setAlerting(false); escalations.refresh() }} />}
+          <FollowUp deal={deal} stages={stages} contacts={contacts} notes={notes} />
           <div>
             <div className="sp-section">Points of contact</div>
             {contacts.loading ? <Loading /> : contacts.error ? <ErrorBox error={contacts.error} /> : !contacts.data.length ? <Empty>No contacts associated. Associate them on the deal's page.</Empty> : (
@@ -424,6 +583,11 @@ export default function DefensePipeline() {
   const [dragId, setDragId] = useState(null)
   const [over, setOver] = useState(null)
   const [moveError, setMoveError] = useState(null)
+  const pocs = useQuery('poc_emails')
+  const pocOf = useMemo(() => Object.fromEntries(pocs.data.map((r) => [r.deal, r.email])), [pocs.data])
+  // quick owner and region changes from the board, shown until the refreshed list arrives
+  const [assigned, setAssigned] = useState({})
+  useEffect(() => { setAssigned({}) }, [deals.data])
 
   const optionsFor = (prop) => filters.data.filter((o) => o.property === prop).map((o) => ({ value: o.api_value, label: o.label }))
   const shown = useMemo(() => deals.data.filter((d) =>
@@ -431,7 +595,7 @@ export default function DefensePipeline() {
     (!params.ctype || d.customer_type === params.ctype) &&
     (!params.region || d.region === params.region) &&
     (!params.owner || (params.owner === 'me' ? d.owner === me.id : d.owner === params.owner))
-  ).map((d) => (pending[d.id] ? { ...d, stage: pending[d.id] } : d)), [deals.data, params.category, params.ctype, params.region, params.owner, pending, me.id])
+  ).map((d) => ({ ...d, ...(assigned[d.id] || {}), ...(pending[d.id] ? { stage: pending[d.id] } : {}) })), [deals.data, params.category, params.ctype, params.region, params.owner, pending, assigned, me.id])
 
   const closed = useMemo(() => new Set(stages.data.filter((s) => s.is_closed).map((s) => s.api_value)), [stages.data])
   const open = shown.filter((d) => !closed.has(d.stage))
@@ -460,6 +624,26 @@ export default function DefensePipeline() {
       setMoveError(e.message)
     } finally {
       setPending((p) => { const n = { ...p }; delete n[id]; return n })
+    }
+  }
+
+  async function assign(id, patch) {
+    setAssigned((a) => ({ ...a, [id]: { ...(a[id] || {}), ...patch } }))
+    setMoveError(null)
+    try {
+      await updateRecord('deals', id, patch)
+    } catch (e) {
+      setMoveError(e.message)
+    }
+    deals.refresh()
+  }
+
+  async function emailDeal(id, to) {
+    setMoveError(null)
+    try {
+      await composeEmail('deals', id, to ? { to: [to] } : {})
+    } catch (e) {
+      setMoveError(e.message)
     }
   }
 
@@ -518,7 +702,9 @@ export default function DefensePipeline() {
                         {rows.length ? rows.map((d) => (
                           <DealCard key={d.id} deal={d} dragging={dragId === d.id} saving={!!pending[d.id]} on={selected?.id === d.id}
                             onDragStart={(e, id) => { e.dataTransfer.effectAllowed = 'move'; setDragId(id) }}
-                            onOpen={(id) => setParams({ deal: id })} />
+                            onOpen={(id) => setParams({ deal: id })}
+                            users={users.data} regions={optionsFor('region')} poc={pocOf[d.id] || null}
+                            onAssign={assign} onEmail={emailDeal} />
                         )) : <div className="small muted" style={{ padding: 8 }}>No opportunities</div>}
                       </div>
                     )

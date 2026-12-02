@@ -600,3 +600,13 @@
 .input-suffix { display: inline-flex; align-items: center; gap: 6px; }
 .input-suffix input { width: 110px; }
 .settings-section.highlight { box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 45%, transparent); border-radius: var(--radius); }
+
+/* Card scanner: extra fields, one row each (property, label, hint) with move and remove buttons */
+.scan-extra-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.scan-extra-row { display: flex; gap: 8px; align-items: flex-start; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); }
+.scan-extra-fields { flex: 1 1 0; min-width: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 8px 12px; }
+.scan-extra-fields .field.wide { grid-column: 1 / -1; }
+.scan-extra-actions { display: flex; flex-direction: column; gap: 2px; flex: none; }
+@media (max-width: 640px) {
+  .scan-extra-fields { grid-template-columns: 1fr; }
+}

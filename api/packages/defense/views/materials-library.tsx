@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback } from 'react'
 import {
   Page, Stack, Row, Card, Table, Tabs, Button, Select, TextInput, TextArea, Loading, ErrorBox, Empty, FileInput, FileLink,
-  useQuery, useParams, setParams, useMe, createRecord, updateRecord, openRecord, getFiles, addOption, renameOption, archiveOption, formatDate, formatNumber
+  useQuery, useParams, setParams, useMe, useDebounced, createRecord, updateRecord, openRecord, getFiles, addOption, renameOption, archiveOption,
+  composeEmail, escapeHtml, bulkEdit, bulkDelete, formatDate, formatNumber
 } from '@pcrm/view'
 
 // Marketing materials (slick sheets, presentations, posts, event support) and
@@ -42,6 +43,9 @@ const CSS = `
 .sp-folder { display: flex; gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--border); flex-wrap: wrap; }
 .sp-folder:last-child { border-bottom: 0; }
 .sp-folder .grow { flex: 1; min-width: min(160px, 100%); }
+.sp-pick { display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left; padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface, #fff); color: inherit; font: inherit; cursor: pointer; min-width: 0; }
+.sp-pick:hover { border-color: var(--primary); }
+.sp-pick.on { border-color: var(--primary); box-shadow: 0 0 0 1px var(--primary); }
 @media (max-width: 900px) {
   .sp-layout.open { grid-template-columns: minmax(0, 1fr); }
   .sp-panel { position: fixed; inset: 0; z-index: 40; border: 0; border-radius: 0; }
@@ -233,7 +237,7 @@ function FolderPanel({ which, folders, rows, onClose, onChanged }) {
             </Row>
           </div>
           {error && <ErrorBox error={error} />}
-          {typeof addOption !== 'function' && <div className="small muted">Folder changes need the next CRM update; until then, add folders in Settings, Properties.</div>}
+          {typeof addOption !== 'function' && <div className="small muted">Folder changes need the next CRM update; until then, add folders in Settings > Properties.</div>}
           {!folders.length ? <Empty>No folders yet. Add the first one above.</Empty> : (
             <div>
               {folders.map((f) => {
@@ -272,6 +276,81 @@ function FolderPanel({ which, folders, rows, onClose, onChanged }) {
   )
 }
 
+const MAX_ATTACH = 20
+
+// Email the picked items' files to one contact, through the CRM's own
+// composer on the contact (the email is logged there). Nothing is sent until
+// the viewer presses Send in the composer.
+function EmailPanel({ which, items, me, onClose, onSent }) {
+  const cfg = OBJ[which]
+  const [search, setSearch] = useState('')
+  const s = useDebounced(search.trim(), 300)
+  const contacts = useQuery('contact_search', { s })
+  const [contact, setContact] = useState(null)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  useEscape(onClose)
+  const all = [...new Set(items.flatMap((r) => (Array.isArray(r.file) ? r.file : r.file ? [r.file] : [])))]
+  const files = all.slice(0, MAX_ATTACH)
+  const noFile = items.filter((r) => !(Array.isArray(r.file) ? r.file.length : r.file))
+  async function open() {
+    setBusy(true)
+    setError(null)
+    try {
+      const first = String(contact.name || '').trim().split(/\s+/)[0]
+      const html = `<p>${first ? `Hi ${escapeHtml(first)},` : 'Hello,'}</p><p>Attached:</p><ul>${items.filter((r) => !noFile.includes(r)).map((r) => `<li>${escapeHtml(r.name || 'Untitled')}</li>`).join('')}</ul>`
+      const r = await composeEmail('contacts', contact.id, {
+        to: contact.email ? [contact.email] : [],
+        subject: me.name ? `Materials from ${me.name}` : 'Materials for you',
+        html,
+        files
+      })
+      if (r?.sent) onSent()
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <section className="sp-panel" role="region" aria-label="Email selected">
+      <header className="sp-head">
+        <div style={{ minWidth: 0 }}>
+          <h2 style={{ fontSize: 18 }}>Email selected</h2>
+          <div className="small muted" style={{ marginTop: 2 }}>{`${items.length} ${items.length === 1 ? cfg.one : cfg.many}, ${files.length} ${files.length === 1 ? 'file' : 'files'} attached`}</div>
+        </div>
+        <Button small onClick={onClose} aria-label="Close panel">✕</Button>
+      </header>
+      <div className="sp-body">
+        <Stack gap={12}>
+          {all.length > MAX_ATTACH && <div className="small" style={{ color: 'var(--danger)' }}>{`The picked ${cfg.many} have ${all.length} files; an email takes at most ${MAX_ATTACH}, so only the first ${MAX_ATTACH} are attached.`}</div>}
+          {noFile.length > 0 && <div className="small muted">{`No file on ${noFile.map((r) => r.name || 'Untitled').join(', ')}, so nothing is attached for ${noFile.length === 1 ? 'it' : 'them'}.`}</div>}
+          <div>
+            <div className="sp-label">Send to</div>
+            <TextInput type="search" value={search} onChange={setSearch} placeholder="Search contacts by name, email or company" style={{ width: '100%' }} />
+          </div>
+          {contacts.error ? <ErrorBox error={contacts.error} /> : contacts.loading && !contacts.data.length ? <Loading /> : !contacts.data.length ? <Empty>No contacts match.</Empty> : (
+            <Stack gap={6}>
+              {contacts.data.map((c) => (
+                <button key={c.id} type="button" className={contact?.id === c.id ? 'sp-pick on' : 'sp-pick'} onClick={() => setContact(c)}>
+                  <span style={{ fontWeight: 600, overflowWrap: 'anywhere' }}>{c.name || '--'}</span>
+                  <span className="small muted" style={{ overflowWrap: 'anywhere' }}>{[c.email || 'No email', c.company].filter(Boolean).join(' · ')}</span>
+                </button>
+              ))}
+              {contacts.data.length >= 50 && <div className="small muted">Showing the first 50. Type to narrow the list.</div>}
+            </Stack>
+          )}
+        </Stack>
+      </div>
+      <footer className="sp-foot">
+        <div className="grow">{error ? <ErrorBox error={error} /> : contact ? <span className="small muted">{contact.email ? `To ${contact.email}. The email is logged on ${contact.name || 'the contact'}.` : `${contact.name || 'This contact'} has no email address; add one in the composer.`}</span> : <span className="small muted">Pick a contact.</span>}</div>
+        <Button onClick={onClose}>Cancel</Button>
+        <Button variant="primary" disabled={busy || !contact || !files.length} onClick={open}>{busy ? 'Opening…' : 'Write email'}</Button>
+      </footer>
+    </section>
+  )
+}
+
 function Library({ which, params, me }) {
   const cfg = OBJ[which]
   const rows = useQuery(cfg.query)
@@ -283,11 +362,26 @@ function Library({ which, params, me }) {
   const managing = params.edit === 'folders'
   const editing = params.edit === 'new' ? 'new' : rows.data.find((r) => r.id === params.edit) || null
   const close = useCallback(() => setParams({ edit: '' }), [])
+  const [picked, setPicked] = useState([])
+  const [emailing, setEmailing] = useState(false)
+  const [bulkError, setBulkError] = useState(null)
+  const pickedRows = rows.data.filter((r) => picked.includes(r.id))
+  const closeEmail = useCallback(() => setEmailing(false), [])
+  async function bulk(kind) {
+    setBulkError(null)
+    try {
+      const r = kind === 'delete' ? await bulkDelete(cfg.object, picked) : await bulkEdit(cfg.object, picked)
+      if ((r as any).deleted) setPicked([])
+      if ((r as any).deleted || (r as any).updated) rows.refresh()
+    } catch (e) {
+      setBulkError(e.message)
+    }
+  }
 
   if (rows.error || options.error) return <ErrorBox error={rows.error || options.error} />
   if (rows.loading || options.loading) return <Loading />
   return (
-    <div className={editing || managing ? 'sp-layout open' : 'sp-layout'}>
+    <div className={editing || managing || (emailing && pickedRows.length) ? 'sp-layout open' : 'sp-layout'}>
       <div className="sp-main">
         <Stack gap={12}>
           <Card title="Folders" actions={<Button small variant={managing ? 'primary' : undefined} onClick={() => setParams({ edit: managing ? '' : 'folders' })}>Manage folders</Button>}>
@@ -303,9 +397,19 @@ function Library({ which, params, me }) {
             {!folders.length && <div className="small muted" style={{ marginTop: 8 }}>No folders yet. Add them with Manage folders.</div>}
           </Card>
           <Card title={`${formatNumber(shown.length)} ${cfg.many}`} subtitle="Last changed first"
-            actions={<Select small value={params.type || ''} placeholder="All types" options={[...types]} onChange={(v) => setParams({ type: v })} />}>
+            actions={pickedRows.length ? (
+              <Row gap={6}>
+                <span className="small muted">{`${pickedRows.length} selected`}</span>
+                <Button small variant="primary" onClick={() => { setParams({ edit: '' }); setEmailing(true) }}>Email selected</Button>
+                <Button small onClick={() => bulk('edit')}>Edit all</Button>
+                <Button small variant="danger" onClick={() => bulk('delete')}>Delete all</Button>
+                <Button small onClick={() => { setPicked([]); setEmailing(false) }}>Clear</Button>
+              </Row>
+            ) : <Select small value={params.type || ''} placeholder="All types" options={[...types]} onChange={(v) => setParams({ type: v })} />}>
+            {bulkError && <div style={{ marginBottom: 8 }}><ErrorBox error={bulkError} /></div>}
             {!shown.length ? <Empty>{`Nothing here yet. Upload a file with New ${cfg.one}.`}</Empty> : (
-              <Table rows={shown} onRowClick={(r) => setParams({ edit: r.id })} selected={(r) => editing !== 'new' && editing?.id === r.id} columns={[
+              <Table rows={shown} picked={picked} onPickedChange={setPicked}
+                onRowClick={(r) => { setEmailing(false); setParams({ edit: r.id }) }} selected={(r) => editing !== 'new' && editing?.id === r.id} columns={[
                 { key: 'name', label: 'Title', render: (r) => <div><div style={{ fontWeight: 600 }}>{r.name || '--'}</div><div className="small muted">{r.description || r.notes || ''}</div></div> },
                 { key: 'type_label', label: 'Type' },
                 { key: which === 'materials' ? 'category' : 'section_label', label: which === 'materials' ? 'Product line' : 'Section', hideOnMobile: true },
@@ -317,6 +421,9 @@ function Library({ which, params, me }) {
           </Card>
         </Stack>
       </div>
+      {emailing && pickedRows.length > 0 && !editing && !managing && (
+        <EmailPanel which={which} items={pickedRows} me={me} onClose={closeEmail} onSent={() => { setEmailing(false); setPicked([]) }} />
+      )}
       {managing && (
         <FolderPanel
           which={which}

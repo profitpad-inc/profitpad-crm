@@ -15,6 +15,8 @@ import { confirmDialog } from '../components/confirm';
 import { loadSnippets, renderSnippet } from '../lib/snippets';
 import { LineItemsEditor } from '../components/LineItemsEditor';
 import { BulkDeleteModal, BulkEditModal } from './ObjectTable';
+import { ViewEmailComposer, type ViewEmailRequest } from '../components/ViewEmailComposer';
+import { printDocument, saveBlob } from '../lib/print-document';
 
 // A custom view (/view/#<slug>?param=value). The view's code runs in a
 // sandboxed iframe (public/view-frame, opaque origin, no network); this page
@@ -192,6 +194,10 @@ export function CustomView() {
   // frame when the viewer closes it
   const [lineEditor, setLineEditor] = useState<{ object: string; id: string; resolve: (v: { saved: boolean }) => void } | null>(null);
   const lineEditorRef = useRef(lineEditor);
+  // the email composer a view opened (composeEmail), with the view's promise
+  const [emailing, setEmailing] = useState<(ViewEmailRequest & { resolve: (v: { sent: boolean }) => void }) | null>(null);
+  const emailingRef = useRef(emailing);
+  emailingRef.current = emailing;
   lineEditorRef.current = lineEditor;
   // Edit all / Delete all a view opened (bulkEdit, bulkDelete); resolve gets how many changed
   const [bulk, setBulk] = useState<{ kind: 'edit' | 'delete'; object: string; schema: ObjectDef; ids: string[]; resolve: (n: number) => void } | null>(null);
@@ -246,6 +252,8 @@ export function CustomView() {
     setLineEditor(null);
     bulkRef.current?.resolve(0);
     setBulk(null);
+    emailingRef.current?.resolve({ sent: false });
+    setEmailing(null);
   }, [slug]);
   useEffect(() => {
     frameLoads.current = 0;
@@ -498,7 +506,6 @@ export function CustomView() {
       }
       // an upload is a change like the others (it creates a file record)
       case 'uploadFile':
-      case 'runAutomation':
       case 'createRecord':
       case 'updateRecord':
       case 'addOption':
@@ -534,19 +541,71 @@ export function CustomView() {
         if (typeof args[0] !== 'string' || !args[0]) throw new Error('useObjectFields takes an object api_name');
         return fieldsFromSchema((await getSchema(args[0])).properties);
       }
+      case 'composeEmail': {
+        const object = String(args[0] ?? '');
+        const id = String(args[1] ?? '');
+        const obj = objectByName.get(object);
+        if (!obj) throw new Error(`no object called ${object}`);
+        if (!/^[0-9a-f]{10}$/.test(id)) throw new Error('composeEmail takes a record id (10 characters, 0-9 and a-f)');
+        if (emailingRef.current) throw new Error('An email is already open');
+        const o = (args[2] && typeof args[2] === 'object' ? args[2] : {}) as { to?: unknown; subject?: unknown; html?: unknown; files?: unknown };
+        const list = (v: unknown, what: string) => {
+          if (v === undefined || v === null) return [];
+          if (!Array.isArray(v) || !v.every((x) => typeof x === 'string')) throw new Error(`composeEmail: ${what} is a list of strings`);
+          return [...new Set(v as string[])];
+        };
+        const to = list(o.to, 'to').map((a) => a.trim().toLowerCase()).filter(Boolean).slice(0, 50);
+        const files = list(o.files, 'files').map(fileId).slice(0, 20);
+        const subject = typeof o.subject === 'string' ? o.subject.slice(0, 900) : '';
+        const html = typeof o.html === 'string' ? o.html.slice(0, 500_000) : '';
+        return new Promise<{ sent: boolean }>((resolve) => setEmailing({ object, id, label: obj.label_singular, to, subject, html, files, resolve }));
+      }
+      case 'downloadFile': {
+        if (!(args[0] instanceof Blob)) throw new Error('downloadFile takes a Blob or text');
+        if (args[0].size > 50 * 1024 ** 2) throw new Error('downloadFile takes at most 50 MB');
+        saveBlob(args[0], typeof args[1] === 'string' ? args[1] : 'file');
+        return { saved: true };
+      }
+      case 'downloadQuotePdf': {
+        const id = String(args[0] ?? '');
+        if (!/^[0-9a-f]{10}$/.test(id)) throw new Error('downloadQuotePdf takes a quote id (10 characters, 0-9 and a-f)');
+        const q = await api<{ properties: Record<string, unknown> }>('GET', `/v1/objects/quotes/${id}?properties=name,status,public_key`);
+        const key = typeof q.properties.public_key === 'string' ? q.properties.public_key : '';
+        if (!key) throw new Error('This quote has no customer link yet: make one on the quote (Make link) or send it first');
+        if (!q.properties.status || q.properties.status === 'draft') throw new Error('A draft quote has no PDF: change its status first');
+        const res = await fetch(`${API_BASE}/v1/public/quotes/${encodeURIComponent(key)}/pdf`, { credentials: 'include' });
+        if (!res.ok) {
+          const data = await res.json().catch(() => null);
+          throw new ApiError(res.status, data?.message ?? `Could not make the PDF (HTTP ${res.status})`, data?.error);
+        }
+        const name = `${String(q.properties.name ?? 'quote').replace(/[^A-Za-z0-9 _.-]+/g, '').trim().replace(/\s+/g, '-') || 'quote'}.pdf`;
+        saveBlob(await res.blob(), name);
+        return { saved: true, name };
+      }
+      case 'printDocument':
+        return printDocument(String(args[0] ?? ''), typeof args[1] === 'string' && args[1] ? args[1] : latest.current.view?.name ?? 'Document');
       case 'copyText': {
         if (typeof args[0] !== 'string') throw new Error('copyText takes a string');
         if (args[0].length > 1_000_000) throw new Error('copyText takes at most 1,000,000 characters');
         await navigator.clipboard.writeText(args[0]);
         return { copied: true };
       }
-      case 'callIntegration':
-        // not asked: an admin enabled the integration and chose who may use it
-        return api('POST', `/v1/views/${str(s, 'slug')}/integrations/${str(args[0], 'integration key')}${d ? '?draft=1' : ''}`, { data: args[1] ?? null });
+      case 'runAutomation': {
+        // read-only automations run without asking; any other is answered
+        // 428 confirm_needed, and runs once the viewer allows it
+        const path = `/v1/automations/${str(args[0], 'automation key')}/call`;
+        const body = { input: args[1] ?? null, view: str(s, 'slug'), draft: d };
+        try {
+          return await api('POST', path, body);
+        } catch (err) {
+          if (!(err instanceof ApiError && err.code === 'confirm_needed')) throw err;
+        }
+        const label = (o: string) => objectByName.get(o)?.label_plural ?? o;
+        if (!(await confirmWrite(describeChange(label, method, args)))) throw new Error('The viewer did not allow this change');
+        return api('POST', path, { ...body, confirmed: true });
+      }
     }
     switch (method) {
-      case 'runAutomation':
-        return api('POST', `/v1/automations/${str(args[0], 'automation key')}/call`, { input: args[1] ?? null, view: str(s, 'slug'), draft: d });
       case 'createRecord':
         return api('POST', `/v1/objects/${str(args[0], 'object')}`, { properties: args[1] ?? {}, associations: args[2] ?? [] });
       case 'updateRecord':
@@ -740,6 +799,14 @@ export function CustomView() {
         <BulkDeleteModal object={bulk.object} schema={bulk.schema} target={{ ids: bulk.ids }}
           onClose={() => { bulkRef.current?.resolve(0); setBulk(null); }}
           onDone={({ length: n }) => { bulkRef.current?.resolve(n); setBulk(null); toast(`${n.toLocaleString()} ${n === 1 ? 'record' : 'records'} deleted`); }} />
+      )}
+      {emailing && (
+        <ViewEmailComposer request={emailing} onDone={(sent) => {
+          const e = emailingRef.current;
+          setEmailing(null);
+          e?.resolve({ sent });
+          if (sent) toast('Email sent');
+        }} />
       )}
       {blockedOpen && (
         <Modal

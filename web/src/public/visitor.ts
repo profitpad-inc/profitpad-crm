@@ -1,10 +1,13 @@
 // The browser's page view visitor id (api/src/page-views.ts): a random UUID
 // kept in a first-party cookie, pcrm_vid, on the widest domain the website may
 // set (example.com, so www.example.com and shop.example.com share it), with
-// localStorage as a copy in case the cookie is cleared or refused. Used by
-// track.js, the landing page shell and the forms (embed.js, /p/form/,
-// /p/book/), so a form sent from this browser ties its earlier views to the
-// contact.
+// localStorage as a copy in case the cookie is cleared or refused.
+//
+// Only made once the visitor has accepted tracking, or the CRM is set not to
+// ask (consent.ts): track.js and the landing page shell check first and then
+// call visitorId(). Forms and booking pages (embed.js, /p/form/, /p/book/)
+// only send an id that already exists (visitorField), so a form sent from
+// this browser ties its earlier views to the contact, and never make one.
 //
 // In a sandboxed frame (a landing page's HTML) there is no storage at all:
 // this returns null and the shell adds its own id to the request.
@@ -37,25 +40,53 @@ function newId(): string {
   return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
 }
 
-// Sets the cookie on the shortest parent domain the browser accepts
-// (browsers refuse public suffixes like co.uk, so trying from the shortest up
-// lands on the site's own domain), else on this host alone.
-function writeCookie(id: string): void {
-  const base = `${NAME}=${id}; path=/; max-age=${DAYS * 86400}; samesite=lax${location.protocol === 'https:' ? '; secure' : ''}`;
+// Sets a cookie on the shortest parent domain the browser accepts (browsers
+// refuse public suffixes like co.uk, so trying from the shortest up lands on
+// the site's own domain), else on this host alone. days 0 removes it.
+export function setCookieWide(name: string, value: string, days: number): void {
+  const base = `${name}=${value}; path=/; max-age=${days * 86400}; samesite=lax${location.protocol === 'https:' ? '; secure' : ''}`;
+  const has = () => document.cookie.split(/;\s*/).some((c) => c === `${name}=${value}`);
   const host = location.hostname;
   const isIp = /^[\d.]+$/.test(host) || host.includes(':');
   if (!isIp && host.includes('.')) {
     const parts = host.split('.');
     for (let i = parts.length - 2; i >= 0; i--) {
-      const domain = parts.slice(i).join('.');
-      document.cookie = `${base}; domain=.${domain}`;
-      if (readCookie() === id) return;
+      document.cookie = `${base}; domain=.${parts.slice(i).join('.')}`;
+      if (days > 0 ? has() : false) return;
     }
   }
   document.cookie = base;
 }
 
+function writeCookie(id: string): void {
+  setCookieWide(NAME, id, DAYS);
+}
+
+// Removes the id (the visitor declined, or took consent back).
+export function forgetVisitor(): void {
+  try {
+    if (readCookie()) setCookieWide(NAME, '', 0);
+  } catch {
+    // cookies blocked
+  }
+  try {
+    localStorage.removeItem(NAME);
+  } catch {
+    // storage blocked
+  }
+}
+
+// The id this browser already has, never a new one.
+export function existingVisitorId(): string | null {
+  try {
+    return readCookie() ?? readStored();
+  } catch {
+    return null;
+  }
+}
+
 // The id, made on first use; null where the page may not store anything.
+// Callers check consent first (consent.ts allowed).
 export function visitorId(): string | null {
   try {
     const id = readCookie() ?? readStored() ?? newId();
@@ -71,8 +102,9 @@ export function visitorId(): string | null {
   }
 }
 
-// { visitor_id } for a form or booking request, or nothing where there is no id.
+// { visitor_id } for a form or booking request when this browser already has
+// an id (it accepted tracking), else nothing.
 export function visitorField(): { visitor_id?: string } {
-  const id = visitorId();
+  const id = existingVisitorId();
   return id ? { visitor_id: id } : {};
 }

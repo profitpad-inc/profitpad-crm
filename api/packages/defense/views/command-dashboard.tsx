@@ -1,8 +1,9 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid, Legend } from 'recharts'
 import {
-  Page, Grid, Stack, Row, Card, Stat, Table, Tabs, Badge, Button, Select, Loading, ErrorBox, Empty, RecordLink,
-  useQuery, useParams, setParams, navigate, formatMoney, formatNumber, formatPercent, formatDate, chartColors, type BadgeTone
+  Page, Grid, Stack, Row, Card, Stat, Table, Tabs, Badge, Button, Select, Loading, ErrorBox, Empty, RecordLink, TextArea,
+  useQuery, useParams, setParams, navigate, useMe, runAutomation, printDocument, escapeHtml,
+  formatMoney, formatNumber, formatPercent, formatDate, chartColors, type BadgeTone
 } from '@pcrm/view'
 
 // The defense business at a glance: pipeline value and PWIN, stages, the
@@ -32,6 +33,170 @@ function monthsAhead(n) {
     d.setMonth(d.getMonth() + 1)
   }
   return out
+}
+
+// Runs a package automation and gives back what it returned; throws the
+// run's error when the run did not succeed, or the automation's own error.
+async function runAi(key: string, input: unknown): Promise<any> {
+  const r = await runAutomation(key, input)
+  if (r.status !== 'succeeded') throw new Error(r.error || `The ${key} automation did not finish (${r.status}).`)
+  const out: any = r.output
+  if (out && out.ok === false) throw new Error(out.error || 'The automation could not finish.')
+  return out
+}
+
+// The Overview's numbers, for the printed report and the Share message
+// (the same sums the Overview draws).
+function summarize(deals, by, series) {
+  const open = deals.filter((d) => !d.is_closed)
+  const value = open.reduce((s, d) => s + money(d.amount_base), 0)
+  const weighted = open.reduce((s, d) => s + money(d.weighted_amount), 0)
+  const withPwin = open.filter((d) => d.pwin != null)
+  const avgPwin = withPwin.length ? withPwin.reduce((s, d) => s + Number(d.pwin), 0) / withPwin.length : null
+  const group = (key) => {
+    const m = new Map()
+    for (const d of open) {
+      const k = d[key] || 'Not set'
+      const cur = m.get(k) ?? { name: k, count: 0, value: 0 }
+      cur.count++
+      cur.value += money(d.amount_base)
+      m.set(k, cur)
+    }
+    return [...m.values()].sort((a, b) => b.value - a.value)
+  }
+  const amountOf = (d) => money(series === 'weighted' ? d.weighted_amount : d.amount_base)
+  const months = monthsAhead(12)
+  const forecast = months.map((m) => {
+    const rows = open.filter((d) => d.close_date && String(d.close_date).slice(0, 7) === m)
+    const groups = new Map()
+    for (const d of rows) groups.set(d[by] || 'Not set', (groups.get(d[by] || 'Not set') ?? 0) + amountOf(d))
+    return { month: m, count: rows.length, total: rows.reduce((s, d) => s + amountOf(d), 0), groups: [...groups.entries()].sort((a, b) => b[1] - a[1]) }
+  })
+  const bands = BANDS.map((b) => {
+    const rows = open.filter((d) => bandOf(d.pwin).key === b.key)
+    return { ...b, count: rows.length, value: rows.reduce((s, d) => s + money(d.amount_base), 0) }
+  })
+  const recent = [...deals].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at))).slice(0, 8)
+  return { open, value, weighted, withPwin, avgPwin, categories: group('category'), regions: group('region_label'), forecast, bands, recent }
+}
+
+function reportHtml({ deals, stages, contacts, base, by, series, regionLabel }) {
+  const e = escapeHtml
+  const m = (v) => formatMoney(v, base)
+  const s = summarize(deals, by, series)
+  const stat = (label, value, hint = '') => `<div class="stat"><span class="small muted">${e(label)}</span><b>${e(value)}</b>${hint ? `<span class="small muted">${e(hint)}</span>` : ''}</div>`
+  const out = []
+  out.push(`<h1>Command dashboard</h1>`)
+  out.push(`<p class="muted">Defense pipeline${regionLabel ? ` in ${e(regionLabel)}` : ''} · amounts in ${e(base)} · ${e(formatDate(new Date().toISOString().slice(0, 10)))}</p>`)
+  out.push(`<div class="grid">`
+    + stat('Pipeline value', m(s.value), `${formatNumber(s.open.length)} open opportunities`)
+    + stat('Weighted value', m(s.weighted), 'Each value times its PWIN')
+    + stat('Average PWIN', s.avgPwin == null ? '--' : `${formatNumber(s.avgPwin, 0)}%`, `Over ${formatNumber(s.withPwin.length)} scored`)
+    + stat('Contacts', formatNumber(contacts?.total ?? 0), `${formatNumber(contacts?.defense ?? 0)} defense`)
+    + `</div>`)
+  out.push(`<div class="grid">` + s.bands.map((b) => stat(`${b.label} (${formatNumber(b.count)})`, m(b.value), b.hint)).join('') + `</div>`)
+  out.push(`<h2>Pipeline stages</h2><table><thead><tr><th>Stage</th><th class="num">Opportunities</th><th class="num">Value</th></tr></thead><tbody>`
+    + stages.map((st) => {
+      const rows = deals.filter((d) => d.stage === st.api_value)
+      return `<tr><td>${e(st.label)}</td><td class="num">${e(formatNumber(rows.length))}</td><td class="num">${e(m(rows.reduce((t, d) => t + money(d.amount_base), 0)))}</td></tr>`
+    }).join('')
+    + `</tbody></table>`)
+  const dated = s.forecast.filter((f) => f.count)
+  out.push(`<h2>Award forecast</h2><p class="small muted">Next 12 months by expected award date, ${series === 'weighted' ? 'weighted value' : 'pipeline value'}, ${by === 'ctype' ? 'by customer type' : 'by product category'}</p>`)
+  out.push(dated.length
+    ? `<table><thead><tr><th>Month</th><th class="num">Opportunities</th><th class="num">Value</th><th>${by === 'ctype' ? 'Customer types' : 'Product categories'}</th></tr></thead><tbody>`
+      + dated.map((f) => `<tr><td>${e(f.month)}</td><td class="num">${e(formatNumber(f.count))}</td><td class="num">${e(m(f.total))}</td><td class="small">${e(f.groups.map(([g, v]) => `${g} ${m(v)}`).join(', '))}</td></tr>`).join('')
+      + `<tr><td><b>Total</b></td><td class="num"><b>${e(formatNumber(dated.reduce((t, f) => t + f.count, 0)))}</b></td><td class="num"><b>${e(m(dated.reduce((t, f) => t + f.total, 0)))}</b></td><td></td></tr></tbody></table>`
+    : `<p class="muted">No open opportunity has an expected award date in the next 12 months.</p>`)
+  const groupTable = (title, label, rows) => `<h2>${e(title)}</h2>` + (rows.length
+    ? `<table><thead><tr><th>${e(label)}</th><th class="num">Opportunities</th><th class="num">Value</th><th class="num">Share</th></tr></thead><tbody>`
+      + rows.map((r) => `<tr><td>${e(r.name)}</td><td class="num">${e(formatNumber(r.count))}</td><td class="num">${e(m(r.value))}</td><td class="num">${e(s.value ? formatPercent(r.value / s.value) : '--')}</td></tr>`).join('')
+      + `</tbody></table>`
+    : `<p class="muted">No open opportunities.</p>`)
+  out.push(groupTable('By product category', 'Category', s.categories))
+  out.push(groupTable('By region', 'Region', s.regions))
+  out.push(`<h2>Recent opportunities</h2>` + (s.recent.length
+    ? `<table><thead><tr><th>Opportunity</th><th>Company</th><th>Category</th><th class="num">PWIN</th><th class="num">Value</th></tr></thead><tbody>`
+      + s.recent.map((d) => `<tr><td>${e(d.name || '--')}</td><td>${e(d.company || '--')}</td><td>${e(d.category || '--')}</td><td class="num">${e(d.pwin == null ? '--' : `${formatNumber(d.pwin)}%`)}</td><td class="num">${e(d.amount == null ? '--' : formatMoney(d.amount, d.currency || base))}</td></tr>`).join('')
+      + `</tbody></table>`
+    : `<p class="muted">No opportunities yet.</p>`))
+  return out.join('\n')
+}
+
+// Key numbers for the Share message
+function keyNumbers({ deals, base, by, series, regionLabel }) {
+  const s = summarize(deals, by, series)
+  const m = (v) => formatMoney(v, base)
+  const lines = [
+    `Key numbers${regionLabel ? ` (${regionLabel})` : ''}, ${formatDate(new Date().toISOString().slice(0, 10))}:`,
+    `Pipeline value: ${m(s.value)} over ${formatNumber(s.open.length)} open opportunities`,
+    `Weighted value: ${m(s.weighted)}`,
+    `Average PWIN: ${s.avgPwin == null ? 'none scored' : `${formatNumber(s.avgPwin, 0)}%`}`,
+    `High priority (PWIN 80% and up): ${formatNumber(s.bands[0].count)}, ${m(s.bands[0].value)}`
+  ]
+  if (s.categories.length) lines.push(`Top categories: ${s.categories.slice(0, 3).map((c) => `${c.name} ${m(c.value)}`).join(', ')}`)
+  const next = s.forecast.filter((f) => f.count).slice(0, 3)
+  if (next.length) lines.push(`Next awards expected: ${next.map((f) => `${f.month} ${m(f.total)}`).join(', ')}`)
+  return lines.join('\n')
+}
+
+const SYSTEM_USER = /^(automations?|system|api|integration)( user)?$/i
+
+function SharePanel({ team, meId, summary, onClose }) {
+  const people = team.filter((u) => u.id !== meId && !SYSTEM_USER.test(String(u.name || '').trim()))
+  const [picked, setPicked] = useState([])
+  const [message, setMessage] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(null)
+  const [sent, setSent] = useState(null)
+  const toggle = (id) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]))
+  async function send() {
+    setBusy(true)
+    setError(null)
+    try {
+      const out = await runAi('defense-notify-team', {
+        users: picked,
+        subject: 'Command dashboard',
+        message: [message.trim(), summary].filter(Boolean).join('\n\n'),
+        link: '/view/#command-dashboard',
+        link_label: 'Open the dashboard'
+      })
+      setSent(out.dry_run ? 0 : out.sent ?? picked.length)
+      setPicked([])
+      setMessage('')
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Card title="Share the dashboard" subtitle="Teammates get an email with your message, the key numbers and a link to the dashboard"
+      actions={<Button small onClick={onClose} aria-label="Close share">✕</Button>}>
+      <Stack gap={10}>
+        {!people.length ? <Empty>No other active users to share with.</Empty> : (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(220px, 100%), 1fr))', gap: 8 }}>
+            {people.map((u) => (
+              <label key={u.id} className="small" style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', minWidth: 0 }}>
+                <input type="checkbox" checked={picked.includes(u.id)} onChange={() => toggle(u.id)} />
+                <span style={{ overflowWrap: 'anywhere' }}>{u.name || u.email}</span>
+              </label>
+            ))}
+          </div>
+        )}
+        <TextArea value={message} onChange={setMessage} rows={3} placeholder="Message (optional)" />
+        <details className="small">
+          <summary className="muted" style={{ cursor: 'pointer' }}>Key numbers added to the message</summary>
+          <pre style={{ whiteSpace: 'pre-wrap', fontFamily: 'inherit', margin: '6px 0 0' }}>{summary}</pre>
+        </details>
+        {error && <ErrorBox error={error} />}
+        <Row gap={8}>
+          <Button variant="primary" disabled={busy || !picked.length} onClick={send}>{busy ? 'Sending…' : picked.length ? `Share with ${picked.length} ${picked.length === 1 ? 'person' : 'people'}` : 'Share'}</Button>
+          {sent != null && !busy && <span className="small muted">{sent ? `Sent to ${sent} ${sent === 1 ? 'person' : 'people'}.` : 'Nothing was sent (dry run).'}</span>}
+        </Row>
+      </Stack>
+    </Card>
+  )
 }
 
 function Overview({ deals, stages, contacts, partnerships, base, params }) {
@@ -221,18 +386,41 @@ export default function CommandDashboard() {
   const quotes = useQuery('quotes')
   const invoices = useQuery('invoices')
   const baseQ = useQuery('base')
+  const team = useQuery('team')
+  const me = useMe()
+  const [sharing, setSharing] = useState(false)
+  const [actionError, setActionError] = useState(null)
   const base = baseQ.data[0]?.code || 'USD'
   const tab = params.tab === 'cash' ? 'cash' : 'overview'
   const shown = params.region ? deals.data.filter((d) => d.region === params.region) : deals.data
   const regionLabel = regions.data.find((r) => r.api_value === params.region)?.label
   const err = deals.error || stages.error
+  const by = params.by === 'ctype' ? 'ctype' : 'category'
+  const series = params.series === 'weighted' ? 'weighted' : 'pipeline'
+  const ready = !deals.loading && !stages.loading && !err
+  async function print() {
+    setActionError(null)
+    try {
+      const html = reportHtml({ deals: shown, stages: stages.data, contacts: contacts.data[0], base, by, series, regionLabel })
+      await printDocument(html, { title: `Command dashboard ${new Date().toISOString().slice(0, 10)}` })
+    } catch (e) {
+      setActionError(e.message)
+    }
+  }
   return (
     <Page title="Command dashboard" subtitle={`Defense pipeline${regionLabel ? ` in ${regionLabel}` : ''} · amounts in ${base}`}
       actions={<Row gap={6}>
         <Select small value={params.region || ''} placeholder="All regions" options={[...regions.data.map((r) => ({ value: r.api_value, label: r.label }))]} onChange={(v) => setParams({ region: v })} />
         <Button small onClick={() => navigate(params.region ? `/view/#defense-pipeline?region=${encodeURIComponent(params.region)}` : '/view/#defense-pipeline')}>Pipeline</Button>
+        <Button small disabled={!ready} onClick={print}>Print or PDF</Button>
+        <Button small variant={sharing ? 'primary' : undefined} disabled={!ready} onClick={() => setSharing((x) => !x)}>Share</Button>
       </Row>}>
       <Stack gap={12}>
+        {actionError && <ErrorBox error={actionError} />}
+        {sharing && ready && (
+          <SharePanel team={team.data} meId={me.id} onClose={() => setSharing(false)}
+            summary={keyNumbers({ deals: shown, base, by, series, regionLabel })} />
+        )}
         <Tabs tabs={[{ key: 'overview', label: 'Overview' }, { key: 'cash', label: 'Cash flow' }]} value={tab} onChange={(k) => setParams({ tab: k === 'overview' ? '' : k })} />
         {tab === 'overview' ? (
           err ? <ErrorBox error={err} /> : deals.loading || stages.loading ? <Loading /> : (

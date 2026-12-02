@@ -1,20 +1,18 @@
 import { readFile, readdir } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import type pg from 'pg';
-import { randomBytes } from 'node:crypto';
 import { pool, withTx, type TxContext } from './db.js';
 import { badRequest, notFound } from './errors.js';
-import { approveFields, canApprove, requestFields } from './approval.js';
 import type { Principal } from './auth.js';
-import { checkUrl, KEY_RE } from './integrations.js';
-import { open, seal, secretBoxReady } from './secret-box.js';
+import { checkUrl } from './url-guard.js';
 import { checkQueriesOn, checkViewOn, parseQueries } from './views.js';
-import { getRegistry, type Registry } from './registry.js';
+import { getRegistry, type PropertyDef, type Registry } from './registry.js';
 import { compileAutomation } from './automations/compile.js';
 import { parseConfig as parseAutomationConfig } from './automations/model.js';
 import { checkTemplate, parseSources, sourcesText, TEMPLATE_OBJECTS } from './templates.js';
 import { ICON_NAMES } from './icons.js';
 import { HOTBAR_MAX } from './routes/ui.js';
+import { checkScanFieldList, loadScanFields, saveScanFields, scanFieldProblem, SCAN_FIELD_TYPES, type ScanField } from './card-scan-fields.js';
 
 // Packages (migration 0091): a niche's setup kept as a manifest in
 // api/packages/<name>/manifest.json and installed into a tenant in one
@@ -96,22 +94,20 @@ export interface Manifest {
   // links and sections, at most HOTBAR_MAX items in all.
   nav?: { items: NavSpec[]; bottom?: NavSpec[] };
   // values the installer asks for (all optional): the CLI prompts for each,
-  // the API takes them as "settings". {{setting:<key>}} in an integration's url
-  // becomes the value; a url setting is an https address without its final /.
+  // the API takes them as "settings". fillSettings puts the value in place of
+  // {{setting:<key>}}; a url setting is an https address without its final /.
   settings?: SettingSpec[];
-  // view integrations (migration 0111), matched on key: one that exists is
-  // left alone. Created only when every setting its url uses was given;
-  // otherwise skipped, and a later install with the setting creates it. With
-  // secret_header, the install makes one random secret for all of the
-  // package's integrations (the one already stored, when some exist) and
-  // shows a new one once, for the other end (an n8n workflow) to check.
-  integrations?: IntegrationSpec[];
   // document templates (quote PDFs and pages), from templates/<file>.liquid and
   // templates/<file>.queries.json, with {{code:...}} and {{id:...}} filled as in
   // views. Matched on name: one that exists is left alone. Installed published;
   // default makes it its object's default template, only when the install
   // creates it (a tenant that picked another default later keeps it).
   document_templates?: TemplateSpec[];
+  // extra fields for the native card scanner (card-scan-fields.ts): contacts
+  // properties read off a card, each with a label and a one-line hint for the
+  // reader. Set only when the tenant has no extra fields yet; a tenant's own
+  // list is kept as it is.
+  card_scanner?: { fields: ScanField[] };
 }
 
 export interface TemplateSpec {
@@ -133,16 +129,6 @@ export interface SettingSpec {
   example?: string;
 }
 
-export interface IntegrationSpec {
-  key: string;
-  label: string;
-  url: string;
-  description?: string;
-  audience?: 'admins' | 'everyone';
-  secret_header?: string;
-  data_example?: unknown;
-}
-
 export type NavSpec =
   | { type: 'home' | 'divider' | 'menu' }
   | { type: 'object'; object: string; label?: string }
@@ -153,7 +139,7 @@ export type NavSpec =
 // skip: left out because a setting it needs was not given
 export type StepAction = 'create' | 'exists' | 'conflict' | 'update' | 'skip';
 export interface Step {
-  kind: 'object' | 'property' | 'option' | 'option_scope' | 'association_label' | 'record' | 'view' | 'option_list' | 'option_list_link' | 'nav' | 'integration' | 'document_template' | 'automation';
+  kind: 'object' | 'property' | 'option' | 'option_scope' | 'association_label' | 'record' | 'view' | 'option_list' | 'option_list_link' | 'nav' | 'document_template' | 'automation' | 'card_scanner';
   target: string;
   action: StepAction;
   detail?: string;
@@ -167,9 +153,6 @@ export interface InstallResult {
   previous_version: string | null;
   counts: Record<StepAction, number>;
   steps: Step[];
-  // a secret this install made for its integrations: shown here once, never
-  // again (the CRM keeps it sealed). Put it in the other end's check.
-  secret?: { header: string; value: string; integrations: string[] };
 }
 
 // ---- manifests --------------------------------------------------------------------
@@ -265,21 +248,13 @@ export function checkManifest(name: string, m: Manifest): void {
     if (!a.key || !/^[a-z0-9](?:[a-z0-9-]{1,58}[a-z0-9])$/.test(a.key) || !a.name) fail('every automation needs a key (lowercase letters, digits, dashes) and a name');
     once(`automation ${a.key}`);
   }
+  if ((m as { integrations?: unknown }).integrations !== undefined) fail('view integrations were removed: ship automations (callable from views) instead');
   const settingKeys = new Set<string>();
   for (const s of m.settings ?? []) {
     if (!s?.key || !NAME_RE.test(s.key) || !s.label) fail('every setting needs a key (lowercase letters, digits, underscores) and a label');
     once(`setting ${s.key}`);
     if (s.type !== undefined && s.type !== 'url' && s.type !== 'text') fail(`setting ${s.key}: type must be url or text`);
     settingKeys.add(s.key);
-  }
-  for (const i of m.integrations ?? []) {
-    if (!i?.key || !KEY_RE.test(i.key)) fail('every integration needs a key: 2 to 40 lowercase letters, digits, - and _, starting with a letter');
-    once(`integration ${i.key}`);
-    if (!i.label || i.label.length > 100) fail(`integration ${i.key} needs a label (up to 100 characters)`);
-    if (typeof i.url !== 'string' || !i.url) fail(`integration ${i.key} needs a url`);
-    for (const k of settingsIn(i.url)) if (!settingKeys.has(k)) fail(`integration ${i.key}: its url uses {{setting:${k}}}, which is not in settings`);
-    if (i.audience !== undefined && i.audience !== 'admins' && i.audience !== 'everyone') fail(`integration ${i.key}: audience must be admins or everyone`);
-    if (i.secret_header !== undefined && !/^[A-Za-z0-9-]{1,64}$/.test(i.secret_header)) fail(`integration ${i.key}: secret_header must be a header name like X-Webhook-Secret`);
   }
   const defaults = new Set<string>();
   for (const t of m.document_templates ?? []) {
@@ -295,8 +270,15 @@ export function checkManifest(name: string, m: Manifest): void {
       defaults.add(object);
     }
   }
-  const headers = new Set((m.integrations ?? []).map((i) => i.secret_header).filter(Boolean));
-  if (headers.size > 1) fail('the integrations share one secret, so they must use the same secret_header');
+  if (m.card_scanner !== undefined) {
+    if (!m.card_scanner || typeof m.card_scanner !== 'object') fail('card_scanner needs fields');
+    const fields = checkScanFieldList(m.card_scanner.fields, fail, 'card_scanner.fields');
+    if (!fields.length) fail('card_scanner.fields needs at least one field');
+    for (const f of fields) {
+      const own = (m.properties ?? []).find((p) => p.object === 'contacts' && p.api_name === f.property);
+      if (own && !(SCAN_FIELD_TYPES as readonly string[]).includes(own.type)) fail(`card_scanner.fields: contacts.${f.property} is a ${own.type}, not text, number or dropdown`);
+    }
+  }
   if (m.nav !== undefined) {
     if (!m.nav || !Array.isArray(m.nav.items)) fail('nav needs items');
     checkNav(m.nav.items, fail, 0);
@@ -420,15 +402,13 @@ interface Ctx {
   dryRun: boolean;
   // objects the manifest creates, before they exist (dry runs)
   planned: Map<string, string>;
-  // the install's settings (readSettings), and who runs it: an admin signed in
-  // to the CRM approves the integrations it creates; anyone else leaves them off
+  // the install's settings (readSettings), and who runs it
   settings: Record<string, string>;
   principal?: Principal;
   actor: string;
   // read before the transaction starts (installPackage): the registry loads on other connections, which
   // would wait forever on a table this install has already altered (users, when it adds a property to them)
   registry?: Registry;
-  secret?: InstallResult['secret'];
 }
 
 async function objectCode(ctx: Ctx, api: string): Promise<string | null> {
@@ -698,8 +678,36 @@ async function runManifest(ctx: Ctx, m: Manifest): Promise<void> {
 
   if (m.automations?.length) await installAutomations(ctx, m);
   if (m.document_templates?.length) await installTemplates(ctx, m);
-  if (m.integrations?.length) await installIntegrations(ctx, m);
+  if (m.card_scanner) await installCardScanner(ctx, m.card_scanner.fields);
   if (m.nav) await installNav(ctx, m, m.nav);
+}
+
+// The card scanner's extra fields, after the properties so they exist. Set
+// only when the tenant has none yet; otherwise its list stays as it is. Not
+// recorded in meta.package_items (its kinds do not include it; nothing
+// needs to know the package set it).
+async function installCardScanner(ctx: Ctx, fields: ScanField[]): Promise<void> {
+  const target = `extra fields (${fields.map((f) => f.property).join(', ')})`;
+  const code = await requireObject(ctx, 'contacts');
+  for (const f of fields) {
+    const prop = await findProperty(ctx, code, f.property);
+    if (prop) {
+      const why = scanFieldProblem({ type: prop.type as PropertyDef['type'], read_only: false, record_status: 'active', options: prop.options });
+      if (why) {
+        ctx.steps.push({ kind: 'card_scanner', target, action: 'conflict', detail: `contacts.${f.property} ${why}` });
+        return;
+      }
+    } else if (!ctx.steps.some((s) => s.kind === 'property' && s.action === 'create' && s.target.toLowerCase() === `contacts.${f.property}`)) {
+      throw badRequest(`card_scanner.fields: the package refers to contacts.${f.property}, which this CRM does not have and the package does not create`);
+    }
+  }
+  const current = await loadScanFields(ctx.c);
+  if (current.length) {
+    ctx.steps.push({ kind: 'card_scanner', target, action: 'exists', detail: `kept the tenant's ${current.length} extra field(s): ${current.map((f) => f.property).join(', ')}` });
+    return;
+  }
+  ctx.steps.push({ kind: 'card_scanner', target, action: 'create' });
+  if (!ctx.dryRun) await saveScanFields(ctx.c, fields, ctx.actor);
 }
 
 // Document templates, matched on name among active ones. Inserted as published
@@ -779,7 +787,7 @@ async function installTemplates(ctx: Ctx, m: Manifest): Promise<void> {
     }
     const filled = await fillView(ctx, files.source, files.queries);
     const sources = parseSources(filled.queries);
-    await checkTemplate(filled.source, { queries: {}, integrations: sources.integrations });
+    await checkTemplate(filled.source, { queries: {}, automations: sources.automations });
     const planned = filled.unresolved || (ctx.dryRun && ctx.steps.some((s) => (s.kind === 'object' || s.kind === 'property') && s.action === 'create'));
     if (!planned) await checkQueriesOn(ctx.c, `document template ${t.file}`, sources.queries);
     const checked = planned ? 'queries are checked when installing' : `${Object.keys(sources.queries).length} queries checked`;
@@ -803,82 +811,6 @@ async function installTemplates(ctx: Ctx, m: Manifest): Promise<void> {
     }
     ctx.items.push({ kind: 'document_template', object_type_id: 'pc_0057', item_key: id, created: true });
   }
-}
-
-// View integrations, matched on key. The secret is one per install for all of
-// the package's integrations: the one already stored on an integration this
-// package made, else a new random one, returned once in the result.
-async function installIntegrations(ctx: Ctx, m: Manifest): Promise<void> {
-  const header = m.integrations!.find((i) => i.secret_header)?.secret_header ?? null;
-  let secret: string | null = null;
-  let secretIsNew = false;
-  const made: string[] = [];
-  for (const spec of m.integrations!) {
-    const target = `${spec.key} (${spec.label})`;
-    const { rows: found } = await ctx.c.query('select key from auth.view_integrations where key = $1', [spec.key]);
-    if (found[0]) {
-      ctx.steps.push({ kind: 'integration', target, action: 'exists', detail: 'kept as it is: change it in Settings > View integrations' });
-      ctx.items.push({ kind: 'integration', object_type_id: 'auth', item_key: spec.key, created: false });
-      continue;
-    }
-    const url = fillSettings(spec.url, ctx.settings);
-    if (url === null) {
-      const missing = settingsIn(spec.url).filter((k) => !(k in ctx.settings));
-      const labels = missing.map((k) => m.settings?.find((s) => s.key === k)?.label ?? k);
-      ctx.steps.push({ kind: 'integration', target, action: 'skip', detail: `no ${labels.join(', ')} given: the views that call it will not work until an install with it creates it` });
-      continue;
-    }
-    const checked = checkUrl(url);
-    if (spec.secret_header && !secretBoxReady()) {
-      ctx.steps.push({ kind: 'integration', target, action: 'conflict', detail: 'the server cannot store secrets: MASTER_ENCRYPTION_KEY is not set' });
-      continue;
-    }
-    if (spec.secret_header && secret === null) {
-      // reuse the secret of an integration this package made before, so the other end keeps working
-      const { rows: mine } = await ctx.c.query(
-        `select v.secret_value from auth.view_integrations v
-         join meta.package_items i on i.package = $1 and i.kind = 'integration' and i.item_key = v.key and i.created
-         where v.secret_header = $2 and v.secret_value is not null order by v.created_at limit 1`, [m.name, spec.secret_header]);
-      if (mine[0]) secret = open(mine[0].secret_value);
-      else {
-        secret = randomBytes(32).toString('base64url');
-        secretIsNew = true;
-      }
-    }
-    const approval = approvalFor(ctx);
-    const state = approval.enabled ? 'on' : 'off until an admin signed in to the CRM turns it on in Settings > View integrations';
-    const secretNote = spec.secret_header ? (secretIsNew ? `, header ${spec.secret_header} with a new secret (shown once below)` : `, header ${spec.secret_header} with the secret from the earlier install`) : '';
-    ctx.steps.push({ kind: 'integration', target, action: 'create', detail: `${new URL(checked).host}, ${state}${secretNote}` });
-    ctx.items.push({ kind: 'integration', object_type_id: 'auth', item_key: spec.key, created: true });
-    if (spec.secret_header) made.push(spec.key);
-    if (ctx.dryRun) continue;
-    const dataExample = spec.data_example === undefined ? null : JSON.stringify(spec.data_example);
-    await ctx.c.query(
-      `insert into auth.view_integrations (key, label, description, url, secret_header, secret_value, audience, data_example, created_by,
-         enabled, awaiting_approval, requested_by, requested_via, requested_at, approved_by, approved_at)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
-      [spec.key, spec.label, spec.description ?? null, checked, spec.secret_header ?? null,
-        spec.secret_header ? seal(secret!) : null, spec.audience ?? 'admins', dataExample, ctx.actor,
-        approval.enabled, approval.awaiting_approval, approval.requested_by ?? null, approval.requested_via ?? null, approval.requested_at ?? null,
-        approval.approved_by ?? null, approval.approved_at ?? null]);
-  }
-  // shown once: only a secret this install made, and only when it is kept
-  if (secretIsNew && header && made.length && !ctx.dryRun) ctx.secret = { header, value: secret!, integrations: made };
-}
-
-// On when an admin signed in to the CRM (with a recent sign-in) installs, as
-// when they add one in Settings; otherwise off, waiting for that admin.
-function approvalFor(ctx: Ctx): { enabled: boolean; awaiting_approval: boolean; requested_by?: string; requested_via?: string | null; requested_at?: Date; approved_by?: string; approved_at?: Date } {
-  const p = ctx.principal;
-  if (p && canApprove(p)) {
-    try {
-      return { enabled: true, ...approveFields(p) };
-    } catch {
-      // not signed in recently enough to approve: it waits like any other
-    }
-  }
-  if (p) return { enabled: false, ...requestFields(p) };
-  return { enabled: false, awaiting_approval: true, requested_by: ctx.actor, requested_via: 'package installer', requested_at: new Date() };
 }
 
 // The default sidebar menu, after the views so its custom_view items can point
@@ -1041,7 +973,6 @@ export async function installPackage(name: string, opts: { dryRun?: boolean; ctx
         [m.name, i.kind, i.object_type_id, i.item_key, i.created, m.version]);
     }
     result.installed = true;
-    if (ctx.secret) result.secret = ctx.secret;
     return result;
   });
 }

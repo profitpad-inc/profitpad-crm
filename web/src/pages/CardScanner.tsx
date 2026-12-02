@@ -28,8 +28,12 @@ import { TextArea } from '../lib/snippets';
 // with a follow-up priority, and stays on between scans (kept in this
 // browser) so a stack of cards goes quickly.
 
+// a contact property the tenant has the scanner read too (Settings > Card scanner)
+interface ExtraField { property: string; label: string; hint: string }
+
 interface Setup {
   reader: 'tesseract' | 'claude' | 'none';
+  extra_fields: ExtraField[];
   events: { id: string; name: string | null; start_at: string | null; trade_show: boolean }[];
   can_create_contacts: boolean;
   can_create_events: boolean;
@@ -40,6 +44,8 @@ interface CardFields {
   other_phones: { label: string; number: string }[]; website: string; linkedin_url: string;
   address_street_1: string; address_street_2: string; address_city: string; address_province: string; address_postalcode: string; address_country: string;
   other_text: string; is_business_card: boolean;
+  // the extra fields as read, keyed by property api_name
+  extra?: Record<string, string>;
 }
 
 interface ContactMatch { id: string; name: string | null; email: string | null; job_title: string | null; company: string | null; why: 'email' | 'name' }
@@ -91,6 +97,15 @@ const FIELDS: { key: keyof CardFields; label: string; wide?: boolean }[] = [
 ];
 type Form = Record<string, string>;
 const EMPTY_FORM: Form = Object.fromEntries(FIELDS.map((f) => [f.key, '']));
+
+// What the card gave for a dropdown as one of its choices (api value or
+// label, any case); '' when it offers none of them.
+function matchOption(prop: Property, read: string): string {
+  const v = read.trim().toLowerCase();
+  if (!v) return '';
+  const hit = (prop.dropdown_options ?? []).find((o) => o.record_status === 'active' && (o.api_value.toLowerCase() === v || o.label.toLowerCase() === v));
+  return hit?.api_value ?? '';
+}
 
 // A card's label for a number as a phone label (as api/src/card-scan.ts
 // phoneLabel): Mobile -> cell, Office -> work, others kept as written.
@@ -168,6 +183,8 @@ export function CardScanner() {
 
   // ---- review state ----
   const [form, setForm] = useState<Form>(EMPTY_FORM);
+  // the extra fields (Settings > Card scanner), by property api_name
+  const [extra, setExtra] = useState<Form>({});
   const [read, setRead] = useState<CardFields | null>(null);
   const [matches, setMatches] = useState<Matches>({ contacts: [], companies: [] });
   const [domain, setDomain] = useState<string | null>(null);
@@ -177,6 +194,12 @@ export function CardScanner() {
   const [followUp, setFollowUp] = useState('');
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
+  // a card with several people (two partners on one card): who is being
+  // reviewed (n of total) and who comes after, each saved as their own contact
+  type People = { queue: CardFields[]; n: number; total: number };
+  const ONE: People = { queue: [], n: 1, total: 1 };
+  const [people, setPeople] = useState<People>(ONE);
+  const peopleOf = (more: CardFields[] | undefined): People => ({ queue: more ?? [], n: 1, total: 1 + (more?.length ?? 0) });
   // the corners being dragged on the review screen (null: not adjusting)
   const [adjusting, setAdjusting] = useState<Quad | null>(null);
   // the file saved on the contact: the straightened card, uploaded while the
@@ -191,11 +214,19 @@ export function CardScanner() {
   }, [emailMatch?.id, contactChoice]); // eslint-disable-line react-hooks/exhaustive-deps
 
   type Pic = { photo: HTMLCanvasElement; photoUrl: string; quad: Quad };
-  const startReview = (fields: CardFields | null, m: Matches, d: string | null, cardUrl: string | null, fileId: string | null, scanId: string | null = null, pic: Pic | null = null) => {
+  const startReview = (fields: CardFields | null, m: Matches, d: string | null, cardUrl: string | null, fileId: string | null, scanId: string | null = null, pic: Pic | null = null, who: People = ONE) => {
+    setPeople(who);
     const f: Form = { ...EMPTY_FORM };
     if (fields) for (const { key } of FIELDS) f[key] = String(fields[key] ?? '');
     if (fields) f.phone = cardPhones(fields);
     setForm(f);
+    const x: Form = {};
+    for (const { property } of setup?.extra_fields ?? []) {
+      const prop = props.get(property);
+      const v = fields?.extra?.[property] ?? '';
+      x[property] = prop?.type === 'dropdown' ? matchOption(prop, v) : v;
+    }
+    setExtra(x);
     setRead(fields);
     setMatches(m);
     setDomain(d);
@@ -266,16 +297,16 @@ export function CardScanner() {
     try {
       fileId = await uploadCanvas(photo);
       const readFrom = fileId;
-      const r = await api<{ scan_id: string; fields: CardFields; corners: Point[] | null; company_domain: string | null; matches: Matches }>('POST', '/v1/card-scans/read', { file_id: fileId });
+      const r = await api<{ scan_id: string; fields: CardFields; more_people?: CardFields[]; corners: Point[] | null; company_domain: string | null; matches: Matches }>('POST', '/v1/card-scans/read', { file_id: fileId });
       if (!r.fields.is_business_card) setError("That doesn't look like a business card. Fill in what you can, or retake the photo.");
       if (r.corners?.length === 4) {
         const quad = withMargin(r.corners.map((c) => ({ x: c.x * photo.width, y: c.y * photo.height })) as Quad, photo);
         const card = straighten(photo, quad);
         cardFile.current = uploadCanvas(card).catch(() => readFrom);
-        startReview(r.fields, r.matches, r.company_domain, card.toDataURL('image/jpeg', 0.85), fileId, r.scan_id, { photo, photoUrl: url, quad });
+        startReview(r.fields, r.matches, r.company_domain, card.toDataURL('image/jpeg', 0.85), fileId, r.scan_id, { photo, photoUrl: url, quad }, peopleOf(r.more_people));
       } else {
         cardFile.current = Promise.resolve(fileId);
-        startReview(r.fields, r.matches, r.company_domain, url, fileId, r.scan_id, { photo, photoUrl: url, quad: wholePhoto(photo) });
+        startReview(r.fields, r.matches, r.company_domain, url, fileId, r.scan_id, { photo, photoUrl: url, quad: wholePhoto(photo) }, peopleOf(r.more_people));
       }
     } catch (err) {
       setError(`${(err as Error).message}${fileId ? ' Type the details in below.' : ''}`);
@@ -305,12 +336,12 @@ export function CardScanner() {
         startReview(null, { contacts: [], companies: [] }, null, cardUrl, fileId, null, pic);
         return;
       }
-      const r = await api<{ scan_id: string; fields: CardFields; company_domain: string | null; matches: Matches }>('POST', '/v1/card-scans/read', {
+      const r = await api<{ scan_id: string; fields: CardFields; more_people?: CardFields[]; company_domain: string | null; matches: Matches }>('POST', '/v1/card-scans/read', {
         file_id: fileId,
         ...(setup?.reader === 'tesseract' ? { ocr_image: await toBase64(forOcr(card)) } : {})
       });
       if (!r.fields.is_business_card) setError("That doesn't look like a business card. Fill in what you can, or retake the photo.");
-      startReview(r.fields, r.matches, r.company_domain, cardUrl, fileId, r.scan_id, pic);
+      startReview(r.fields, r.matches, r.company_domain, cardUrl, fileId, r.scan_id, pic, peopleOf(r.more_people));
     } catch (err) {
       setError(`${(err as Error).message}${fileId ? ' Type the details in below.' : ''}`);
       if (fileId) startReview(null, { contacts: [], companies: [] }, null, cardUrl, fileId, null, { photo: s.photo, photoUrl: s.url, quad: s.quad });
@@ -353,6 +384,29 @@ export function CardScanner() {
   }, [step.kind]);
 
   // ---- save ----
+  // the next person on the same card: same photo and scan, their own details,
+  // matches looked up now (so a company the last save created is found)
+  async function nextPerson(s: Extract<Step, { kind: 'review' }>) {
+    const [next, ...rest] = people.queue;
+    if (!next) {
+      setStep({ kind: 'capture' });
+      return;
+    }
+    let m: Matches = { contacts: [], companies: [] };
+    let d: string | null = null;
+    try {
+      const r = await api<{ company_domain: string | null; matches: Matches }>('POST', '/v1/card-scans/match', {
+        email: next.email, first_name: next.first_name, last_name: next.last_name, company: next.company, website: next.website
+      });
+      m = r.matches;
+      d = r.company_domain;
+    } catch {
+      // no matches shown; the person can still be saved
+    }
+    const pic = s.photo && s.photoUrl ? { photo: s.photo, photoUrl: s.photoUrl, quad: s.quad ?? wholePhoto(s.photo) } : null;
+    startReview(next, m, d, s.cardUrl, s.fileId, s.scanId, pic, { queue: rest, n: people.n + 1, total: people.total });
+  }
+
   async function save(s: Extract<Step, { kind: 'review' }>) {
     setSaving(true);
     setError(null);
@@ -363,7 +417,7 @@ export function CardScanner() {
         file_id: (await cardFile.current) ?? s.fileId,
         contact_id: contactChoice === 'new' ? null : contactChoice,
         // phone: the list as edited (main number first, labels kept)
-        contact: { ...form, phone: decodeEntries(form.phone) },
+        contact: { ...form, phone: decodeEntries(form.phone), extra },
         company: companyChoice === 'none' ? null : companyChoice === 'new' ? { name: form.company, domain } : { id: companyChoice },
         event: eventOn ? (trade.eventId === NEW_EVENT ? { name: trade.newEvent.trim() } : { id: trade.eventId }) : null,
         priority: eventOn ? priority : null,
@@ -377,7 +431,8 @@ export function CardScanner() {
         setTrade((t) => ({ ...t, eventId: r.event_id!, newEvent: '' }));
         loadSetup();
       }
-      setStep({ kind: 'capture' });
+      if (people.queue.length) await nextPerson(s);
+      else setStep({ kind: 'capture' });
     } catch (err) {
       if (err instanceof ApiError && err.code === 'contact_exists') {
         const id = (err.details as { contact_id?: string } | undefined)?.contact_id;
@@ -497,6 +552,14 @@ export function CardScanner() {
             {read && <Extras read={read} />}
           </div>
           <div className="scan-review-form">
+            {people.total > 1 && (
+              <div className="callout scan-people" role="status">
+                <b>Person {people.n} of {people.total} on this card.</b>{' '}
+                {people.queue.length
+                  ? <>Each is saved as their own contact. {personName(people.queue[0])} is next.</>
+                  : 'The last one on this card.'}
+              </div>
+            )}
             <div className="scan-fields">
               {FIELDS.map(({ key, label, wide }) => {
                 const prop = key === 'company' ? undefined : props.get(key);
@@ -511,6 +574,20 @@ export function CardScanner() {
                         // one address: it is matched to existing contacts as it is typed
                         ? <input type="text" inputMode="email" autoCapitalize="none" value={value} onChange={(e) => onChange(e.target.value)} />
                         : prop ? <PropertyInput key={`${key}-${step.fileId}`} property={prop} value={value} onChange={onChange} /> : <input value={value} onChange={(e) => onChange(e.target.value)} />}
+                  </label>
+                );
+              })}
+              {(setup?.extra_fields ?? []).map(({ property, label }) => {
+                const prop = props.get(property);
+                if (!prop) return null;
+                const value = extra[property] ?? '';
+                // a dropdown value the card gave that is not one of its choices
+                const unmatched = prop.type === 'dropdown' && !value ? read?.extra?.[property]?.trim() : '';
+                return (
+                  <label key={`extra-${property}`} className="field wide">
+                    <span>{label}</span>
+                    <PropertyInput key={`${property}-${step.fileId}`} property={prop} value={value} onChange={(v) => setExtra((x) => ({ ...x, [property]: v }))} />
+                    {unmatched && <small className="muted">The card says “{unmatched}”, which is not a choice here.</small>}
                   </label>
                 );
               })}
@@ -570,7 +647,10 @@ export function CardScanner() {
 
             {error && <div className="error" role="alert">{error}</div>}
             <div className="scan-actions sticky">
-              <button className="btn" disabled={saving} onClick={() => { setError(null); setStep({ kind: 'capture' }); }}><X size={16} /> Discard</button>
+              <button className="btn" disabled={saving} onClick={() => { setError(null); setPeople(ONE); setStep({ kind: 'capture' }); }}><X size={16} /> Discard</button>
+              {people.queue.length > 0 && (
+                <button className="btn" disabled={saving} onClick={() => { setError(null); void nextPerson(step); }}>Skip to {personName(people.queue[0])}</button>
+              )}
               <button
                 className="btn primary"
                 disabled={saving || !(form.first_name.trim() || form.last_name.trim() || form.email.trim() || contactChoice !== 'new')}
@@ -591,6 +671,8 @@ export function CardScanner() {
     </Shell>
   );
 }
+
+const personName = (f: CardFields) => [f.first_name, f.last_name].filter(Boolean).join(' ') || f.email || 'the next person';
 
 function Shell({ children }: { children: ReactNode }) {
   return (

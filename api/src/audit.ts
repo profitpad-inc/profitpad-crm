@@ -55,6 +55,8 @@ export type SecurityEvent =
   | 'embed_domain.requested'
   | 'embed_domain.approved'
   | 'export'
+  | 'contact.erased'
+  | 'contact.exported'
   | 'strict_mode.turned_on'
   | 'strict_mode.turned_off'
   | 'vendor_agreement.confirmed'

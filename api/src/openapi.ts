@@ -159,8 +159,6 @@ function viewPaths(): Record<string, Schema> {
   const draft = { name: 'draft', in: 'query', required: false, description: '1: the draft (schema scope)', schema: { type: 'string', enum: ['1'] } };
   const queries = { type: 'object', description: 'Named queries: {"name": {"sql": "select ...", "params": {"p": "text|number|date|datetime|boolean"}}} or {"name": "select ..."}', additionalProperties: true };
   const view = { type: 'object', properties: { id: { type: 'string' }, name: { type: 'string' }, slug: { type: 'string' }, icon: { type: 'string', nullable: true }, url_path: { type: 'string' }, description: { type: 'string', nullable: true }, status: { type: 'string', enum: ['draft', 'published'] }, audience: { type: 'string', enum: ['admins', 'everyone'] }, unpublished_changes: { type: 'boolean' }, published_at: { type: 'string', format: 'date-time', nullable: true }, draft_source: { type: 'string', nullable: true }, draft_queries: queries, source: { type: 'string', nullable: true }, queries } };
-  const integrationKey = { name: 'key', in: 'path', required: true, schema: { type: 'string' } };
-  const integration = { type: 'object', properties: { key: { type: 'string', pattern: '^[a-z][a-z0-9_-]{1,39}$' }, label: { type: 'string' }, description: { type: 'string' }, url: { type: 'string' }, secret_header: { type: 'string', nullable: true }, secret_value: { type: 'string', writeOnly: true }, audience: { type: 'string', enum: ['admins', 'everyone'] }, enabled: { type: 'boolean' } } };
   const result = { type: 'object', properties: { columns: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, type: { type: 'string' } } } }, rows: { type: 'array', items: { type: 'object' } }, truncated: { type: 'boolean' } } };
   return {
     '/v1/views': {
@@ -186,16 +184,6 @@ function viewPaths(): Record<string, Schema> {
     },
     '/v1/views/{slug}/publish': { post: { tags, summary: 'Publish the draft', description: 'Schema scope. The draft becomes what everyone with access sees.', operationId: 'publish_view', parameters: [slug], responses: { 200: json(view), ...errors } } },
     '/v1/views/{slug}/revert': { post: { tags, summary: 'Throw away the draft', description: 'Schema scope. The draft becomes the published code and queries again. 400 if the view was never published.', operationId: 'revert_view_draft', parameters: [slug], responses: { 200: json(view), ...errors } } },
-    '/v1/views/{slug}/integrations/{key}': { post: { tags, summary: 'Call an integration from a view', description: 'Read scope, access to the view, and use of the integration (enabled; audience everyone, or an admin). Sent by the CRM page for a view\'s callIntegration(key, data) after the viewer allowed it. The API POSTs {integration, data, view, user, sent_at} to the integration\'s URL with its secret header (15 s, answers up to 1 MB) and returns {status, data}. 502 when the service fails or answers outside 2xx; 429 beyond 30 calls a minute per person and integration.', operationId: 'call_view_integration', parameters: [slug, draft, { name: 'key', in: 'path', required: true, schema: { type: 'string' } }], requestBody: body({ type: 'object', properties: { data: { description: 'Any JSON, up to 10 MB' } } }), responses: { 200: json({ type: 'object', properties: { status: { type: 'integer' }, data: {} } }), ...errors } } },
-    '/v1/view-integrations': {
-      get: { tags: ['View integrations'], summary: 'View integrations', description: 'Admins: every integration with its settings (never the secret). Others: the enabled ones they may call (key, label, description, audience).', operationId: 'list_view_integrations', responses: { 200: json({ type: 'object' }), ...errors } },
-      post: { tags: ['View integrations'], summary: 'Add an integration (admin)', description: 'Admins with a recent sign-in; not OAuth tokens. url must be https on a public address. secret_value is encrypted and never returned.', operationId: 'create_view_integration', requestBody: body(integration), responses: { 201: json({ type: 'object' }), ...errors } }
-    },
-    '/v1/view-integrations/{key}': {
-      patch: { tags: ['View integrations'], summary: 'Change an integration (admin)', description: 'Fields not sent stay. secret_header null removes the secret.', operationId: 'update_view_integration', parameters: [integrationKey], requestBody: body(integration), responses: { 200: json({ type: 'object' }), ...errors } },
-      delete: { tags: ['View integrations'], summary: 'Delete an integration (admin)', operationId: 'delete_view_integration', parameters: [integrationKey], responses: { 204: { description: 'Deleted' }, ...errors } }
-    },
-    '/v1/view-integrations/{key}/test': { post: { tags: ['View integrations'], summary: 'Send test data (admin)', description: 'Calls the integration with data (default {"test": true}) and view null.', operationId: 'test_view_integration', parameters: [integrationKey], requestBody: body({ type: 'object', properties: { data: {} } }), responses: { 200: json({ type: 'object' }), ...errors } } },
     '/v1/views/try-query': { post: { tags, summary: 'Try SQL without saving it', description: 'Schema scope. Same rules as view queries, with the caller\'s access. At most 50 rows.', operationId: 'try_view_query', requestBody: body({ type: 'object', required: ['sql'], properties: { sql: { type: 'string' }, params: { type: 'object', description: '{"since": "date"}' }, values: { type: 'object', description: '{"since": "2026-01-01"}' } } }), responses: { 200: json(result), ...errors } } }
   };
 }
@@ -618,6 +606,17 @@ function recordPaths(o: ObjectDef): Record<string, Schema> {
     [`${base}/{id}/permanently-delete`]: {
       post: { tags: [tag], summary: 'Permanently delete', description: 'Admin only. Send {"confirm": "<record ID>"}. Wipes every value and the history; cannot be undone.', operationId: `permanently_delete_${o.api_name}`, parameters: [idParam], responses: { 204: { description: 'Deleted' }, ...errors } }
     },
+    ...(o.api_name === 'contacts' ? {
+      [`${base}/{id}/erase-preview`]: {
+        get: { tags: [tag], summary: 'What erasing a person does', description: 'Admin only. Counts, by object, of the records erasing this contact would wipe (erase), keep because another contact is on them (keep_shared) and only unassociate (unassociate), plus page views, campaign sends and email events.', operationId: 'erase_preview_contacts', parameters: [idParam], responses: { 200: json({ type: 'object' }), ...errors } }
+      },
+      [`${base}/{id}/erase`]: {
+        post: { tags: [tag], summary: 'Erase a person (GDPR)', description: 'Admin only. Send {"confirm": "<contact ID>"}. Wipes the contact, contacts merged into it, its activities, comments and files that no other contact shares, page views, campaign sends, email events and automation runs, and puts a hash of each address on the suppression list. Companies, deals and other records stay, unassociated. Cannot be undone; logged in the security log.', operationId: 'erase_contacts', parameters: [idParam], responses: { 200: json({ type: 'object', properties: { erased: { type: 'boolean' }, counts: { type: 'object' } } }), ...errors } }
+      },
+      [`${base}/{id}/personal-data`]: {
+        get: { tags: [tag], summary: 'Export a person\'s data (GDPR)', description: 'Admin only. A ZIP with data.json (the contact, records about them, associated record names, page views, campaign sends, email events, list memberships, history, files) and the files themselves while they fit (25 MB each, 250 MB in all). Logged in the security log.', operationId: 'personal_data_contacts', parameters: [idParam], responses: { 200: { description: 'ZIP archive', content: { 'application/zip': { schema: { type: 'string', format: 'binary' } } } }, ...errors } }
+      }
+    } : {}),
     [`${base}/{id}/associations`]: {
       get: { tags: [tag], summary: 'List associations', description: 'Every association of this record, one row per label, oldest first, up to 1000 a page (next for the rest).', operationId: `associations_${o.api_name}`, parameters: [idParam, { name: 'to_object', in: 'query', schema: { type: 'string' } }, { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 1000, default: 1000 } }, { name: 'after', in: 'query', description: 'The previous page\'s next', schema: { type: 'string' } }], responses: { 200: json({ type: 'object', properties: { results: { type: 'array', items: { type: 'object' } }, next: { type: 'string', nullable: true } } }), ...errors } }
     },
@@ -829,7 +828,6 @@ export async function buildOpenApi(serverUrl: string): Promise<Schema> {
       delete: { tags: ['Admin'], summary: 'Delete a sharing rule', operationId: 'delete_sharing_rule', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, { name: 'ruleId', in: 'path', required: true, schema: { type: 'string' } }], responses: { 204: { description: 'Deleted' }, ...errors } }
     },
     '/v1/roles/{id}/sharing-rules/preview': { post: { tags: ['Admin'], summary: 'Count the records a sharing rule would share now', operationId: 'preview_sharing_rule', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], requestBody: body({ type: 'object' }), responses: { 200: json({ type: 'object' }), ...errors } } },
-    '/v1/view-integrations': { get: { tags: ['View integrations'], summary: 'List integration tables', operationId: 'list_integrations', responses: { 200: json({ type: 'object' }), ...errors } } },
     '/v1/users/{id}/roles': { get: { tags: ['Admin'], summary: 'Roles of a user (direct and through teams)', operationId: 'user_roles', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], responses: { 200: json({ type: 'object' }), ...errors } } },
     '/v1/users/{id}/sessions/{sessionId}': { delete: { tags: ['Admin'], summary: 'End one session of a user', description: 'The user themself, or someone with the Users permission and a sign-in within the last 4 hours (a Super Admin\'s sessions: Super Admins only).', operationId: 'revoke_user_session', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }, { name: 'sessionId', in: 'path', required: true, schema: { type: 'string' } }], responses: { 204: { description: 'Ended' }, ...errors } } },
     '/v1/users/{id}/sessions/revoke': { post: { tags: ['Admin'], summary: 'End all sessions of a user', description: 'Signs the user out everywhere; keep_current keeps the caller\'s own session.', operationId: 'revoke_user_sessions', parameters: [{ name: 'id', in: 'path', required: true, schema: { type: 'string' } }], requestBody: body({ type: 'object', properties: { keep_current: { type: 'boolean', default: false } } }), responses: { 200: json({ type: 'object', properties: { revoked: { type: 'integer' } } }), ...errors } } },
@@ -859,7 +857,6 @@ export async function buildOpenApi(serverUrl: string): Promise<Schema> {
     ...webhookPaths(),
     ...notificationPaths(),
     ...livePaths(),
-    '/v1/view-integrations/{table}': { get: { tags: ['View integrations'], summary: 'Read an integration table', operationId: 'read_integration', parameters: [{ name: 'table', in: 'path', required: true, schema: { type: 'string' } }], responses: { 200: json({ type: 'object' }), ...errors } } }
   };
   for (const o of objects) Object.assign(paths, recordPaths(o));
 
@@ -881,7 +878,6 @@ export async function buildOpenApi(serverUrl: string): Promise<Schema> {
       { name: 'OAuth and MCP', description: 'Connecting apps as a user (OAuth 2.1) and the MCP server for AI clients. See Authentication above.' },
       { name: 'Custom views', description: 'Pages built from React and read-only SQL over the view_data schema, stored as views records (/view/#slug in the UI). Queries run with row-level security as the caller. Usually built by an admin\'s AI through the MCP server.' },
       { name: 'Notification emails', description: 'Emails to CRM users from one system address (such as noreply@), sent through the Google or Microsoft service account of Settings > Mailboxes: @mentions, tasks assigned, invites, and emails from automations. Each user turns mentions and tasks on or off.' },
-      { name: 'View integrations', description: 'Outside endpoints (n8n webhooks and the like) that custom views send data to with callIntegration. The API makes the request, so there is no CORS and the secret header stays on the server.' }
     ]),
     paths,
     components: {

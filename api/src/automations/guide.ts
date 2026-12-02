@@ -69,7 +69,7 @@ export default async function run(ctx) {
 - api.get(path, query) / api.post(path, body) / api.patch / api.put / api.delete: the CRM's own REST API (the same as /v1/... over HTTP), called in-process with every normal check. Errors throw (e.status, e.message). Records: POST /v1/objects/<object> {properties, associations}, PATCH /v1/objects/<object>/<id> {properties}, GET /v1/objects/<object>/<id>, POST /v1/objects/<object>/search {filter_groups, properties, limit}. Notes are records of notes associated with the record.
 - ai(prompt, {system, schema, model, effort, web_search, max_tokens, connection}): an AI model with the CRM's own key. connection names an AI connection (types anthropic, openai, gemini; list_connections); without it, the default from Settings > Automations. schema: a JSON schema (objects need "additionalProperties": false and "required"); the answer is then .data. Without schema, .text. With an Anthropic connection: model claude-opus-5-5 (default), claude-sonnet-5-5 or claude-haiku-5-5 (cheapest, for simple extraction); effort low|medium (default)|high|xhigh|max; web_search true or {max_uses, allowed_domains} (.sources lists what it read). With OpenAI or Gemini: model is required (the provider's model name; ask the user which), and effort and web_search are not available; their calls are not priced in the run's cost. Needs scope "ai". Costs money: keep prompts short, call it inside a step so it is not repeated.
 - connection(name).fetch(url, {method, headers, json, body}): an outside API with the connection's stored credentials added; only to the connection's allowed hosts. Returns {status, ok, headers, body} (body parsed when JSON). Needs scope connection:<name>.
-- fetch(url, options): an outside https API without credentials. Needs scope fetch:<host>.
+- fetch(url, options): an outside https API without credentials. Needs scope fetch:<host>. In Strict mode, fetch and connection fetch only reach domains an admin allowed in Settings > Security, redirects included, and ai() needs an Anthropic agreement there (OpenAI and Gemini: their API host allowed).
 - notify({to: [user ids or emails of CRM users], subject, text or html, link}): a notification email to CRM users. Needs scope notify_users.
 - sendEmail({as, to, cc, bcc, subject, html, record: {object, id}}): an email from someone's Gmail or Outlook mailbox, logged on the record. as: "self" (the person running it), "record_owner", or a user id. Needs scope mailbox:send:self|record_owner|any_user|<user id>; anything but self needs a Super Admin to publish. Automations never send through Postmark: to email many contacts, create an email campaign (api.post on email campaigns) and notify an admin to send it.
 - runAutomation(key, input, {wait}): runs another (published) automation; wait (default true) returns its return value. Needs scope automation:<key>.
@@ -93,7 +93,7 @@ const SETTINGS = `# Settings (config)
     {"type": "webhook", "source": "typeform"}
   ],
   "enrollment": {"reenroll": "rematch", "reenroll_properties": [], "unenroll_filter_groups": [...], "unenroll_when_not_matching": true},
-  "callable": {"from_views": false, "audience": "admins"},
+  "callable": {"from_views": false, "audience": "admins", "read_only": false, "interactive": false},
   "scopes": ["deals:read", "tasks:create"],
   "history": {"full_days": 3},
   "concurrency": 5, "timeout_seconds": 300, "retries": 2
@@ -107,6 +107,8 @@ const SETTINGS = `# Settings (config)
 - No trigger is needed for runs from views, other automations or the MCP.
 - enrollment (record and criteria triggers): a record enrolls when it meets the trigger; while its run is going (or waiting on a delay) it does not enroll again. reenroll: never (once ever), rematch (again after it stopped matching and matches again), changed (again only when one of reenroll_properties changed since it last enrolled). unenroll_filter_groups: checked whenever a waiting run wakes; matching records leave. unenroll_when_not_matching: leave as soon as it stops meeting the trigger's filters. Without enrollment every matching event runs.
 - callable.from_views: custom views may call it with runAutomation(key, input) from @pcrm/view; it runs as the viewer. audience admins or everyone.
+- callable.read_only: it changes nothing in the CRM (no record writes, notify, sendEmail, runAutomation or scheduleRun; scopes may only read objects; fetch, connections and ai() are fine). Views then call it without asking the viewer first, document templates may use it as a data source ({"name": {"automation": "key", "input": {...}}}, run as the automation user), and render_view may run it (call_automations). A write in a read-only run fails.
+- callable.interactive: for calls made while the viewer types (address autocomplete, lookups): 120 view calls a minute per viewer instead of 30. Needs read_only. Keep it fast (no delays, one quick fetch or query), and have the view debounce its input (about 300 ms).
 - history: shorter history tiers than the global ones (Settings > Automations: full 7 days, partial 90 days, summary long-term by default).
 - retries: after a passing failure (a 5xx, rate limit, crash or timeout) a run is tried again later from the failed step (1, 5, 30 minutes...). 5 failed runs in a row pause the automation and email its creator.`;
 
@@ -182,8 +184,12 @@ config: {"triggers": [{"type": "webhook", "source": "rfp-inbox"}], "scopes": ["w
 Steps: ai() with a schema to pull sender, company and RFP details from ctx.input.body; search contacts by email (api.post search); create the contact if missing; create a note associated with it.
 
 ## Called from a custom view
-config: {"callable": {"from_views": true, "audience": "everyone"}, "scopes": ["ai"]}
-In the view: const r = await runAutomation('summarize', { text }); r.output is the return value.`;
+config: {"callable": {"from_views": true, "audience": "everyone", "read_only": true}, "scopes": ["ai"]}
+In the view: const r = await runAutomation('summarize', { text }); r.output is the return value. read_only: the viewer is not asked first.
+
+## Address autocomplete while the viewer types
+config: {"callable": {"from_views": true, "audience": "everyone", "read_only": true, "interactive": true}, "scopes": ["connection:google-maps"]}
+Code: one fetch GET to the places API with the connection, returning a short list of {label, place_id}. In the view: debounce the input, then runAutomation('address-suggest', { q }) and show r.output.`;
 
 export function automationGuide(topic: AutomationGuideTopic = 'overview'): string {
   switch (topic) {

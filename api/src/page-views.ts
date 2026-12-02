@@ -124,3 +124,61 @@ export async function contactPageViews(contactId: string, limit: number, before:
   ]);
   return { results: list.rows as PageViewOut[], total: stats.rows[0].total, first_viewed_at: stats.rows[0].first };
 }
+
+// ---- consent -------------------------------------------------------------------
+
+// Whether visitors are asked before the CRM tracks them (Settings > Embed
+// domains > Tracking consent, ui.settings key "tracking"; docs/gdpr.md).
+// Read by /p/track.js and the landing page shell through
+// GET /v1/public/track/config. Without the setting the CRM asks.
+//   banner  the CRM shows its own banner (websites and landing pages)
+//   site    the website's own consent tool calls window.pcrmConsent(true);
+//           the CRM's landing pages still show the banner
+//   none    no asking (only for visitors outside the EU, UK and similar laws)
+// No page view, visitor id or cookie until the visitor accepts.
+export type ConsentMode = 'banner' | 'site' | 'none';
+export interface TrackingSettings {
+  consent: ConsentMode;
+  message: string | null;
+  privacy_url: string | null;
+}
+
+export const DEFAULT_TRACKING: TrackingSettings = { consent: 'banner', message: null, privacy_url: null };
+export const CONSENT_MESSAGE_MAX = 500;
+
+export async function loadTrackingSettings(db: Db = pool): Promise<TrackingSettings> {
+  const { rows } = await db.query("select value from ui.settings where key = 'tracking'");
+  const v = (rows[0]?.value ?? {}) as Partial<TrackingSettings>;
+  return {
+    consent: v.consent === 'site' || v.consent === 'none' ? v.consent : 'banner',
+    message: typeof v.message === 'string' && v.message.trim() ? v.message : null,
+    privacy_url: typeof v.privacy_url === 'string' && v.privacy_url ? v.privacy_url : null
+  };
+}
+
+// Checks a tracking setting; throws a message for the field that is wrong.
+export function readTrackingSettings(raw: unknown): TrackingSettings {
+  const b = (raw ?? {}) as Record<string, unknown>;
+  if (b.consent !== 'banner' && b.consent !== 'site' && b.consent !== 'none') throw new Error('consent must be banner, site or none');
+  let message: string | null = null;
+  if (b.message !== undefined && b.message !== null && b.message !== '') {
+    if (typeof b.message !== 'string') throw new Error('message must be text');
+    message = b.message.replace(/\s+/g, ' ').trim();
+    if (message.length > CONSENT_MESSAGE_MAX) throw new Error(`the banner text can be ${CONSENT_MESSAGE_MAX} characters at most`);
+    if (!message) message = null;
+  }
+  let privacy: string | null = null;
+  if (b.privacy_url !== undefined && b.privacy_url !== null && b.privacy_url !== '') {
+    if (typeof b.privacy_url !== 'string') throw new Error('privacy_url must be a web address');
+    let url: URL;
+    try {
+      url = new URL(b.privacy_url.trim());
+    } catch {
+      throw new Error('the privacy policy link must be a full web address, like https://example.com/privacy');
+    }
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') throw new Error('the privacy policy link must start with https://');
+    if (url.href.length > 500) throw new Error('the privacy policy link is too long');
+    privacy = url.href;
+  }
+  return { consent: b.consent, message, privacy_url: privacy };
+}

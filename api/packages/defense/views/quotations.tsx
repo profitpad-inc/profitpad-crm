@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Page, Grid, Stack, Row, Card, Stat, Table, Badge, Button, Select, TextInput, TextArea, PhoneInput, Loading, ErrorBox, Empty,
   RecordLink, useQuery, useParams, navigate, setParams, createRecord, updateRecord, associateRecords, openRecord, editLineItems,
-  formatMoney, formatDate, formatNumber, type BadgeTone
+  downloadQuotePdf, formatMoney, formatDate, formatDateTime, formatNumber, type BadgeTone
 } from '@pcrm/view'
 
 // Quotations, as in Matt's app: a Quote Tracker (period buttons, totals, the
@@ -10,6 +10,9 @@ import {
 // line items through the CRM's own line items editor, kit BOM, shipping and
 // terms, notes, totals). Clicking a quote, or New Quote, opens the builder in a
 // panel beside the tracker (full screen below 900px; Escape closes).
+// Download PDF in the panel saves the quote's PDF (its document template) and
+// counts it on the quote (pdf_exports, last_pdf_export), for the tracker's
+// "PDFs exported" total, as in Base44.
 // Address params: period, quote (the quote open in the panel, or "new"). The
 // old tab=new links still open the panel.
 export const frame = 'fill'
@@ -121,9 +124,12 @@ function Field({ label, children, wide = false }) {
 
 // ---- Quote Tracker ----------------------------------------------------------------
 
-function Tracker({ params, open }) {
+function Tracker({ params, open, version }) {
   const period = params.period || 'this_year'
   const quotes = useQuery('quotes')
+  // a PDF downloaded in the panel changes the counts
+  const { refresh } = quotes
+  useEffect(() => { if (version) refresh() }, [version, refresh])
   const range = periodRange(period)
   const shown = quotes.data.filter((q) => {
     if (!range) return true
@@ -132,7 +138,8 @@ function Tracker({ params, open }) {
   })
   const total = shown.reduce((s, q) => s + (Number(q.amount_base ?? q.amount) || 0), 0)
   const awarded = shown.filter((q) => q.status === 'accepted').length
-  const sent = shown.filter((q) => q.status === 'sent' || q.status === 'accepted' || q.status === 'pending_countersign').length
+  const exported = shown.filter((q) => Number(q.pdf_exports) > 0).length
+  const downloads = shown.reduce((s, q) => s + (Number(q.pdf_exports) || 0), 0)
   const label = PERIODS.find((p) => p.key === period)?.label ?? 'This Year'
   return (
     <Stack gap={12}>
@@ -148,7 +155,7 @@ function Tracker({ params, open }) {
         <Stat label="Total quotes" value={formatNumber(shown.length)} />
         <Stat label="Total value" value={formatMoney(total, 'USD')} tone="money" />
         <Stat label="Awarded" value={formatNumber(awarded)} hint="Accepted by the customer" />
-        <Stat label="Sent to customer" value={formatNumber(sent)} />
+        <Stat label="PDFs exported" value={formatNumber(exported)} hint={`${formatNumber(downloads)} ${downloads === 1 ? 'download' : 'downloads'} in all`} />
       </div>
       <Card title={`Quotes, ${label} (${shown.length})`}>
         <Table
@@ -187,7 +194,7 @@ const BLANK = {
   discount_type: 'none', discount_value: ''
 }
 
-function Builder({ open, onClose }) {
+function Builder({ open, onClose, onExported }) {
   const editing = open === 'new' ? '' : open
   const quote = useQuery('quote', { id: editing }, { enabled: !!editing })
   const lines = useQuery('lines', { id: editing }, { enabled: !!editing })
@@ -202,6 +209,7 @@ function Builder({ open, onClose }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState(null)
   const [notice, setNotice] = useState('')
+  const [pdfBusy, setPdfBusy] = useState(false)
   const set = (k) => (v) => setF((x) => ({ ...x, [k]: v }))
   // Save stays greyed out until something changed (since the form loaded or last saved)
   const [start, setStart] = useState(null)
@@ -347,7 +355,28 @@ function Builder({ open, onClose }) {
     if (res?.saved) setNotice('Line items saved.')
   })
 
+  // the quote's PDF (its document template), counted on the quote
+  async function downloadPdf() {
+    setPdfBusy(true)
+    setError(null)
+    setNotice('')
+    try {
+      const r = await downloadQuotePdf(editing)
+      if (r?.saved) {
+        await updateRecord('quotes', editing, { pdf_exports: (Number(q?.pdf_exports) || 0) + 1, last_pdf_export: new Date().toISOString() })
+        quote.refresh()
+        onExported()
+        setNotice(r.name ? `Saved ${r.name}.` : 'PDF saved.')
+      }
+    } catch (e) {
+      setError(e.message)
+    } finally {
+      setPdfBusy(false)
+    }
+  }
+
   const cur = f.currency || 'USD'
+  const exports = Number(q?.pdf_exports) || 0
   const statusLabel = opts('status').find((o) => o.value === f.status)?.label
   const head = (
     <header className="sp-head">
@@ -357,8 +386,14 @@ function Builder({ open, onClose }) {
           {editing && statusLabel && <Badge tone={STATUS_TONE[f.status]}>{statusLabel}</Badge>}
         </Row>
         {editing && q?.customer && <div className="small muted" style={{ marginTop: 2 }}>{/^[0-9a-f]{10}$/.test(f.company_id || '') ? <RecordLink object="companies" id={f.company_id}>{q.customer}</RecordLink> : q.customer}</div>}
+        {editing && q && (
+          <div className="small muted" style={{ marginTop: 2 }}>
+            {exports ? `PDF downloaded ${formatNumber(exports)} ${exports === 1 ? 'time' : 'times'}${q.last_pdf_export ? `, last ${formatDateTime(q.last_pdf_export)}` : ''}` : 'PDF not downloaded yet'}
+          </div>
+        )}
       </div>
       <Row gap={6} wrap={false}>
+        {editing && q && <Button small disabled={pdfBusy || busy} onClick={downloadPdf}>{pdfBusy ? 'Downloading…' : 'Download PDF'}</Button>}
         {editing && <Button small onClick={() => openRecord('quotes', editing)}>Open record</Button>}
         <Button small onClick={onClose} aria-label="Close panel">✕</Button>
       </Row>
@@ -515,12 +550,14 @@ export default function Quotations() {
   // the old tab=new links open the panel (an empty builder, or the quote named)
   const open = params.quote || (params.tab === 'new' ? 'new' : '')
   const close = useCallback(() => setParams({ quote: '', tab: '' }), [])
+  const [version, setVersion] = useState(0)
+  const onExported = useCallback(() => setVersion((v) => v + 1), [])
   return (
     <Page className="sp-root" title="Quotations" subtitle="Build, export, and track product quotations">
       <style>{CSS}</style>
       <div className={open ? 'sp-layout open' : 'sp-layout'}>
-        <div className="sp-main"><Tracker params={params} open={open} /></div>
-        {open && <Builder open={open} onClose={close} />}
+        <div className="sp-main"><Tracker params={params} open={open} version={version} /></div>
+        {open && <Builder open={open} onClose={close} onExported={onExported} />}
       </div>
     </Page>
   )

@@ -1,6 +1,6 @@
 {
   "config": {
-    "callable": { "from_views": true, "audience": "everyone" },
+    "callable": { "from_views": true, "audience": "everyone", "read_only": true },
     "scopes": ["connection:anthropic"],
     "timeout_seconds": 120,
     "retries": 0

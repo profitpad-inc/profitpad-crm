@@ -29,3 +29,16 @@ test('the tracking params are the form submission list (one column each in 0132)
   const sql = readFileSync(new URL('../../db/migrations/0132_page_views.sql', import.meta.url), 'utf8');
   for (const k of TRACKING_PARAMS) assert.match(sql, new RegExp(`\\n  ${k} text check`), `${k} column`);
 });
+
+test('tracking consent settings are checked', async () => {
+  const { readTrackingSettings } = await import('./page-views.js');
+  assert.deepEqual(readTrackingSettings({ consent: 'none' }), { consent: 'none', message: null, privacy_url: null });
+  assert.deepEqual(
+    readTrackingSettings({ consent: 'banner', message: '  We use\n a cookie. ', privacy_url: 'https://example.com/privacy' }),
+    { consent: 'banner', message: 'We use a cookie.', privacy_url: 'https://example.com/privacy' }
+  );
+  assert.throws(() => readTrackingSettings({ consent: 'always' }), /banner, site or none/);
+  assert.throws(() => readTrackingSettings({ consent: 'site', privacy_url: 'javascript:alert(1)' }), /https/);
+  assert.throws(() => readTrackingSettings({ consent: 'site', privacy_url: 'example.com' }), /full web address/);
+  assert.throws(() => readTrackingSettings({ consent: 'banner', message: 'x'.repeat(501) }), /500/);
+});

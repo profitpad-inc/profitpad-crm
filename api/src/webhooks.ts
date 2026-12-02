@@ -10,7 +10,7 @@ import { activeProperties, getProperty, getRegistry, type ObjectDef, type Regist
 import { compileFilterGroups, type FilterGroup } from './search.js';
 import { serialize } from './records.js';
 import { fromDb } from './values.js';
-import { checkUrl, guardedLookup } from './integrations.js';
+import { checkUrl, guardedLookup } from './url-guard.js';
 import { approvalChange, approvalNotice, approvalOut, approveUrl, type ApprovalRow } from './approval.js';
 import { open, seal, secretBoxReady } from './secret-box.js';
 

@@ -51,8 +51,8 @@ export const VIEW_EXAMPLES: ViewExample[] = [
   },
   {
     key: 'markdown_generator', name: 'RFP generator (markdown documents)', dir: 'defense', file: 'rfp-generator',
-    shows: 'A list with a side panel that drafts a document through an integration (callIntegration) and shows it with <Markdown>, a Rendered / Markdown switch to edit it, file upload for source documents, and copy to clipboard.',
-    adapt: 'From the defense package: it reads a proposals object and products, and calls the rfp-generator and opportunity-evaluator integrations (list_view_integrations shows what this CRM has).'
+    shows: 'A list with a side panel that drafts a document through an automation (runAutomation) and shows it with <Markdown>, a Rendered / Markdown switch to edit it, file upload for source documents, and copy to clipboard.',
+    adapt: 'From the defense package: it reads a proposals object and products, and runs the defense-rfp-generator and defense-opportunity-evaluator automations (list_automations shows what this CRM has).'
   },
   {
     key: 'scored_form', name: 'BANT calculator (scored form)', dir: 'defense', file: 'bant-calculator',

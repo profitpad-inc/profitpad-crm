@@ -8,22 +8,19 @@ declare
   ev text; pa text; p1 text; bom text; ln text; tr text; ex text; pr text; ld text; es text; oem text; mm text; doc text; tm text; prod text; q1 text; inv text;
 begin
   perform set_config('crm.actor', 'test', true);
-  insert into crm.pc_0000 (name, first_name, last_name, email, status) values ('Pat Lee', 'Pat', 'Lee', 'pat@example.test', array['active']) returning pc_0000_id into u1;
-  insert into crm.pc_0000 (name, first_name, last_name, email, status, position) values ('Sam Roe', 'Sam', 'Roe', 'sam@example.test', array['active'], 'BD lead') returning pc_0000_id into u2;
+  insert into crm.pc_0000 (name, first_name, last_name, email, status) values ('Pat Lee', 'Pat', 'Lee', '[{"value": "pat@example.test"}]', array['active']) returning pc_0000_id into u1;
+  insert into crm.pc_0000 (name, first_name, last_name, email, status, position) values ('Sam Roe', 'Sam', 'Roe', '[{"value": "sam@example.test"}]', array['active'], 'BD lead') returning pc_0000_id into u2;
   insert into crm.pc_0006 (name, lead) values ('Sales', array[u2]) returning pc_0006_id into tm;
   perform meta.associate('pc_0000', u1, 'pc_0006', tm, null);
   perform meta.associate('pc_0000', u2, 'pc_0006', tm, null);
 
-  perform meta.add_option('deals', 'product_category', 'sensor', 'Sensor');
-  perform meta.add_option('deals', 'product_category', 'uas', 'UAS');
-  perform meta.add_option('products', 'product_category', 'uas', 'UAS');
-  perform meta.add_option('partnerships', 'product_category', 'uas', 'UAS');
+  -- product_category choices come from the package (option list product_categories)
 
   insert into crm.pc_0011 (name, customer_type) values ('Army PEO Soldier', array['defense']) returning pc_0011_id into co1;
   insert into crm.pc_0011 (name, customer_type) values ('Acme Systems', array['oem']) returning pc_0011_id into co2;
-  insert into crm.pc_0010 (first_name, last_name, email, job_title, rank, branch, customer_type) values ('Jo', 'Hawk', 'jo@example.test', 'Program manager', 'Col.', array['army'], array['defense']) returning pc_0010_id into c1;
-  insert into crm.pc_0010 (first_name, last_name, email, job_title, customer_type) values ('Ana', 'Ruiz', 'ana@example.test', 'Buyer', array['oem']) returning pc_0010_id into c2;
-  insert into crm.pc_0010 (first_name, last_name, email) values ('No', 'Company', 'nc@example.test') returning pc_0010_id into c3;
+  insert into crm.pc_0010 (first_name, last_name, email, job_title, rank, branch, customer_type) values ('Jo', 'Hawk', '[{"value": "jo@example.test"}]', 'Program manager', 'Col.', array['army'], array['defense']) returning pc_0010_id into c1;
+  insert into crm.pc_0010 (first_name, last_name, email, job_title, customer_type) values ('Ana', 'Ruiz', '[{"value": "ana@example.test"}]', 'Buyer', array['oem']) returning pc_0010_id into c2;
+  insert into crm.pc_0010 (first_name, last_name, email) values ('No', 'Company', '[{"value": "nc@example.test"}]') returning pc_0010_id into c3;
   perform meta.associate('pc_0010', c1, 'pc_0011', co1, null);
   perform meta.associate('pc_0010', c2, 'pc_0011', co2, null);
 

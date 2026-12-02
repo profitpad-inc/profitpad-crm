@@ -4,6 +4,7 @@ import { ApiError, badRequest } from '../errors.js';
 import { fetchPublic } from '../safe-fetch.js';
 import { connectionUrl, useConnection } from './connections.js';
 import { PASTE_WARNING } from './compile.js';
+import { requireAllowedHost, requireVendor } from '../strict-mode.js';
 
 // The general AI action (docs/automations.md): ai(prompt, options) in
 // automation code, and through an automation for custom views. It uses the
@@ -214,6 +215,9 @@ async function runAnthropic(key: string, opts: Opts): Promise<AiResult> {
 
 // ---- OpenAI and Gemini (their REST APIs, no SDK) ---------------------------------------
 
+const OPENAI_URL = 'https://api.openai.com/v1/chat/completions';
+const GEMINI_URL = 'https://generativelanguage.googleapis.com/v1beta/models/';
+
 async function postJson(url: string, headers: Record<string, string>, body: unknown, provider: string): Promise<Record<string, any>> {
   const res = await fetchPublic(url, {
     method: 'POST', headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify(body),
@@ -236,7 +240,7 @@ async function postJson(url: string, headers: Record<string, string>, body: unkn
 }
 
 async function runOpenAi(key: string, opts: Opts): Promise<AiResult> {
-  const r = await postJson('https://api.openai.com/v1/chat/completions', { authorization: `Bearer ${key}` }, {
+  const r = await postJson(OPENAI_URL, { authorization: `Bearer ${key}` }, {
     model: opts.model,
     messages: [...(opts.system ? [{ role: 'system', content: opts.system }] : []), { role: 'user', content: opts.prompt }],
     max_completion_tokens: opts.maxTokens,
@@ -251,7 +255,7 @@ async function runOpenAi(key: string, opts: Opts): Promise<AiResult> {
 }
 
 async function runGemini(key: string, opts: Opts): Promise<AiResult> {
-  const r = await postJson(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(opts.model)}:generateContent`, { 'x-goog-api-key': key }, {
+  const r = await postJson(`${GEMINI_URL}${encodeURIComponent(opts.model)}:generateContent`, { 'x-goog-api-key': key }, {
     contents: [{ role: 'user', parts: [{ text: opts.prompt }] }],
     ...(opts.system ? { systemInstruction: { parts: [{ text: opts.system }] } } : {}),
     generationConfig: { maxOutputTokens: opts.maxTokens, ...(opts.schema ? { responseMimeType: 'application/json', responseJsonSchema: opts.schema } : {}) }
@@ -267,9 +271,18 @@ async function runGemini(key: string, opts: Opts): Promise<AiResult> {
   return { text: opts.schema ? null : text, data: parseData(text, opts, usage, null), provider: 'gemini', model: r.modelVersion ?? opts.model, usage, cost_usd: null, sources: [] };
 }
 
+// Strict mode: Anthropic is a listed vendor, so ai() with Claude needs its
+// data protection agreement (the same one the card scanner needs). OpenAI and
+// Gemini are not listed vendors; their API host must be an allowed domain.
+export async function requireAiAllowed(provider: AiProvider): Promise<void> {
+  if (provider === 'anthropic') return requireVendor('anthropic');
+  return requireAllowedHost(provider === 'openai' ? OPENAI_URL : GEMINI_URL, 'ai');
+}
+
 export async function runAi(o: AiOptions): Promise<AiResult> {
   const conn = await aiConnection(o.connection);
   const opts = readOptions(o, conn.provider);
+  await requireAiAllowed(conn.provider);
   await checkCap();
   if (conn.provider === 'openai') return runOpenAi(conn.key, opts);
   if (conn.provider === 'gemini') return runGemini(conn.key, opts);

@@ -1,14 +1,18 @@
 import { useMemo, useState } from 'react'
 import {
-  Page, Grid, Stack, Row, Card, Stat, Table, Tabs, Badge, Button, Select, TextInput, Loading, ErrorBox, Empty, RecordLink,
-  useQuery, useParams, setParams, useMe, useViewSetting, createRecord, updateRecord, navigate,
-  formatMoney, formatNumber, formatDate
+  Page, Grid, Stack, Row, Card, Stat, Table, Tabs, Badge, Button, Select, TextInput, Loading, ErrorBox, Empty, RecordLink, ExternalLink,
+  useQuery, useParams, setParams, useMe, useViewSetting, createRecord, updateRecord, navigate, runAutomation,
+  formatMoney, formatNumber, formatDate, type BadgeTone
 } from '@pcrm/view'
 
 // Each person's home page: the numbers they chose, their quick links, a month
 // of next steps, tasks and trips, their action items and opportunities, the
 // training checklist and their achievements. Choices and progress are kept per
-// person (useViewSetting). Address params: tab, month (YYYY-MM), all (1 = everyone's).
+// person (useViewSetting). Tabs as in Base44: Home, Opportunity discovery (the
+// viewer's new leads, opening in Opportunity discovery), Intel feed (the newest
+// findings of the intel topics; Search now and Search all call
+// "defense-intel-search" and save on the topic), Training, Achievements.
+// Address params: tab (discovery | intel | training | achievements), month (YYYY-MM), all (1 = everyone's).
 
 const CARDS = [
   { key: 'active', label: 'Active opportunities' },
@@ -240,6 +244,172 @@ function Home({ me, params }) {
   )
 }
 
+// Runs a package automation: throws the run's error when it failed, else
+// returns what the automation answered ({ ok: true, ... } or { ok: false, error }).
+async function runAi(key: string, input: unknown): Promise<any> {
+  const r = await runAutomation(key, input)
+  if (r.status !== 'succeeded') throw new Error(r.error || `The ${key} automation did not finish (${r.status}).`)
+  return r.output
+}
+function aiError(e, name) {
+  return /not found|not published/i.test(e?.message || '') ? `The ${name} automation is not set up yet. An admin publishes it in Automations.` : e?.message || String(e)
+}
+const str = (v) => (v == null ? '' : String(v))
+
+const LEAD_TONE: Record<string, BadgeTone> = { new: 'primary', reviewed: 'warning', pushed_to_pipeline: 'money', pushed_to_evaluator: 'money', dismissed: 'muted' }
+// Leads open in Opportunity discovery's lead inbox, with the lead's panel open.
+function leadHref(id) {
+  return `/view/#opportunity-discovery?tab=leads&lead=${encodeURIComponent(id)}`
+}
+function localToday() {
+  const d = new Date()
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+// whole days from today to a YYYY-MM-DD date (negative when past)
+function daysUntil(day, today) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(str(day))) return null
+  const ms = (s) => Date.UTC(Number(s.slice(0, 4)), Number(s.slice(5, 7)) - 1, Number(s.slice(8, 10)))
+  return Math.round((ms(day) - ms(today)) / 86400000)
+}
+function DaysLeft({ days }) {
+  if (days == null) return <span className="muted">--</span>
+  if (days < 0) return <Badge tone="danger">{`${days === -1 ? '1 day' : `${-days} days`} late`}</Badge>
+  if (days === 0) return <Badge tone="danger">Due today</Badge>
+  return <Badge tone={days <= 7 ? 'warning' : undefined}>{days === 1 ? '1 day left' : `${days} days left`}</Badge>
+}
+
+function Discovery({ me }) {
+  const leads = useQuery('my_leads', {}, { enabled: !!me.id })
+  const counts = useQuery('my_lead_counts', {}, { enabled: !!me.id })
+  const today = localToday()
+  if (!me.id) return <Card><Empty>Leads are counted for signed-in users.</Empty></Card>
+  return (
+    <Stack gap={12}>
+      <Card title="Opportunity discovery" subtitle="Leads waiting for you, from tender emails, alerts or added by hand"
+        actions={<Row gap={6}>
+          <Button small variant="primary" onClick={() => navigate('/view/#opportunity-discovery?tab=leads&ingest=1')}>Ingest from email</Button>
+          <Button small onClick={() => navigate('/view/#opportunity-discovery?tab=leads&lead=new')}>Add a lead</Button>
+          <Button small onClick={() => navigate('/view/#opportunity-discovery?tab=leads')}>Lead inbox</Button>
+          <Button small onClick={() => navigate('/view/#opportunity-discovery')}>Sources</Button>
+        </Row>}>
+        {counts.error ? <ErrorBox error={counts.error} /> : counts.loading ? <Loading /> : (
+          <Grid columns={Math.min(5, Math.max(1, counts.data.length))}>
+            {counts.data.map((c) => <Stat key={c.status} label={c.label} value={formatNumber(c.n)} tone={c.status === 'new' && Number(c.n) > 0 ? 'danger' : undefined} />)}
+          </Grid>
+        )}
+      </Card>
+      <Card title="My new leads" subtitle="New or reviewed, owned by you, newest first">
+        <Table rows={leads.data} loading={leads.loading} error={leads.error} onRowClick={(r) => navigate(leadHref(r.id))}
+          empty="No new leads are yours. Ingest one from an email, or add one by hand."
+          columns={[
+            { key: 'name', label: 'Lead', render: (r) => <div><div style={{ fontWeight: 600 }}>{r.name || '--'}</div><div className="small muted">{[r.agency, r.solicitation_number].filter(Boolean).join(' · ')}</div></div> },
+            { key: 'due_date', label: 'Response due', render: (r) => (r.due_date ? formatDate(r.due_date) : '--') },
+            { key: 'days', label: 'Days left', sortValue: (r) => daysUntil(r.due_date, today), render: (r) => <DaysLeft days={daysUntil(r.due_date, today)} /> },
+            { key: 'status', label: 'Status', render: (r) => <Badge tone={LEAD_TONE[r.status]}>{r.status_label || 'New'}</Badge> },
+            { key: 'created_at', label: 'Added', hideOnMobile: true, render: (r) => formatDate(r.created_at) }
+          ]} />
+      </Card>
+    </Stack>
+  )
+}
+
+// A topic's saved findings (JSON text) read safely: null when never searched
+// or unreadable; items without an http(s) address are left out.
+function parseFindings(v) {
+  if (!v) return null
+  try {
+    const f = typeof v === 'string' ? JSON.parse(v) : v
+    if (!f || typeof f !== 'object') return null
+    const items = (Array.isArray(f.items) ? f.items : [])
+      .filter((i) => i && typeof i === 'object' && typeof i.url === 'string' && /^https?:\/\//i.test(i.url))
+      .map((i) => ({ title: str(i.title) || i.url, url: i.url, source: str(i.source), date: str(i.date), why: str(i.why) }))
+    return { summary: str(f.summary), items, searched_at: str(f.searched_at) }
+  } catch {
+    return null
+  }
+}
+
+// Search now and Search all, as in Opportunity discovery's Intel topics: asks
+// Claude to search the web for each topic, one after another, and saves the
+// findings and last_searched on the topic. busy is { id, name, done, total }.
+function useIntelSearch(onSaved) {
+  const [busy, setBusy] = useState(null)
+  const [errors, setErrors] = useState({})
+  async function run(list) {
+    if (busy || !list.length) return
+    setErrors((e) => Object.fromEntries(Object.entries(e).filter(([id]) => !list.some((t) => t.id === id))))
+    for (let i = 0; i < list.length; i++) {
+      const t = list[i]
+      setBusy({ id: t.id, name: t.name, done: i, total: list.length })
+      try {
+        const data = await runAi('defense-intel-search', { topic: { name: str(t.name), topic_type: str(t.topic_type), query: str(t.query) } })
+        if (!data || data.ok !== true || !data.findings) throw new Error(data?.error || 'Claude gave no findings. Try again.')
+        await updateRecord('intel_topics', t.id, { findings: JSON.stringify(data.findings), last_searched: new Date().toISOString() })
+      } catch (e) {
+        const msg = aiError(e, 'Defense: Intel search')
+        setErrors((x) => ({ ...x, [t.id]: msg }))
+        if (/not set up yet|did not allow/i.test(msg)) break
+      }
+      onSaved()
+    }
+    setBusy(null)
+  }
+  return { busy, errors, searchOne: (t) => run([t]), searchAll: run }
+}
+
+function IntelFeed() {
+  const topics = useQuery('intel_topics')
+  const search = useIntelSearch(() => topics.refresh())
+  const { busy, errors } = search
+  const feed = useMemo(() => topics.data.flatMap((t) => {
+    const f = parseFindings(t.findings)
+    return f ? f.items.map((i, n) => ({ ...i, key: `${t.id}.${n}`, topic: t.name, searched: str(t.last_searched) || f.searched_at })) : []
+  }).sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.searched.localeCompare(a.searched)), [topics.data])
+  const never = topics.data.filter((t) => !t.last_searched)
+  const failed = topics.data.filter((t) => errors[t.id])
+  if (topics.error) return <ErrorBox error={topics.error} />
+  if (topics.loading) return <Loading />
+  return (
+    <Stack gap={12}>
+      <Card title="Intel feed" subtitle={busy ? `Searching ${busy.done + 1} of ${busy.total}: ${busy.name}` : 'The latest findings on the topics, competitors and tenders the team follows'}
+        actions={<Row gap={6}>
+          <Button small variant="primary" disabled={!!busy || !topics.data.length} onClick={() => search.searchAll(topics.data)}>{busy && busy.total > 1 ? 'Searching…' : 'Search all'}</Button>
+          <Button small onClick={() => navigate('/view/#opportunity-discovery?tab=topics')}>Manage topics</Button>
+        </Row>}>
+        <Stack gap={8}>
+          {failed.map((t) => <ErrorBox key={t.id} error={`${t.name}: ${errors[t.id]}`} />)}
+          {!topics.data.length ? <Empty>No topics to follow yet. Add them in Opportunity discovery &gt; Intel topics.</Empty>
+            : !feed.length ? <Empty>No findings yet. Search all to fill the feed.</Empty> : (
+              <Stack gap={12}>
+                {feed.slice(0, 50).map((i) => (
+                  <div key={i.key} style={{ minWidth: 0, borderTop: '1px solid var(--border)', paddingTop: 10 }}>
+                    <Row gap={6}><Badge>{i.topic}</Badge>{i.date && <span className="small muted">{formatDate(i.date)}</span>}</Row>
+                    <ExternalLink href={i.url} style={{ fontWeight: 600, overflowWrap: 'anywhere', display: 'inline-block', marginTop: 4 }}>{i.title}</ExternalLink>
+                    {i.source && <div className="small muted">{i.source}</div>}
+                    {i.why && <div className="small">{i.why}</div>}
+                  </div>
+                ))}
+              </Stack>
+            )}
+          {topics.data.length > 0 && <div className="small muted">Search now and Search all ask Claude to search the web and save what it finds on each topic.</div>}
+        </Stack>
+      </Card>
+      {never.length > 0 && (
+        <Card title="Never searched" subtitle={`${never.length} ${never.length === 1 ? 'topic' : 'topics'}`}>
+          <Stack gap={8}>
+            {never.map((t) => (
+              <Row key={t.id} gap={8} wrap={false}>
+                <Button small disabled={!!busy} onClick={() => search.searchOne(t)}>{busy?.id === t.id ? 'Searching…' : 'Search now'}</Button>
+                <div style={{ minWidth: 0 }}><div style={{ fontWeight: 600 }}>{t.name}</div><div className="small muted">{[t.topic_type_label, t.query].filter(Boolean).join(' · ')}</div></div>
+              </Row>
+            ))}
+          </Stack>
+        </Card>
+      )}
+    </Stack>
+  )
+}
+
 function Training() {
   const [done, setDone] = useViewSetting('training', {})
   const total = TRAINING.reduce((s, m) => s + m.steps.length, 0)
@@ -310,14 +480,17 @@ function Achievements({ me }) {
 export default function MyDashboard() {
   const me = useMe()
   const params = useParams()
-  const tab = ['training', 'achievements'].includes(params.tab) ? params.tab : 'home'
+  const tab = ['discovery', 'intel', 'training', 'achievements'].includes(params.tab) ? params.tab : 'home'
   return (
     <Page title="My dashboard" subtitle={me.name ? `${me.name} · your opportunities, actions and progress` : 'Your opportunities, actions and progress'}
       actions={<Button small onClick={() => navigate('/view/#opportunity-discovery')}>Opportunity discovery</Button>}>
       <Stack gap={12}>
-        <Tabs tabs={[{ key: 'home', label: 'Home' }, { key: 'training', label: 'Training' }, { key: 'achievements', label: 'Achievements' }]} value={tab}
-          onChange={(k) => setParams({ tab: k === 'home' ? '' : k })} />
-        {tab === 'home' ? <Home me={me} params={params} /> : tab === 'training' ? <Training /> : <Achievements me={me} />}
+        <Tabs tabs={[
+          { key: 'home', label: 'Home' }, { key: 'discovery', label: 'Opportunity discovery' }, { key: 'intel', label: 'Intel feed' },
+          { key: 'training', label: 'Training' }, { key: 'achievements', label: 'Achievements' }
+        ]} value={tab} onChange={(k) => setParams({ tab: k === 'home' ? '' : k })} />
+        {tab === 'home' ? <Home me={me} params={params} /> : tab === 'discovery' ? <Discovery me={me} /> : tab === 'intel' ? <IntelFeed />
+          : tab === 'training' ? <Training /> : <Achievements me={me} />}
       </Stack>
     </Page>
   )

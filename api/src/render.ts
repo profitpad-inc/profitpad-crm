@@ -5,7 +5,6 @@ import { ApiError, badRequest } from './errors.js';
 import { requireScope, type Principal } from './auth.js';
 import { getViewSettings, loadView, openView, runViewQuery } from './views.js';
 import { checkPhone, DEFAULT_REGION, phoneRegions } from './phone.js';
-import { callFromView } from './integrations.js';
 import { CONTENT_MAX_BYTES, fileSummaries, readFileBytes } from './files.js';
 import { checkExternalUrl } from './external-url.js';
 
@@ -283,10 +282,10 @@ export interface RenderOptions {
   // selector: a click, or with type, typing into that box (key by key, so
   // onChange and debounces run), each followed by wait_ms and a settle
   click?: { text?: string; selector?: string; type?: string; wait_ms?: number }[];
-  // callIntegration while rendering: canned answers per key (nothing is
-  // sent), and keys that are really called (the workflow really runs)
-  integration_answers?: Record<string, unknown>;
-  call_integrations?: string[];
+  // runAutomation while rendering: canned outputs per key (nothing runs),
+  // and keys that really run (read-only automations only)
+  automation_answers?: Record<string, unknown>;
+  call_automations?: string[];
 }
 
 const MAX_STEPS = 8;
@@ -335,10 +334,10 @@ export async function renderView(p: Principal, slug: string, o: RenderOptions = 
     if (c.type !== undefined && (typeof c.type !== 'string' || c.type.length > 200)) throw badRequest('type is text up to 200 characters');
     if (c.wait_ms !== undefined && !(Number.isInteger(c.wait_ms) && c.wait_ms >= 0 && c.wait_ms <= 5000)) throw badRequest('wait_ms must be 0 to 5000');
   }
-  const answers = o.integration_answers ?? {};
-  const live = new Set(o.call_integrations ?? []);
-  if (live.size > 5) throw badRequest('call_integrations takes at most 5 keys');
-  for (const k of live) if (k in answers) throw badRequest(`integration "${k}" is in both integration_answers and call_integrations`);
+  const answers = o.automation_answers ?? {};
+  const live = new Set(o.call_automations ?? []);
+  if (live.size > 5) throw badRequest('call_automations takes at most 5 keys');
+  for (const k of live) if (k in answers) throw badRequest(`automation "${k}" is in both automation_answers and call_automations`);
 
   const v = await loadView(pool, slug);
   const opened = openView(p, v, draft);
@@ -374,8 +373,8 @@ export async function renderView(p: Principal, slug: string, o: RenderOptions = 
     const refused: string[] = [];
     const navigations: string[] = [];
     const renderSettings: Record<string, unknown> = {};
-    // what the view sent with callIntegration, and how it was answered
-    const integrationCalls: { key: string; data: unknown; answered: 'canned' | 'sent' | 'refused'; status?: number; error?: string }[] = [];
+    // what the view sent with runAutomation, and how it was answered
+    const automationCalls: { key: string; input: unknown; answered: 'canned' | 'ran' | 'refused'; status?: string; error?: string }[] = [];
     const shortData = (d: unknown) => {
       const text = JSON.stringify(d ?? null);
       return text.length > 2000 ? `${text.slice(0, 2000)}...` : JSON.parse(text);
@@ -438,6 +437,19 @@ export async function renderView(p: Principal, slug: string, o: RenderOptions = 
             // nothing is copied while rendering
             case 'copyText':
               return { ok: true, value: { copied: false } };
+            // nothing is saved, printed or emailed while rendering: the report's navigations says it was asked
+            case 'downloadFile':
+              navigations.push(`downloadFile(${JSON.stringify(String(args[1] ?? ''))}) (not saved while rendering)`);
+              return { ok: true, value: { saved: false } };
+            case 'downloadQuotePdf':
+              navigations.push(`downloadQuotePdf(${JSON.stringify(args[0])}) (not saved while rendering)`);
+              return { ok: true, value: { saved: false, name: '' } };
+            case 'printDocument':
+              navigations.push(`printDocument(${JSON.stringify(String(args[1] ?? ''))}) (not printed while rendering)`);
+              return { ok: true, value: { printed: false } };
+            case 'composeEmail':
+              navigations.push(`composeEmail(${JSON.stringify(args[0])}, ${JSON.stringify(args[1])}) (no composer while rendering)`);
+              return { ok: true, value: { sent: false } };
             // nothing is opened: the report's navigations shows the address
             case 'openUrl': {
               const link = checkExternalUrl(args[0]);
@@ -445,27 +457,29 @@ export async function renderView(p: Principal, slug: string, o: RenderOptions = 
               navigations.push(`openUrl(${JSON.stringify(link.url)}) (not opened while rendering)`);
               return { ok: true, value: { opened: false } };
             }
-            case 'callIntegration': {
+            case 'runAutomation': {
               const key = String(args[0] ?? '');
-              const data = args[1] ?? null;
-              if (integrationCalls.length >= 50) throw new Error('more than 50 integration calls in one render');
+              const input = args[1] ?? null;
+              if (automationCalls.length >= 50) throw new Error('more than 50 automation calls in one render');
               if (key in answers) {
-                integrationCalls.push({ key, data: shortData(data), answered: 'canned', status: 200 });
-                return { ok: true, value: { status: 200, data: answers[key] } };
+                automationCalls.push({ key, input: shortData(input), answered: 'canned', status: 'succeeded' });
+                return { ok: true, value: { run_id: null, status: 'succeeded', output: answers[key], error: null } };
               }
               if (live.has(key)) {
+                // never confirmed here: only read-only automations run, since rendering changes nothing
                 try {
-                  const out = await callFromView(p, v.slug, key, data, draft);
-                  integrationCalls.push({ key, data: shortData(data), answered: 'sent', status: out.status });
+                  const { callFromView } = await import('./automations/routes.js');
+                  const out = await callFromView(p, key, { input, view: v.slug, draft });
+                  automationCalls.push({ key, input: shortData(input), answered: 'ran', status: out.status });
                   return { ok: true, value: out };
                 } catch (err) {
-                  integrationCalls.push({ key, data: shortData(data), answered: 'sent', error: (err as Error).message.slice(0, 300) });
+                  automationCalls.push({ key, input: shortData(input), answered: 'ran', error: (err as Error).message.slice(0, 300) });
                   throw err;
                 }
               }
-              integrationCalls.push({ key, data: shortData(data), answered: 'refused' });
+              automationCalls.push({ key, input: shortData(input), answered: 'refused' });
               refused.push(method);
-              throw new Error(`${method}("${key}") is not run while rendering: give render_view integration_answers or call_integrations for it`);
+              throw new Error(`${method}("${key}") is not run while rendering: give render_view automation_answers or call_automations for it`);
             }
             default:
               refused.push(method);
@@ -549,7 +563,7 @@ export async function renderView(p: Principal, slug: string, o: RenderOptions = 
           console: logs,
           failed_queries: failedQueries,
           ...(refused.length ? { not_run: [...new Set(refused)] } : {}),
-          ...(integrationCalls.length ? { integration_calls: integrationCalls } : {}),
+          ...(automationCalls.length ? { automation_calls: automationCalls } : {}),
           ...(navigations.length ? { navigations } : {}),
           ...(previewsShown.length ? { previews: previewsShown } : {}),
           ...(blocked ? { blocked_requests: blocked } : {}),

@@ -32,6 +32,13 @@ export interface Callable {
   // runAutomation from custom views; audience: who may call it there
   from_views: boolean;
   audience: 'admins' | 'everyone';
+  // changes nothing in the CRM (no record writes, emails, notifications or
+  // other runs; outside calls and ai() are fine): views call it without
+  // asking the viewer, and document templates may use it as a data source
+  read_only: boolean;
+  // called while the viewer types (autocomplete, lookups): 120 view calls a
+  // minute per viewer instead of 30; needs read_only
+  interactive: boolean;
 }
 
 export interface AutomationConfig {
@@ -51,7 +58,7 @@ export interface AutomationConfig {
 export const DEFAULT_CONFIG: AutomationConfig = {
   triggers: [],
   enrollment: null,
-  callable: { from_views: false, audience: 'admins' },
+  callable: { from_views: false, audience: 'admins', read_only: false, interactive: false },
   scopes: [],
   history: {},
   concurrency: 5,
@@ -274,13 +281,26 @@ export function parseConfig(reg: Registry, raw: unknown): AutomationConfig {
   }
 
   const c = v.callable ?? {};
-  if (!isObj(c)) throw badRequest('callable must be {"from_views": true|false, "audience": "admins"|"everyone"}');
-  const callable: Callable = { from_views: c.from_views === true, audience: c.audience === 'everyone' ? 'everyone' : 'admins' };
+  if (!isObj(c)) throw badRequest('callable must be {"from_views": true|false, "audience": "admins"|"everyone", "read_only": true|false, "interactive": true|false}');
+  const callableKeys = ['from_views', 'audience', 'read_only', 'interactive'];
+  const extraCallable = Object.keys(c).filter((k) => !callableKeys.includes(k));
+  if (extraCallable.length) throw badRequest(`callable has unknown keys: ${extraCallable.join(', ')} (known: ${callableKeys.join(', ')})`);
+  const callable: Callable = {
+    from_views: c.from_views === true,
+    audience: c.audience === 'everyone' ? 'everyone' : 'admins',
+    read_only: c.read_only === true,
+    interactive: c.interactive === true
+  };
+  if (callable.interactive && !callable.read_only) throw badRequest('callable.interactive needs callable.read_only: calls made while the viewer types cannot ask them first');
 
   const rawScopes = v.scopes ?? [];
   if (!Array.isArray(rawScopes) || !rawScopes.every((s) => typeof s === 'string')) throw badRequest('scopes must be a list of strings such as "deals:read"');
   if (rawScopes.length > MAX_SCOPES) throw badRequest(`at most ${MAX_SCOPES} scopes`);
   const scopes = [...new Set((rawScopes as string[]).map((s) => scopeText(parseScope(s))))];
+  if (callable.read_only) {
+    const writing = scopes.map(parseScope).filter((s) => (s.kind === 'object' && s.action !== 'read') || s.kind === 'mailbox_send' || s.kind === 'notify_users' || s.kind === 'automation');
+    if (writing.length) throw badRequest(`callable.read_only cannot go with scopes that change things: ${writing.map(scopeText).join(', ')}`);
+  }
   for (const s of scopes.map(parseScope)) {
     if (s.kind === 'object' && !reg.byKey.get(s.object)) throw badRequest(`scope ${scopeText(s)}: no object "${s.object}"`);
     if (s.kind === 'object' && reg.byKey.get(s.object)?.api_name === 'automations') throw badRequest('automations cannot read or change automations; use automation:<key> to run another one');

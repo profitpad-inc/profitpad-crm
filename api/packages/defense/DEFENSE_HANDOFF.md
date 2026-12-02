@@ -8,9 +8,9 @@ Rewritten 2026-11-22 from the manifest, the view sources, `HANDOFF.md` and the c
 
 | What | Where |
 |---|---|
-| Manifest (objects, properties, pipeline, labels, option list, records, automations, views, document template, menu) | `api/packages/defense/manifest.json`, version `0.3.1` |
+| Manifest (objects, properties, pipeline, labels, option list, records, automations, views, document template, menu) | `api/packages/defense/manifest.json`, version `0.4.0` |
 | Views (18) | `api/packages/defense/views/<slug>.tsx` plus `<slug>.queries.json` |
-| Automations (4, the AI features) | `api/packages/defense/automations/<key>.ts` (code), `.json` (config and queries), `.md` (each one's HANDOFF) |
+| Automations (10, the AI features and team notifications) | `api/packages/defense/automations/<key>.ts` (code), `.json` (config and queries), `.md` (each one's HANDOFF) |
 | Installer | `api/src/packages.ts` (`checkManifest`, `installPackage`, `checkPackageViews`, `checkNav`), CLI `api/src/cli/install-package.ts` (`npm run install-package`), routes `api/src/routes/packages.ts`, tests `api/src/packages.test.ts`, docs `docs/architecture.md` (Packages) |
 | Demo data for a real tenant | `scripts/seed_defense_data.py` (through the API) |
 | Smoke test for views | `scripts/package-views/smoke.mts` with `scripts/package-views/seed-defense.sql` (throwaway cluster only) |
@@ -27,8 +27,7 @@ Rewritten 2026-11-22 from the manifest, the view sources, `HANDOFF.md` and the c
 | Views | 19 built, all published on the defense CRM; 18 in the default menu (all but `defense-velocity`, which the Pipeline links to) |
 | AI features | 4 built as package automations the views call with `runAutomation`: Opportunity Evaluator, Reports, BOM reader, RFP Generator (since 2026-11-30, package 0.3.0; see AI features). Live on the defense CRM since 2026-11-30 (connection `anthropic` added, all four published and on; first runs of the evaluator and RFP generator succeeded, no report or BOM runs logged when checked) The card scanner calls Claude natively. The rest (follow-up drafts, lead extraction from email, intel feed, out-of-office email, receipt reading) are not built |
 | Package installer | Install only. No upgrade and no uninstall. Sets the default menu only on the first install. Installs the four AI automations as drafts that are off |
-| Defense CRM | Running release v0.2.13 (last deploy logged in `HANDOFF.md`, 2026-11-22). Package 0.1.0 installed on a fresh install 2026-11-22 and seeded with demo data. Views and menu changed afterwards by hand through the MCP connector and `PUT /v1/ui/nav/default` |
-| Latest release | v0.2.18. Releases after v0.2.13 (hotbar back to 4 items, migration 0107, and others) are not on the defense CRM yet |
+| Defense CRM | Running release v0.3.7 (deployed 2026-12-01, see `HANDOFF.md`). Package installed 2026-11-22 (0.1.0) and seeded with demo data; later package changes (through 0.3.1) were made there by hand through the MCP connector and `PUT /v1/ui/nav/default`, as the installer has no upgrade |
 
 ## How to work on it
 
@@ -148,7 +147,7 @@ View conventions used throughout: inputs with a fixed minimum width use `minWidt
 
 ## AI features
 
-Four views call Claude through package automations (`docs/automations.md`), with `runAutomation(key, input)` from `@pcrm/view` wrapped in a small `runAi` helper in each view: it throws the run's error when the run did not succeed, else gives back what the automation returned. Each automation answers `{ ok: true, ... }` or `{ ok: false, error }`, the same shapes the views always read. Each has its own HANDOFF in `automations/<key>.md` with every path and edge case. All four have `callable.from_views` for everyone, no triggers, `retries` 0 and `timeout_seconds` 120; a run acts as the viewer. The viewer is asked "Run the automation ..." before each call, as for record changes.
+Views call ten package automations (all but `defense-notify-team` call Claude) (`docs/automations.md`), with `runAutomation(key, input)` from `@pcrm/view` wrapped in a small `runAi` helper in each view: it throws the run's error when the run did not succeed, else gives back what the automation returned. Each automation answers `{ ok: true, ... }` or `{ ok: false, error }`, the same shapes the views always read. Each has its own HANDOFF in `automations/<key>.md` with every path and edge case. All four have `callable.from_views` for everyone, no triggers, `retries` 0 and `timeout_seconds` 120; a run acts as the viewer. All but `defense-notify-team` are `callable.read_only` (they change nothing in the CRM), so views run them without asking the viewer; `defense-notify-team` sends notifications, so the viewer is asked "Run the automation ..." first, as for record changes. Installs made before read_only existed keep asking until each automation's settings get `read_only: true` and it is published again.
 
 | Automation | Called from | Calls Claude with | Scopes |
 |---|---|---|---|
@@ -156,22 +155,28 @@ Four views call Claude through package automations (`docs/automations.md`), with
 | `defense-ai-report` | Reports (Generate) | `ai()` with a JSON schema, `claude-sonnet-5-5` at effort low, max 6,000 tokens | `ai` |
 | `defense-bom-reader` | Operations (Read with AI) | the "anthropic" connection's `fetch`, `claude-sonnet-5-5`, max 4,000 tokens | `connection:anthropic` |
 | `defense-rfp-generator` | RFP Generator (Generate Proposal with AI) | the "anthropic" connection's `fetch`, `claude-sonnet-5-5` at effort low, max 6,000 tokens, server-side refusal fallback; asks for 1,100 to 1,500 words; answers `truncated: true` at the cap | `connection:anthropic` |
+| `defense-follow-up` | Pipeline deal panel (Draft follow-up) | `ai()` with a JSON schema, `claude-sonnet-5-5` at effort low, max 1,500 tokens | `ai` |
+| `defense-notify-team` | Pipeline (Red Star alert), Command dashboard and RFP generator (Share) | `notify()`, the CRM's notification emails to chosen CRM users; no Claude | `notify_users` |
+| `defense-intel-search` | My dashboard (Intel feed), Opportunity discovery (Intel topics) | `ai()` with web search (at most 5 searches) and a JSON schema, `claude-sonnet-5-5` at effort low | `ai` |
+| `defense-lead-extract` | Opportunity discovery (Ingest from email) | `ai()` with a JSON schema, `claude-sonnet-5-5` at effort low | `ai` |
+| `defense-ooo-email` | Travel ops trip panel (Write with AI) | `ai()` with a JSON schema, `claude-haiku-5-5` | `ai` |
+| `defense-receipt-reader` | Travel ops expense panel (Read receipt) | the "anthropic" connection's `fetch`, `claude-haiku-5-5`, the photo or PDF as a block | `connection:anthropic` |
 
-Why three use `fetch` and not `ai()`: `ai()` takes a text prompt only, and these send PDFs. The cost of those calls is not counted in the run's cost or the monthly AI cap, and the connection's outside call stops after 30 seconds (measured earlier: evaluator about 18 s for a sample Army RFP PDF, RFP draft about 17 s, BOM about 4 s for a 5-part CSV, report about 11 s). Letting `ai()` take documents would remove both limits; not built.
+Why four use `fetch` and not `ai()`: `ai()` takes a text prompt only, and these send PDFs or photos. The cost of those calls is not counted in the run's cost or the monthly AI cap, and the connection's outside call stops after 30 seconds (measured earlier: evaluator about 18 s for a sample Army RFP PDF, RFP draft about 17 s, BOM about 4 s for a 5-part CSV, report about 11 s). Letting `ai()` take documents would remove both limits; not built.
 
 To make them work on a tenant: install the package (the automations go in as drafts that are off), create a connection named `anthropic` of type anthropic in Settings > Connections with the tenant's Anthropic key (it is also the default for `ai()` when Settings > Automations names none), then an admin publishes each automation. They are called only from views, so they need no turning on (a view call checks only that the automation is published and `callable.from_views`).
 
 Checked 2026-11-30 on the defense CRM: one Opportunity evaluator run and one RFP generator run succeeded; the user reported everything worked. When checked, the run history had no AI report or BOM reader runs.
 
-The card scanner is native, not an integration: Claude Haiku 5.5 with the tenant's Anthropic key (Settings, Card scanner), Tesseract without one. It has Trade Show Mode (pick or create an event and a default priority; each scan also records the participation with that priority). It does not extract branch, command or unit as their own fields; rank goes into the job title.
+The card scanner is native, not an integration: Claude Haiku 5.5 with the tenant's Anthropic key (Settings, Card scanner), Tesseract without one. It has Trade Show Mode (pick or create an event and a default priority; each scan also records the participation with that priority). Since 2026-12-01 the package's `card_scanner` key gives it three extra fields, read into their own contact properties: Branch or agency (`branch`, the dropdown; a value that is none of its choices is shown under the field and not saved, no choice is added), Command or unit (`command_unit`) and Rank or grade (`rank`, no longer folded into the job title). Set on install only when the CRM has no extra fields yet; change them in Settings > Card scanner > Extra fields. Tesseract leaves them empty.
 
 ## Quote template
 
 `templates/defense-quote.liquid` with `templates/defense-quote.queries.json`, installed by the manifest's `document_templates` (package 0.2.0, migration 0167) as "Defense quote", published and the default quote template. It is the Standard quote plus: quote number and date, the partner or VAR ("Through partner", the first associated partnership), Berry, country of origin, lead time and customizations per line (the Berry column only when a line has one), estimated freight and the total with freight under the total (apart from the quote's amount, as in the Quotations view), a "Terms and shipping" block (payment terms, lead time, Berry, country of origin, pricing basis, ship to, size and weight in the chosen units), "Kit contents" from the associated BOM (query `kit_parts`: part names, SKUs and quantities only, never costs, since the page goes to customers) and "Notes and special terms" (markdown shown as plain text with its line breaks; there is no markdown filter in the template engine). Empty fields leave their rows and blocks out. The seller logo shows top right when the CRM has one.
 
-Checked 2026-11-28 on a throwaway cluster: the install created it as the default, it rendered a seeded quote (company, partner, two lines, a BOM with two parts, a 10% discount, freight) with no warnings and the right totals, and the page was looked at as a screenshot and a local Chrome PDF. Not printed through the server's PDF renderer and not installed on the defense CRM.
+Checked 2026-11-28 on a throwaway cluster: the install created it as the default, it rendered a seeded quote (company, partner, two lines, a BOM with two parts, a 10% discount, freight) with no warnings and the right totals, and the page was looked at as a screenshot and a local Chrome PDF. Not printed through the server's PDF renderer.
 
-To put it on the defense CRM: deploy a release with migration 0167, then re-run the installer there (`docker compose exec api npm run install-package -- defense` to see the plan, then with `--apply`). It adds only what is missing; a template already named "Defense quote" is left alone, and the default changes only when the install creates the template. Not checked whether the defense CRM has its own quote template or a different default now.
+On the defense CRM since 2026-11-30: "Defense quote" (template 0000000002) is published and the default quote template, with "Standard quote" kept as the other choice (checked 2026-12-01 with the MCP `list_document_templates`). To put it on another tenant, re-run the installer there; it adds only what is missing, and a template already named "Defense quote" is left alone.
 
 ## Core features the package relies on
 
@@ -185,6 +190,8 @@ All built and on main. Listed so nobody rebuilds them.
 | File upload and file properties from views | kit `uploadFile`, `FileInput` (`capture` for phone cameras), `FileImage`, `FileLink`, `openFile` |
 | Outside links from views | `openUrl`, `ExternalLink`; the viewer confirms the domain |
 | Line items editor from a view | `editLineItems(object, id)` |
+| Email, print, CSV and quote PDF from a view (built 2026-12-01 for this package) | kit `composeEmail` (the record page's composer over the view, `web/src/components/ViewEmailComposer.tsx`), `downloadFile` with `toCsv`, `printDocument` with `markdownToHtml` and `escapeHtml` (a hidden frame with no scripts and no outside requests, `web/src/lib/print-document.ts`), `downloadQuotePdf`; host side in `web/src/pages/CustomView.tsx` |
+| Card scanner extra fields (built 2026-12-01) | manifest `card_scanner.fields`, `api/src/card-scan-fields.ts`, Settings > Card scanner |
 | Multi-currency totals (0068a) | `amount_base`, `view_data.convert_currency` |
 | Quote PDF and page as Liquid document templates (migration 0080, built-in "Standard quote") | document templates (MCP `save_document_template_draft`, the template editor). The old Settings, Quote document page was removed 2026-11-04. The package ships its own "Defense quote" (see Quote template below) |
 | Quote, deal and invoice discounts (0104) | `web/src/lib/lines.ts` `parentTotals` |
@@ -194,17 +201,24 @@ All built and on main. Listed so nobody rebuilds them.
 
 ## Still to do
 
-From Matt's app, not built:
+From Matt's app: everything on the 2026-12-01 gap list was built that day (package 0.4.0, see the HANDOFF.md entry of that day and "Built 2026-12-01" below), in the repo only. To reach the defense CRM it needs a release and deploy (the new view calls live in the CRM itself), then the package installer re-run there (it adds the six new automations as drafts that are off, the four new properties and the card scanner fields), then an admin publishes the six automations, and the eight changed views are saved and published there (the installer never changes an existing view). Not tried against Claude or in a browser.
 
-- **RFP Generator:** view and automation are built. The view does not show `truncated`. No proposal PDF, email or share.
-- **Pipeline extras:** "Draft Follow-up" (AI email from outcomes and notes), the email button on cards, quick assign owner and region on cards.
-- **Red Star notifications:** an alert creates tasks for the notified people (which can send task notification emails if those are set up); it does not send its own alert.
-- **My Dashboard:** no Opportunity Discovery or Intel Feed tabs (discovery is the separate view); no "Ingest from Email" for leads; intel topics are a list only, nothing searches them.
-- **Travel Ops:** no AI out-of-office email, no receipt reading (receipt scanning, old 4.6), no approval request export, no CSV or PDF export.
-- **PDF and CSV from views:** dashboard PDF, share to team, trip approval PDF. Not checked whether `window.print()` works in the view frame.
-- **Documents:** "Email selected" not built (the composer can attach a record's files, but not from a view).
-- **Card scanner:** extraction fields are not configurable per package (branch, command or unit, rank).
-- **"PDFs exported" counter** on the Quote Tracker.
+### Built 2026-12-01 (package 0.4.0, repo only)
+
+| View | What was added |
+|---|---|
+| `defense-pipeline` | Deal panel: Draft follow-up (optional "What should it ask for?", `defense-follow-up` from the deal, point of contact and 10 newest notes, then Open in email or Copy). Board cards: an email button (composer on the deal, to the point of contact) and owner and region selects that save at once. Red Star alert: still the escalation plus a task per person, and now `defense-notify-team` emails them (a failed email leaves a warning, the alert stands). Queries `poc_emails`, `detail_notes`; `detail_contacts` reads rank |
+| `rfp-generator` | Warning when a draft hit the length cap (`truncated`); on a saved proposal: Print or PDF, Email (composer on the proposal with the draft), Share (teammates plus a message through `defense-notify-team`, and Copy link to `?edit=<id>`), Delete (the CRM's Delete dialog). Query `users`. Not on the list rows (each row is one button) |
+| `quotations` | "PDFs exported" replaces the "Sent to customer" stand-in (quotes in the period with `pdf_exports` > 0, total downloads as the hint); Download PDF in the quote panel (`downloadQuotePdf`, then `pdf_exports` + 1 and `last_pdf_export`); refused with the reason for a draft or a quote with no customer link |
+| `opportunity-discovery` | Lead inbox: Ingest from email (paste, or pick one of the 50 newest logged emails; `defense-lead-extract`; check the fields, then Create lead with source Email and the email associated); address param `ingest=1`. Intel topics: cards with saved findings, Search now and Search all (`defense-intel-search`, saved in `findings` and `last_searched`). Query `recent_emails` (HTML stripped in the view) |
+| `my-dashboard` | Tabs Opportunity discovery (`tab=discovery`: my new and reviewed leads, counts by status, links into the discovery view) and Intel feed (`tab=intel`: newest findings across topics, topics never searched, Search all) |
+| `travel-ops` | Trip panel: Out-of-office email field with Write with AI (`defense-ooo-email`, destination left out unless switched on) and Copy; Approver and Point of contact while away selects; Approval request with Print or PDF and Email (to the approver, logged on the trip; disabled while there are unsaved changes). Expenses: Read receipt (`defense-receipt-reader`, photos shrunk to 1,600 px) fills the form, a warning for non-USD receipts. Export CSV on trips and expenses (follows the filters) |
+| `command-dashboard` | Print or PDF (headline stats, stage, forecast, category, region and recent deals) and Share (`defense-notify-team` with a key numbers summary) |
+| `materials-library` | Row picking on both lists with Email selected (pick a contact, the composer on the contact with up to 20 of the picked files attached), plus Edit all and Delete all |
+
+Core: kit `composeEmail`, `downloadFile`, `toCsv`, `printDocument`, `markdownToHtml`, `escapeHtml`, `downloadQuotePdf`, and `title` / `ariaLabel` on `Button` (see Core features). The card scanner reads branch, command or unit, and rank as their own fields (manifest `card_scanner`). It also reads a card that lists several people, each saved as their own contact (core, every CRM).
+
+Checked: API typecheck and 284 tests, web build, SQL suite, and on a throwaway cluster the 0.4.0 install (every view query passes the install check) plus `scripts/package-views/smoke.mts` (every query run for real, every view rendered in 54 param states, all clean). The seed (`seed-defense.sql`: user and contact emails are JSON lists now; product categories come from the package) and the smoke test (new states, a `window` stand-in, the user lookup) were fixed for the current schema. Not checked: any automation against Claude, printing, the composer opened from a view, downloads, the receipt photo shrink in the frame, and any layout (desktop or phone); none of it is on the defense CRM.
 
 Package and installer:
 

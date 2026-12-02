@@ -5,7 +5,7 @@
   "users": "select pc_0000_id as id, name from users where status = 'active' union select owner, owner__label from deals where owner is not null and pipeline = 'defense' order by 2",
   "base": "select code from currencies where is_base",
   "detail_contacts": {
-    "sql": "select distinct ct.pc_0010_id as id, ct.name, ct.job_title, ct.email, ct.phone, a.label from associations a join contacts ct on ct.pc_0010_id = a.other_record_id where a.object = 'deals' and a.other_object = 'contacts' and a.record_id = :deal order by ct.name",
+    "sql": "select distinct ct.pc_0010_id as id, ct.name, ct.job_title, ct.rank, ct.email, ct.phone, a.label from associations a join contacts ct on ct.pc_0010_id = a.other_record_id where a.object = 'deals' and a.other_object = 'contacts' and a.record_id = :deal order by ct.name",
     "params": {
       "deal": "text"
     }
@@ -44,6 +44,13 @@
   },
   "detail_proposals": {
     "sql": "select distinct p.{{id:proposals}} as id, p.name, p.status__label as status_label, p.due_date from proposals p join associations ap on ap.object = 'proposals' and ap.other_object = 'companies' and ap.record_id = p.{{id:proposals}} join associations ad on ad.object = 'deals' and ad.other_object = 'companies' and ad.record_id = :deal and ad.other_record_id = ap.other_record_id order by p.due_date desc nulls last, p.name",
+    "params": {
+      "deal": "text"
+    }
+  },
+  "poc_emails": "select distinct on (a.record_id) a.record_id as deal, ct.email from associations a join contacts ct on ct.pc_0010_id = a.other_record_id join deals d on d.pc_0012_id = a.record_id where a.object = 'deals' and a.other_object = 'contacts' and d.pipeline = 'defense' and nullif(trim(ct.email), '') is not null order by a.record_id, (lower(coalesce(a.label, '')) = 'point of contact') desc, ct.name",
+  "detail_notes": {
+    "sql": "select n.pc_0032_id as id, n.body, n.created_at from notes n where n.pc_0032_id in (select a.other_record_id from associations a where a.object = 'deals' and a.other_object = 'notes' and a.record_id = :deal) and nullif(trim(n.body), '') is not null order by n.created_at desc limit 10",
     "params": {
       "deal": "text"
     }

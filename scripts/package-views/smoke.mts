@@ -25,7 +25,7 @@ const { pool } = await import(`${W}/api/src/db.ts`);
 const { runQuery, parseQueries } = await import(`${W}/api/src/views.ts`);
 
 // the seed's sample user, unless SMOKE_USER names another
-const ME = process.env.SMOKE_USER ?? (await pool.query(`select pc_0000_id from crm.pc_0000 where email = 'pat@example.test' limit 1`)).rows[0]?.pc_0000_id ?? '';
+const ME = process.env.SMOKE_USER ?? (await pool.query(`select pc_0000_id from crm.pc_0000 where email @> '[{"value": "pat@example.test"}]' limit 1`)).rows[0]?.pc_0000_id ?? '';
 const principal: any = { userId: ME, permissions: null, scopes: new Set(['admin', 'read', 'write', 'schema']), actor: `user:${ME}` };
 const h = React.createElement;
 
@@ -54,7 +54,11 @@ const kit: any = {
   useViewSetting: (_k: string, fallback: any) => [fallback, () => {}, { loading: false, error: null }],
   useFileUrl: () => ({ url: null, type: null, loading: true, error: null }),
   setParams: async () => {}, navigate: async () => {}, openRecord: async () => {}, openUrl: async () => ({ opened: false }),
-  createRecord: async () => ({ id: 'x' }), updateRecord: async () => ({ id: 'x' }), associateRecords: async () => {}, editLineItems: async () => ({ saved: false }), callIntegration: async () => ({}),
+  createRecord: async () => ({ id: 'x' }), updateRecord: async () => ({ id: 'x' }), associateRecords: async () => {}, editLineItems: async () => ({ saved: false }),
+  runAutomation: async () => ({ ok: false, error: 'not run in the smoke test' }), copyText: async () => ({ copied: false }), bulkDelete: async () => ({ deleted: 0 }), bulkEdit: async () => ({ updated: 0 }),
+  composeEmail: async () => ({ sent: false }), downloadFile: async () => ({ saved: false }), printDocument: async () => ({ printed: false }), downloadQuotePdf: async () => ({ saved: false, name: '' }),
+  toCsv: (rows: any[], cols: any[]) => [cols.map((c) => c.header).join(','), ...rows.map((r) => cols.map((c) => String(c.value(r) ?? '')).join(','))].join('\n'),
+  markdownToHtml: (t: any) => String(t ?? ''), escapeHtml: (v: any) => String(v ?? ''), crmUrl: (p = '/') => `https://crm.example.test${p}`,
   uploadFile: async () => ({}), getFiles: async () => [], getFileBlob: async () => null, openFile: async () => {}, getViewSettings: async () => ({}), setViewSetting: async () => ({}),
   formatNumber: (v: any, d?: number) => (v == null || v === '' || Number.isNaN(Number(v)) ? '--' : Number(v).toLocaleString('en-US', { maximumFractionDigits: d ?? 2, minimumFractionDigits: d ?? 0 })),
   formatMoney: (v: any, c = 'USD') => (v == null || v === '' ? '--' : new Intl.NumberFormat('en-US', { style: 'currency', currency: c }).format(Number(v))),
@@ -118,22 +122,29 @@ const DEAL = deals[0]?.pc_0012_id ?? '';
 const one = async (sql: string) => (await pool.query(sql)).rows[0]?.id ?? '';
 const TRIP = await one(`select pc_2005_id as id from crm.pc_2005 limit 1`);
 const LEAD = await one(`select pc_2010_id as id from crm.pc_2010 limit 1`);
+const QUOTE = await one(`select pc_0022_id as id from crm.pc_0022 limit 1`);
+const PROPOSAL = await one(await fill('select {{id:proposals}} as id from crm.{{code:proposals}} limit 1'));
+const EXPENSE = await one(await fill('select {{id:expenses}} as id from crm.{{code:expenses}} limit 1'));
 const BOM = await one(`select pc_2004_id as id from crm.pc_2004 where total_cogs is not null limit 1`);
 const SCENARIOS: Record<string, Record<string, string>[]> = {
   'defense-pipeline': [{}, { mode: 'workspace' }, { mode: 'workspace', deal: DEAL }, { owner: 'me' }],
   'defense-velocity': [{}],
   'bant-calculator': [{}, { deal: DEAL }, { new: '1' }],
   'command-dashboard': [{}, { tab: 'cash' }, { region: 'noram', by: 'ctype', series: 'weighted' }],
-  'my-dashboard': [{}, { tab: 'training' }, { tab: 'achievements' }, { all: '1', month: '2026-12' }],
+  'my-dashboard': [{}, { tab: 'discovery' }, { tab: 'intel' }, { tab: 'training' }, { tab: 'achievements' }, { all: '1', month: '2026-12' }],
   'scenario-generator': [{}, { bom: BOM }, { bom: BOM, qty: '10', bid: '25000', comp: '27000' }],
-  'opportunity-discovery': [{}, { tab: 'leads' }, { tab: 'leads', lead: LEAD }, { tab: 'topics' }, { cat: 'defense' }],
+  'opportunity-discovery': [{}, { tab: 'leads' }, { tab: 'leads', lead: LEAD }, { tab: 'topics' }, { cat: 'defense' }, { ingest: '1' }, { tab: 'leads', ingest: '1' }],
   'partnerships': [{}, { tab: 'oem' }],
   'org-chart': [{}, { tab: 'team' }, { q: 'jo' }],
   'trade-show-follow-up': [{}, { status: 'all' }],
-  'travel-ops': [{}, { trip: TRIP }, { tab: 'expenses' }, { when: 'all' }],
+  'travel-ops': [{}, { trip: TRIP }, { tab: 'expenses' }, { when: 'all' }, { tab: 'expenses', expense: EXPENSE }],
   'product-pricing': [{}, { inactive: '1' }],
-  'materials-library': [{}, { tab: 'documents' }]
+  'materials-library': [{}, { tab: 'documents' }],
+  'quotations': [{}, { quote: QUOTE }, { quote: 'new' }, { period: 'all' }],
+  'rfp-generator': [{}, { edit: PROPOSAL }, { edit: 'new' }]
 };
+
+if (typeof (globalThis as any).window === 'undefined') (globalThis as any).window = { innerWidth: 1280, innerHeight: 800, addEventListener() {}, removeEventListener() {} };
 
 const manifest = JSON.parse(await readFile(`${W}/api/packages/defense/manifest.json`, 'utf8'));
 let failures = 0;

@@ -7,8 +7,9 @@ import { ApiError } from './errors.js';
 // While it is on:
 //   - nothing is sent to an outside service until an admin confirms a data
 //     protection agreement (such as a BAA) with it (requireVendor)
-//   - webhooks and view integrations only reach allowed domains
-//     (requireAllowedHost)
+//   - webhooks, automation fetch() calls (and every redirect they follow) and
+//     ai() with an OpenAI or Gemini connection only reach allowed domains
+//     (requireAllowedHost); ai() with Anthropic needs the Anthropic agreement
 //   - the MCP server and campaign tracking are off unless turned on
 // Never call this "HIPAA compliant" in the UI: that depends on the whole setup.
 
@@ -19,7 +20,7 @@ export const VENDORS = {
   google_workspace: { name: 'Google Workspace', usedFor: 'Gmail mailboxes, Google Calendar, Meet recordings' },
   microsoft_365: { name: 'Microsoft 365', usedFor: 'Outlook mailboxes, Outlook Calendar, Teams recordings' },
   zoom: { name: 'Zoom', usedFor: 'Zoom meetings and recordings' },
-  anthropic: { name: 'Anthropic', usedFor: 'Card scanner with Claude' },
+  anthropic: { name: 'Anthropic', usedFor: 'Card scanner with Claude, ai() in automations' },
   google_maps: { name: 'Google Maps Platform', usedFor: 'Address autocomplete' },
   stripe: { name: 'Stripe', usedFor: 'Payments on quotes and forms' }
 } as const;
@@ -171,8 +172,11 @@ export async function strictImageSources(): Promise<string[] | null> {
   return domains ? [...ownOrigins(), ...cspSources(domains)] : null;
 }
 
-// Call before a webhook or view integration sends to an admin-given URL.
-export async function requireAllowedHost(url: string): Promise<void> {
+// Call before sending to an address that is not a confirmed vendor: a
+// webhook endpoint, an automation's fetch() (and each redirect it follows),
+// ai() with an OpenAI or Gemini connection.
+export type OutboundUse = 'webhook' | 'fetch' | 'redirect' | 'ai';
+export async function requireAllowedHost(url: string, use: OutboundUse = 'webhook'): Promise<void> {
   if (await hostAllowed(url)) return;
   let host = url;
   try {
@@ -180,7 +184,14 @@ export async function requireAllowedHost(url: string): Promise<void> {
   } catch {
     // keep the raw text
   }
-  throw new StrictModeError(`Strict mode is on: ${host} is not an allowed domain. An admin can add it in Settings > Security.`);
+  const add = 'An admin can add it in Settings > Security.';
+  const msg = {
+    webhook: `${host} is not an allowed domain. ${add}`,
+    fetch: `automations can only fetch() from allowed domains, and ${host} is not one. ${add}`,
+    redirect: `fetch() was redirected to ${host}, which is not an allowed domain. ${add}`,
+    ai: `ai() sends prompts to ${host}, which is not an allowed domain. An admin can add it in Settings > Security once a data protection agreement with that AI provider is in place.`
+  }[use];
+  throw new StrictModeError(`Strict mode is on: ${msg}`);
 }
 
 export async function requireMcpEnabled(): Promise<void> {
@@ -202,7 +213,8 @@ export async function vendorsInUse(): Promise<Set<Vendor>> {
     one(`select 1 from auth.mailbox_providers where provider = 'microsoft' and enabled
          union all select 1 from auth.calendar_connections where provider = 'microsoft' and status = 'active'`),
     one('select 1 from auth.meeting_settings where zoom_enabled'),
-    one(`select 1 from auth.card_scan_settings where reader = 'claude'`),
+    one(`select 1 from auth.card_scan_settings where reader = 'claude'
+         union all select 1 from auth.automation_connections where type = 'anthropic'`),
     one('select 1 from auth.address_settings where enabled and google_key is not null')
   ]);
   if (postmark) used.add('postmark');

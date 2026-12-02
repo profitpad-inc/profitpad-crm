@@ -37,7 +37,7 @@ export interface PreviewBox {
 // phoneRegions and checkPhone serve the kit's PhoneInput (read only, never asked).
 // Files: uploadFile gets a File or Blob (structured clone carries it across),
 // fileBlob answers with a Blob, which the view shows through a blob: URL.
-type BaseBridgeMethod = 'query' | 'openRecord' | 'navigate' | 'setParams' | 'createRecord' | 'updateRecord' | 'associateRecords' | 'callIntegration' | 'phoneRegions' | 'checkPhone'
+type BaseBridgeMethod = 'query' | 'openRecord' | 'navigate' | 'setParams' | 'createRecord' | 'updateRecord' | 'associateRecords' | 'phoneRegions' | 'checkPhone'
   // runs an automation as the viewer (api/src/automations, callable.from_views): a change, asked like createRecord
   | 'runAutomation'
   | 'uploadFile' | 'getFiles' | 'fileBlob' | 'openFile'
@@ -54,7 +54,15 @@ type BaseBridgeMethod = 'query' | 'openRecord' | 'navigate' | 'setParams' | 'cre
   // the copy buttons on code (the frame has no clipboard access; never asked: it only writes the view's own text)
   | 'copyText'
   // an object's properties as filter fields for the kit's AdvancedFilters (read only, never asked; what the viewer may see)
-  | 'objectFields';
+  | 'objectFields'
+  // the CRM's own email composer over a record, started with a subject, body and attachments (the composer is the question: nothing is sent until the viewer presses Send)
+  | 'composeEmail'
+  // a file the view made (a CSV, a report) saved to the viewer's computer (never asked: it only hands the view's own content to the viewer)
+  | 'downloadFile'
+  // the browser's print dialog (and Save as PDF) over HTML the view made, drawn with no scripts and no outside requests
+  | 'printDocument'
+  // a sent quote's PDF (its document template, as the customer gets it) saved to the viewer's computer (never asked: they can download it on the record page)
+  | 'downloadQuotePdf';
 // openUrl: a web page in a new tab (external-url.ts says which); the page may ask the viewer first
 export type BridgeMethod = BaseBridgeMethod | 'openUrl';
 

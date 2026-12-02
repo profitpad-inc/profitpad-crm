@@ -5,7 +5,7 @@ import type pg from 'pg';
 import { pool, quoteIdent, withTx, type Db } from './db.js';
 import { ApiError, badRequest, forbidden } from './errors.js';
 import { hasPermission, recordFilter, requireObjectPermission, requireRecentSignIn, requireScope, type Principal } from './auth.js';
-import { getObject, getProperty, type ObjectDef } from './registry.js';
+import { getObject, getProperty, isSingleValue, type ObjectDef, type PropertyDef } from './registry.js';
 import { assertAccessible, createRecord, drainCalcQueue, updateRecord } from './records.js';
 import { readFileBytes } from './files.js';
 import { contactIdByEmail } from './contact-emails.js';
@@ -15,6 +15,7 @@ import { open, seal, secretBoxReady } from './secret-box.js';
 import { logEvent } from './audit.js';
 import { requireVendor } from './strict-mode.js';
 import { parseCard, wordsFromTsv, wordsToLines } from './card-parse.js';
+import { BUILT_IN_SCAN_FIELDS, checkScanFieldList, loadScanFields, saveScanFields, scanFieldProblem, usableScanFields, type ScanField } from './card-scan-fields.js';
 
 // Business card scanner (web/src/pages/CardScanner.tsx, migrations 0063 and
 // 0065). The page finds the card in the photo and straightens it, uploads
@@ -131,10 +132,37 @@ export interface CardFields {
   address_postalcode: string;
   address_country: string;
   other_text: string;
+  // the tenant's extra fields (card-scan-fields.ts), keyed by property
+  // api_name; Tesseract leaves them empty
+  extra?: Record<string, string>;
+  // Claude only: everyone else on a card that lists several people (two
+  // partners on one card), each with their own name, title, email and
+  // phones; the company, website and address above are theirs too. The
+  // read route turns them into full fields (peopleOnCard).
+  more_people?: PersonFields[];
   // Claude only: where the card sits in the photo, as fractions of the
   // photo's width (x) and height (y) from its top left; taken out of the
   // fields and checked by cardCorners before the page gets it
   card_corners?: CardCorners | null;
+}
+
+// The details that belong to one person on a card (not the company's).
+export type PersonFields = Pick<CardFields, 'first_name' | 'last_name' | 'job_title' | 'department' | 'email' | 'phone' | 'other_phones' | 'linkedin_url' | 'extra'>;
+const PERSON_KEYS = ['first_name', 'last_name', 'job_title', 'department', 'email', 'phone', 'other_phones', 'linkedin_url'] as const;
+
+// Each further person on the card as full fields: the card's shared details
+// (company, website, address, other text) with their own personal ones.
+export function peopleOnCard(fields: CardFields): CardFields[] {
+  const more = Array.isArray(fields.more_people) ? fields.more_people : [];
+  const shared: CardFields = { ...fields, more_people: undefined, card_corners: undefined };
+  return more
+    .filter((m) => m && (m.first_name?.trim() || m.last_name?.trim() || m.email?.trim()))
+    .slice(0, 5)
+    .map((m) => {
+      const one: CardFields = { ...shared, extra: m.extra ?? {} };
+      for (const k of PERSON_KEYS) (one as unknown as Record<string, unknown>)[k] = k === 'other_phones' ? (Array.isArray(m.other_phones) ? m.other_phones : []) : typeof m[k] === 'string' ? m[k] : '';
+      return one;
+    });
 }
 
 export interface CardCorners {
@@ -146,13 +174,23 @@ export interface CardCorners {
 
 const str = { type: 'string' } as const;
 const point = { type: 'object', additionalProperties: false, required: ['x', 'y'], properties: { x: { type: 'number' }, y: { type: 'number' } } } as const;
-const CARD_SCHEMA = {
+const phoneList = {
+  type: 'array',
+  items: { type: 'object', additionalProperties: false, required: ['label', 'number'], properties: { label: str, number: str } }
+} as const;
+const personSchema = (extra?: object) => ({
+  type: 'object',
+  additionalProperties: false,
+  required: [...PERSON_KEYS, ...(extra ? ['extra'] : [])],
+  properties: { first_name: str, last_name: str, job_title: str, department: str, email: str, phone: str, other_phones: phoneList, linkedin_url: str, ...(extra ? { extra } : {}) }
+});
+const BASE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   required: [
     'is_business_card', 'first_name', 'last_name', 'job_title', 'department', 'company', 'email', 'phone', 'other_phones',
     'website', 'linkedin_url', 'address_street_1', 'address_street_2', 'address_city', 'address_province',
-    'address_postalcode', 'address_country', 'other_text', 'card_corners'
+    'address_postalcode', 'address_country', 'other_text', 'more_people', 'card_corners'
   ],
   properties: {
     is_business_card: { type: 'boolean' },
@@ -176,6 +214,7 @@ const CARD_SCHEMA = {
     address_postalcode: str,
     address_country: str,
     other_text: str,
+    more_people: { type: 'array', items: personSchema() },
     card_corners: {
       type: 'object',
       additionalProperties: false,
@@ -185,7 +224,31 @@ const CARD_SCHEMA = {
   }
 };
 
-const INSTRUCTIONS = `Read the business card in the photo and return the person's contact details.
+// An extra field as the prompt describes it: options are a dropdown's choice
+// labels, so the model picks one of them when the card matches.
+export interface PromptField extends ScanField {
+  options?: string[];
+}
+
+// The schema with the tenant's extra fields as an "extra" object keyed by
+// property api_name (left out when there are none).
+export function cardSchema(extra: PromptField[] = []) {
+  if (!extra.length) return BASE_SCHEMA;
+  const extraSchema = { type: 'object', additionalProperties: false, required: extra.map((f) => f.property), properties: Object.fromEntries(extra.map((f) => [f.property, str])) };
+  return {
+    ...BASE_SCHEMA,
+    required: [...BASE_SCHEMA.required, 'extra'],
+    properties: {
+      ...BASE_SCHEMA.properties,
+      more_people: { type: 'array', items: personSchema(extraSchema) },
+      extra: extraSchema
+    }
+  };
+}
+
+const isRankField = (f: ScanField) => /\brank\b/i.test(f.property.replace(/_/g, ' ')) || /\brank\b/i.test(f.label);
+
+const INSTRUCTIONS_TEXT = `Read the business card in the photo and return the person's contact details.
 
 - Copy text exactly as printed; fix only obvious OCR-style breaks (a word split over two lines). Do not guess anything the card does not show: leave the field as an empty string.
 - first_name and last_name: the person's own name, without honorifics or post-nominals (put a military rank, "Dr." or "Col." in job_title only if the card shows no other title).
@@ -194,9 +257,28 @@ const INSTRUCTIONS = `Read the business card in the photo and return the person'
 - phone: the person's main number, preferring a direct line or mobile over a switchboard. Put every other number in other_phones with a short label (Mobile, Office, Fax, ...). Keep extensions as "ext 123".
 - website: the organization's site, without the protocol. linkedin_url: only if printed.
 - address: address_province is the two-letter code for a US state or Canadian province, otherwise the region's name; address_country is the ISO 3166-1 alpha-2 code (US, CA, GB, ...), inferred from the address or phone country code when the card itself does not print a country.
+- Several people on one card (partners, a team): the first person printed (top, or the most prominent) goes in the main fields, and each other person goes in more_people with their own first_name, last_name, job_title, department, email, phone, other_phones and linkedin_url. Never mix one person's email or phone into another's. The company, website, address and other_text are shared and stay in the main fields only. A card with one person has an empty more_people list.
 - other_text: anything else on the card worth keeping (certifications, clearances, a second language side, a handwritten note), one item per line.
 - card_corners: the four corners of the card itself in the photo, as fractions of the photo's width (x) and height (y) measured from the photo's top-left corner (0 to 1). Name them as the card reads upright: top_left is the card's own top-left corner even if the photo is rotated. Place them on the card's edges, not on the text. If the card fills the whole photo, use 0 and 1.
 - If the photo is not a business card, or is too blurry to read, set is_business_card to false, leave the rest empty, and give card_corners as the whole photo (0 and 1).`;
+
+// The instructions with the tenant's extra fields. When one of them is the
+// person's rank, rank goes there and never into job_title.
+export function cardInstructions(extra: PromptField[] = []): string {
+  if (!extra.length) return INSTRUCTIONS_TEXT;
+  const rank = extra.find(isRankField);
+  let text = INSTRUCTIONS_TEXT;
+  if (rank) {
+    text = text
+      .replace('(put a military rank, "Dr." or "Col." in job_title only if the card shows no other title)', `(a military rank such as "Col." goes in extra.${rank.property}, never in job_title or the name; put "Dr." in job_title only if the card shows no other title)`)
+      .replace('- job_title: the title or rank as printed.', '- job_title: the title as printed, without the rank.');
+  }
+  const lines = extra.map((f) => {
+    const choices = f.options?.length ? ` Use one of these values when the card matches one: ${f.options.join(', ')}; otherwise copy what the card shows.` : '';
+    return `  - ${f.property} (${f.label}): ${f.hint || `the person's ${f.label.toLowerCase()} as printed`}.${choices}`;
+  });
+  return `${text}\n- extra: these fields too, each an empty string when the card does not show it (each person in more_people has their own extra with the same fields):\n${lines.join('\n')}`;
+}
 
 export interface TokenUsage {
   input_tokens: number;
@@ -239,7 +321,8 @@ export function estimateCost(model: string, u: TokenUsage): number | null {
 
 // Reads a card with Claude Haiku 5.5 (model: only scripts/card-bench, to compare models).
 // model in the answer is the one that actually replied (a fallback may have).
-export async function readCard(image: Buffer, mediaType: ImageType, opts: { apiKey: string; model?: string }): Promise<{ fields: CardFields; usage: TokenUsage; model: string }> {
+// extra: the tenant's extra fields (card-scan-fields.ts), read into fields.extra.
+export async function readCard(image: Buffer, mediaType: ImageType, opts: { apiKey: string; model?: string; extra?: PromptField[] }): Promise<{ fields: CardFields; usage: TokenUsage; model: string }> {
   await requireVendor('anthropic');
   const ai = anthropic(opts.apiKey);
   const model = opts.model ?? MODEL;
@@ -249,7 +332,7 @@ export async function readCard(image: Buffer, mediaType: ImageType, opts: { apiK
       model,
       max_tokens: 16000,
       // reading a card is simple; low effort keeps a trade show line moving
-      output_config: { effort: 'low', format: { type: 'json_schema', schema: CARD_SCHEMA } },
+      output_config: { effort: 'low', format: { type: 'json_schema', schema: cardSchema(opts.extra) } },
       // a declined request is re-run on Anthropic's recommended fallback model
       betas: ['server-side-fallback-2026-07-01'],
       fallbacks: 'default',
@@ -257,7 +340,7 @@ export async function readCard(image: Buffer, mediaType: ImageType, opts: { apiK
         role: 'user',
         content: [
           { type: 'image', source: { type: 'base64', media_type: mediaType, data: image.toString('base64') } },
-          { type: 'text', text: INSTRUCTIONS }
+          { type: 'text', text: cardInstructions(opts.extra) }
         ]
       }]
     });
@@ -392,11 +475,9 @@ async function matchCompanies(p: Principal, name: string, domain: string | null)
 
 // ---- saving -------------------------------------------------------------------
 
-// The contact properties the scanner may set. Anything else in the request is ignored.
-const CONTACT_FIELDS = [
-  'first_name', 'last_name', 'job_title', 'email', 'phone',
-  'address_street_1', 'address_street_2', 'address_city', 'address_province', 'address_postalcode', 'address_country'
-] as const;
+// The contact properties the scanner may set, plus the tenant's extra fields
+// (contact.extra). Anything else in the request is ignored.
+const CONTACT_FIELDS = BUILT_IN_SCAN_FIELDS;
 
 interface SaveBody {
   // from /read: the scan record, marked saved and associated with what it became
@@ -459,8 +540,31 @@ function phoneEntries(input: Record<string, unknown>): MultiEntry[] {
   return out;
 }
 
-function contactProperties(contacts: ObjectDef, input: Record<string, unknown>): Record<string, unknown> {
+// An extra field's value as the property takes it: a dropdown's choice
+// (api_value or label; unknown ones dropped), a number, or text. A dropdown
+// that takes several values gets them as a list ("a;b" from the review form).
+function extraValue(contacts: ObjectDef, prop: PropertyDef, v: string): unknown {
+  if (prop.type === 'dropdown') {
+    const picked = v.split(';').map((x) => knownOption(contacts, prop.api_name, x.trim())).filter((x): x is string => !!x);
+    if (!picked.length) return undefined;
+    return isSingleValue(prop) ? picked[0] : [...new Set(picked)];
+  }
+  if (prop.type === 'number') {
+    const n = Number(v.replace(/,/g, ''));
+    return Number.isFinite(n) ? n : undefined;
+  }
+  return v;
+}
+
+function contactProperties(contacts: ObjectDef, input: Record<string, unknown>, extra: ScanField[] = []): Record<string, unknown> {
   const out: Record<string, unknown> = {};
+  const given = input.extra && typeof input.extra === 'object' ? input.extra as Record<string, unknown> : {};
+  for (const f of usableScanFields(contacts, extra)) {
+    const v = clean(given[f.property]);
+    if (!v) continue;
+    const value = extraValue(contacts, f.prop, v);
+    if (value !== undefined) out[f.prop.api_name] = value;
+  }
   if (getProperty(contacts, 'phone')) {
     const phones = phoneEntries(input);
     if (phones.length) out.phone = phones;
@@ -499,7 +603,7 @@ async function save(p: Principal, b: SaveBody) {
   const participations = await getObject('marketing_event_participations');
   const notes = await getObject('notes');
 
-  const props = contactProperties(contacts, b.contact ?? {});
+  const props = contactProperties(contacts, b.contact ?? {}, await loadScanFields());
   const fileId = clean(b.file_id);
   const existingId = clean(b.contact_id);
   if (!existingId && !props.first_name && !props.last_name && !props.email) throw badRequest('Give the contact a name or an email.');
@@ -652,6 +756,28 @@ const scanName = (f: Pick<CardFields, 'first_name' | 'last_name' | 'email' | 'co
 
 // ---- settings -----------------------------------------------------------------
 
+// The extra fields as the reader gets them: the stored ones whose property
+// still works, a dropdown with its choices (at most 60) to pick from.
+async function promptFields(): Promise<PromptField[]> {
+  const contacts = await getObject('contacts');
+  return usableScanFields(contacts, await loadScanFields()).map(({ prop, ...f }) => {
+    const options = prop.type === 'dropdown' ? (prop.dropdown_options ?? []).filter((o) => o.record_status === 'active').map((o) => o.label) : [];
+    return options.length && options.length <= 60 ? { ...f, options } : f;
+  });
+}
+
+// Checks an extra field list against the CRM's contacts properties (Settings
+// > Card scanner). The label and hint are the admin's; the property must work.
+export async function checkScanFields(raw: unknown): Promise<ScanField[]> {
+  const fields = checkScanFieldList(raw, (msg) => { throw badRequest(msg); }, 'extra_fields');
+  const contacts = await getObject('contacts');
+  for (const f of fields) {
+    const why = scanFieldProblem(getProperty(contacts, f.property));
+    if (why) throw badRequest(`extra_fields: contacts.${f.property} ${why}`);
+  }
+  return fields;
+}
+
 // The reader cards go to: Claude when picked and a key can be read, otherwise
 // Tesseract when it is installed, otherwise none (people type the details in).
 async function activeReader(s: ScanSettings): Promise<'claude' | 'tesseract' | 'none'> {
@@ -659,8 +785,9 @@ async function activeReader(s: ScanSettings): Promise<'claude' | 'tesseract' | '
   return (await tesseractAvailable()) ? 'tesseract' : 'none';
 }
 
-function settingsOut(s: ScanSettings, tesseract: string | null) {
+function settingsOut(s: ScanSettings, tesseract: string | null, extra: ScanField[]) {
   return {
+    extra_fields: extra,
     reader: s.reader,
     model: MODEL,
     has_key: s.key_hint !== null,
@@ -718,6 +845,8 @@ export async function cardScanRoutes(app: FastifyInstance) {
     };
     return {
       reader: await activeReader(await scanSettings()),
+      // the tenant's extra fields for the review form (the properties come from the contacts schema)
+      extra_fields: usableScanFields(await getObject('contacts'), await loadScanFields()).map(({ prop: _prop, ...f }) => f),
       events: recent,
       can_create_contacts: await can('contacts', 'create'),
       can_create_events: await can('marketing_events', 'create')
@@ -751,9 +880,10 @@ export async function cardScanRoutes(app: FastifyInstance) {
     let fields: CardFields;
     let usage: TokenUsage | null = null;
     let model: string | null = null;
+    const extra = await promptFields();
     try {
       if (reader === 'claude') {
-        const r = await readCard(file.bytes, type as ImageType, { apiKey: settings.key! });
+        const r = await readCard(file.bytes, type as ImageType, { apiKey: settings.key!, extra });
         ({ fields, usage, model } = r);
       } else {
         fields = await readWithTesseract(ocr!);
@@ -767,15 +897,27 @@ export async function cardScanRoutes(app: FastifyInstance) {
       throw err;
     }
     const scanId = await recordScan(p, {
-      name: scanName(fields), reader, model, outcome: fields.is_business_card ? 'read' : 'not_a_card', error: null, usage, seconds: seconds(), fileId
+      name: scanName(fields) + (peopleOnCard(fields).length ? ` and ${peopleOnCard(fields).length} more` : ''), reader, model, outcome: fields.is_business_card ? 'read' : 'not_a_card', error: null, usage, seconds: seconds(), fileId
     });
-    formatPhones(fields);
+    // everyone else on the card (two partners on one card), before the shared fields are cleaned
+    const others = peopleOnCard(fields);
+    delete fields.more_people;
+    // every extra field present, as text (Tesseract reads none of them)
+    const tidy = (f: CardFields) => {
+      formatPhones(f);
+      const readExtra = f.extra ?? {};
+      f.extra = Object.fromEntries(extra.map((x) => [x.property, typeof readExtra[x.property] === 'string' ? readExtra[x.property].trim() : '']));
+    };
+    tidy(fields);
+    others.forEach(tidy);
     // where to crop: the page straightens the photo with these (Claude only)
     const corners = cardCorners(fields.card_corners);
     delete fields.card_corners;
     const domain = companyDomain(fields.email, fields.website);
     const [contacts, companies] = await Promise.all([matchContacts(p, fields), matchCompanies(p, fields.company, domain)]);
-    return { scan_id: scanId, reader, fields, corners, company_domain: domain, matches: { contacts, companies } };
+    // the others are reviewed after the first is saved; the page looks up their matches then (/match),
+    // when a company the first one created can be found
+    return { scan_id: scanId, reader, fields, more_people: others, corners, company_domain: domain, matches: { contacts, companies } };
   });
 
   // ---- admin: Settings → Card scanner ----
@@ -784,16 +926,18 @@ export async function cardScanRoutes(app: FastifyInstance) {
     const p = req.principal!;
     if (!hasPermission(p, 'integrations', { write: false })) throw forbidden('card scanner settings need the Integrations permission');
     const s = await scanSettings();
-    return settingsOut(s, await tesseractAvailable());
+    return settingsOut(s, await tesseractAvailable(), await loadScanFields());
   });
 
   // anthropic_key: a new key (checked with Anthropic before it is stored), or
   // null to remove it (which also switches the reader back to Tesseract).
-  app.put<{ Body: { reader?: unknown; anthropic_key?: unknown } }>('/v1/card-scans/settings', async (req) => {
+  // extra_fields: the whole list of extra fields wanted (card-scan-fields.ts).
+  app.put<{ Body: { reader?: unknown; anthropic_key?: unknown; extra_fields?: unknown } }>('/v1/card-scans/settings', async (req) => {
     const p = req.principal!;
     if (!hasPermission(p, 'integrations')) throw forbidden('card scanner settings need the Integrations permission');
     requireRecentSignIn(p);
     const b = req.body ?? {};
+    const extraFields = b.extra_fields === undefined ? undefined : await checkScanFields(b.extra_fields);
     const cur = await scanSettings();
     const next = { reader: cur.reader };
     if (b.reader !== undefined) {
@@ -830,11 +974,16 @@ export async function cardScanRoutes(app: FastifyInstance) {
         params.slice(0, 4)
       );
     }
+    if (extraFields) await saveScanFields(pool, extraFields, p.actor);
     await logEvent(req, 'settings.updated', {
       target: { type: 'setting', id: 'card_scanner' },
-      details: { reader: next.reader, ...(keyChange ? { anthropic_key: keyChange.sealed ? 'replaced' : 'removed' } : {}) }
+      details: {
+        reader: next.reader,
+        ...(keyChange ? { anthropic_key: keyChange.sealed ? 'replaced' : 'removed' } : {}),
+        ...(extraFields ? { extra_fields: extraFields.map((f) => f.property) } : {})
+      }
     });
-    return settingsOut(await scanSettings(), await tesseractAvailable());
+    return settingsOut(await scanSettings(), await tesseractAvailable(), await loadScanFields());
   });
 
   // Looks up matches again after the person edits the details.

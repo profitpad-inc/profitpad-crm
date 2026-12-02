@@ -11,7 +11,7 @@ import { isAdmin } from './routes/ui.js';
 import { getRegistry, type ObjectDef, type PropertyDef } from './registry.js';
 import { createRecord } from './records.js';
 import { applyEdits, parseQueries, runQuery, analyzeQuery, type Queries, type SourceEdit } from './views.js';
-import { callFromTemplate, guardedLookup } from './integrations.js';
+import { guardedLookup } from './url-guard.js';
 import { formatProperty } from './format.js';
 import { getBrowser, slot } from './render.js';
 import { primaryValue } from './multi-values.js';
@@ -23,7 +23,7 @@ import { hostAllowed, STRICT_MODE } from './strict-mode.js';
 // migration 0078: documents are not interactive, and Liquid needs no browser
 // to show the page). The template gets templateData: the record, its associated
 // records, the template's SQL queries (run read-only over view_data, with
-// :record_id bound to the record) and integration calls. The result is one
+// :record_id bound to the record) and read-only automation runs. The result is one
 // static HTML page: shown to the customer in a sandboxed iframe, and printed
 // to PDF by Chromium with scripts off, so the page and the PDF match.
 //
@@ -106,15 +106,16 @@ export function requireTemplateAdmin(p: Principal): void {
 // ---- sources and data sources ---------------------------------------------------
 
 // Data sources: {"name": {"sql": "...", "params"?: {...}}} as in views, where
-// :record_id is the record being drawn, or {"name": {"integration": "key",
-// "data": {...}}}, whose string values may hold Liquid ({{ record.name }}).
-export interface IntegrationSource {
-  integration: string;
-  data: unknown;
+// :record_id is the record being drawn, or {"name": {"automation": "key",
+// "input": {...}}}, a read-only automation whose answer is the data; the
+// input's string values may hold Liquid ({{ record.name }}).
+export interface AutomationSource {
+  automation: string;
+  input: unknown;
 }
 export interface TemplateSources {
   queries: Queries;
-  integrations: Record<string, IntegrationSource>;
+  automations: Record<string, AutomationSource>;
 }
 
 const NAME_RE = /^[a-z][a-z0-9_]{0,62}$/;
@@ -128,26 +129,27 @@ export function parseSources(raw: unknown): TemplateSources {
       throw badRequest('queries must be JSON: {"name": {"sql": "select ... where id = :record_id"}}');
     }
   }
-  if (value === null || value === undefined) return { queries: {}, integrations: {} };
+  if (value === null || value === undefined) return { queries: {}, automations: {} };
   if (typeof value !== 'object' || Array.isArray(value)) throw badRequest('queries must be an object of named queries');
   const sql: Record<string, unknown> = {};
-  const integrations: Record<string, IntegrationSource> = {};
+  const automations: Record<string, AutomationSource> = {};
   for (const [name, spec] of Object.entries(value as Record<string, unknown>)) {
     if (!NAME_RE.test(name)) throw badRequest(`query name "${name}" must be lowercase letters, digits and underscores`);
-    if (spec && typeof spec === 'object' && 'integration' in spec) {
-      const key = (spec as { integration: unknown }).integration;
-      if (typeof key !== 'string' || !key) throw badRequest(`"${name}": integration must be an integration key`);
-      integrations[name] = { integration: key, data: (spec as { data?: unknown }).data ?? null };
+    if (spec && typeof spec === 'object' && 'automation' in spec) {
+      const key = (spec as { automation: unknown }).automation;
+      if (typeof key !== 'string' || !key) throw badRequest(`"${name}": automation must be an automation key`);
+      automations[name] = { automation: key, input: (spec as { input?: unknown }).input ?? null };
       continue;
     }
+    if (spec && typeof spec === 'object' && 'integration' in spec) throw badRequest(`"${name}": integrations were removed; use a read-only automation: {"automation": "key", "input": {...}}`);
     // :record_id is built in, like :me in views
     const s = typeof spec === 'string' ? { sql: spec } : (spec as Record<string, unknown>);
     const params = { ...((s?.params as Record<string, unknown>) ?? {}) };
     if (typeof s?.sql === 'string' && /:record_id\b/.test(s.sql)) params.record_id = 'text';
     sql[name] = { ...s, params };
   }
-  if (Object.keys(sql).length + Object.keys(integrations).length > 30) throw badRequest('a template can have at most 30 queries');
-  return { queries: parseQueries(sql), integrations };
+  if (Object.keys(sql).length + Object.keys(automations).length > 30) throw badRequest('a template can have at most 30 queries');
+  return { queries: parseQueries(sql), automations };
 }
 
 export function sourcesText(s: TemplateSources): string | null {
@@ -156,7 +158,7 @@ export function sourcesText(s: TemplateSources): string | null {
     const params = Object.fromEntries(Object.entries(q.params).filter(([k]) => k !== 'record_id'));
     out[name] = Object.keys(params).length ? { sql: q.sql, params } : { sql: q.sql };
   }
-  for (const [name, i] of Object.entries(s.integrations)) out[name] = i;
+  for (const [name, a] of Object.entries(s.automations)) out[name] = a;
   return Object.keys(out).length ? JSON.stringify(out, null, 2) : null;
 }
 
@@ -390,7 +392,7 @@ export interface TemplateData {
 }
 
 // The record, everything associated with it (by object api name, first-of shortcuts
-// like company and contact), the template's queries and integration answers,
+// like company and contact), the template's queries and automation answers,
 // the portal's logo and theme, and today's date.
 // Who a template reads as. `viewer` is the person looking (preview, admin
 // tools, MCP); null is the customer's page and PDF, which read as the record's
@@ -481,10 +483,11 @@ export async function templateData(t: TemplateRow, recordId: string, draft: bool
     now: new Date().toISOString()
   };
 
-  for (const [name, i] of Object.entries(sources.integrations)) {
+  for (const [name, a] of Object.entries(sources.automations)) {
     try {
-      const body = await fillStrings(i.data, data);
-      queries[name] = (await callFromTemplate(TEMPLATE_PRINCIPAL, i.integration, body, { id: t.id, name: t.name, draft })).data;
+      const input = await fillStrings(a.input, data);
+      const { runForTemplate } = await import('./automations/engine.js');
+      queries[name] = await runForTemplate(a.automation, input, { id: t.id, draft });
     } catch (err) {
       warnings.push(`${name}: ${(err as Error).message}`);
       queries[name] = null;
@@ -493,7 +496,7 @@ export async function templateData(t: TemplateRow, recordId: string, draft: bool
   return { data, warnings };
 }
 
-// Liquid in the string values of an integration's data
+// Liquid in the string values of an automation source's input
 async function fillStrings(v: unknown, data: TemplateData): Promise<unknown> {
   if (typeof v === 'string') return v.includes('{') ? liquid.parseAndRender(v, data) : v;
   if (Array.isArray(v)) return Promise.all(v.map((x) => fillStrings(x, data)));
@@ -509,7 +512,7 @@ async function fillStrings(v: unknown, data: TemplateData): Promise<unknown> {
 
 // Outside images (logos, product photos) and web fonts are fetched here and written into the
 // page as data URLs, so the page, the PDF and the sandboxed iframe all show
-// them without the browser reaching out. Same address rules as integrations
+// them without the browser reaching out. Same address rules as webhooks
 // (no private networks), 3 MB each, kept 30 minutes.
 const MAX_IMAGE = 3 * 1024 * 1024;
 const images = new Map<string, { url: string | null; at: number }>();

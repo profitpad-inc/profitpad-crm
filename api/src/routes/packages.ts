@@ -27,8 +27,7 @@ export async function packageRoutes(app: FastifyInstance) {
   });
 
   // dry_run (default true) lists what would happen and changes nothing.
-  // settings: values for the package's settings; a secret the install makes
-  // for its integrations comes back once, as secret.
+  // settings: values for the package's settings.
   app.post<{ Params: { name: string }; Body: { dry_run?: boolean; settings?: Record<string, unknown> } }>('/v1/packages/:name/install', async (req) => {
     const p = req.principal!;
     requireScope(p, 'schema');

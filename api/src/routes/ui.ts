@@ -9,6 +9,7 @@ import { approveFields, approveUrl, canApprove, requestFields } from '../approva
 import { getObject, getProperty, getRegistry, type ObjectDef } from '../registry.js';
 import { clearAllowedOriginsCache, normalizeOrigin } from './public.js';
 import { ICON_NAMES } from '../icons.js';
+import { readTrackingSettings, type TrackingSettings } from '../page-views.js';
 import { photoInfo } from '../user-photos.js';
 import { idleMinutesOverride, strictModeSummary, strictImageSources } from '../strict-mode.js';
 
@@ -138,7 +139,7 @@ export async function saveSetting(p: Principal, key: string, body: unknown, req?
     theme: validateTheme, theme_dark: validateTheme, dropdown_colors: validateDropdownColors, logo: validateLogo
   };
   const validate = validators[key];
-  if (!validate) throw badRequest('unknown setting (supported: theme, theme_dark, dropdown_colors, logo, forms)');
+  if (!validate) throw badRequest('unknown setting (supported: theme, theme_dark, dropdown_colors, logo, forms, tracking)');
   const value = await validate(body);
   await pool.query(
     `insert into ui.settings (key, value, updated_by) values ($1, $2, $3)
@@ -689,6 +690,23 @@ export async function uiRoutes(app: FastifyInstance) {
     if (req.params.key === 'forms') {
       requirePermission(p, 'integrations');
       return saveEmbedDomains(p, req.body, req);
+    }
+    // tracking consent sits with the embed domains and the tracking code
+    if (req.params.key === 'tracking') {
+      requirePermission(p, 'integrations');
+      let value: TrackingSettings;
+      try {
+        value = readTrackingSettings(req.body);
+      } catch (err) {
+        throw badRequest((err as Error).message);
+      }
+      await pool.query(
+        `insert into ui.settings (key, value, updated_by) values ('tracking', $1, $2)
+         on conflict (key) do update set value = excluded.value, updated_at = now(), updated_by = excluded.updated_by`,
+        [JSON.stringify(value), p.actor]
+      );
+      await logEvent(req, 'settings.updated', { target: { type: 'setting', id: 'tracking' }, details: { value } });
+      return value;
     }
     requireAdmin(p);
     return saveSetting(p, req.params.key, req.body, req);

@@ -6,5 +6,6 @@
   "partnerships": "select status, status__label as label, count(*) as n from partnerships group by status, status__label order by n desc",
   "quotes": "select q.pc_0022_id as id, q.name, q.status, q.status__label as status_label, q.amount_base, q.created_at from quotes q where q.created_at >= now() - interval '12 months' order by q.created_at desc",
   "invoices": "select i.pc_0023_id as id, i.name, i.invoice_number, i.status, i.status__label as status_label, i.amount_base, i.due_date, i.created_at from invoices i where i.created_at >= now() - interval '12 months' order by i.created_at desc",
-  "base": "select code from currencies where is_base"
+  "base": "select code from currencies where is_base",
+  "team": "select pc_0000_id as id, name, email from users where status = 'active' order by name"
 }

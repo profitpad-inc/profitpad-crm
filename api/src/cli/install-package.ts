@@ -67,11 +67,6 @@ try {
   for (const s of r.steps) console.log(`${s.action.padEnd(8)} ${s.kind.padEnd(17)} ${s.target}${s.detail ? `  (${s.detail})` : ''}`);
   const c = r.counts;
   console.log(`\n${r.package} ${r.version}: ${c.create} to create, ${c.update} to update, ${c.exists} already there, ${c.skip} skipped, ${c.conflict} conflicts`);
-  if (r.secret) {
-    console.log(`\nSecret for ${r.secret.integrations.join(', ')} (shown once; the CRM keeps it sealed):`);
-    console.log(`  ${r.secret.header}: ${r.secret.value}`);
-    console.log('Set the other end (each n8n workflow\'s webhook) to accept only calls with this header and value.');
-  }
   if (r.installed) console.log('installed');
   else if (c.conflict) console.log('not installed: resolve the conflicts first');
   else console.log('plan only: run again with --apply to install');

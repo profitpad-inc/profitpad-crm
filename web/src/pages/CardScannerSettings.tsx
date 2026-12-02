@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { api } from '../lib/api';
+import { ArrowDown, ArrowUp, Plus, X } from 'lucide-react';
+import { api, getSchema, type Property } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { confirmDialog } from '../components/confirm';
 import { SaveBar, SavedSecret, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
@@ -10,8 +11,18 @@ import { Select } from '../components/Select';
 // cards (api/src/card-scan.ts). Tesseract on this server by default; Claude
 // Haiku 5.5 with the tenant's own Anthropic API key when an admin adds one. The key is
 // stored sealed and never shown again, only its last four characters.
+// Extra fields: contact properties the scanner reads too (a package such as
+// defense adds branch, command and rank), each with a one-line hint for Claude.
+
+interface ExtraField { property: string; label: string; hint: string }
+
+// as api/src/card-scan-fields.ts
+const MAX_EXTRA = 10;
+const BUILT_IN = new Set(['first_name', 'last_name', 'job_title', 'email', 'phone', 'address_street_1', 'address_street_2', 'address_city', 'address_province', 'address_postalcode', 'address_country']);
+const usable = (p: Property) => p.record_status === 'active' && ['text', 'number', 'dropdown'].includes(p.type) && !p.read_only && !p.options.auto_append_users && !BUILT_IN.has(p.api_name);
 
 interface State {
+  extra_fields: ExtraField[];
   reader: 'tesseract' | 'claude';
   has_key: boolean;
   key_unreadable: boolean;
@@ -24,6 +35,8 @@ export function CardScannerSettings() {
   const { toast } = useApp();
   const [state, setState] = useState<State | null>(null);
   const [draft, setDraft] = useState<{ reader: State['reader'] } | null>(null);
+  const [fields, setFields] = useState<ExtraField[]>([]);
+  const [contactProps, setContactProps] = useState<Property[]>([]);
   const [key, setKey] = useState('');
   const [replacing, setReplacing] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -31,8 +44,9 @@ export function CardScannerSettings() {
 
   useEffect(() => {
     api<State>('GET', '/v1/card-scans/settings')
-      .then((s) => { setState(s); setDraft({ reader: s.reader }); })
+      .then((s) => { setState(s); setDraft({ reader: s.reader }); setFields(s.extra_fields); })
       .catch((err) => setError((err as Error).message));
+    getSchema('contacts').then((o) => setContactProps(o.properties.filter(usable).sort((a, b) => a.label.localeCompare(b.label)))).catch(() => undefined);
   }, []);
 
   async function put(body: Record<string, unknown>, done: string) {
@@ -42,6 +56,7 @@ export function CardScannerSettings() {
       const s = await api<State>('PUT', '/v1/card-scans/settings', body);
       setState(s);
       setDraft({ reader: s.reader });
+      setFields(s.extra_fields);
       setKey('');
       setReplacing(false);
       toast(done);
@@ -62,7 +77,16 @@ export function CardScannerSettings() {
   if (!state || !draft) {
     return <SettingsPage title="Card scanner" description={description}>{error ? <div className="error">{error}</div> : <TableSkeleton rows={3} />}</SettingsPage>;
   }
-  const dirty = draft.reader !== state.reader;
+  const fieldsDirty = JSON.stringify(fields) !== JSON.stringify(state.extra_fields);
+  const dirty = draft.reader !== state.reader || fieldsDirty;
+  const fieldsReady = fields.every((f) => f.property && f.label.trim());
+  const setField = (i: number, patch: Partial<ExtraField>) => setFields((list) => list.map((f, j) => (j === i ? { ...f, ...patch } : f)));
+  const move = (i: number, by: number) => setFields((list) => {
+    const next = [...list];
+    [next[i], next[i + by]] = [next[i + by], next[i]];
+    return next;
+  });
+  const labelOf = (api: string) => contactProps.find((p) => p.api_name === api)?.label ?? api;
 
   return (
     <SettingsPage title="Card scanner" description={description}>
@@ -146,9 +170,74 @@ export function CardScannerSettings() {
         </SettingRow>
       </SettingsSection>
 
+      <SettingsSection
+        title="Extra fields"
+        description="Contact properties the scanner reads off a card too, after its own fields: a military branch, a command or unit, a rank. The hint tells Claude what to look for. Tesseract leaves them empty for people to fill in."
+        actions={(
+          <button className="btn small" disabled={fields.length >= MAX_EXTRA} onClick={() => setFields((list) => [...list, { property: '', label: '', hint: '' }])}>
+            <Plus size={14} /> Add field
+          </button>
+        )}
+      >
+        {fields.length === 0 ? (
+          <p className="muted">No extra fields. The scanner reads the name, title, company, email, phone and address.</p>
+        ) : (
+          <ol className="scan-extra-list">
+            {fields.map((f, i) => {
+              const taken = new Set(fields.filter((_, j) => j !== i).map((x) => x.property));
+              const choices = contactProps.filter((p) => !taken.has(p.api_name));
+              // a stored property that is gone or no longer usable still shows, so it can be removed
+              const missing = f.property && !choices.some((p) => p.api_name === f.property);
+              return (
+                <li key={i} className="scan-extra-row">
+                  <div className="scan-extra-fields">
+                    <label className="field">
+                      <span>Property</span>
+                      <Select
+                        value={f.property}
+                        aria-label="Contact property"
+                        onChange={(v) => setField(i, { property: v, ...(f.label && f.label !== labelOf(f.property) ? {} : { label: labelOf(v) }) })}
+                        options={[
+                          { value: '', label: 'Pick a contact property' },
+                          ...(missing ? [{ value: f.property, label: `${f.property} (not usable)` }] : []),
+                          ...choices.map((p) => ({ value: p.api_name, label: `${p.label} (${p.type})` }))
+                        ]}
+                      />
+                    </label>
+                    <label className="field">
+                      <span>Label</span>
+                      <input value={f.label} maxLength={63} onChange={(e) => setField(i, { label: e.target.value })} />
+                    </label>
+                    <label className="field wide">
+                      <span>Hint for Claude</span>
+                      <input value={f.hint} maxLength={200} placeholder="e.g. military rank as printed, e.g. COL, Lt Col, SGT" onChange={(e) => setField(i, { hint: e.target.value })} />
+                    </label>
+                  </div>
+                  <div className="scan-extra-actions">
+                    <button className="icon-btn" disabled={i === 0} aria-label="Move up" title="Move up" onClick={() => move(i, -1)}><ArrowUp size={16} /></button>
+                    <button className="icon-btn" disabled={i === fields.length - 1} aria-label="Move down" title="Move down" onClick={() => move(i, 1)}><ArrowDown size={16} /></button>
+                    <button className="icon-btn" aria-label="Remove" title="Remove" onClick={() => setFields((list) => list.filter((_, j) => j !== i))}><X size={16} /></button>
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        )}
+      </SettingsSection>
+
       <SaveBar dirty={dirty} error={error}>
-        <button className="btn" disabled={!dirty || busy} onClick={() => setDraft({ reader: state.reader })}>Discard</button>
-        <button className="btn primary" disabled={!dirty || busy} onClick={() => put(draft, 'Card scanner settings saved.')}>Save</button>
+        <button className="btn" disabled={!dirty || busy} onClick={() => { setDraft({ reader: state.reader }); setFields(state.extra_fields); }}>Discard</button>
+        <button
+          className="btn primary"
+          disabled={!dirty || busy || !fieldsReady}
+          title={fieldsReady ? undefined : 'Every extra field needs a property and a label.'}
+          onClick={() => put({
+            ...(draft.reader !== state.reader ? { reader: draft.reader } : {}),
+            ...(fieldsDirty ? { extra_fields: fields.map((f) => ({ property: f.property, label: f.label.trim(), hint: f.hint.trim() })) } : {})
+          }, 'Card scanner settings saved.')}
+        >
+          Save
+        </button>
       </SaveBar>
     </SettingsPage>
   );

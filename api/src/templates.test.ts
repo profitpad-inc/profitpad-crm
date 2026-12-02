@@ -2,17 +2,18 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { barcodeDataUrl, imageData, inlineImages, parseSources, localFont } from './templates.js';
 
-test('data sources: SQL gets :record_id built in, integrations kept, names checked', () => {
+test('data sources: SQL gets :record_id built in, automations kept, integrations refused, names checked', () => {
   const s = parseSources({
     lines: { sql: 'select 1 as n from view_data.quotes where pc_0022_id = :record_id' },
-    rate: { integration: 'fx-rate', data: { quote: '{{ quote.name }}' } }
+    rate: { automation: 'fx-rate', input: { quote: '{{ quote.name }}' } }
   });
   assert.deepEqual(s.queries.lines.params, { record_id: 'text' });
-  assert.equal(s.integrations.rate.integration, 'fx-rate');
+  assert.deepEqual(s.automations.rate, { automation: 'fx-rate', input: { quote: '{{ quote.name }}' } });
+  assert.throws(() => parseSources({ rate: { integration: 'fx-rate' } }), /integrations were removed/);
   assert.throws(() => parseSources({ Bad: { sql: 'select 1' } }), /lowercase/);
   assert.throws(() => parseSources({ q: { sql: 'select :other' } }), /not in its params/);
   assert.throws(() => parseSources('{nope'), /JSON/);
-  assert.deepEqual(parseSources(''), { queries: {}, integrations: {} });
+  assert.deepEqual(parseSources(''), { queries: {}, automations: {} });
 });
 
 test('barcodes are drawn here: linear ones stretch, 2D ones keep their shape', () => {

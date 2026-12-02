@@ -158,7 +158,7 @@ Files are stored on this server's disk for now (the plan to move them to Cloudfl
 - Migration 0034 (function allowlist for view queries) after 0033; no other step.
 - Admins who connected an MCP client before this must reconnect and leave "Build custom views..." ticked to get the view and property tools.
 
-## 12. View integrations (migration 0036)
+## 12. View integrations (migration 0036; removed by 0183, nothing to do)
 
 - Apply 0036, then deploy the API and the UI.
 - Needs `MASTER_ENCRYPTION_KEY` (already set for calendars) to store secret headers.
@@ -168,7 +168,7 @@ Files are stored on this server's disk for now (the plan to move them to Cloudfl
 
 - Apply 0038, then deploy the API and the UI. The worker runs inside the API container; nothing else to start.
 - Needs `MASTER_ENCRYPTION_KEY` (already set) for the signing secrets and secret headers.
-- Endpoints follow the same address rules as view integrations: https on a public address, or a host listed in `INTEGRATION_PRIVATE_HOSTS` (for an n8n on the same Docker network).
+- Endpoints must be https on a public address, or a host listed in `INTEGRATION_PRIVATE_HOSTS` (for an n8n on the same Docker network).
 
 ## 14. Webhook values to send and the sent log (migration 0040)
 

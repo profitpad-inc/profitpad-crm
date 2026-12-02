@@ -5,7 +5,7 @@ import { browserOrigins, requireObjectPermission, requireScope } from '../auth.j
 import { getObject } from '../registry.js';
 import { assertAccessible } from '../records.js';
 import { allowedOrigins, rateLimit } from './public.js';
-import { contactPageViews, isBot, readVisitorId, recordPageView } from '../page-views.js';
+import { contactPageViews, isBot, loadTrackingSettings, readVisitorId, recordPageView } from '../page-views.js';
 
 // Page view analytics (src/page-views.ts).
 export async function pageViewRoutes(app: FastifyInstance) {
@@ -50,6 +50,14 @@ export async function pageViewRoutes(app: FastifyInstance) {
       referrer: b.referrer
     });
     return reply.send();
+  });
+
+  // Whether to ask visitors first (page-views.ts, consent), for /p/track.js
+  // and the landing page shell. Public, cached 5 minutes.
+  app.get('/v1/public/track/config', async (_req, reply) => {
+    const t = await loadTrackingSettings();
+    reply.header('cache-control', 'public, max-age=300');
+    return { consent: t.consent, message: t.message, privacy_url: t.privacy_url };
   });
 
   // A contact's page views, newest first (the contact's Page views tab).

@@ -1,0 +1,9 @@
+{
+  "config": {
+    "callable": { "from_views": true, "audience": "everyone", "read_only": true },
+    "scopes": ["ai"],
+    "timeout_seconds": 120,
+    "retries": 0
+  },
+  "queries": {}
+}

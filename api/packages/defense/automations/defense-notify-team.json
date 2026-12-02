@@ -1,0 +1,9 @@
+{
+  "config": {
+    "callable": { "from_views": true, "audience": "everyone" },
+    "scopes": ["notify_users"],
+    "timeout_seconds": 60,
+    "retries": 0
+  },
+  "queries": {}
+}

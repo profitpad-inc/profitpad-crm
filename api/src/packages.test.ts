@@ -113,20 +113,15 @@ test('the defense menu points only at its own views, core views and known object
   assert.deepEqual(bd.slice(0, 2), ['command-dashboard', 'my-dashboard']);
 });
 
-test('the manifest check covers settings and integrations', () => {
+test('the manifest check covers settings and refuses integrations', () => {
   const base: Manifest = { name: 'x', label: 'X', version: '1', settings: [{ key: 'n8n_url', label: 'n8n address', type: 'url' }] };
-  const integ = (over: Record<string, unknown> = {}) => ({ key: 'ai-report', label: 'AI report', url: '{{setting:n8n_url}}/webhook/a', secret_header: 'X-PCRM-Secret', ...over });
-  assert.doesNotThrow(() => checkManifest('x', { ...base, integrations: [integ()] }));
-  assert.throws(() => checkManifest('x', { ...base, integrations: [integ({ url: '{{setting:other}}/a' })] }), /not in settings/);
-  assert.throws(() => checkManifest('x', { ...base, integrations: [integ({ key: 'Bad Key' })] }), /needs a key/);
-  assert.throws(() => checkManifest('x', { ...base, integrations: [integ(), integ()] }), /twice/);
-  assert.throws(() => checkManifest('x', { ...base, integrations: [integ({ audience: 'all' })] }), /audience/);
-  assert.throws(() => checkManifest('x', { ...base, integrations: [integ(), integ({ key: 'other', secret_header: 'X-Other' })] }), /same secret_header/);
+  assert.doesNotThrow(() => checkManifest('x', base));
+  assert.throws(() => checkManifest('x', { ...base, integrations: [{ key: 'ai-report' }] } as Manifest), /integrations were removed/);
   assert.throws(() => checkManifest('x', { ...base, settings: [{ key: 'Bad', label: 'B' }] }), /every setting/);
   assert.throws(() => checkManifest('x', { ...base, settings: [{ key: 'a', label: 'A', type: 'number' as 'url' }] }), /url or text/);
 });
 
-test('install settings are checked and filled into integration addresses', () => {
+test('install settings are checked and filled in', () => {
   const m: Manifest = { name: 'x', label: 'X', version: '1', settings: [{ key: 'n8n_url', label: 'n8n address', type: 'url' }, { key: 'region', label: 'Region' }] };
   assert.deepEqual(readSettings(m, { n8n_url: ' https://n8n.example.com/ ', region: '' }), { n8n_url: 'https://n8n.example.com' });
   assert.deepEqual(readSettings(m, undefined), {});
@@ -142,14 +137,12 @@ test('install settings are checked and filled into integration addresses', () =>
 
 test('the defense automations are the ones its views call, callable from views by everyone', async () => {
   const m = await loadManifest('defense');
-  assert.equal((m.integrations ?? []).length, 0, 'the defense package has no n8n integrations any more');
   assert.equal((m.settings ?? []).length, 0);
   const keys = new Set((m.automations ?? []).map((a) => a.key));
   const dir = fileURLToPath(new URL('../packages/defense/views/', import.meta.url));
   const called = new Set<string>();
   for (const f of (await readdir(dir)).filter((f) => f.endsWith('.tsx'))) {
     const src = await readFile(dir + f, 'utf8');
-    assert.ok(!/callIntegration\(/.test(src), `${f} still calls an integration`);
     for (const x of src.matchAll(/runAi\(\s*['"]([a-z0-9-]+)['"]/g)) called.add(x[1]);
   }
   assert.deepEqual([...called].sort(), [...keys].sort());
@@ -187,7 +180,7 @@ test('the defense quote template parses, its query reads only part names and qua
   assert.deepEqual(Object.keys(sources.queries), ['kit_parts']);
   // customer-facing: never a cost or price column from the BOM's parts
   assert.doesNotMatch(sources.queries.kit_parts.sql, /unit_cost|unit_price|amount|total_cogs/);
-  await checkTemplate(source, { queries: {}, integrations: {} });
+  await checkTemplate(source, { queries: {}, automations: {} });
 
   const text = (o: Record<string, unknown>) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, String(v ?? '')]));
   const quote = {
@@ -224,4 +217,31 @@ test('the healthcare manifest marks health fields as PHI and consent fields not'
   for (const name of ['date_of_birth', 'medications', 'medical_conditions', 'allergies', 'patient_id', 'emergency_contact_phone']) assert.ok(phi('contacts', name), `contacts.${name} should be PHI`);
   for (const name of ['consent_to_email', 'consent_to_text', 'privacy_notice_acknowledged']) assert.ok(!phi('contacts', name), `contacts.${name} should not be PHI`);
   assert.ok(phi('services', 'notes') && phi('insurance_policies', 'member_id'));
+});
+
+test('the manifest check covers card scanner fields', () => {
+  const base: Manifest = { name: 'x', label: 'X', version: '1' };
+  const scan = (fields: unknown) => ({ ...base, card_scanner: { fields } } as Manifest);
+  const rank = { property: 'rank', label: 'Rank', hint: 'military rank as printed, e.g. COL, Lt Col, SGT' };
+  assert.doesNotThrow(() => checkManifest('x', scan([rank, { property: 'branch', label: 'Branch' }])));
+  assert.throws(() => checkManifest('x', scan([])), /at least one field/);
+  assert.throws(() => checkManifest('x', scan('rank')), /must be a list/);
+  assert.throws(() => checkManifest('x', scan([rank, rank])), /twice/);
+  assert.throws(() => checkManifest('x', scan([{ property: 'Bad Name', label: 'B' }])), /api_name/);
+  assert.throws(() => checkManifest('x', scan([{ property: 'job_title', label: 'Title' }])), /already reads job_title/);
+  assert.throws(() => checkManifest('x', scan([{ property: 'rank', label: '' }])), /label/);
+  assert.throws(() => checkManifest('x', scan([{ property: 'rank', label: 'Rank', hint: 'x'.repeat(201) }])), /hint/);
+  assert.throws(() => checkManifest('x', scan(Array.from({ length: 11 }, (_, i) => ({ property: `f${i}`, label: `F${i}` })))), /at most 10/);
+  assert.throws(() => checkManifest('x', { ...scan([{ property: 'met_on', label: 'Met on' }]), properties: [{ object: 'contacts', api_name: 'met_on', label: 'Met on', type: 'date' }] }), /not text, number or dropdown/);
+});
+
+test('the defense card scanner reads branch, command or unit and rank from its own contact properties', async () => {
+  const m = await loadManifest('defense');
+  const fields = m.card_scanner?.fields ?? [];
+  assert.deepEqual(fields.map((f) => f.property), ['branch', 'command_unit', 'rank']);
+  for (const f of fields) {
+    const p = m.properties?.find((x) => x.object === 'contacts' && x.api_name === f.property);
+    assert.ok(p, `contacts.${f.property} is not in the package`);
+    assert.ok(f.hint, `${f.property} needs a hint`);
+  }
 });

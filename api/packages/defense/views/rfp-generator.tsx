@@ -2,6 +2,7 @@ import { useState, useEffect, useCallback } from 'react'
 import {
   Page, Grid, Stack, Row, Card, Badge, Button, Tabs, Select, TextInput, TextArea, Markdown, Loading, ErrorBox, Empty, FileInput, FileLink,
   RecordLink, useQuery, useParams, setParams, createRecord, updateRecord, associateRecords, uploadFile, getFileBlob, openRecord, runAutomation,
+  composeEmail, printDocument, markdownToHtml, escapeHtml, copyText, crmUrl, bulkDelete, useMe,
   formatDate, formatMoney, type BadgeTone
 } from '@pcrm/view'
 
@@ -13,6 +14,9 @@ import {
 // which asks Claude). On a wide panel the fields and the page sit side by side.
 // "Product fit" checks one catalog product against the proposal through the
 // "defense-opportunity-evaluator" automation and keeps the result on the proposal.
+// The open proposal also has Print or PDF, Email (the CRM's composer, logged
+// on the proposal), Share (notifies teammates through "defense-notify-team",
+// with a link back here) and Delete (the CRM's Delete dialog, to the recycle bin).
 // Address params: edit (a proposal id, or "new"), tab (fit). Escape closes.
 
 // Runs one of the package's AI automations and gives back what it returned
@@ -44,25 +48,6 @@ function readAs(blob, how) {
     if (how === 'text') r.readAsText(blob)
     else r.readAsDataURL(blob)
   })
-}
-
-// The frame has no clipboard permission, so fall back to a selected textarea.
-async function copyText(text) {
-  try {
-    await navigator.clipboard.writeText(text)
-    return true
-  } catch {
-    const t = document.createElement('textarea')
-    t.value = text
-    t.style.position = 'fixed'
-    t.style.opacity = '0'
-    document.body.appendChild(t)
-    t.select()
-    let ok = false
-    try { ok = document.execCommand('copy') } catch { ok = false }
-    t.remove()
-    return ok
-  }
 }
 
 // What the AI flows get as the proposal's requirements.
@@ -162,6 +147,12 @@ const CSS = `
 .rfp-fit { padding: 16px 18px 28px; display: grid; gap: 12px; max-width: 860px; }
 .rfp-foot { display: flex; align-items: center; gap: 8px; padding: 10px 18px; border-top: 1px solid var(--border); background: var(--page-background); flex-wrap: wrap; }
 .rfp-foot .grow { flex: 1; min-width: 0; }
+.rfp-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+.rfp-share { padding: 12px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface); display: grid; gap: 10px; }
+.rfp-people { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(200px, 100%), 1fr)); gap: 6px 12px; max-height: 180px; overflow-y: auto; }
+.rfp-person { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; min-width: 0; }
+.rfp-person span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rfp-warn { max-width: 1000px; width: 100%; margin: 0 auto; box-sizing: border-box; padding: 8px 12px; border-radius: var(--radius); font-size: 13px; color: var(--warning); background: color-mix(in srgb, var(--warning) 10%, transparent); border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent); }
 .rfp-idle { min-height: 0; display: flex; align-items: center; justify-content: center; border: 1px dashed var(--border); border-radius: var(--radius-lg); padding: 24px; text-align: center; }
 
 @container (min-width: 900px) {
@@ -252,7 +243,22 @@ function FitResult({ ev, title }) {
 // a form's values as one comparable string (strings trimmed), for "has anything changed"
 const norm = (o) => JSON.stringify(Object.fromEntries(Object.entries(o).map(([k, v]) => [k, typeof v === 'string' ? v.trim() : v])))
 
-function ProposalPanel({ row, opts, products, companies, tab, onClose, onSaved }) {
+// The proposal as a plain document, for printDocument (Print or PDF).
+function proposalDocument(f, company, typeLabel) {
+  const facts = [
+    ['Customer organization', company],
+    ['Solicitation number', f.solicitation_number],
+    ['Contract type', typeLabel],
+    ['Due date', f.due_date ? formatDate(f.due_date) : '']
+  ].filter(([, v]) => String(v || '').trim())
+  return [
+    `<h1>${escapeHtml(f.name.trim() || 'Untitled proposal')}</h1>`,
+    facts.length ? `<table><tbody>${facts.map(([k, v]) => `<tr><th style="text-align:left">${escapeHtml(k)}</th><td>${escapeHtml(v)}</td></tr>`).join('')}</tbody></table>` : '',
+    markdownToHtml(f.content)
+  ].join('\n')
+}
+
+function ProposalPanel({ row, opts, products, companies, users, tab, onClose, onSaved }) {
   const [f, setF] = useState(() => (row ? Object.fromEntries(Object.keys(BLANK).map((k) => [k, str(row[k])])) : { ...BLANK }))
   const [templateId] = useState(() => (row?.template?.[0] ? String(row.template[0]) : ''))
   const [templateFile, setTemplateFile] = useState(null)
@@ -263,6 +269,14 @@ function ProposalPanel({ row, opts, products, companies, tab, onClose, onSaved }
   const [error, setError] = useState(null)
   const [copied, setCopied] = useState('')
   const [mode, setMode] = useState(() => (row?.content ? 'rendered' : 'code'))
+  // the last generated draft hit the length cap (only for that draft)
+  const [truncated, setTruncated] = useState(false)
+  const [notice, setNotice] = useState('')
+  const [sharing, setSharing] = useState(false)
+  const [shareTo, setShareTo] = useState<string[]>([])
+  const [shareMessage, setShareMessage] = useState('')
+  const me = useMe()
+  const teammates = users.filter((u) => u.id !== me.id)
   const set = (k) => (v) => setF((x) => ({ ...x, [k]: v }))
   // Save stays greyed out until something changed (a new draft, a picked template or a fit evaluation count)
   const [start] = useState(() => norm(f))
@@ -305,6 +319,7 @@ function ProposalPanel({ row, opts, products, companies, tab, onClose, onSaved }
   async function generate() {
     if (!f.name.trim()) return setError('Add a proposal title first.')
     setError(null)
+    setTruncated(false)
     try {
       setBusy('Reading the template…')
       const template = await templateDocument()
@@ -320,6 +335,7 @@ function ProposalPanel({ row, opts, products, companies, tab, onClose, onSaved }
       })
       if (!data || data.ok !== true || !data.content) throw new Error(data?.error || 'The generator gave no answer. Check that the Defense: RFP generator automation is published.')
       set('content')(String(data.content))
+      setTruncated(data.truncated === true)
       setMode('rendered')
     } catch (e) {
       setError(/not found|not published/i.test(e.message) ? 'The Defense: RFP generator automation is not set up yet. An admin publishes it in Automations.' : e.message)
@@ -378,9 +394,64 @@ function ProposalPanel({ row, opts, products, companies, tab, onClose, onSaved }
   }
 
   async function copy() {
-    setCopied((await copyText(f.content)) ? 'Copied' : 'Select the text and copy it')
+    let ok = false
+    try { ok = (await copyText(f.content)).copied } catch { ok = false }
+    setCopied(ok ? 'Copied' : 'Select the text and copy it')
     setTimeout(() => setCopied(''), 2500)
   }
+
+  const typeLabel = opts('contract_type').find((o) => o.value === f.contract_type)?.label || f.contract_type
+  const link = row ? `/view/#rfp-generator?edit=${row.id}` : ''
+  const say = (text) => {
+    setNotice(text)
+    setTimeout(() => setNotice((n) => (n === text ? '' : n)), 4000)
+  }
+  // runs a panel action, showing its error in the footer
+  async function act(fn) {
+    setError(null)
+    setNotice('')
+    try { await fn() } catch (e) { setError(e.message) }
+  }
+
+  const printIt = () => act(() => printDocument(proposalDocument(f, company, typeLabel), { title: f.name.trim() || 'Proposal' }))
+
+  const emailIt = () => act(async () => {
+    const r = await composeEmail('proposals', row.id, { subject: f.name.trim() || 'Proposal', html: markdownToHtml(f.content) })
+    if (r?.sent) say('Email sent and saved on the proposal.')
+  })
+
+  const copyLink = () => act(async () => {
+    const r = await copyText(crmUrl(link))
+    say(r?.copied ? 'Link copied.' : 'Could not copy the link.')
+  })
+
+  const share = () => act(async () => {
+    setBusy('Sharing…')
+    try {
+      const data = await runAi('defense-notify-team', {
+        users: shareTo,
+        subject: `Proposal: ${f.name.trim() || 'Untitled proposal'}`,
+        message: shareMessage.trim(),
+        link,
+        link_label: 'Open the proposal'
+      })
+      if (!data || data.ok !== true) throw new Error(data?.error || 'The notification was not sent. Check that the Defense: Notify team automation is published.')
+      const n = data.sent ?? shareTo.length
+      setSharing(false)
+      setShareTo([])
+      setShareMessage('')
+      say(`Shared with ${n} ${n === 1 ? 'person' : 'people'}.`)
+    } finally {
+      setBusy('')
+    }
+  })
+
+  const remove = () => act(async () => {
+    const r = await bulkDelete('proposals', [row.id])
+    if (r?.deleted) onSaved()
+  })
+
+  const togglePerson = (id) => setShareTo((xs) => (xs.includes(id) ? xs.filter((x) => x !== id) : [...xs, id]))
 
   const working = busy && busy !== 'Saving…'
   const valueBad = f.estimated_value.trim() !== '' && !Number.isFinite(Number(f.estimated_value))
@@ -401,6 +472,35 @@ function ProposalPanel({ row, opts, products, companies, tab, onClose, onSaved }
             <Button small onClick={onClose} aria-label="Close panel">✕</Button>
           </Row>
         </Row>
+        {row && (
+          <div className="rfp-actions">
+            <Button small disabled={!!busy || !f.content.trim()} onClick={printIt}>Print or PDF</Button>
+            <Button small disabled={!!busy || !f.content.trim()} onClick={emailIt}>Email</Button>
+            <Button small variant={sharing ? 'primary' : undefined} disabled={!!busy} onClick={() => setSharing((x) => !x)}>Share</Button>
+            <Button small variant="danger" disabled={!!busy} onClick={remove}>Delete</Button>
+          </div>
+        )}
+        {row && sharing && (
+          <div className="rfp-share">
+            <div className="small" style={{ fontWeight: 600 }}>Notify teammates about this proposal</div>
+            {teammates.length ? (
+              <div className="rfp-people">
+                {teammates.map((u) => (
+                  <label key={u.id} className="rfp-person">
+                    <input type="checkbox" checked={shareTo.includes(u.id)} onChange={() => togglePerson(u.id)} />
+                    <span>{u.name || u.email || u.id}</span>
+                  </label>
+                ))}
+              </div>
+            ) : <div className="small muted">There are no other active users to share with.</div>}
+            <TextArea value={shareMessage} onChange={setShareMessage} rows={2} snippets={false} placeholder="Message (optional)" />
+            <Row gap={6}>
+              <Button small variant="primary" disabled={!!busy || !shareTo.length} onClick={share}>{busy === 'Sharing…' ? 'Sharing…' : shareTo.length ? `Notify ${shareTo.length}` : 'Notify'}</Button>
+              <Button small onClick={copyLink}>Copy link</Button>
+              <Button small onClick={() => setSharing(false)}>Cancel</Button>
+            </Row>
+          </div>
+        )}
         <Tabs tabs={[{ key: 'details', label: 'Details and draft' }, { key: 'fit', label: fit ? 'Product fit ✓' : 'Product fit' }]}
           value={tab} onChange={(k) => setParams({ tab: k === 'fit' ? 'fit' : '' })} />
       </header>
@@ -451,6 +551,9 @@ function ProposalPanel({ row, opts, products, companies, tab, onClose, onSaved }
                   </Row>
                 )}
               </div>
+              {truncated && !working && f.content && (
+                <div className="rfp-warn" role="status">The draft hit the length limit and may stop mid-section; generate again or finish it by hand.</div>
+              )}
               {working ? (
                 <div className="rfp-sheet busy"><Loading label={busy} /></div>
               ) : mode === 'rendered' && f.content ? (
@@ -497,7 +600,7 @@ function ProposalPanel({ row, opts, products, companies, tab, onClose, onSaved }
 
       <footer className="rfp-foot">
         <div className="grow">
-          {valueBad ? <ErrorBox error="Estimated value must be a number." /> : error ? <ErrorBox error={error} /> : !f.name.trim() ? <span className="small muted">Add a proposal title to save.</span> : null}
+          {valueBad ? <ErrorBox error="Estimated value must be a number." /> : error ? <ErrorBox error={error} /> : notice ? <span className="small" style={{ color: 'var(--money)' }}>{notice}</span> : !f.name.trim() ? <span className="small muted">Add a proposal title to save.</span> : null}
         </div>
         <Button onClick={onClose}>Cancel</Button>
         <Button variant="primary" disabled={!!busy || valueBad || !dirty || !f.name.trim()} onClick={save}>{busy === 'Saving…' ? 'Saving…' : row ? 'Save changes' : 'Save proposal'}</Button>
@@ -533,6 +636,7 @@ export default function RfpGenerator() {
   const options = useQuery('options')
   const products = useQuery('products')
   const companies = useQuery('companies')
+  const users = useQuery('users')
   const opts = (prop) => options.data.filter((o) => o.property === prop).map((o) => ({ value: o.api_value, label: o.label }))
   const editing = params.edit === 'new' ? 'new' : rows.data.find((r) => r.id === params.edit) || null
   const error = rows.error || options.error || products.error || companies.error
@@ -558,6 +662,7 @@ export default function RfpGenerator() {
               opts={opts}
               products={products.data}
               companies={companies.data}
+              users={users.data}
               tab={params.tab === 'fit' ? 'fit' : 'details'}
               onClose={close}
               onSaved={() => { setParams({ edit: '', tab: '' }); rows.refresh() }}

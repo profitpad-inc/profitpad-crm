@@ -16,6 +16,7 @@ import { runInSandbox } from './sandbox.js';
 import { AUTOMATION_HEADER, issueRunToken, revokeRunToken } from './tokens.js';
 import { hostAllowed, useConnection, withCredentials } from './connections.js';
 import { runAi } from './ai.js';
+import { requireAllowedHost } from '../strict-mode.js';
 import { once } from '../request-ids.js';
 
 // Running one automation run (docs/automations.md): loads the version it
@@ -133,7 +134,11 @@ class Exec {
     if (!this.has(s)) throw forbidden(`${why} needs the scope "${scopeText(s)}" in the automation's settings`);
     this.scopesUsed.add(scopeText(s));
   }
-  inStep(what: string) {
+  // outside: a call to another service (fetch), which a read-only run may make
+  inStep(what: string, outside = false) {
+    if (!outside && this.run.trigger_detail?.read_only === true) {
+      throw forbidden(`${what} changes something in the CRM, and this automation is read-only (callable.read_only), so it was called without asking`);
+    }
     if (this.suspendedUntil) throw badRequest('the run is waiting (after a delay); nothing more runs until it wakes');
     if (this.current === null) throw badRequest(`${what} changes something, so it must be inside a step: await step('Name', async () => ...). Steps are not repeated after a delay or retry.`);
   }
@@ -348,8 +353,11 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
       } else {
         e.need({ kind: 'fetch', host }, `fetch('${url.origin}')`);
       }
+      // Strict mode: only allowed domains (Settings > Security), checked before
+      // dry runs too, and again for each redirect below
+      await requireAllowedHost(url.href, 'fetch');
       const writes = method !== 'GET' && method !== 'HEAD';
-      if (writes) e.inStep(`fetch ${method} ${url.origin}`);
+      if (writes) e.inStep(`fetch ${method} ${url.origin}`, true);
       const shownUrl = `${url.origin}${url.pathname}`;
       const name = `${method} ${shownUrl}`;
       if (writes && e.run.dry_run) {
@@ -358,7 +366,9 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
       return call(e, 'fetch', name, async () => {
         const sendUrl = new URL(url.toString());
         if (conn) withCredentials(conn, sendUrl, headers);
-        const res = await fetchPublic(sendUrl.toString(), { method, headers, body: body ?? null, maxBytes: 5 * 1024 * 1024, timeoutMs: 30_000, maxRedirects: conn ? 0 : 3 });
+        const res = await fetchPublic(sendUrl.toString(), { method, headers, body: body ?? null, maxBytes: 5 * 1024 * 1024, timeoutMs: 30_000, maxRedirects: conn ? 0 : 3,
+          checkRedirect: (next) => requireAllowedHost(next.href, 'redirect')
+        });
         const type = res.headers['content-type'] ?? '';
         let out: unknown = res.body.toString('utf8');
         if (/json/i.test(type)) {

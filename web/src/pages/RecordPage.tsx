@@ -60,6 +60,7 @@ import { HIDDEN_PROPS } from '../lib/hidden-props';
 import { RecordAccessLog } from '../components/RecordAccessLog';
 import { PhiRevealButton } from '../components/PhiRevealButton';
 import { PHI_HOVER } from '../lib/phi-reveal';
+import { EraseContactModal, downloadPersonalData } from '../components/PersonalData';
 
 // a contact's additional emails, as stored ("a@x.com; b@y.com")
 
@@ -331,6 +332,8 @@ export function RecordPage() {
   const [flash, setFlash] = useState<Set<string> | null>(null);
   const [changedBy, setChangedBy] = useState<Record<string, string | null>>({});
   const [merging, setMerging] = useState(false);
+  // contacts, Super Admins: erase a person (GDPR)
+  const [erasing, setErasing] = useState(false);
   const [gone, setGone] = useState(false);
   const recordRef = useRef<CrmRecord | null>(null);
   recordRef.current = record;
@@ -501,6 +504,16 @@ export function RecordPage() {
     toast('Restored');
   }
 
+  // contacts, Super Admins: everything the CRM holds about the person, as a ZIP
+  async function downloadData() {
+    toast('Preparing the download…');
+    try {
+      await downloadPersonalData(id);
+    } catch (err) {
+      await alertDialog((err as Error).message, { title: 'The download did not work' });
+    }
+  }
+
   // admins only: wipes every value and the history, keeping only the id
   async function removeForGood() {
     if (!(await confirmDialog('Every value, association and change history is erased for good. This cannot be undone.', { title: 'Permanently delete this record?', confirmLabel: 'Delete permanently', danger: true }))) return;
@@ -618,6 +631,7 @@ export function RecordPage() {
   const builtIn = object === 'document_templates' && String(Array.isArray(record.properties.is_builtin) ? record.properties.is_builtin[0] : record.properties.is_builtin) === 'true';
   // "Sign in as": Super Admins, on another active user who is not a Super Admin
   // (the API checks all of this again)
+  const personalData = object === 'contacts' && !!me?.is_admin && (record.record_status === 'active' || record.record_status === 'archived');
   const canSignInAs = isUser && me?.is_admin && !me.signed_in_as_by && record.record_status === 'active'
     && record.id !== me.user?.id && userSuperAdmin?.id === record.id && !userSuperAdmin.admin;
   // users and comments are neither merged nor cloned here
@@ -797,6 +811,17 @@ export function RecordPage() {
           }}
         />
       )}
+      {erasing && (
+        <EraseContactModal
+          id={id}
+          onClose={() => setErasing(false)}
+          onErased={() => {
+            setErasing(false);
+            toast('Erased');
+            navigate(`/objects/${object}`);
+          }}
+        />
+      )}
       <aside className="record-left">
         <div className="record-head">
           <div className="record-head-bar">
@@ -816,6 +841,8 @@ export function RecordPage() {
                   ? (
                     <>
                       <button onClick={() => { close(); restore(); }}>Restore</button>
+                      {personalData && <button onClick={() => { close(); void downloadData(); }}>Download personal data</button>}
+                      {personalData && <button className="danger" onClick={() => { close(); setErasing(true); }}>Erase this person</button>}
                       {me?.is_admin && !builtIn && <button className="danger" onClick={() => { close(); removeForGood(); }}>Delete permanently</button>}
                     </>
                   )
@@ -824,6 +851,8 @@ export function RecordPage() {
                       {canSignInAs && <button onClick={() => { close(); signInAs(); }}>Sign in as {name}</button>}
                       {canMerge && <button onClick={() => { close(); setMerging(true); }}>Merge</button>}
                       {canClone && <button onClick={() => { close(); void cloneRecord(); }}>Clone</button>}
+                      {personalData && <button onClick={() => { close(); void downloadData(); }}>Download personal data</button>}
+                      {personalData && <button className="danger" onClick={() => { close(); setErasing(true); }}>Erase this person</button>}
                       {archiveLocked
                         ? <button disabled title="Only a Super Admin can archive an accepted or signed quote">Archive (Super Admin only)</button>
                         : <button className="danger" onClick={() => { close(); archive(); }}>Archive</button>}

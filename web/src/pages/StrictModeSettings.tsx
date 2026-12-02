@@ -6,8 +6,8 @@ import { EmptyState, SaveBar, SettingRow, SettingsPage, SettingsSection, StatusP
 import { Select } from '../components/Select';
 
 // Settings > Security (api/src/routes/security.ts, migration 0172): Strict mode,
-// data protection agreements with outside services, the domains webhooks and
-// view integrations may reach, connected AI apps, campaign tracking and the
+// data protection agreements with outside services, the domains webhooks
+// and automation fetch() calls may reach, connected AI apps, campaign tracking and the
 // how often people sign in (Super Admins). Strict mode itself is turned on in the install's .env, so it
 // is shown here but not switched.
 
@@ -138,7 +138,7 @@ export function StrictModeSettings() {
   }
 
   async function removeDomain(d: string) {
-    if (await confirmDialog(`Webhooks and view integrations can no longer reach ${d} while Strict mode is on. Remove it?`, { title: 'Remove domain', confirmLabel: 'Remove', danger: true })) {
+    if (await confirmDialog(`Webhooks and automations can no longer reach ${d} while Strict mode is on. Remove it?`, { title: 'Remove domain', confirmLabel: 'Remove', danger: true })) {
       call('DELETE', `/v1/security/outbound-domains/${encodeURIComponent(d)}`, undefined, `${d} removed.`);
     }
   }
@@ -211,7 +211,7 @@ export function StrictModeSettings() {
         <SettingRow
           label="Status"
           hint={state.strict_mode
-            ? 'Nothing is sent to an outside service until its agreement is confirmed below. Webhooks and view integrations only reach allowed domains.'
+            ? 'Nothing is sent to an outside service until its agreement is confirmed below. Webhooks and automation calls to outside services only reach allowed domains.'
             : 'To turn it on, the server admin adds PCRM_STRICT_MODE=1 to the install settings (.env) and restarts the CRM.'}
         >
           {state.strict_mode
@@ -277,10 +277,10 @@ export function StrictModeSettings() {
 
       <SettingsSection
         title="Allowed domains"
-        description="In Strict mode, webhooks and view integrations only send to these domains, and landing pages, images in the CRM and images in document templates only load from the CRM and these domains (each covers its subdomains). Without Strict mode, this list is not used."
+        description="In Strict mode, webhooks and automations (fetch calls, their redirects, and AI with an OpenAI or Gemini key) only send to these domains, and landing pages, images in the CRM and images in document templates only load from the CRM and these domains (each covers its subdomains). Without Strict mode, this list is not used."
       >
         {state.outbound_domains.length === 0
-          ? <EmptyState compact title="No domains">Webhooks and view integrations send nothing while Strict mode is on.</EmptyState>
+          ? <EmptyState compact title="No domains">Webhooks and automation fetch calls send nothing while Strict mode is on.</EmptyState>
           : (
             <div className="access-table">
             <table className="grid">

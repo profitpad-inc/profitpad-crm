@@ -1,6 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { pool } from '../db.js';
-import { badRequest, forbidden } from '../errors.js';
+import { ApiError, badRequest, forbidden } from '../errors.js';
 import { isSuperAdmin, type Principal } from '../auth.js';
 import { getRegistry } from '../registry.js';
 import {
@@ -53,15 +53,40 @@ export async function runAutomationNow(p: Principal, key: string, b: RunInput, t
   return runAsPerson(p, a, { trigger, input: b.input, record: readRecord(b.record) });
 }
 
-// From a custom view: as the viewer, only if the automation allows it.
-export async function callFromView(p: Principal, key: string, b: { input?: unknown; view?: string; draft?: boolean }) {
+// View calls a minute per viewer per automation: interactive ones are called
+// while the viewer types (autocomplete, lookups)
+const VIEW_CALLS_PER_MINUTE = 30;
+const INTERACTIVE_CALLS_PER_MINUTE = 120;
+const viewCalls = new Map<string, number[]>();
+function rateLimit(p: Principal, key: string, limit: number): void {
+  const id = `${p.actor}:${key}`;
+  const now = Date.now();
+  const recent = (viewCalls.get(id) ?? []).filter((t) => now - t < 60_000);
+  if (recent.length >= limit) throw new ApiError(429, `at most ${limit} calls a minute to automation "${key}"`, 'rate_limited');
+  recent.push(now);
+  viewCalls.set(id, recent);
+  if (viewCalls.size > 10_000) for (const [k, v] of viewCalls) if (v.every((t) => now - t >= 60_000)) viewCalls.delete(k);
+}
+
+// From a custom view: as the viewer, only if the automation allows it. One
+// that is not read-only needs the viewer's yes: the page sends confirmed
+// only after asking, and a call without it is answered 428 confirm_needed
+// (so read-only ones, interactive ones above all, are never asked about).
+export async function callFromView(p: Principal, key: string, b: { input?: unknown; view?: string; draft?: boolean; confirmed?: boolean }) {
   const a = await loadAutomation(key);
   const cfg = b.draft ? a.draft_config : a.published_config;
   if (!cfg) throw badRequest(`automation "${key}" is not published`);
   if (!cfg.callable.from_views) throw forbidden(`automation "${key}" cannot be called from views (its settings: callable.from_views)`);
   if (cfg.callable.audience === 'admins' && !isSuperAdmin(p)) throw forbidden(`only admins can use automation "${key}" from views`);
   if (b.draft) await requireEditAutomations(p);
-  return runAsPerson(p, a, { trigger: 'view', draft: !!b.draft, input: b.input, detail: { view: b.view ?? null } });
+  if (!cfg.callable.read_only && b.confirmed !== true) {
+    throw new ApiError(428, `automation "${key}" may change records, so the viewer is asked first`, 'confirm_needed');
+  }
+  rateLimit(p, key, cfg.callable.interactive ? INTERACTIVE_CALLS_PER_MINUTE : VIEW_CALLS_PER_MINUTE);
+  return runAsPerson(p, a, {
+    trigger: 'view', draft: !!b.draft, input: b.input,
+    detail: { view: b.view ?? null, ...(cfg.callable.read_only ? { read_only: true } : {}) }
+  });
 }
 
 export async function cancelRun(p: Principal, runId: string) {
@@ -158,7 +183,7 @@ export async function automationRoutes(app: FastifyInstance) {
 
   app.post<{ Params: KeyParams; Body: RunInput }>('/v1/automations/:key/test', async (req) => testAutomation(req.principal!, req.params.key, req.body ?? {}));
   app.post<{ Params: KeyParams; Body: RunInput }>('/v1/automations/:key/run', async (req) => runAutomationNow(req.principal!, req.params.key, req.body ?? {}));
-  app.post<{ Params: KeyParams; Body: { input?: unknown; view?: string; draft?: boolean } }>('/v1/automations/:key/call', async (req) =>
+  app.post<{ Params: KeyParams; Body: { input?: unknown; view?: string; draft?: boolean; confirmed?: boolean } }>('/v1/automations/:key/call', async (req) =>
     callFromView(req.principal!, req.params.key, req.body ?? {}));
 
   // ---- runs ----

@@ -1,7 +1,8 @@
 import {
   Component, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ErrorInfo, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type TouchEvent as ReactTouchEvent, type ReactNode
 } from 'react';
-import { createPortal } from 'react-dom';
+import { createPortal, flushSync } from 'react-dom';
+import { createRoot } from 'react-dom/client';
 import { call, getInit, getParams, getViewport, post, report, subscribeParams, subscribeViewport } from './bridge';
 import type { Params, ViewFile, Viewport } from './protocol';
 import { Select as Dropdown } from '../components/Select';
@@ -163,13 +164,11 @@ export const addOption = (object: string, property: string, label: string, value
 export const renameOption = (object: string, property: string, value: string, label: string) => call<void>('updateOption', [object, property, value, { label }]);
 // archived: no longer offered, but records keep the value until changed
 export const archiveOption = (object: string, property: string, value: string) => call<void>('updateOption', [object, property, value, { record_status: 'archived' }]);
-// Sends data to an integration an admin set up (an n8n webhook, say); the
-// API makes the request and resolves with the endpoint's answer.
-export const callIntegration = <T = unknown>(key: string, data?: unknown) => call<{ status: number; data: T }>('callIntegration', [key, data ?? null]);
 // Runs an automation (one whose settings allow views to call it) as the
 // viewer, and resolves with its run: { run_id, status, output, error }.
 // output is what the automation returned. The viewer is asked first, as for
-// record changes, since the automation may change records.
+// record changes, unless the automation is read-only (callable.read_only);
+// interactive ones may be called while the viewer types.
 export const runAutomation = <T = unknown>(key: string, input?: unknown) =>
   call<{ run_id: string; status: string; output: T; error: string | null }>('runAutomation', [key, input ?? null]);
 // Opens a web page (http or https only) in a new tab. Call it from a click:
@@ -180,6 +179,57 @@ export const openUrl = (url: string) => call<{ opened: boolean }>('openUrl', [ur
 
 // Puts text on the viewer's clipboard (the frame has no clipboard access of
 // its own): a link, a generated document, an id.
+// The CRM's own email composer, on a record (the email is saved on it and
+// on the contacts it goes to). to: addresses to start with (else the
+// record's own contact, for a contact); html: the body; files: file ids to
+// attach (from uploadFile, or a record's file properties). Answers whether
+// the viewer sent it; nothing is sent until they press Send.
+export interface ComposeEmailOptions { to?: string[]; subject?: string; html?: string; files?: string[] }
+export const composeEmail = (object: string, id: string, options: ComposeEmailOptions = {}) =>
+  call<{ sent: boolean }>('composeEmail', [object, id, options]);
+
+// Saves a file the view made to the viewer's computer: a Blob, or text
+// (a CSV, Markdown) with its type. Up to 50 MB.
+export const downloadFile = (content: Blob | string, name: string, type = 'text/plain') =>
+  call<{ saved: boolean }>('downloadFile', [typeof content === 'string' ? new Blob([content], { type: `${type};charset=utf-8` }) : content, String(name ?? 'file')]);
+
+// The browser's print dialog over HTML the view made, where the viewer can
+// also Save as PDF. The page is drawn with a plain document style (system
+// font, tables with lines, headings), with no scripts and no outside
+// requests: images must be data: URLs. title is the PDF's suggested name.
+export const printDocument = (html: string, options: { title?: string } = {}) =>
+  call<{ printed: boolean }>('printDocument', [String(html ?? ''), String(options.title ?? '')]);
+
+// Saves a quote's PDF (its document template, the same file the customer
+// downloads) to the viewer's computer. The quote needs a customer link (Make
+// link on the record page, or sending it) and a status other than draft.
+export const downloadQuotePdf = (id: string) => call<{ saved: boolean; name: string }>('downloadQuotePdf', [String(id ?? '')]);
+
+// A CSV from rows: columns in order, each with a header and a value getter.
+// Values are quoted when they need it; a leading = + - @ is escaped so a
+// spreadsheet never reads it as a formula.
+export function toCsv<Row>(rows: Row[], columns: { header: string; value: (row: Row) => unknown }[]): string {
+  const cell = (v: unknown) => {
+    let t = v === null || v === undefined ? '' : v instanceof Date ? v.toISOString() : Array.isArray(v) ? v.join('; ') : String(v);
+    if (/^[=+\-@\t\r]/.test(t)) t = `'${t}`;
+    return /[",\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+  };
+  return [columns.map((c) => cell(c.header)).join(','), ...rows.map((r) => columns.map((c) => cell(c.value(r))).join(','))].join('\r\n');
+}
+
+// Markdown as HTML (the same drawing as <Markdown>), for printDocument or composeEmail.
+export function markdownToHtml(text: string | null | undefined): string {
+  const box = document.createElement('div');
+  const root = createRoot(box);
+  flushSync(() => root.render(<BaseMarkdown>{String(text ?? '')}</BaseMarkdown>));
+  const html = box.innerHTML;
+  root.unmount();
+  return html;
+}
+
+// HTML-escapes text, for building printDocument and composeEmail pages.
+export const escapeHtml = (v: unknown) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c] as string);
+
 export const copyText = (text: string) => call<{ copied: boolean }>('copyText', [String(text ?? '')]);
 
 // ---- the viewer's own settings (kept per user and view on the server) -----------------
@@ -1237,10 +1287,11 @@ export function Badge({ tone, children, style, className }: { tone?: BadgeTone; 
   return <span className={cx('v-badge', tone && 'tone-' + tone, className)} style={style}>{children}</span>;
 }
 
-export function Button({ variant, small, disabled, onClick, children, type = 'button', style, className }: {
-  variant?: ButtonVariant; small?: boolean; disabled?: boolean; onClick?: () => void; children?: ReactNode; type?: 'button' | 'submit';
+// title: the tooltip; ariaLabel: what a screen reader says (for an icon-only button)
+export function Button({ variant, small, disabled, onClick, children, type = 'button', title, ariaLabel, style, className }: {
+  variant?: ButtonVariant; small?: boolean; disabled?: boolean; onClick?: () => void; children?: ReactNode; type?: 'button' | 'submit'; title?: string; ariaLabel?: string;
 } & Styled) {
-  return <button type={type} className={cx('v-btn', variant, small && 'small', className)} style={style} disabled={disabled} onClick={onClick}>{children}</button>;
+  return <button type={type} className={cx('v-btn', variant, small && 'small', className)} style={style} disabled={disabled} onClick={onClick} title={title} aria-label={ariaLabel}>{children}</button>;
 }
 
 // The CRM's date picker (the calendar used on record pages and everywhere else

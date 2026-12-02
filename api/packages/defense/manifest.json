@@ -1,8 +1,16 @@
 {
   "name": "defense",
   "label": "Defense",
-  "version": "0.3.1",
+  "version": "0.4.0",
   "description": "Business development for defense, public safety and federal sellers: a defense pipeline with PWIN and BANT scoring, contract vehicles and solicitations, compliance fields on products and quotes, partnerships, OEM integrations, proposals, BOMs, travel, marketing materials and opportunity discovery. Details in DEFENSE_HANDOFF.md beside this manifest.",
+
+  "card_scanner": {
+    "fields": [
+      { "property": "branch", "label": "Branch or agency", "hint": "military branch or government agency the person works for, e.g. US Army, US Air Force, DHS" },
+      { "property": "command_unit", "label": "Command or unit", "hint": "the command, unit or office within the branch, e.g. PEO Soldier, 82nd Airborne Division, AFRL" },
+      { "property": "rank", "label": "Rank or grade", "hint": "military rank or civilian grade as printed, e.g. COL, Lt Col, SGT, GS-15" }
+    ]
+  },
 
   "objects": [
     { "api_name": "partnerships", "label_singular": "Partnership", "label_plural": "Partnerships", "description": "Teaming partners, VARs, distributors and alliances", "icon": "network" },
@@ -130,6 +138,8 @@
       "dropdown_options": [ { "api_value": "in_lb", "label": "in / lb" }, { "api_value": "cm_kg", "label": "cm / kg" } ] },
     { "object": "quotes", "api_name": "est_freight", "label": "Estimated freight", "description": "Expected shipping cost, in the quote's currency. Shown apart from the quote's amount.", "type": "number", "options": { "format": "currency", "currency_property": "currency", "min": 0, "decimals": 2 } },
     { "object": "quotes", "api_name": "notes_terms", "label": "Notes and special terms", "description": "Extra terms, conditions and exclusions shown on the quote.", "type": "text", "options": { "display": "markdown" } },
+    { "object": "quotes", "api_name": "pdf_exports", "label": "PDFs exported", "description": "How many times the quote's PDF was downloaded from the Quotations view.", "type": "number", "options": { "decimals": 0 } },
+    { "object": "quotes", "api_name": "last_pdf_export", "label": "Last PDF export", "description": "When the quote's PDF was last downloaded from the Quotations view.", "type": "datetime" },
 
     { "object": "lines", "api_name": "berry_compliant", "label": "Berry compliant", "description": "Whether this item meets the Berry Amendment, which requires certain goods bought by the DoD to be made in the US.", "type": "dropdown", "options": { "single_value": true },
       "dropdown_options": [ { "api_value": "yes", "label": "Yes" }, { "api_value": "no", "label": "No" }, { "api_value": "na", "label": "N/A" } ] },
@@ -323,6 +333,8 @@
         { "api_value": "topic", "label": "Topic" }, { "api_value": "competitor", "label": "Competitor" }, { "api_value": "tender", "label": "Tender" }, { "api_value": "company", "label": "Company" }
       ] },
     { "object": "intel_topics", "api_name": "query", "label": "Search for", "description": "Words to search for when following this topic.", "type": "text", "options": { "single_line": true } },
+    { "object": "intel_topics", "api_name": "findings", "label": "Latest findings", "description": "The last web search for this topic (JSON: summary and items with title, address, source, date and why it matters), saved by the Intel feed.", "type": "text" },
+    { "object": "intel_topics", "api_name": "last_searched", "label": "Last searched", "description": "When the Intel feed last searched the web for this topic.", "type": "datetime" },
 
     { "object": "escalations", "api_name": "roadblocks", "label": "Roadblocks", "description": "What is holding the deal up. Users can add values.", "type": "dropdown", "options": { "allow_user_add": true },
       "dropdown_options": [
@@ -398,7 +410,19 @@
     { "key": "defense-bom-reader", "name": "Defense: BOM reader", "folder": "Defense",
       "description": "Operations: a BOM file (PDF or CSV) to Claude; answers { ok, bom } with parts, quantities, costs and total COGS." },
     { "key": "defense-rfp-generator", "name": "Defense: RFP generator", "folder": "Defense",
-      "description": "RFP Generator: a proposal's details, notes and an optional previous proposal to Claude; answers { ok, content } with the draft in Markdown." }
+      "description": "RFP Generator: a proposal's details, notes and an optional previous proposal to Claude; answers { ok, content } with the draft in Markdown." },
+    { "key": "defense-follow-up", "name": "Defense: Follow-up drafter", "folder": "Defense",
+      "description": "Pipeline: a deal, its point of contact and recent notes to Claude; answers { ok, email } with a follow-up subject and body for the email composer." },
+    { "key": "defense-notify-team", "name": "Defense: Notify team", "folder": "Defense",
+      "description": "Red Star alerts and Share: a notification email to chosen CRM users with a message and a link; answers { ok, sent }." },
+    { "key": "defense-intel-search", "name": "Defense: Intel search", "folder": "Defense",
+      "description": "Intel feed: one followed topic, competitor, tender or company to Claude with web search; answers { ok, findings } with a summary and sourced items." },
+    { "key": "defense-lead-extract", "name": "Defense: Lead from email", "folder": "Defense",
+      "description": "Opportunity discovery, Ingest from email: an email's text to Claude; answers { ok, lead } with the opportunity's fields." },
+    { "key": "defense-ooo-email", "name": "Defense: Out-of-office email", "folder": "Defense",
+      "description": "Travel ops: a trip's dates and point of contact to Claude; answers { ok, email } with an out-of-office reply." },
+    { "key": "defense-receipt-reader", "name": "Defense: Receipt reader", "folder": "Defense",
+      "description": "Travel ops: a receipt photo or PDF to Claude; answers { ok, receipt } with amount, date, vendor and category." }
   ],
 
   "views": [

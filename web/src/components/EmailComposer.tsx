@@ -19,7 +19,10 @@ import { isGmailTypo } from '../lib/email-typo';
 export interface Recipient { email: string; name: string | null }
 export interface Attachable { id: string; name: string | null; size_bytes: number | null }
 
-interface Attached { id: string; name: string; size: number | null }
+export interface Attached { id: string; name: string; size: number | null }
+
+// what a view's composeEmail starts the email with (CustomView.tsx)
+export interface ComposeStart { subject?: string; html?: string; files?: Attached[] }
 
 const MAX_BYTES = 25 * 1024 ** 2;
 const EMAIL_RE = /^(?!.*\.\.)[^@\s<>(),;:"[\]\\]+@[^@\s<>(),;:"[\]\\]+\.[^@\s<>(),;:"[\]\\]+$/;
@@ -120,7 +123,7 @@ function AddressInput({ label, value, onChange, suggestions, autoFocus, single, 
   );
 }
 
-export function EmailComposer({ page, pageLabel, recipients, prefill, attachable, focusKey, hidden, onDirty, onSent, onCancel }: {
+export function EmailComposer({ page, pageLabel, recipients, prefill, attachable, start, focusKey, hidden, onDirty, onSent, onCancel }: {
   page: { object: string; id: string };
   pageLabel: string;
   // people to suggest in To, Cc and Bcc (the record's contacts)
@@ -129,6 +132,8 @@ export function EmailComposer({ page, pageLabel, recipients, prefill, attachable
   prefill: string[];
   // files associated with the record, offered as attachments
   attachable: Attachable[];
+  // a subject, body and attachments to start with (a view's composeEmail)
+  start?: ComposeStart;
   focusKey: number;
   hidden?: boolean;
   onDirty?: (dirty: boolean) => void;
@@ -144,9 +149,9 @@ export function EmailComposer({ page, pageLabel, recipients, prefill, attachable
   const [bcc, setBcc] = useState<string[]>([]);
   const [replyTo, setReplyTo] = useState<string[]>([]);
   const [show, setShow] = useState({ cc: false, bcc: false, replyTo: false });
-  const [subject, setSubject] = useState('');
-  const [body, setBody] = useState({ html: '', empty: true });
-  const [files, setFiles] = useState<Attached[]>([]);
+  const [subject, setSubject] = useState(start?.subject ?? '');
+  const [body, setBody] = useState({ html: start?.html ?? '', empty: !start?.html });
+  const [files, setFiles] = useState<Attached[]>(start?.files ?? []);
   const [uploading, setUploading] = useState<string | null>(null);
   const [signature, setSignature] = useState(!!me.user?.email_signature);
   // open and click tracking: on by default, the last choice is remembered
@@ -323,7 +328,7 @@ export function EmailComposer({ page, pageLabel, recipients, prefill, attachable
             if (t.closest('.ec-signature')) { e.preventDefault(); setSigTip((v) => !v); return; }
             if (t === e.currentTarget) { e.preventDefault(); editor.current?.focus(); }
           }}>
-          <RichTextEditor ref={editor} value="" onChange={(html, empty) => setBody({ html, empty })} record={page} ariaLabel="Email body"
+          <RichTextEditor ref={editor} value={start?.html ?? ''} onChange={(html, empty) => setBody({ html, empty })} record={page} ariaLabel="Email body"
             placeholder="Write your email… (# for a snippet)" />
           {signature && me.user?.email_signature && (
             <div className="ec-signature" aria-label="Your signature, added under the email">
