@@ -28,6 +28,12 @@
   margin-bottom: 12px; border-color: var(--border); border-radius: var(--radius-lg); overflow: hidden;
 }
 .record-page .record-head-bar { border-bottom: 0; padding: 8px 8px 0 10px; }
+/* desktop: no back link, so the menu floats in the corner and the name starts at the top */
+.record-page .record-head:has(> .record-head-bar.bare) { position: relative; }
+.record-page .record-head-bar.bare { position: absolute; top: 8px; right: 8px; padding: 0; z-index: 1; }
+.record-page .record-head-bar.bare ~ .record-identity { padding-top: 18px; }
+/* whatever comes first under the corner menu (the name, or the archived note) leaves it room */
+.record-page .record-head-bar.bare + * { padding-right: 44px; }
 .record-page .back { color: var(--muted-text); gap: 2px; padding: 4px 6px 4px 2px; margin-left: -2px; border-radius: var(--radius-sm); }
 .record-page .back:hover { color: var(--text); text-decoration: none; background: var(--surface); }
 .record-page .record-identity { align-items: center; gap: 14px; padding: 8px 16px 18px; }
@@ -93,8 +99,13 @@
 :is(.record-page, .list-props) .prop-row.editing, :is(.record-page, .list-props) .prop-row.editing:hover {
   background: var(--page-background); cursor: default;
   box-shadow: 0 0 0 1px var(--primary-line), 0 0 0 4px var(--primary-soft);
-  margin: 4px -8px; animation: panel-in 120ms ease-out;
+  animation: prop-edit-in 120ms ease-out;
 }
+/* opening a property never moves it: no margin, no slide (a dropdown's list
+   would be placed twice), and a one-line field keeps the value's line height */
+@keyframes prop-edit-in { from { box-shadow: 0 0 0 1px transparent, 0 0 0 4px transparent; } }
+:is(.record-page, .list-props) .prop-edit { font-size: 14px; line-height: 1.45; }
+:is(.record-page, .list-props) .prop-edit > :is(input:not([type='checkbox']):not([type='radio']):not([type='color']), textarea, .select-face) { padding-block: 0; margin-block: -1px; }
 :is(.record-page, .list-props) .prop-edit .btn.small { align-self: flex-start; }
 /* email and phone lists: the frame already marks the field, so the rows,
    "Add" and Cancel/Save sit close together */
@@ -907,6 +918,8 @@ button.le-tile:hover { border-color: var(--primary); }
 .landing-body > .code-editor { height: 100%; }
 .landing-body > .code-editor textarea { resize: none; }
 .template-edit { align-self: center; margin-right: 8px; }
+/* a short note in a tab bar ("Draft preview"): centred on the line, clear of the button after it */
+.tabs-note { align-self: center; margin-right: 12px; white-space: nowrap; }
 .template-actions { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
 .template-record { min-width: 180px; max-width: 280px; }
 .template-head { flex-wrap: wrap; row-gap: 8px; }

@@ -883,10 +883,11 @@ export function RecordPage() {
       )}
       <aside className="record-left">
         <div className="record-head">
-          <div className="record-head-bar">
+          <div className={mobile ? 'record-head-bar' : 'record-head-bar bare'}>
             {/* desktop: the crumb bar above already reads Object > Record, so the
                 back link only shows on phones, where that bar hides on records;
-                the empty span keeps the actions menu on the right */}
+                there the bar is only the actions menu, which sits in the tile's
+                top right corner beside the name instead of taking a row of its own */}
             {mobile ? (
               <Link to={back?.to ?? `/objects/${object}`} className="back">
                 <ChevronLeft size={16} /> {back?.label ?? schema.label_plural}

@@ -170,7 +170,7 @@ export function LandingPageCard({ record, onChanged }: { record: CrmRecord; onCh
         <div className={`tab${which === 'published' ? ' active' : ''}`}><button onClick={() => setWhich('published')} disabled={!published}>Published</button></div>
         <span style={{ flex: 1 }} />
         {/* the preview is a draft: said here, beside the tabs, not over the page */}
-        {which === 'draft' && tab !== 'html' && html && <span className="muted small">Draft preview</span>}
+        {which === 'draft' && tab !== 'html' && html && <span className="muted small tabs-note">Draft preview</span>}
         {tab === 'html' && !typing && (
           <label className="small muted code-wrap-toggle">
             <input type="checkbox" role="switch" checked={wrap} onChange={(e) => setWrap(e.target.checked)} /> Wrap lines
