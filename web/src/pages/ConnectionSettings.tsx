@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { EllipsisVertical, KeyRound, Plus, Trash2 } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../lib/app-context';
@@ -13,6 +13,9 @@ import { EmptyState, SettingRow, SettingsPage, SettingsSection, StatusPill, Tabl
 // connection through the MCP but never its key: the key is pasted here, by a
 // person, and stored encrypted. The AI's link (?connection=<name>) opens that
 // connection's key dialog. Each connection lists the hosts its key may be sent to.
+// Below them, the built-in services (Stripe, Postmark, card scanner, address
+// autocomplete) are listed read-only: each keeps its own key on its own settings
+// page, and automations can't use them through connection().
 
 interface Connection {
   id: string;
@@ -80,6 +83,89 @@ function KeyModal({ c, onSaved, onClose }: { c: Connection; onSaved: (c: Connect
         value={value} onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void save()} />
       {error && <div className="error">{error}</div>}
     </Modal>
+  );
+}
+
+// A built-in service, read from its own settings endpoint and shown read-only.
+interface BuiltIn { name: string; usedFor: string; to: string; page: string; tone: 'on' | 'pending' | 'off'; status: string }
+
+const hint = (h: string | null | undefined) => (h ? ` ••••${h.replace('…', '')}` : '');
+
+async function loadBuiltIns(): Promise<BuiltIn[]> {
+  const [pay, mail, scan, addr] = await Promise.allSettled([
+    api<{ configured: boolean; connection: { account_id: string; status: string } | null }>('GET', '/v1/payments/connection'),
+    api<{ has_token: boolean; token_hint: string | null; missing: unknown[] }>('GET', '/v1/email/settings'),
+    api<{ has_key: boolean; key_hint: string | null; reader: string }>('GET', '/v1/card-scans/settings'),
+    api<{ has_key: boolean; key_hint: string | null; enabled: boolean }>('GET', '/v1/address/settings')
+  ]);
+  const out: BuiltIn[] = [];
+  if (pay.status === 'fulfilled') {
+    const { configured, connection: c } = pay.value;
+    out.push({
+      name: 'Stripe', usedFor: 'Online payments', to: '/settings/payments', page: 'Payments',
+      ...(!configured ? { tone: 'off', status: 'Not set up on the server' }
+        : !c ? { tone: 'off', status: 'Not connected' }
+        : c.status === 'active' ? { tone: 'on', status: 'Connected' }
+        : { tone: 'pending', status: c.status === 'onboarding' ? 'Finishing setup' : 'Needs attention' })
+    });
+  }
+  if (mail.status === 'fulfilled') {
+    const m = mail.value;
+    out.push({
+      name: 'Postmark', usedFor: 'Campaign, tracked and notification email', to: '/settings/email', page: 'Postmark Email',
+      ...(m.missing.length === 0 ? { tone: 'on', status: `Ready${hint(m.token_hint)}` }
+        : m.has_token ? { tone: 'pending', status: `Almost ready${hint(m.token_hint)}` }
+        : { tone: 'off', status: 'Not set up' })
+    });
+  }
+  if (scan.status === 'fulfilled') {
+    const c = scan.value;
+    out.push({
+      name: 'Card scanner (Anthropic)', usedFor: 'Reading business cards with Claude', to: '/settings/card-scanner', page: 'Card scanner',
+      ...(c.has_key ? { tone: 'on', status: `Saved${hint(c.key_hint)}` } : { tone: 'off', status: 'No key, reads with Tesseract' })
+    });
+  }
+  if (addr.status === 'fulfilled') {
+    const a = addr.value;
+    out.push({
+      name: 'Address autocomplete (Google Maps)', usedFor: 'Address suggestions', to: '/settings/address-autocomplete', page: 'Address autocomplete',
+      ...(!a.has_key ? { tone: 'off', status: 'Not set up' }
+        : a.enabled ? { tone: 'on', status: `Saved${hint(a.key_hint)}` }
+        : { tone: 'pending', status: `Turned off${hint(a.key_hint)}` })
+    });
+  }
+  return out;
+}
+
+function BuiltInServices() {
+  const [list, setList] = useState<BuiltIn[] | null>(null);
+  useEffect(() => {
+    void loadBuiltIns().then(setList);
+  }, []);
+  if (list && list.length === 0) return null;
+  return (
+    <SettingsSection title="Built-in services"
+      description="Services the CRM itself uses. Each keeps its key on its own settings page, so they can't be changed here, and automations can't use them with connection().">
+      {!list ? <TableSkeleton rows={4} /> : (
+        <div className="access-table">
+          <table className="grid">
+            <thead>
+              <tr><th>Service</th><th>Used for</th><th>Key</th><th>Managed in</th></tr>
+            </thead>
+            <tbody>
+              {list.map((b) => (
+                <tr key={b.name}>
+                  <td className="primary-cell wrap">{b.name}</td>
+                  <td className="wrap">{b.usedFor}</td>
+                  <td><StatusPill tone={b.tone}>{b.status}</StatusPill></td>
+                  <td className="small"><Link to={b.to}>Settings &gt; {b.page}</Link></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </SettingsSection>
   );
 }
 
@@ -238,6 +324,7 @@ export function ConnectionSettings() {
           </table>
         </div>
       )}
+      <BuiltInServices />
       {keyFor && <KeyModal c={keyFor} onClose={() => setKeyFor(null)} onSaved={(n) => setList((cur) => cur?.map((x) => (x.name === n.name ? n : x)) ?? null)} />}
     </SettingsPage>
   );

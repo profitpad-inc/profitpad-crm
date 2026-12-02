@@ -77,6 +77,8 @@ export function CurrencySettings() {
   const [settings, setSettings] = useState<CurrencySettingsState | null>(null);
   const [currencies, setCurrencies] = useState<Currency[] | null>(null);
   const [draft, setDraft] = useState<{ base_currency: string; mode: string; schedule: string; provider: string } | null>(null);
+  // the rate of a new base that has none yet: 1 current base = baseRate of it
+  const [baseRate, setBaseRate] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [showArchived, setShowArchived] = useState(false);
@@ -91,6 +93,7 @@ export function CurrencySettings() {
     setSettings(s);
     setCurrencies(c.results);
     setDraft({ base_currency: s.base_currency, mode: s.mode, schedule: s.schedule, provider: s.provider });
+    setBaseRate('');
     setHistoryKey((k) => k + 1);
   }
 
@@ -126,6 +129,22 @@ export function CurrencySettings() {
     || draft.schedule !== settings.schedule || draft.provider !== settings.provider;
   const automatic = settings.mode === 'automatic';
   const noRate = active.filter((c) => !c.is_base && !c.rate_date);
+  // the base can be any currency: one that is not in the list (or archived, or
+  // without a rate) needs a rate first, typed here or, in automatic mode,
+  // looked up when saved
+  const baseChanged = draft.base_currency !== settings.base_currency;
+  const nextBase = active.find((c) => c.code === draft.base_currency);
+  const baseNeedsRate = baseChanged && !nextBase?.rate_date;
+  const baseRateNum = Number(baseRate.replace(/,/g, ''));
+  const baseRateOk = baseRate.trim() !== '' && Number.isFinite(baseRateNum) && baseRateNum > 0;
+  const baseRateMissing = baseNeedsRate && (baseRate.trim() === '' ? draft.mode !== 'automatic' : !baseRateOk);
+  const saveBody = {
+    ...draft,
+    ...(baseNeedsRate && baseRateOk ? { base_rate: baseRateNum } : {}),
+    ...(baseChanged && !currencies.some((c) => c.code === draft.base_currency)
+      ? { base_name: isoDetails(draft.base_currency)?.name, base_decimals: isoDetails(draft.base_currency)?.decimals }
+      : {})
+  };
 
   return (
     <SettingsPage className="currency-settings" title="Currencies" description={description}>
@@ -133,16 +152,39 @@ export function CurrencySettings() {
         <SettingRow
           label="Base currency"
           htmlFor="base-currency"
-          hint={draft.base_currency !== settings.base_currency
+          hint={baseChanged
             ? `Every rate is converted to ${draft.base_currency} through today's rates. Reports for earlier days keep using the rates of those days.`
-            : 'Totals across currencies are converted to this one. A currency needs a rate before it can be the base.'}
+            : 'Totals across currencies are converted to this one.'}
         >
           <Select
             id="base-currency"
             value={draft.base_currency}
-            onChange={(v) => setDraft({ ...draft, base_currency: v })}
-            options={active.map((c) => ({ value: c.code, label: `${c.code}, ${c.name}`, disabled: !c.is_base && !c.rate_date }))}
+            onChange={(v) => { setDraft({ ...draft, base_currency: v }); setBaseRate(''); }}
+            options={baseChoices(currencies, settings.base_currency)}
+            search
           />
+          {baseNeedsRate && (
+            <>
+              <label className="field" htmlFor="base-rate">
+                <span>1 {settings.base_currency} =</span>
+                <div className="key-row">
+                  <input
+                    id="base-rate"
+                    inputMode="decimal"
+                    value={baseRate}
+                    placeholder={draft.mode === 'automatic' ? 'Looked up when you save' : '0.00'}
+                    onChange={(e) => setBaseRate(e.target.value)}
+                  />
+                  <span className="muted">{draft.base_currency}</span>
+                </div>
+              </label>
+              <p className="muted small">
+                {draft.mode === 'automatic'
+                  ? `${draft.base_currency} has no rate yet. Leave this blank to look it up when you save, or type the rate.`
+                  : `${draft.base_currency} has no rate yet. Type it so the other rates can be converted.`}
+              </p>
+            </>
+          )}
         </SettingRow>
         <SettingRow
           label="Keep rates up to date"
@@ -289,8 +331,8 @@ export function CurrencySettings() {
       </SettingsSection>
 
       <SaveBar dirty={dirty} error={error}>
-        <button className="btn" disabled={!dirty || busy} onClick={() => setDraft({ base_currency: settings.base_currency, mode: settings.mode, schedule: settings.schedule, provider: settings.provider })}>Discard</button>
-        <button className="btn primary" disabled={!dirty || busy} onClick={() => run(() => api('PUT', '/v1/currency-settings', draft), 'Currency settings saved.')}>Save</button>
+        <button className="btn" disabled={!dirty || busy} onClick={() => { setDraft({ base_currency: settings.base_currency, mode: settings.mode, schedule: settings.schedule, provider: settings.provider }); setBaseRate(''); }}>Discard</button>
+        <button className="btn primary" disabled={!dirty || busy || baseRateMissing} onClick={() => run(() => api('PUT', '/v1/currency-settings', saveBody), 'Currency settings saved.')}>Save</button>
       </SaveBar>
 
       {editing && base && (
@@ -361,6 +403,30 @@ function isoDetails(code: string): { name: string; decimals: number } | null {
   } catch {
     return null;
   }
+}
+
+// Base currency choices: every currency in the list (archived ones too, they
+// are restored) plus every other ISO 4217 code the browser knows a name for.
+function baseChoices(existing: Currency[], current: string): SelectOption[] {
+  const out: SelectOption[] = [];
+  const seen = new Set<string>();
+  const order = (c: Currency) => (c.code === current ? 0 : c.record_status === 'active' ? 1 : 2);
+  for (const c of [...existing].sort((a, b) => order(a) - order(b))) {
+    seen.add(c.code);
+    out.push({ value: c.code, label: `${c.code}, ${c.name}` });
+  }
+  let codes: string[] = [];
+  try {
+    codes = Intl.supportedValuesOf('currency');
+  } catch {
+    return out;
+  }
+  for (const code of codes) {
+    if (seen.has(code)) continue;
+    const name = isoDetails(code)?.name;
+    if (name) out.push({ value: code, label: `${code}, ${name}` });
+  }
+  return out;
 }
 
 // Every ISO 4217 code the browser knows a name for, as Add currency choices:

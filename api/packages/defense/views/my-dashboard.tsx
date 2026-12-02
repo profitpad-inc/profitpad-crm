@@ -485,10 +485,13 @@ export default function MyDashboard() {
     <Page title="My dashboard" subtitle={me.name ? `${me.name} · your opportunities, actions and progress` : 'Your opportunities, actions and progress'}
       actions={<Button small onClick={() => navigate('/view/#opportunity-discovery')}>Opportunity discovery</Button>}>
       <Stack gap={12}>
-        <Tabs tabs={[
-          { key: 'home', label: 'Home' }, { key: 'discovery', label: 'Opportunity discovery' }, { key: 'intel', label: 'Intel feed' },
-          { key: 'training', label: 'Training' }, { key: 'achievements', label: 'Achievements' }
-        ]} value={tab} onChange={(k) => setParams({ tab: k === 'home' ? '' : k })} />
+        {/* five tabs are wider than a phone: the bar scrolls sideways, labels on one line */}
+        <div style={{ overflowX: 'auto', scrollbarWidth: 'none' }}>
+          <Tabs style={{ width: 'max-content', minWidth: '100%' }} tabs={[
+            { key: 'home', label: 'Home' }, { key: 'discovery', label: 'Opportunity discovery' }, { key: 'intel', label: 'Intel feed' },
+            { key: 'training', label: 'Training' }, { key: 'achievements', label: 'Achievements' }
+          ]} value={tab} onChange={(k) => setParams({ tab: k === 'home' ? '' : k })} />
+        </div>
         {tab === 'home' ? <Home me={me} params={params} /> : tab === 'discovery' ? <Discovery me={me} /> : tab === 'intel' ? <IntelFeed />
           : tab === 'training' ? <Training /> : <Achievements me={me} />}
       </Stack>

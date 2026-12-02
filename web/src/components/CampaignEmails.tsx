@@ -306,11 +306,11 @@ function StepPanel({ step, steps, campaignId, campaignStatus, defaults, template
             <div className="field-row">
               <label className="field grow">
                 <span>From name</span>
-                <input value={v.from_name} placeholder={defaults.from_name || 'Settings > Email sender'} onChange={(e) => setVariant({ from_name: e.target.value })} />
+                <input value={v.from_name} placeholder={defaults.from_name || 'Settings > Postmark Email sender'} onChange={(e) => setVariant({ from_name: e.target.value })} />
               </label>
               <label className="field grow">
                 <span>From address</span>
-                <input type="email" value={v.from_address} placeholder={defaults.from_address || 'Settings > Email sender'} onChange={(e) => setVariant({ from_address: e.target.value })} />
+                <input type="email" value={v.from_address} placeholder={defaults.from_address || 'Settings > Postmark Email sender'} onChange={(e) => setVariant({ from_address: e.target.value })} />
               </label>
             </div>
             <p className="small muted">Empty fields use the campaign's own (shown greyed out). Subjects can use Liquid, like the template.</p>

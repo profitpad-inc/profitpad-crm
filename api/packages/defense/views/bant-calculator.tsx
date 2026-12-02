@@ -45,7 +45,41 @@ function parseAnswers(raw) {
   }
 }
 
-const EMPTY_DRAFT = { name: '', organization: '', customer_type: '', product_category: '', contract_vehicle: '', stage: '', amount: '' }
+// The answers that give a section exactly this score, when only one set of
+// answers does; null when none or several do.
+function uniqueAnswers(s, score) {
+  let found = null
+  let count = 0
+  const walk = (i, picked, sum) => {
+    if (count > 1 || sum > score) return
+    if (i === s.questions.length) {
+      if (sum === score) { count += 1; found = picked }
+      return
+    }
+    const q = s.questions[i]
+    for (const [value, , pts] of q.choices) walk(i + 1, { ...picked, [q.key]: value }, sum + pts)
+  }
+  walk(0, {}, 0)
+  return count === 1 ? found : null
+}
+
+// A deal's answers, plus the saved score of each section whose answers were
+// never recorded (deals scored elsewhere, or before answers were kept).
+function loadDeal(deal) {
+  const answers = { ...parseAnswers(deal.bant_answers) }
+  const saved = {}
+  for (const s of SECTIONS) {
+    if (s.questions.some((q) => answers[q.key])) continue
+    const score = Number(deal[`bant_${s.key}`])
+    if (!Number.isFinite(score) || score <= 0) continue
+    const found = uniqueAnswers(s, score)
+    if (found) Object.assign(answers, found)
+    else saved[s.key] = score
+  }
+  return { answers, saved }
+}
+
+const EMPTY_DRAFT ={ name: '', organization: '', customer_type: '', product_category: '', contract_vehicle: '', stage: '', amount: '' }
 
 function Field({ label, hint, children }) {
   return (
@@ -97,6 +131,8 @@ export default function BantCalculator() {
   const companies = useQuery('companies')
   const deal = deals.data.find((d) => d.id === params.deal)
   const [answers, setAnswers] = useState({})
+  // saved section scores with no answers behind them, shown until the section is answered
+  const [savedScores, setSavedScores] = useState({})
   const [draft, setDraft] = useState(EMPTY_DRAFT)
   const setField = (key) => (value) => setDraft((d) => ({ ...d, [key]: value }))
   const choices = (property) => options.data.filter((o) => o.property === property).map((o) => ({ value: o.value, label: o.label }))
@@ -104,14 +140,18 @@ export default function BantCalculator() {
   const [error, setError] = useState(null)
   const [saved, setSaved] = useState(null)
 
-  // load the deal's earlier answers when it is picked
+  // load the deal's earlier answers and scores when it is picked
   useEffect(() => {
-    setAnswers(deal ? parseAnswers(deal.bant_answers) : {})
+    const loaded = deal ? loadDeal(deal) : { answers: {}, saved: {} }
+    setAnswers(loaded.answers)
+    setSavedScores(loaded.saved)
     setSaved(null)
     setError(null)
   }, [deal?.id]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  const scores = useMemo(() => Object.fromEntries(SECTIONS.map((s) => [s.key, sectionScore(s, answers)])), [answers])
+  const usesSaved = (s) => savedScores[s.key] != null && !s.questions.some((q) => answers[q.key])
+  const scores = useMemo(() => Object.fromEntries(SECTIONS.map((s) => [s.key, usesSaved(s) ? savedScores[s.key] : sectionScore(s, answers)])), [answers, savedScores]) // eslint-disable-line react-hooks/exhaustive-deps
+  const clearAll = () => { setAnswers({}); setSavedScores({}) }
   const total = SECTIONS.reduce((t, s) => t + scores[s.key], 0)
   const answered = SECTIONS.flatMap((s) => s.questions).filter((q) => answers[q.key]).length
   const questionCount = SECTIONS.flatMap((s) => s.questions).length
@@ -216,6 +256,9 @@ export default function BantCalculator() {
           {SECTIONS.map((s) => (
             <ScoreCard key={s.key} label={s.label} color={s.color} score={scores[s.key]}>
               <Stack gap={12}>
+                {usesSaved(s) && (
+                  <div className="small muted">Saved score {savedScores[s.key]} / 25. The answers behind it were not recorded; pick answers to rescore this section.</div>
+                )}
                 {s.questions.map((q) => (
                   <div key={q.key}>
                     <div style={{ fontWeight: 600, marginBottom: 2 }}>{q.label}</div>
@@ -254,8 +297,8 @@ export default function BantCalculator() {
                     {SECTIONS.map((s) => <span key={s.key} title={s.label} style={{ color: s.color }}>{s.label[0]} {scores[s.key]}</span>)}
                   </Row>
                   <Row gap={6}>
-                    <Button small onClick={() => setAnswers({})} disabled={!answered}>Clear</Button>
-                    <Button small variant="primary" disabled={saving || (!creating && !deal) || answered === 0} onClick={save}>
+                    <Button small onClick={clearAll} disabled={!answered && !Object.keys(savedScores).length}>Clear</Button>
+                    <Button small variant="primary" disabled={saving || (!creating && !deal) || (answered === 0 && total === 0)} onClick={save}>
                       {saving ? 'Saving…' : creating ? 'Create' : 'Update'}
                     </Button>
                   </Row>
@@ -283,8 +326,8 @@ export default function BantCalculator() {
                 <span className="small muted">{answered} of {questionCount} answered</span>
               </Row>
               <Row gap={8}>
-                <Button onClick={() => setAnswers({})} disabled={!answered}>Clear answers</Button>
-                <Button variant="primary" disabled={saving || (!creating && !deal) || answered === 0} onClick={save}>
+                <Button onClick={clearAll} disabled={!answered && !Object.keys(savedScores).length}>Clear answers</Button>
+                <Button variant="primary" disabled={saving || (!creating && !deal) || (answered === 0 && total === 0)} onClick={save}>
                   {saving ? 'Saving…' : creating ? 'Create opportunity with this score' : 'Update the opportunity'}
                 </Button>
               </Row>

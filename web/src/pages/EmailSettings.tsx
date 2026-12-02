@@ -139,7 +139,7 @@ export function EmailSettings() {
 
   const description = 'Email goes out through Postmark: marketing campaigns on its broadcast stream, and one-to-one email (tests, sign-in links, notices) on its transactional stream. Deliveries, opens, clicks, bounces, unsubscribes and replies come back to the CRM.';
   if (!state || !draft) {
-    return <SettingsPage title="Email" description={description}>{error ? <div className="error">{error}</div> : <TableSkeleton rows={4} />}</SettingsPage>;
+    return <SettingsPage title="Postmark Email" description={description}>{error ? <div className="error">{error}</div> : <TableSkeleton rows={4} />}</SettingsPage>;
   }
 
   const dirty = draft.enabled !== state.enabled || draft.replies_enabled !== state.replies_enabled || FIELDS.some((f) => draft[f] !== (state[f] ?? ''))
@@ -155,7 +155,7 @@ export function EmailSettings() {
 
   return (
     <SettingsPage
-      title="Email"
+      title="Postmark Email"
       description={description}
       actions={state.missing.length === 0
         ? <><StatusPill tone="on">Ready</StatusPill> <button className="btn" disabled={busy} onClick={sendTest}>Send me a test</button></>

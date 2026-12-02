@@ -114,8 +114,12 @@ a:hover, .v-link:hover { text-decoration: underline; }
 .v-table.v-follow-head th.v-pick-cell, .v-table.v-follow-head th.v-lead { position: sticky; z-index: 5; }
 .v-empty-cell { text-align: center; padding: 18px 14px; }
 
-.v-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--border); }
-.v-tabs button { border: 0; background: none; font: inherit; color: var(--muted-text); padding: 8px 10px; cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; }
+/* more tabs than fit (phones): the bar scrolls sideways and labels stay on one
+   line; the bottom line is an inset shadow so the scroller does not clip the
+   active tab's underline */
+.v-tabs { display: flex; gap: 4px; box-shadow: inset 0 -1px 0 var(--border); overflow-x: auto; scrollbar-width: none; }
+.v-tabs::-webkit-scrollbar { display: none; }
+.v-tabs button { flex: none; white-space: nowrap; border: 0; background: none; font: inherit; color: var(--muted-text); padding: 8px 10px; cursor: pointer; border-bottom: 2px solid transparent; }
 .v-tabs button.active { color: var(--text); border-bottom-color: var(--primary); font-weight: 500; }
 
 .v-badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 500; background: var(--surface); color: var(--text); border: 1px solid var(--border); }

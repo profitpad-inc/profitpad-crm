@@ -2,8 +2,9 @@ import { Fragment } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
 import { useTrail } from '../lib/trail';
+import { useApp } from '../lib/app-context';
 
-const RECORD_PAGE = /^\/objects\/[^/]+\/[^/]+$/;
+const RECORD_PAGE = /^\/objects\/([^/]+)\/[^/]+$/;
 // a short name (Pipeline) is never squeezed to a few letters by a long one beside it
 const crumbClass = (label: string) => (label.length <= 14 ? 'crumb short' : 'crumb');
 
@@ -13,9 +14,15 @@ const crumbClass = (label: string) => (label.length <= 14 ? 'crumb short' : 'cru
 // On phones there is no room to repeat the page's own name above its title, so
 // the bar holds only the way back: the pages before this one, behind a back
 // chevron. A record already has a back link to the page before it, so there
-// the bar shows only once the trail is longer than that.
+// the bar shows only once the trail is longer than that. Records on it go by
+// their object's name (Pipeline > Deal > Contact), not their own long names.
 export function Crumbs({ mobile }: { mobile: boolean }) {
   const { crumbs, section } = useTrail();
+  const { objectByName } = useApp();
+  const phoneLabel = (c: { key: string; label: string }) => {
+    const object = RECORD_PAGE.exec(c.key)?.[1];
+    return object ? objectByName.get(object)?.label_singular ?? c.label : c.label;
+  };
   const current = crumbs[crumbs.length - 1];
   const before = crumbs.slice(0, -1);
   if (mobile) {
@@ -26,7 +33,7 @@ export function Crumbs({ mobile }: { mobile: boolean }) {
         {before.map((c, i) => (
           <Fragment key={c.key}>
             {i > 0 && <ChevronRight size={14} aria-hidden />}
-            <Link to={c.to} className={crumbClass(c.label)}>{c.label}</Link>
+            <Link to={c.to} className={crumbClass(phoneLabel(c))} title={c.label}>{phoneLabel(c)}</Link>
           </Fragment>
         ))}
       </nav>

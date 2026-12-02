@@ -11,6 +11,7 @@ import { ColorInput } from '../components/ColorPicker';
 import { EmptyState, SaveBar, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton, useReview } from '../components/settings';
 import { SaveHint } from '../components/SaveHint';
 import { CodeBlock } from '../components/CodeBlock';
+import { TrackingConsent } from '../components/TrackingConsent';
 import { useDirty } from '../lib/use-dirty';
 import { DEFAULT_DARK_THEME, DEFAULT_THEME, THEME_FIELDS, defaultDropdownColors, dropdownColorName, type ColorMode, type Mode, type Theme, type ThemeKey } from '../lib/theme';
 import { MORE_OFF, displayName, moreGroups, objectIcon } from '../lib/display';
@@ -83,15 +84,15 @@ const GROUPS: { label: string; links: SettingsLink[] }[] = [
     { path: 'owner-rotations', label: 'Owner rotations', icon: <Repeat size={16} />, gate: ['owner_rotations'], element: <OwnerRotationSettings /> }
   ] },
   { label: 'Integrations', links: [
+    { path: 'connections', label: 'Connections', icon: <PlugZap size={16} />, gate: ['integrations'], element: <ConnectionSettings /> },
+    { path: 'email', label: 'Postmark Email', icon: <Send size={16} />, gate: ['integrations'], element: <EmailSettings /> },
+    { path: 'notification-emails', label: 'Notification emails', icon: <BellRing size={16} />, gate: ['integrations'], element: <NotificationEmailSettings /> },
+    { path: 'mailboxes', label: 'Mailboxes', icon: <Mail size={16} />, gate: ['integrations'], element: <MailboxSettings /> },
+    { path: 'meetings', label: 'Meetings', icon: <Video size={16} />, gate: ['integrations'], element: <MeetingSettings /> },
+    { path: 'payments', label: 'Payments', icon: <CreditCard size={16} />, gate: ['integrations'], element: <PaymentSettings /> },
     { path: 'embed-domains', label: 'Embed domains', icon: <Globe size={16} />, gate: ['integrations'], element: <EmbedDomains /> },
     { path: 'webhooks', label: 'Webhooks', icon: <Webhook size={16} />, gate: ['integrations'], element: <WebhookSettings /> },
     { path: 'inbound-webhooks', label: 'Inbound webhooks', icon: <Inbox size={16} />, gate: ['integrations'], element: <InboundWebhookSettings /> },
-    { path: 'connections', label: 'Connections', icon: <PlugZap size={16} />, gate: ['integrations'], element: <ConnectionSettings /> },
-    { path: 'mailboxes', label: 'Mailboxes', icon: <Mail size={16} />, gate: ['integrations'], element: <MailboxSettings /> },
-    { path: 'meetings', label: 'Meetings', icon: <Video size={16} />, gate: ['integrations'], element: <MeetingSettings /> },
-    { path: 'notification-emails', label: 'Notification emails', icon: <BellRing size={16} />, gate: ['integrations'], element: <NotificationEmailSettings /> },
-    { path: 'payments', label: 'Payments', icon: <CreditCard size={16} />, gate: ['integrations'], element: <PaymentSettings /> },
-    { path: 'email', label: 'Email', icon: <Send size={16} />, gate: ['integrations'], element: <EmailSettings /> },
     { path: 'card-scanner', label: 'Card scanner', icon: <IdCard size={16} />, gate: ['integrations'], element: <CardScannerSettings /> },
     { path: 'address-autocomplete', label: 'Address autocomplete', icon: <MapPin size={16} />, gate: ['integrations'], element: <AddressSettings /> }
   ] },
@@ -780,10 +781,11 @@ function EmbedDomains() {
       >
         <CodeBlock text={`<script src="${window.location.origin}/p/track.js" async></script>`} wrap lang="html" />
         <p className="muted small">
-          It sets a first-party cookie named <code>pcrm_vid</code>. If your website asks visitors for consent, load the
-          script only after they agree.
+          Once a visitor accepts (see Tracking consent below), it sets a first-party cookie named <code>pcrm_vid</code>,
+          and <code>pcrm_consent</code> remembers their answer.
         </p>
       </SettingsSection>
+      <TrackingConsent />
     </SettingsPage>
   );
 }
