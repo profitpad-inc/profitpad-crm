@@ -47,26 +47,30 @@ if [[ "$target" == live ]]; then
     [[ "$ahead" -eq 0 ]] || die "you have $ahead commit(s) not on GitHub yet; push first"
     say "note: your checkout is behind origin/main; deploying origin/main (${sha:0:7})"
   fi
-  run_filter=(--commit "$sha")
+  # every run on the commit (main and, when tagged there, the tag)
+  run_select='.headSha == "'"$sha"'"'
   label="main"
 else
   tag=$(gh release view --repo "$repo" --json tagName -q .tagName) || die "no release found"
   git fetch -q origin tag "$tag" --no-tags
   sha=$(git rev-list -n 1 "$tag")
-  run_filter=(--branch "$tag")
+  run_select='.headSha == "'"$sha"'" and .headBranch == "'"$tag"'"'
   label="release $tag"
 fi
 short=${sha:0:7}
 say "deploying $label ($short) to $target: $(git log -1 --format=%s "$sha")"
 
 # Runs can take a few seconds to show up after a push, so wait for both.
+# The newest runs are read unfiltered and matched here: GitHub's own --commit
+# and --branch filters can return nothing for a while after a push (v0.3.12
+# waited on them forever although every run had passed).
 deadline=$(( $(date +%s) + timeout_min * 60 ))
 while :; do
-  runs=$(gh run list --repo "$repo" "${run_filter[@]}" --json databaseId,workflowName,status,conclusion \
-    -q '.[] | "\(.workflowName)\t\(.status)\t\(.conclusion)\t\(.databaseId)"')
+  runs=$(gh run list --repo "$repo" --limit 40 --json databaseId,workflowName,status,conclusion,headSha,headBranch \
+    -q ".[] | select($run_select) | \"\\(.workflowName)\\t\\(.status)\\t\\(.conclusion)\\t\\(.databaseId)\"")
   have_images=$(grep -c '^Images	' <<<"$runs" || true)
   failed=$(awk -F'\t' '$2=="completed" && $3!="success" && $3!="skipped" {print $1" ("$3")"}' <<<"$runs")
-  [[ -z "$failed" ]] || die "failed on GitHub: $failed  (gh run list --repo $repo ${run_filter[*]})"
+  [[ -z "$failed" ]] || die "failed on GitHub: $failed  (gh run list --repo $repo --commit $sha)"
   pending=$(awk -F'\t' '$2!="completed" {print $1}' <<<"$runs" | sort -u | paste -sd, -)
   if [[ "$have_images" -gt 0 && -z "$pending" ]]; then
     say "GitHub: all runs passed"
