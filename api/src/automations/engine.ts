@@ -665,13 +665,20 @@ async function recover(): Promise<void> {
   );
 }
 
-// The automation's first_run_at and last_run_at (migration 0179), from the
-// run's start. Real runs only (not tests or dry runs), and without record
-// history, so runs do not fill the automation's Changes tab.
+// The automation's first_run_at and last_run_at (migration 0179) and
+// run_count (0187), from the run's start. Real runs only (not tests or dry
+// runs), and without record history, so runs do not fill the automation's
+// Changes tab. The run's counted flag counts it once, though a waiting,
+// retried or recovered run comes through here again.
 async function noteRun(run: RunRow): Promise<void> {
   if (run.draft || run.dry_run || run.trigger === 'test') return;
   await withTx({ actor: 'system:automations', source: 'automations' }, async (c) => {
     await c.query("select set_config('crm.skip_history', 'on', true)");
+    await c.query(
+      `with r as (update auth.automation_runs set counted = true where id = $1 and not counted returning automation_id)
+       update crm.pc_0065 set run_count = coalesce(run_count, 0) + 1 where pc_0065_id in (select automation_id from r)`,
+      [run.id]
+    );
     await c.query(
       `update crm.pc_0065 set first_run_at = coalesce(first_run_at, $2), last_run_at = greatest(last_run_at, $2)
        where pc_0065_id = $1 and (first_run_at is null or last_run_at is null or last_run_at < $2)`,
