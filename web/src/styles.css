@@ -168,7 +168,9 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
    instead of the default primary (which would flash blue, then switch to the portal's own colour) */
 .splash .spinner { --spinner-grey: #9ca3af; border-color: color-mix(in srgb, var(--spinner-grey) 25%, transparent); border-top-color: var(--spinner-grey); }
 :root[data-mode='dark'] .splash .spinner { --spinner-grey: #6b7280; }
-.sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
+/* top/left 0: with no positioned ancestor an .sr-only is placed against the whole page, and one inside a scrolled
+   column (an "Empty" property value far down a record) then hung below the app and let the page scroll past it */
+.sr-only { position: absolute; top: 0; left: 0; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 @keyframes spinner-spin { to { transform: rotate(360deg); } }
 @media (prefers-reduced-motion: reduce) { .spinner { animation-duration: 2.4s; } }
 .push-right { margin-left: auto; }
@@ -410,8 +412,9 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
 .select-none { margin: 0; padding: 7px 10px; color: var(--muted-text); }
 /* the closed dropdown's placeholder ("Choose a property") reads as a hint, not a picked value */
 .select-face .select-placeholder { color: var(--muted-text); font-weight: 400; }
-/* phones: menu and dropdown rows are full 44px touch targets (color swatches keep their size) */
-@media (max-width: 767px) { .menu button:not(.color-swatch) { min-height: 44px; } }
+/* phones: menu and dropdown rows get a little more height than on desktop for touch, but not a full 44px,
+   which made short lists like Any time / Last 7 days read as a stack of tall slabs (color swatches keep their size) */
+@media (max-width: 767px) { .menu button:not(.color-swatch) { min-height: 38px; padding-block: 6px; } }
 .select-loading { display: flex; justify-content: center; }
 .select-face-label .select-spinner { display: inline-block; vertical-align: middle; width: 16px; height: 16px; border-width: 2px; }
 
@@ -837,7 +840,7 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
 /* phones: the gutter is 16px, too narrow, so the button gets a slim row of its own above the view */
 @media (max-width: 767px) {
   .custom-view-bar-show-row { position: static; display: flex; justify-content: flex-end; padding: 4px 8px 0; }
-  .custom-view-bar-show { width: 36px; height: 36px; opacity: 0.8; }
+  .custom-view-bar-show { opacity: 0.8; }
 }
 @media (max-width: 767px) { .custom-view-bar { padding: 8px 12px; } }
 .custom-view-bar .pill { padding: 1px 8px; border-radius: 999px; font-size: 12px; font-weight: 500; background: color-mix(in srgb, var(--primary) 10%, var(--page-background)); color: var(--primary); }

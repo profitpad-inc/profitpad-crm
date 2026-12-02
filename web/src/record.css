@@ -890,17 +890,28 @@ button.le-tile:hover { border-color: var(--primary); }
   .record-page .activity > .tabs-scroll > .tabs { gap: 16px; }
   /* 44px touch targets (padding and hit areas, the icons keep their size): a property's edit, history and
      copy icons (negative block margins keep the label line's height), the header's Record actions, the
-     association cards' icon buttons, the quick actions, the tabs, and inline and composer Save and Cancel */
+     association cards' icon buttons, the quick actions, the tabs, and the composer Save and Cancel (an inline property edit's Save is a compact 32px) */
   .prop-tools { gap: 0; opacity: 0.7; }
-  .prop-tool { width: 44px; height: 44px; margin-block: -11px; }
+  .prop-tool { width: 34px; height: 44px; margin-block: -11px; }
+  /* an email or phone list being edited: the star and trash sit close (34px wide, still 44px tall) and the
+     label dropdown, which has no box here, keeps only a little left padding so it reads next to its value */
+  :is(.record-page, .list-props) .mv-table.editing .mv-actions .icon-btn { min-width: 34px; width: 34px; padding-inline: 0; }
+  :is(.record-page, .list-props) .prop-row.editing .mv-table.editing .mv-label .select-face { padding-left: 4px; }
+  :is(.record-page, .list-props) .prop-row.editing .mv-table.editing .mv-value { padding-right: 2px; }
   .record-page .icon-btn { min-width: 44px; min-height: 44px; }
   .record-quick-actions button { min-height: 44px; }
   .record-quick-actions .menu-anchor > button { width: 100%; }
   .record-page .activity > .tabs-scroll > .tabs .tab > button:first-child { min-height: 44px; padding-block: 12px; }
-  :is(.record-page, .list-props) .prop-edit-actions .btn.small { min-height: 44px; padding-inline: 14px; }
+  :is(.record-page, .list-props) .prop-edit-actions .btn.small { min-height: 32px; padding-inline: 12px; }
   .record-page .composer .btn { min-height: 44px; }
   /* the small buttons of the cards on a record page (quote link, signing, template) and the in-card back link */
   .record-page .card .btn.small { min-height: 44px; }
+  /* association cards stay compact: the icon buttons keep their 44px hit area, but negative block margins
+     let it hang into the row padding so a row is only as tall as its name, not 62px */
+  .assoc-card > .card-head { padding: 8px 4px 8px 12px; }
+  .assoc-card > .card-row { padding: 10px 4px 10px 14px; }
+  .record-page .assoc-card > :is(.card-head, .card-row) .icon-btn { margin-block: -12px; }
+  .card-empty { padding: 10px 14px 12px; }
   .record-page .record-head-bar .back { display: inline-flex; align-items: center; min-height: 44px; margin-block: -8px; }
 }
 /* the phone Call menu's trigger fills its quick action cell like the other buttons */
