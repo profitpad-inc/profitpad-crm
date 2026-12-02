@@ -236,6 +236,31 @@ export async function createAutomation(p: Principal, input: AutomationInput): Pr
   return { automation: await loadAutomation(id), warnings };
 }
 
+// The record page's Clone (clone-content.ts): the source's draft, or its
+// published code when the draft is empty, becomes the copy's draft, and the
+// copy starts off.
+export async function copyAutomationCode(c: Db, fromId: string, toId: string, p: Principal): Promise<void> {
+  const { rows } = await c.query(
+    `select coalesce(draft_source, source) as source, coalesce(draft_queries, queries) as queries,
+       coalesce(draft_config, config) as config, coalesce(draft_handoff, handoff) as handoff
+     from crm.pc_0065 where pc_0065_id = $1`,
+    [fromId]
+  );
+  const f = rows[0];
+  await c.query(
+    `update crm.pc_0065 set draft_source = $2, draft_queries = $3, draft_config = $4, draft_handoff = $5, state = '{off}' where pc_0065_id = $1`,
+    [toId, f?.source ?? null, f?.queries ?? null, f?.config ?? null, f?.handoff ?? null]
+  );
+  if (f?.source) {
+    await saveVersion(c, toId, 'draft', {
+      source: f.source,
+      queries: json(f.queries, {}) as Queries,
+      config: storedConfig(json(f.config, {})),
+      handoff: f.handoff ?? null
+    }, p);
+  }
+}
+
 // What saving says about a handoff missing its sections (publishing refuses).
 function handoffWarning(handoff: string | null): string[] {
   const gaps = handoffGaps(handoff);

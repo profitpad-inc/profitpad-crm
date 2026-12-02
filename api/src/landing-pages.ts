@@ -122,6 +122,18 @@ export async function duplicatePage(p: Principal, idOrSlug: string, input: { nam
   });
 }
 
+// The record page's Clone (clone-content.ts) copies
+// properties only; the page's HTML is not one, so it is copied here, inside
+// the clone's transaction: the source's draft (or its published HTML) becomes
+// the copy's draft, never published.
+export async function copyPageHtml(c: Db, fromId: string, toId: string, p: Principal): Promise<void> {
+  const { rows } = await c.query('select draft_html, html from crm.pc_0059 where pc_0059_id = $1', [fromId]);
+  const html: string | null = rows[0]?.draft_html ?? rows[0]?.html ?? null;
+  if (!html) return;
+  await c.query('update crm.pc_0059 set draft_html = $2 where pc_0059_id = $1', [toId, html]);
+  await saveVersion(c, toId, 'draft', html, p);
+}
+
 // ---- versions ------------------------------------------------------------------------
 
 // Every saved draft and every publish is kept (ui.landing_page_versions), the

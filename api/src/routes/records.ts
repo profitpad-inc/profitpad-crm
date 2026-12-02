@@ -11,6 +11,7 @@ import { applyBulk } from '../bulk-jobs.js';
 import { listActivities } from '../activities.js';
 import { decodeOffset, encodeOffset, ASSOCIATED_DEFAULT, ASSOCIATED_MAX, associatedPage, associatedSummary, pageLimit } from '../associated.js';
 import { logRecordRead } from '../access-log.js';
+import { copyCloneContent } from '../clone-content.js';
 import { actorLabel } from '../actor-label.js';
 
 type ObjParams = { object: string };
@@ -237,7 +238,12 @@ export async function recordRoutes(app: FastifyInstance) {
       );
       for (const r of rows) if (byType.get(r.object_type_id)?.ids.has(r.record_id)) toAssociate.push({ object: r.object_type_id, id: r.record_id, label_id: r.label_id });
     }
-    const id = await withTx({ principal: p, source: 'clone' }, (c) => createRecord(c, obj, p, properties, toAssociate));
+    const id = await withTx({ principal: p, source: 'clone' }, async (c) => {
+      const newId = await createRecord(c, obj, p, properties, toAssociate);
+      // code (views, automations, landing pages...) is not an editable property: copied on its own
+      await copyCloneContent(c, obj.api_name, source.id, newId, p);
+      return newId;
+    });
     await drainCalcQueue();
     reply.code(201);
     return getRecord(pool, obj, p, id);
