@@ -68,6 +68,7 @@ async function overview() {
     strict_mode: STRICT_MODE,
     strict_mode_since: s.strictModeSince,
     mcp_enabled: s.mcpEnabled,
+    mcp_usage_sharing: s.mcpUsageSharing,
     campaign_tracking: s.campaignTracking,
     idle_minutes: s.idleMinutes,
     max_session_hours: s.maxSessionHours,
@@ -94,16 +95,18 @@ export async function strictModeRoutes(app: FastifyInstance) {
     return overview();
   });
 
-  app.put<{ Body: { mcp_enabled?: unknown; campaign_tracking?: unknown; idle_minutes?: unknown; max_session_hours?: unknown; access_log_days?: unknown } }>('/v1/security/settings', async (req) => {
+  app.put<{ Body: { mcp_enabled?: unknown; mcp_usage_sharing?: unknown; campaign_tracking?: unknown; idle_minutes?: unknown; max_session_hours?: unknown; access_log_days?: unknown } }>('/v1/security/settings', async (req) => {
     const p = req.principal!;
     requireSecurityAdmin(p);
     const b = req.body ?? {};
     const sets: string[] = [];
     const params: unknown[] = [];
     const details: Record<string, unknown> = {};
-    for (const key of ['mcp_enabled', 'campaign_tracking'] as const) {
+    for (const key of ['mcp_enabled', 'mcp_usage_sharing', 'campaign_tracking'] as const) {
       if (b[key] === undefined) continue;
       if (typeof b[key] !== 'boolean') throw badRequest(`${key} must be true or false`);
+      // what AI apps read includes records, which Strict mode keeps inside the CRM
+      if (key === 'mcp_usage_sharing' && b[key] && STRICT_MODE) throw badRequest('AI app usage cannot be shared while Strict mode is on');
       params.push(b[key]);
       sets.push(`${key} = $${params.length}`);
       details[key] = b[key];

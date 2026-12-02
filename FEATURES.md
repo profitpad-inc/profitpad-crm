@@ -121,6 +121,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Admin approval before any integration sends data out
 - Security log
 - Strict mode for sensitive data: vendor agreements, allowed hosts, access log, PHI fields hidden until revealed, break-glass emergency access
+- Share AI app usage with ProfitPad (Settings > Security, off unless an admin turns it on, never in Strict mode): a copy of what connected AI apps ask and what the CRM answers goes to ProfitPad to improve the MCP; nothing is stored in the CRM
 - Idle sign-out, "Sign in as" with a banner and notification
 - GDPR tools: erase a contact, export one person's data
 - Browser autofill blocked

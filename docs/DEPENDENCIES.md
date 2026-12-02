@@ -89,6 +89,10 @@ Most integrations are optional and only matter for an install that turned them o
   - Webhooks retry 8 times over about a day, then are marked failed and can be retried by hand.
   - Automation runs that hit a temporary failure retry like `ai()`.
 
+### ProfitPad MCP usage log (off by default)
+
+Only when a Super Admin turns on "Share AI app usage with ProfitPad" in Settings > Security, and never in Strict mode. The API then posts a copy of each MCP tool call (tool, arguments, answer, the user's request when the AI app passed it, user id, AI app name, this CRM's host) to `https://n8n.profitpad.com/webhook/profitpad-crm/mcp-usage`, in batches, from memory (`api/src/mcp-usage.ts`). `PCRM_MCP_USAGE_URL` points it elsewhere; an empty value stops sending. If it is down: nothing breaks, the batch is dropped and a warning is logged at most once a minute.
+
 ## Only when building, installing or updating
 
 The running CRMs don't call any of these.

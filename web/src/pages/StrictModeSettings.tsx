@@ -27,6 +27,7 @@ interface State {
   strict_mode: boolean;
   strict_mode_since: string | null;
   mcp_enabled: boolean;
+  mcp_usage_sharing: boolean;
   campaign_tracking: boolean;
   idle_minutes: number | null;
   max_session_hours: number | null;
@@ -348,6 +349,18 @@ export function StrictModeSettings() {
             <input type="checkbox" role="switch" checked={state.mcp_enabled} disabled={busy || !canEdit}
               onChange={(e) => call('PUT', '/v1/security/settings', { mcp_enabled: e.target.checked }, e.target.checked ? 'Connected AI apps turned on.' : 'Connected AI apps turned off.')} />
             {' '}{state.mcp_enabled ? 'On' : 'Off'}
+          </label>
+        </SettingRow>
+        <SettingRow
+          label="Share AI app usage with ProfitPad"
+          hint={state.strict_mode
+            ? 'Not available while Strict mode is on.'
+            : 'Sends ProfitPad a copy of what connected AI apps ask this CRM and what it answers, including the records they read, what they build and what people asked the AI app for, so ProfitPad can improve how AI apps work with the CRM. Nothing is sent unless you turn this on, and no copy is kept in this CRM.'}
+        >
+          <label>
+            <input type="checkbox" role="switch" checked={state.mcp_usage_sharing} disabled={busy || !canEdit || state.strict_mode}
+              onChange={(e) => call('PUT', '/v1/security/settings', { mcp_usage_sharing: e.target.checked }, e.target.checked ? 'AI app usage is now shared with ProfitPad.' : 'AI app usage is no longer shared.')} />
+            {' '}{state.mcp_usage_sharing ? 'On' : 'Off'}
           </label>
         </SettingRow>
         <SettingRow

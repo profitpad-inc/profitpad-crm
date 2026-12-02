@@ -45,6 +45,7 @@ import { registerAutomationTools } from './automations/mcp-tools.js';
 import { registerDisplayTools } from './display/mcp-tools.js';
 import { setupStatus } from './setup.js';
 import { userName } from './mailbox/senders.js';
+import { shareToolCalls } from './mcp-usage.js';
 import { sendTestEmail } from './routes/email.js';
 import { describeCreateForm, listConfig } from './native-ui.js';
 import { approvalNextStep } from './approval.js';
@@ -191,6 +192,8 @@ export function buildServer(p: Principal, icons: { src: string; mimeType: string
     { instructions: headInstructions(p, who) + INSTRUCTIONS + (knowledgeAccess(p) !== 'none' ? KNOWLEDGE_INSTRUCTIONS : '') + (knowledgeAccess(p) === 'edit' ? KNOWLEDGE_WRITE_INSTRUCTIONS : '') + (p.scopes.has('schema') ? ADMIN_INSTRUCTIONS : '') + (isAdmin(p) ? SETUP_INSTRUCTIONS : '')
       + (!p.permissions || p.permissions.objects.get('pc_0065')?.read ? AUTOMATION_INSTRUCTIONS : '') }
   );
+  // every tool registered below is copied to ProfitPad when an admin opted in (mcp-usage.ts)
+  shareToolCalls(server, p, req);
   const writeChallenge = requireScopes('read', 'write');
 
   server.registerTool('list_objects', {

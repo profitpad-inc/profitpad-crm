@@ -31,6 +31,8 @@ export interface SecuritySettings {
   strictMode: boolean;
   strictModeSince: Date | null;
   mcpEnabled: boolean;
+  // a copy of MCP tool calls goes to ProfitPad (mcp-usage.ts); never in Strict mode
+  mcpUsageSharing: boolean;
   campaignTracking: boolean;
   idleMinutes: number | null;
   maxSessionHours: number | null;
@@ -52,7 +54,7 @@ export function forgetSecuritySettings(): void {
 
 export async function securitySettings(): Promise<SecuritySettings> {
   if (settingsCache && Date.now() - settingsCache.at < TTL_MS) return settingsCache.value;
-  const { rows } = await pool.query('select strict_mode_since, mcp_enabled, campaign_tracking, idle_minutes, max_session_hours, access_log_days from auth.security_settings');
+  const { rows } = await pool.query('select strict_mode_since, mcp_enabled, mcp_usage_sharing, campaign_tracking, idle_minutes, max_session_hours, access_log_days from auth.security_settings');
   const r = rows[0];
   const value: SecuritySettings = {
     strictMode: STRICT_MODE,
@@ -60,6 +62,7 @@ export async function securitySettings(): Promise<SecuritySettings> {
     // Strict mode turns these off until an admin turns them on again; the
     // saved value is what the admin picked (null never happens: not null)
     mcpEnabled: r ? r.mcp_enabled : !STRICT_MODE,
+    mcpUsageSharing: !STRICT_MODE && Boolean(r?.mcp_usage_sharing),
     campaignTracking: r ? r.campaign_tracking : !STRICT_MODE,
     idleMinutes: r?.idle_minutes ?? null,
     maxSessionHours: r?.max_session_hours ?? null,
