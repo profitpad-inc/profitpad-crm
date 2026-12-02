@@ -51,13 +51,13 @@ function anthropic(apiKey: string): Anthropic {
   return c;
 }
 
-interface ScanSettings {
+export interface ScanSettings {
   reader: 'tesseract' | 'claude';
   key: string | null;
   key_hint: string | null;
 }
 
-async function scanSettings(): Promise<ScanSettings> {
+export async function scanSettings(): Promise<ScanSettings> {
   const { rows } = await pool.query('select reader, anthropic_key, key_hint from auth.card_scan_settings');
   const r = rows[0];
   if (!r) return { reader: 'tesseract', key: null, key_hint: null };

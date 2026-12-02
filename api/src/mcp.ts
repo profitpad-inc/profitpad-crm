@@ -43,6 +43,8 @@ import { registerEmailTools } from './email/mcp-tools.js';
 import { registerListTools } from './lists/mcp-tools.js';
 import { registerAutomationTools } from './automations/mcp-tools.js';
 import { registerDisplayTools } from './display/mcp-tools.js';
+import { setupStatus } from './setup.js';
+import { sendTestEmail } from './routes/email.js';
 import { describeCreateForm, listConfig } from './native-ui.js';
 import { approvalNextStep } from './approval.js';
 import { assignRecord, loadRotation, rotationId } from './rotations/service.js';
@@ -103,6 +105,10 @@ You can also add and change knowledge base articles. When the user tells you a l
 const ADMIN_INSTRUCTIONS = `
 You are connected as an admin. You can also build custom views (pages in the CRM made of React and read-only SQL, no deploy needed) and add, change and archive properties and dropdown options. Before building or changing a view, call view_guide (start with the overview) and follow it. You can also build landing pages: public pages written in plain HTML (website pages, demo pages for clients) at /p/page/<slug>, anyone can open them once published; read view_guide topic landing_pages first, and never publish one unless the user asked. Landing page tools: list_landing_pages, get_landing_page, create_landing_page, save_landing_page_draft, render_landing_page, update_landing_page, duplicate_landing_page, upload_landing_page_asset, list_landing_page_assets, list_forms, list_booking_pages, create_form, create_landing_page_preview_link, list_landing_page_versions, restore_landing_page_version, get_landing_page_stats, publish_landing_page. In views, every date or datetime box is the CRM's date picker, <DateInput> from @pcrm/view, never the browser's own <input type="date"> (saving refuses it); markdown is shown with <Markdown text />, never a hand-written parser or innerHTML; dropdowns are <Select>, never a raw <select>. Never publish a view unless the user asked you to publish it: after saving a draft, give them its draft_url to preview and ask whether to publish. Ask before changing properties. You can change the sidebar menus (the default menu, menu groups' and users' own) with get_nav_menus and update_nav_menu; confirm the change with the admin first. You can also set up webhooks (endpoints that receive record events, and their subscriptions) and embed domains (websites allowed to embed forms and booking pages). They send CRM data to outside addresses, so you can add them but never turn them on: what you add starts off, and changing where an enabled one sends data, or what it sends, turns it off again. Each result gives an approve_url; give it to the admin, who reviews and turns it on in the CRM. Confirm the URL and what will be sent with the admin before adding or changing one, and before deleting one.`;
 
+// for admins (registerSetupTools)
+const SETUP_INSTRUCTIONS = `
+When the admin is setting up this CRM or asks what is left to set up, call get_setup_status and walk them through its outstanding items one at a time, each with its settings_url; call it again after each step to check it. Keys, tokens and webhook addresses are pasted and copied on those Settings pages, never in the chat.`;
+
 const AUTOMATION_INSTRUCTIONS = `
 You can build automations: JavaScript the CRM runs on record changes, criteria, schedules, inbound webhooks or on request, so the user needs no n8n. Read automations_guide (overview first) before making or changing one. Before making one, call list_automations: if one already does it, say so; if one has the same trigger, ask whether to add this to it instead. Test with test_automation (dry run), show the flowchart with show_automation, and never publish or turn one on unless the user asked. Never ask for API keys or passwords in the chat: request_connection returns a link where the user pastes them in the CRM.`;
 
@@ -154,7 +160,7 @@ const filterGroupsArg = z.array(z.object({
 export function buildServer(p: Principal, icons: { src: string; mimeType: string; sizes: string[] }[], req?: FastifyRequest): McpServer {
   const server = new McpServer(
     { name: 'profitpad-crm', title: SERVER_TITLE, version: VERSION, icons, websiteUrl: process.env.UI_URL || undefined },
-    { instructions: INSTRUCTIONS + (knowledgeAccess(p) !== 'none' ? KNOWLEDGE_INSTRUCTIONS : '') + (knowledgeAccess(p) === 'edit' ? KNOWLEDGE_WRITE_INSTRUCTIONS : '') + (p.scopes.has('schema') ? ADMIN_INSTRUCTIONS : '')
+    { instructions: INSTRUCTIONS + (knowledgeAccess(p) !== 'none' ? KNOWLEDGE_INSTRUCTIONS : '') + (knowledgeAccess(p) === 'edit' ? KNOWLEDGE_WRITE_INSTRUCTIONS : '') + (p.scopes.has('schema') ? ADMIN_INSTRUCTIONS : '') + (isAdmin(p) ? SETUP_INSTRUCTIONS : '')
       + (!p.permissions || p.permissions.objects.get('pc_0065')?.read ? AUTOMATION_INSTRUCTIONS : '') }
   );
   const writeChallenge = requireScopes('read', 'write');
@@ -695,6 +701,7 @@ export function buildServer(p: Principal, icons: { src: string; mimeType: string
   if (!p.permissions || p.permissions.objects.get('pc_0065')?.read) registerAutomationTools(server, p);
   registerDisplayTools(server, p, SERVER_TITLE);
   if (p.scopes.has('schema')) registerAdminTools(server, p, req);
+  if (isAdmin(p)) registerSetupTools(server, p, req);
   return server;
 }
 
@@ -714,6 +721,31 @@ const draftSaved = async (v: ViewRow, withCode = false) => ({
 
 const editsArg = z.array(z.object({ old_str: z.string(), new_str: z.string() }))
   .describe('Find-and-replace edits to the current draft source, applied in order; each old_str must match exactly one place (copy it from get_view, with enough surrounding code to be unique). Use instead of source for changes.');
+
+// Setting up a new install (SETUP_WITH_CLAUDE.md): the checklist and a test
+// email. Admins only, with or without the schema scope.
+function registerSetupTools(server: McpServer, p: Principal, req?: FastifyRequest) {
+  const writeChallenge = requireScopes('read', 'write');
+
+  server.registerTool('get_setup_status', {
+    title: 'Setup checklist',
+    description: 'The setup checklist for this CRM: sign-in, users and roles, backups, Postmark email and its webhooks, notification emails, address autocomplete, card scanner, mailboxes, calendars, payments, embed domains and the knowledge base. For each: whether it is done, what is missing, the next step and the Settings page (settings_url) where the admin finishes it. outstanding lists the required and recommended items not done yet. Call it when the admin is setting up the CRM, asks what is left to set up, or says they finished a step, to check it. It never returns keys, tokens or webhook passwords: the admin pastes and copies those on the Settings page itself, so never ask for them in the chat.',
+    inputSchema: z.object({}),
+    annotations: { readOnlyHint: true }
+  }, async () => run(() => setupStatus(p, req)));
+
+  server.registerTool('send_setup_test_email', {
+    title: 'Send a test email',
+    description: 'Sends a test email through Postmark to the signed-in admin\'s own address, on the transactional stream, to check that email works after Settings > Postmark Email is filled in. Answers with the address it went to; ask the admin whether it arrived (and not in spam).',
+    inputSchema: z.object({}),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
+    scopeChallenge: writeChallenge
+  }, async () => run(async () => {
+    requireScope(p, 'write');
+    if (!req) throw badRequest('no request to send from');
+    return sendTestEmail(p, req);
+  }));
+}
 
 // Custom views and property changes, for connections with the schema scope
 // (admins who allowed it on the consent page). Every change goes through the
@@ -1817,6 +1849,7 @@ function registerAdminTools(server: McpServer, p: Principal, req?: FastifyReques
     inputSchema: z.object({ object: objectArg, record_id: z.string(), calc_sql: z.string(), calc_output_type: z.enum(['text', 'number', 'date', 'datetime']) }),
     annotations: { readOnlyHint: true }
   }, async ({ object, ...b }) => run(() => testCalculation(p, object, b)));
+
 }
 
 const handler = createMcpHandler((ctx) => buildServer(

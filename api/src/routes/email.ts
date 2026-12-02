@@ -117,6 +117,25 @@ export async function sendCampaignTest(p: Principal, id: string, contactId: unkn
   return { sent_to: sent.join(', '), sent, drawn_for: out.contact_id };
 }
 
+// A test email to the signed-in user, on the transactional stream (Settings >
+// Email's Send test, and the MCP's send_setup_test_email). Callers check that
+// they are an admin.
+export async function sendTestEmail(p: Principal, req: FastifyRequest): Promise<{ sent_to: string; message_id: string }> {
+  const to = await myEmail(p);
+  const s = await loadEmailSettings();
+  const res = await sendEmail({
+    to,
+    subject: 'Test email from the CRM',
+    html: await transactionalLayout(
+      '<p style="margin:0">This test came from the CRM through Postmark. If you are reading it, transactional email works.</p>',
+      { logoUrl: `${apiBaseUrl(req)}/icon-512.png`, mailingAddress: s.mailing_address, footer: s.transactional_footer }
+    ),
+    text: 'This test came from the CRM through Postmark. If you are reading it, transactional email works.',
+    tag: 'test'
+  });
+  return { sent_to: to, message_id: res.message_id };
+}
+
 export async function emailRoutes(app: FastifyInstance) {
   // ---- Settings → Email ----
 
@@ -155,19 +174,7 @@ export async function emailRoutes(app: FastifyInstance) {
   app.post('/v1/email/test', async (req) => {
     const p = req.principal!;
     requireAdminUser(p);
-    const to = await myEmail(p);
-    const s = await loadEmailSettings();
-    const res = await sendEmail({
-      to,
-      subject: 'Test email from the CRM',
-      html: await transactionalLayout(
-        '<p style="margin:0">This test came from the CRM through Postmark. If you are reading it, transactional email works.</p>',
-        { logoUrl: `${apiBaseUrl(req)}/icon-512.png`, mailingAddress: s.mailing_address, footer: s.transactional_footer }
-      ),
-      text: 'This test came from the CRM through Postmark. If you are reading it, transactional email works.',
-      tag: 'test'
-    });
-    return { sent_to: to, message_id: res.message_id };
+    return sendTestEmail(p, req);
   });
 
   // ---- subscription types (topics contacts can leave one at a time) ----

@@ -11,6 +11,10 @@ MIT licensed.
 
 ## Setting up the CRM
 
+**The easy way: set it up with Claude.** Download [SETUP_WITH_CLAUDE.md](SETUP_WITH_CLAUDE.md), attach it to a new conversation with Claude (claude.ai, the desktop app or Claude Code) and say "Set up my CRM". Claude walks you through everything, one step at a time: buying the server, DNS, Google sign-in, the install, connecting Claude to the CRM, your team, backups, Postmark email, address autocomplete and the rest. Once the CRM is connected, Claude checks each step itself through the CRM's setup checklist.
+
+Or by hand:
+
 1. [Get a server](https://github.com/profitpad-inc/profitpad-crm#1-get-a-server)
 2. [Install Docker](https://github.com/profitpad-inc/profitpad-crm#2-install-docker)
 3. [Point your address at the server](https://github.com/profitpad-inc/profitpad-crm#3-point-your-address-at-the-server)
@@ -65,9 +69,9 @@ The installer asks for your address, which sign-in to use (Google, Microsoft or 
 
 The installer leaves ports 80 and 443 free, so your reverse proxy can serve your address over HTTPS and forward it to the CRM's port. With nginx:
 
-1. Copy [`deploy/install/nginx-proxy.conf`](deploy/install/nginx-proxy.conf) into your nginx sites and set your address and the CRM's port in it.
-2. Enable the site and reload nginx.
-3. Run `certbot --nginx` to get the certificate.
+1. Get the certificate first: `sudo certbot certonly --nginx -d crm.example.com`.
+2. Copy [`deploy/install/nginx-proxy.conf`](deploy/install/nginx-proxy.conf) into your nginx sites and set your address and the CRM's port in it (its comments walk through it).
+3. Enable the site and reload nginx: `sudo nginx -t && sudo systemctl reload nginx`. Do not run plain `certbot --nginx` on this file: it adds TLS settings nginx then refuses as duplicates.
 
 Then open your address and sign in with the admin's Google or Microsoft account. That's the whole install.
 

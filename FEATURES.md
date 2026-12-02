@@ -1,0 +1,119 @@
+# ProfitPad CRM features
+
+A plain list of what the CRM does. Keep it up to date: when a feature is added, changed or removed, update this file in the same change.
+
+## Records and data model
+
+- Built-in objects: contacts, companies, deals, tickets, services, products, line items, quotes, invoices, payments, carts, orders, calls and meetings, emails, notes, tasks, files, forms and form submissions, booking pages, marketing events, object events, lists, email campaigns, landing pages, document templates
+- Custom objects with their own properties, icons and aliases
+- Typed properties (text, numbers, dates, dropdowns, phone, address, files, multi-value and more), each a real database column
+- Shared option lists that several dropdowns can use
+- Calculated properties, recalculated live and in a nightly full run at a time the admin picks
+- Associations between any records, with association labels
+- Line items on quotes, invoices and deals
+- Multi-currency: any currency as the base, exchange rates kept up to date
+- Phone numbers checked and formatted with Google's libphonenumber
+- Address autocomplete through Google Places
+- Record history: every change kept, with who made it and how
+- Merge duplicate records, side by side
+- Recycle bin, clone, bulk edit and bulk delete (in the background for large sets)
+- Import from CSV or Excel, with import history
+- Export to CSV or Excel, with export history
+- Static and dynamic lists (filters, refreshed on a schedule)
+- Owner rotations (round robin assignment with a log and report)
+
+## Working in the CRM
+
+- Table view per object: view tabs, column picker, sorting, search, advanced filters, all kept in the URL
+- Record pages: properties, activity stream, association cards, paged for large records
+- Live updates on record pages when someone else changes a record
+- Side panel for creating records
+- Activities: calls, meetings, emails, notes and tasks, logged on records
+- Comments on activities, with @mentions and a Mentions inbox
+- Snippets: saved text pulled into any text box by typing #
+- Global search palette
+- File storage, file viewer and PDF preview
+- Notification emails (tasks assigned, mentions)
+- Phone layout with a bottom hotbar and tabbed record pages; tablet layout
+- Light, dark and match-device themes; brand colors and logo
+
+## Customization
+
+- Custom views: pages admins build through their AI, with no deploy (dashboards, tools, calculators, reports)
+- Customizable navigation: default menu, menus per group, personal menus, menu groups, More menu, mobile hotbar
+- Object and property settings, icons, aliases
+- Packages that add a whole industry setup at once (Defense, Healthcare)
+
+## Automations
+
+- Built-in automations tool that can replace Zapier or n8n
+- Triggers: record changes, criteria, schedules, inbound webhooks, or on request (views, other automations, the MCP, Run now)
+- Saved connections to outside services, called from automation code
+- General AI action (Anthropic, OpenAI or Gemini, with the tenant's own key)
+- Sandboxed runs, execution history, replay, versions and restore, flowchart of each automation
+- Automations shown on the record pages they act on
+- Outbound webhooks (endpoints and subscriptions, delivery log) and inbound webhook sources
+
+## Email
+
+- Native Gmail and Outlook (Google Workspace and Microsoft 365) integration
+- Write and send email from record pages as yourself or from shared mailboxes, with aliases, scheduling, attachments and templates
+- Automatic logging of email exchanged with contacts, grouped into threads
+- Email signatures
+- Email templates
+- Email campaigns through Postmark: multi-step, A/B variants, test sends, audience counts, tracking
+- Email subscription types and unsubscribe pages
+
+## Meetings and calendars
+
+- Meetings booker: public booking pages with several meeting lengths, buffers, notice and daily limits, before and after questions
+- Google Calendar and Microsoft 365 calendar connections, with Meet, Teams and Zoom links
+- Cancel and reschedule links for booked meetings
+- Booking pages embeddable on other websites
+- Meetings with contacts logged automatically from everyone's calendar
+- Meeting recordings and transcripts from Zoom, Meet and Teams
+
+## Sales documents and payments
+
+- Quotes with a customer link, e-signature, signing fields, accept and decline
+- Document templates (Liquid HTML) for quotes, with PDFs, barcodes and QR codes
+- Invoices with a customer link
+- Native Stripe integration (Stripe Connect): cards, bank debits, deposits or full payment
+- Interac e-Transfer payments confirmed by staff
+- Paid quotes create their invoice automatically
+
+## Marketing and website
+
+- Website and landing pages: drafts, versions, preview links, publishing, assets
+- Forms: form builder, conditions, custom HTML, hosted page or embedded on any website, spam protection
+- UTM and campaign tracking on form submissions
+- Page view analytics for websites and landing pages, tied to contacts
+- Tracking consent banner (GDPR)
+- Marketing events and participations
+
+## Business card scanner
+
+- Scan a business card with the phone camera; AI reads it, matches existing contacts and companies, and creates new ones
+- Several people on one card
+- Trade Show Mode
+
+## AI
+
+- MCP server: connect Claude or another AI client to the CRM, acting as the signed-in user
+- Guided setup with Claude: SETUP_WITH_CLAUDE.md walks a new installer from buying the server to email and address autocomplete; once connected, the MCP's setup checklist (get_setup_status) checks each step and links its Settings page, and send_setup_test_email checks Postmark
+- Admins customize the CRM (views, automations, landing pages, forms, templates, properties) through their AI
+- Knowledge base: articles about the business that people and AI agents read
+- AI reporting with read-only access to a reporting schema
+
+## Security and compliance
+
+- Google and Microsoft sign-in
+- Roles, teams, permissions and sharing rules
+- API keys and OAuth for connected apps
+- Admin approval before any integration sends data out
+- Security log
+- Strict mode for sensitive data: vendor agreements, allowed hosts, access log, PHI fields hidden until revealed, break-glass emergency access
+- Idle sign-out, "Sign in as" with a banner and notification
+- GDPR tools: erase a contact, export one person's data
+- Browser autofill blocked
+- Self-hosting from published Docker images with an install script

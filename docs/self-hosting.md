@@ -2,6 +2,8 @@
 
 How to run your own copy of ProfitPad on one Linux server, from published images: nothing to clone or build. Any server with Docker works (a Google Cloud, AWS or other VM, or your own machine).
 
+Rather be walked through it? [SETUP_WITH_CLAUDE.md](../SETUP_WITH_CLAUDE.md) is a file to give Claude: it guides you through all of this, step by step, and once the CRM is connected to Claude it checks each step through the MCP's setup checklist.
+
 Storing health records (PHI)? Work through [hipaa.md](hipaa.md) as well: it is the checklist for the cloud account, the server, sign-in, Strict mode and integrations.
 
 Taking an install down for good (a client leaving)? [offboarding.md](offboarding.md): a full export for the client, `install.sh --destroy` on the server, the bucket, logs, disks and snapshots, and a certificate of destruction.
@@ -320,7 +322,7 @@ opens a superuser shell on the server. To reach the database from your own compu
 
 - **Calendars (meeting booker).** Google: enable the Calendar API, add the scopes `https://www.googleapis.com/auth/calendar.freebusy`, `.../calendar.events` and `.../calendar.calendarlist.readonly` to the consent screen, and the redirect URI `https://crm.example.com/v1/calendar/google/callback`. Microsoft: add the delegated Graph permissions `Calendars.ReadWrite` and `offline_access` and the redirect URI `https://crm.example.com/v1/calendar/microsoft/callback`. Set `CALENDAR_GOOGLE_DOMAINS` to your Google domain.
 - **Payments.** A Stripe account with Connect turned on, a webhook for connected accounts to `https://crm.example.com/v1/stripe/webhook` (events `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `charge.refunded`, `charge.dispute.created`, `charge.dispute.closed`), then `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` in `.env`.
-- **AI assistants (MCP).** Nothing to install: connect a client to `https://crm.example.com/mcp`; the address is also on Settings > Connected apps.
+- **AI assistants (MCP).** Nothing to install: connect a client to `https://crm.example.com/mcp`; the address is also on Settings > Connected apps. An admin's connection also gets `get_setup_status`, the setup checklist (what is done, what is missing and the Settings page for each, never any secrets), and `send_setup_test_email`.
 - **Business card scanning** works out of the box with Tesseract; an admin can add an Anthropic API key in Settings > Card scanner, for better results.
 - **Address autocomplete**: an admin adds a Google Maps key (Places API (New)) in Settings > Address autocomplete.
 - **Email (Postmark)**: marketing campaigns and one-to-one email go out through a Postmark server with a transactional and a broadcast stream, and your sending domain confirmed there (DKIM, Return-Path). An admin pastes the server token, senders and mailing address in Settings > Email, then copies the webhook address shown there into Postmark. Replies coming back into the CRM are optional (off by default, since Postmark bills each received email like a sent one): they need an inbound stream whose domain (e.g. `reply.example.com`) has an MX record to `inbound.postmarkapp.com`. Ask Postmark to let you manage unsubscribes yourself, or every campaign shows two unsubscribe links: see [Postmark and unsubscribes](#postmark-and-unsubscribes).

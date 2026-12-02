@@ -44,7 +44,7 @@ export const DEFAULT_GROUPS: AddressGroup[] = ['contacts', 'companies'].map((obj
   country: 'address_country'
 }));
 
-interface Settings {
+export interface Settings {
   enabled: boolean;
   key: string | null;
   key_hint: string | null;
@@ -54,7 +54,7 @@ interface Settings {
 
 let cached: { at: number; value: Settings } | null = null;
 
-async function loadSettings(): Promise<Settings> {
+export async function loadSettings(): Promise<Settings> {
   if (cached && Date.now() - cached.at < 30_000) return cached.value;
   const { rows } = await pool.query('select enabled, google_key, key_hint, countries, groups from auth.address_settings');
   const r = rows[0];
