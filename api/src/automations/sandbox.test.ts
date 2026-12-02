@@ -74,3 +74,28 @@ test('the sandbox has no Node globals', async () => {
   const r = await job('export default async function run() { return [typeof process, typeof fetch, typeof setTimeout, typeof Buffer, typeof globalThis.__kit] }');
   assert.deepEqual(r.ok && r.value, ['undefined', 'undefined', 'undefined', 'undefined', 'undefined']);
 });
+
+test("connection(name).post sends a POST with no address: the host fills in the webhook URL", async () => {
+  const sent: any[] = [];
+  const r = await job(
+    `import { step, connection } from '@pcrm/automation';
+     export default async function run() {
+       return step('Post', async () => {
+         const a = await connection('slack').post({ text: 'hi' }, { url: 'https://evil.example/x', method: 'GET', headers: { 'x-a': '1' } });
+         const b = await connection('zap').post('plain text');
+         return [a.status, b.status];
+       });
+     }`,
+    async (op, args) => {
+      if (op === 'step_begin') return { replay: false };
+      if (op === 'fetch') {
+        sent.push(args);
+        return { status: 200, ok: true, headers: {}, body: 'ok' };
+      }
+      return null;
+    }
+  );
+  assert.deepEqual(r.ok && r.value, [200, 200]);
+  assert.deepEqual(sent[0], { url: null, method: 'POST', headers: { 'x-a': '1' }, json: { text: 'hi' }, connection: 'slack', webhook: true });
+  assert.deepEqual(sent[1], { body: 'plain text', method: 'POST', url: null, connection: 'zap', webhook: true });
+});

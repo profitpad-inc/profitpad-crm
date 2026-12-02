@@ -7,7 +7,7 @@ import { pipeline } from 'node:stream/promises';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { pool, quoteIdent, withTx, type Db } from './db.js';
 import { ApiError, badRequest, notFound } from './errors.js';
-import { apiBaseUrl, isSuperAdmin, phiFilesFilter, propertyAccess, recordFilter, requireObjectPermission, requireRecentSignIn, requireScope, type AccessMode, type Principal } from './auth.js';
+import { apiBaseUrl, isSuperAdmin, publicApiUrl, phiFilesFilter, propertyAccess, recordFilter, requireObjectPermission, requireRecentSignIn, requireScope, type AccessMode, type Principal } from './auth.js';
 import { getObject, getProperty, getRegistry, type ObjectDef } from './registry.js';
 import { STRICT_MODE } from './strict-mode.js';
 import { logRecordRead } from './access-log.js';
@@ -235,6 +235,21 @@ function signedUrl(req: FastifyRequest, id: string, download: boolean, phi = fal
   };
 }
 
+// A signed link that shows an image file inline, for a record card in an AI
+// chat (display/cards.ts): the caller already read the record whose file
+// property holds it. Lasts a week (rounded to the day, so a card drawn again
+// gets the same link) so the chat can still show it later. Null when the file
+// is not a ready, active, non-PHI image, or PUBLIC_API_URL is not set (no
+// request to take the API's address from).
+const IMAGE_LINK_DAYS = 7;
+const DAY = 24 * HOUR;
+export async function signedImageLink(db: Db, id: string): Promise<string | null> {
+  if (!publicApiUrl || STRICT_MODE) return null;
+  const f = await loadFile(db, id);
+  if (!f || !isReady(f) || f.record_status !== 'active' || isPhi(f) || !f.mime_type || !/^image\/(png|jpeg|gif|webp|avif)$/.test(f.mime_type)) return null;
+  const exp = (Math.ceil(Date.now() / 1000 / DAY) + IMAGE_LINK_DAYS) * DAY;
+  return `${publicApiUrl}/v1/files/${f.id}/raw?d=0&exp=${exp}&sig=${sign(f.id, exp, '0')}`;
+}
 function signatureOk(id: string, q: { d?: string; exp?: string; sig?: string }): boolean {
   const exp = Number(q.exp);
   if (!Number.isInteger(exp) || exp * 1000 <= Date.now() || (q.d !== '0' && q.d !== '1') || typeof q.sig !== 'string') return false;

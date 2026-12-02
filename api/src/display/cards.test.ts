@@ -104,7 +104,7 @@ test('the markdown fallback has the same content as the card', () => {
       highlights: [{ api_name: 'amount', label: 'Amount', value: { text: '$5,000.00', tone: 'money' } }, { api_name: 'stage', label: 'Stage', value: null }],
       details: [],
       associations: [{ object: 'companies', label: 'Companies', icon: '', more: true, records: [{ id: '2', name: 'Acme', initials: 'A', url: 'https://crm.example.com/objects/companies/2' }] }],
-      created: { text: 'Nov 20, 2026, 3:05 PM UTC', iso: '2026-11-20T15:05:00.000Z' }, updated: null
+      created: { text: 'Nov 20, 2026, 3:05 PM UTC', iso: '2026-11-20T15:05:00.000Z' }, updated: null, image: null, note: null
     }
   };
   const md = recordMarkdown(record);
@@ -113,6 +113,13 @@ test('the markdown fallback has the same content as the card', () => {
   assert.match(md, /\| Stage \| -- \|/);
   assert.match(md, /\*\*Companies:\*\* \[Acme\]\(.*\) and more/);
   assert.match(md, /\n\n_Created Nov 20, 2026, 3:05 PM UTC_$/);
+  assert.doesNotMatch(md, /!\[/);
+  // a card scan shown as its contact: the photo and how it was reached
+  const scanned = recordMarkdown({
+    ...record,
+    record: { ...record.record, image: { url: 'https://api.example.com/v1/files/0000000010/raw?d=0&exp=1&sig=x', label: 'Business card' }, note: 'This card was scanned again.' }
+  });
+  assert.match(scanned, /\n_This card was scanned again\._\n\n!\[Business card\]\(https:\/\/api\.example\.com\/v1\/files\/0000000010\/raw\?d=0&exp=1&sig=x\)\n/);
 
   const list: ListCard = {
     ...frame, view: 'records', object, title: 'Open deals', total: 12, next: 'MTA', list_url: 'https://crm.example.com/objects/deals',

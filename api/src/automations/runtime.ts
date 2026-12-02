@@ -14,7 +14,7 @@ import { loadAutomation, loadVersion, type AutomationRow, type VersionParts } fr
 import { scopeText, type Scope } from './model.js';
 import { runInSandbox } from './sandbox.js';
 import { AUTOMATION_HEADER, issueRunToken, revokeRunToken } from './tokens.js';
-import { hostAllowed, useConnection, withCredentials } from './connections.js';
+import { hostAllowed, scrubWebhookUrl, useConnection, webhookTarget, withCredentials } from './connections.js';
 import { runAi } from './ai.js';
 import { requireAllowedHost } from '../strict-mode.js';
 import { once } from '../request-ids.js';
@@ -335,7 +335,17 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
     }
     case 'fetch': {
       const method = String(a.method ?? 'GET').toUpperCase();
-      const url = publicHttpsUrl(String(a.url ?? ''));
+      let conn: Awaited<ReturnType<typeof useConnection>> | null = null;
+      if (a.connection) {
+        e.need({ kind: 'connection', name: String(a.connection) }, `connection('${a.connection}')`);
+        conn = await useConnection(String(a.connection));
+      }
+      // a webhook_url connection: the stored secret is the address, so the
+      // code gives none (connection(name).post) and never learns it
+      const hook = conn?.type === 'webhook_url' ? conn : null;
+      if (a.webhook && !hook) throw badRequest(`connection "${a.connection}" is not a webhook URL connection: use connection('${a.connection}').fetch(url, {...})`);
+      if (hook && !a.webhook) throw badRequest(`connection "${hook.name}" is a webhook URL: post to it with connection('${hook.name}').post({...}), without an address`);
+      const url = hook ? webhookTarget(hook) : publicHttpsUrl(String(a.url ?? ''));
       if (!url) throw badRequest('fetch needs a public https URL');
       const host = url.hostname.toLowerCase();
       const headers: Record<string, string> = {};
@@ -345,32 +355,41 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
         body = JSON.stringify(a.json);
         headers['content-type'] ??= 'application/json';
       } else if (typeof a.body === 'string') body = a.body;
-      let conn: Awaited<ReturnType<typeof useConnection>> | null = null;
-      if (a.connection) {
-        e.need({ kind: 'connection', name: String(a.connection) }, `connection('${a.connection}')`);
-        conn = await useConnection(String(a.connection));
+      if (conn) {
         if (!hostAllowed(host, conn.allowed_hosts)) throw forbidden(`connection "${conn.name}" may only be sent to ${conn.allowed_hosts.join(', ')}, not ${host}`);
       } else {
         e.need({ kind: 'fetch', host }, `fetch('${url.origin}')`);
       }
       // Strict mode: only allowed domains (Settings > Security), checked before
-      // dry runs too, and again for each redirect below
-      await requireAllowedHost(url.href, 'fetch');
+      // dry runs too, and again for each redirect below. Only the origin is
+      // passed: the message names the host, and a webhook URL's path is secret
+      await requireAllowedHost(hook ? url.origin : url.href, 'fetch');
       const writes = method !== 'GET' && method !== 'HEAD';
       if (writes) e.inStep(`fetch ${method} ${url.origin}`, true);
-      const shownUrl = `${url.origin}${url.pathname}`;
+      // what history, errors and the code see of the address: for a webhook
+      // URL the host only, since everything after it is the secret
+      const shownUrl = hook ? `${url.origin}/…` : `${url.origin}${url.pathname}`;
       const name = `${method} ${shownUrl}`;
       if (writes && e.run.dry_run) {
         return call(e, 'fetch', name, async () => ({ value: { dry_run: true, method, url: shownUrl }, status: 'dry_run', summary: { method, host, dry_run: true }, detail: { body: a.json ?? a.body ?? null } }));
       }
+      const scrub = (text: string) => (hook ? scrubWebhookUrl(text, url) : text);
       return call(e, 'fetch', name, async () => {
         const sendUrl = new URL(url.toString());
         if (conn) withCredentials(conn, sendUrl, headers);
-        const res = await fetchPublic(sendUrl.toString(), { method, headers, body: body ?? null, maxBytes: 5 * 1024 * 1024, timeoutMs: 30_000, maxRedirects: conn ? 0 : 3,
-          checkRedirect: (next) => requireAllowedHost(next.href, 'redirect')
-        });
+        let res: Awaited<ReturnType<typeof fetchPublic>>;
+        try {
+          res = await fetchPublic(sendUrl.toString(), { method, headers, body: body ?? null, maxBytes: 5 * 1024 * 1024, timeoutMs: 30_000, maxRedirects: conn ? 0 : 3,
+            checkRedirect: (next) => requireAllowedHost(next.href, 'redirect')
+          });
+        } catch (err) {
+          // an error from the network must not carry a webhook URL into the
+          // run history or back to the code
+          if (hook && err instanceof Error) err.message = scrub(err.message);
+          throw err;
+        }
         const type = res.headers['content-type'] ?? '';
-        let out: unknown = res.body.toString('utf8');
+        let out: unknown = scrub(res.body.toString('utf8'));
         if (/json/i.test(type)) {
           try {
             out = JSON.parse(out as string);
@@ -378,7 +397,8 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
             // left as text
           }
         }
-        const value = { status: res.status, ok: res.status < 400, headers: res.headers, body: out };
+        const resHeaders = hook ? Object.fromEntries(Object.entries(res.headers).map(([k, v]) => [k, scrub(v)])) : res.headers;
+        const value = { status: res.status, ok: res.status < 400, headers: resHeaders, body: out };
         return { value, summary: { method, host, status: res.status, bytes: res.body.length }, detail: { request: { method, url: shownUrl, body: a.json ?? a.body ?? null }, response: { status: res.status, body: out } } };
       });
     }

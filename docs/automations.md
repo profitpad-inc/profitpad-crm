@@ -47,6 +47,7 @@ export default async function run({ record }) {
 - `branch(name, condition, { yes, no })`: a named decision, drawn as a diamond in the flowchart. Plain `if` still works but is not drawn.
 - `query(name, params)`: read-only SQL declared in the automation's queries, same format and checks as view queries (`meta.analyze_view_query`, `:name` binds), run as `pc_view_reader` under row-level security.
 - `api.get/post/patch/delete(path, body)`: the CRM API, with the run's token (see "Permissions"). Never over the internet.
+- `connection(name).post(data)`: for a `webhook_url` connection (see "Credentials"), posts JSON to the stored webhook URL, which the code never sees.
 - `connection(name).fetch(url, options)`: outside APIs, with the connection's credentials added server side. Plain `fetch` to hosts without a connection is allowed for public, keyless calls, with the existing `isBlockedAddress` check.
 - `ai(prompt, { schema, model, tools: ['web_search'], maxTokens })`: the general AI action (see below).
 - `scheduleRun(at, payload)`: start another run of this automation later (for "remind me in 3 days" without a long-running run).
@@ -153,6 +154,8 @@ Writes go through the API's own routes in process (Fastify `app.inject` or the e
 - No MCP tool has a field for a secret value. `request_connection(name, type)` creates an empty connection and answers with a link plus a sentence the AI must pass on: "Don't paste the key in this chat. Open this link, paste it there, then come back here."
 - Saving code or a handoff scans for values that look like secrets (known prefixes such as `sk-`, `whsec_`, `xoxb-`, long high-entropy strings) and refuses with the same sentence.
 - Code names connections; values never reach the isolate, the logs or the execution history.
+- **Webhook URLs** (type `webhook_url`, migration 0188): for a Slack incoming webhook, a Teams or Discord webhook, a Zapier or Make catch hook, where the address itself is the secret. The person pastes the whole URL where a key would go; it must be https on a public host name and is sealed like any other secret. Its host is checked against the connection's allowed hosts, or becomes them when none were given. Code posts with `connection('slack').post({...})`, with no address: `fetch` on such a connection and `post` on any other type are refused. The URL never reaches the isolate, and history, errors and dry runs show only its host (`POST https://hooks.slack.com/…`); anything in the answer that repeats the URL or its path is replaced with `[webhook URL]`. Strict mode's allowed domains, the private address check and the no-redirect rule for connections apply as for `fetch`. The secret scanner refuses Slack, Discord, Teams, Power Automate, Zapier and Make webhook URLs in code, queries, settings, handoffs and connection descriptions.
+- The MCP's `delete_connection` removes only a connection that has no key yet or that nothing uses (no automation's scopes, not the default AI connection, not the history export); any other is deleted by a person in Settings > Connections.
 
 ## Inbound webhook sources **(decided)**
 
@@ -220,7 +223,9 @@ Three tiers, with the lengths set in Settings > Automations:
 
 ## MCP tools
 
-`automations_guide`, `list_automations` (summaries and metadata, by folder), `get_automation` (handoff first, then metadata, code, queries), `save_automation_draft`, `publish_automation`, `revert_automation_draft`, `list_automation_versions`, `restore_automation_version`, `test_automation`, `run_automation`, `set_automation_enabled`, `list_automation_runs`, `get_automation_run`, `list_automation_enrollments`, `unenroll_records`, `show_automation`, `request_connection`, `request_webhook_source`.
+`automations_guide`, `list_automations` (summaries and metadata, by folder), `get_automation` (handoff first, then metadata, code, queries), `save_automation_draft`, `publish_automation`, `revert_automation_draft`, `list_automation_versions`, `restore_automation_version`, `test_automation`, `run_automation`, `set_automation_enabled`, `archive_automation`, `list_automation_runs`, `get_automation_run`, `list_automation_enrollments`, `unenroll_records`, `show_automation`, `request_connection`, `delete_connection`, `request_webhook_source`.
+
+`archive_automation` is how the MCP deletes one: it turns the automation off, then archives its record. Archiving the record in the CRM already stops it (only active records have live triggers, and the queue only picks up runs of active automations, so waiting runs do not wake), but leaves its state, so a restored automation that was on would run again at once; through the MCP it comes back off. Waiting and queued runs are kept either way.
 
 Before creating, the guide tells the AI to call `list_automations` and compare triggers and scopes, and to suggest extending an automation with the same trigger instead of adding one.
 

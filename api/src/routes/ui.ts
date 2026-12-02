@@ -11,7 +11,7 @@ import { clearAllowedOriginsCache, normalizeOrigin } from './public.js';
 import { ICON_NAMES } from '../icons.js';
 import { readTrackingSettings, type TrackingSettings } from '../page-views.js';
 import { photoInfo } from '../user-photos.js';
-import { idleMinutesOverride, strictModeSummary, strictImageSources } from '../strict-mode.js';
+import { idleMinutesOverride, securitySettings, strictModeSummary, strictImageSources } from '../strict-mode.js';
 
 // Admins: keys with the admin scope, or user keys whose roles include an admin role.
 export function isAdmin(p: Principal): boolean {
@@ -639,9 +639,12 @@ export async function tableViews(p: Principal, obj: ObjectDef) {
 
 export async function uiRoutes(app: FastifyInstance) {
   async function meSecurity(p: Principal) {
-    const [summary, idle, images] = await Promise.all([strictModeSummary(), idleMinutesOverride(), strictImageSources()]);
+    const [summary, idle, images, settings] = await Promise.all([strictModeSummary(), idleMinutesOverride(), strictImageSources(), securitySettings()]);
     return {
       strict_mode: summary.on,
+      // whether AI apps may connect through the MCP server (Settings >
+      // Security), so the "Connect Claude" guide can say when it is off
+      mcp_enabled: settings.mcpEnabled,
       // Strict mode: CSP sources the app may load images from besides itself
       // (the CRM's own addresses and the allowed domains, https only;
       // web/src/lib/strict-csp.ts); empty when Strict mode is off

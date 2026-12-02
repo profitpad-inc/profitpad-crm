@@ -50,6 +50,8 @@ export function compileAutomation(source: string): string {
 
 export const PASTE_WARNING = "Don't paste API keys or passwords in the chat or in the code. Open the link, paste the key there, then come back here.";
 
+const WEBHOOK_URL_FOUND = (service: string) => `a ${service} webhook URL (the URL is the secret: store it as a webhook_url connection and post with connection('<name>').post({...}))`;
+
 const SECRET_PATTERNS: [RegExp, string][] = [
   [/\bsk-(?:ant-|proj-|live_|test_)?[A-Za-z0-9_-]{20,}/, 'an API key (sk-...)'],
   [/\b(?:rk|pk)_live_[A-Za-z0-9]{16,}/, 'a Stripe live key'],
@@ -60,7 +62,14 @@ const SECRET_PATTERNS: [RegExp, string][] = [
   [/\bAIza[0-9A-Za-z_-]{35}\b/, 'a Google API key'],
   [/\bpcrm_(?:at_)?[0-9a-f]{0,8}_?[A-Za-z0-9_-]{40,}/, 'a CRM API key'],
   [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, 'a private key'],
-  [/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/, 'a signed token (JWT)']
+  [/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/, 'a signed token (JWT)'],
+  // webhook addresses that are themselves the secret: a webhook_url connection
+  [/\bhooks\.slack(?:-gov)?\.com\/(?:services|workflows|triggers)\/[A-Za-z0-9_/-]{8,}/i, WEBHOOK_URL_FOUND('Slack')],
+  [/\bdiscord(?:app)?\.com\/api\/webhooks\/\d+\/[A-Za-z0-9_-]{8,}/i, WEBHOOK_URL_FOUND('Discord')],
+  [/\b[a-z0-9-]+\.webhook\.office\.com\/webhookb2\/[^\s'"`]{8,}/i, WEBHOOK_URL_FOUND('Teams')],
+  [/\blogic\.azure\.com[^\s'"`]*[?&]sig=[A-Za-z0-9_%-]{8,}/i, WEBHOOK_URL_FOUND('Teams or Power Automate')],
+  [/\bhooks\.zapier\.com\/hooks\/catch\/\d+\/[A-Za-z0-9]{4,}/i, WEBHOOK_URL_FOUND('Zapier')],
+  [/\bhook\.(?:[a-z0-9-]+\.)?(?:make|integromat)\.com\/[A-Za-z0-9]{12,}/i, WEBHOOK_URL_FOUND('Make')]
 ];
 
 // A long run of random-looking characters in a string literal: likely a key.

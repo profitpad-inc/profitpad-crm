@@ -90,7 +90,11 @@ const __kit = {
     put: (path, body) => __call('api', { method: 'PUT', path, body: body === undefined ? null : body }),
     delete: (path) => __call('api', { method: 'DELETE', path })
   },
-  connection: (name) => ({ fetch: (url, o) => __call('fetch', Object.assign({}, o || {}, { url, connection: name })) }),
+  connection: (name) => ({
+    fetch: (url, o) => __call('fetch', Object.assign({}, o || {}, { url, connection: name })),
+    // a webhook_url connection: the stored address is the secret, so none is given
+    post: (data, o) => __call('fetch', Object.assign({}, o || {}, typeof data === 'string' ? { body: data } : { json: data === undefined ? {} : data }, { method: 'POST', url: null, connection: name, webhook: true }))
+  }),
   fetch: (url, o) => __call('fetch', Object.assign({}, o || {}, { url })),
   ai: (prompt, o) => __call('ai', Object.assign({}, o || {}, { prompt })),
   notify: (o) => __call('notify', o || {}),

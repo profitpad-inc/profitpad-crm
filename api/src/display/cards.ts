@@ -4,12 +4,13 @@ import { fileURLToPath } from 'node:url';
 import { pool } from '../db.js';
 import type { Principal } from '../auth.js';
 import { getRegistry, type ObjectDef, type PropertyDef } from '../registry.js';
-import { batchReadRecords, getRecord, searchRecords, visibleProperties, type RecordOut } from '../records.js';
+import { attachAssociations, batchReadRecords, getRecord, searchRecords, visibleProperties, type RecordOut } from '../records.js';
 import type { SearchRequest } from '../search.js';
 import { entriesOf } from '../multi-values.js';
 import { formatProperty } from '../format.js';
 import { loadTheme, tableViews } from '../routes/ui.js';
 import { ICON_NAMES } from '../icons.js';
+import { signedImageLink } from '../files.js';
 
 // Record cards for chat (MCP show_record / show_records). The CRM decides how
 // a record or a list of records looks in an AI chat, so every answer looks
@@ -219,6 +220,10 @@ export interface RecordCard extends CardFrame {
   record: {
     id: string; name: string; initials: string; subtitle: string | null; url: string | null; archived: boolean;
     highlights: Field[]; details: Field[]; associations: AssociatedGroup[]; created: Cell | null; updated: Cell | null;
+    // a photo shown on the card (a contact's business card), null when none
+    image: { url: string; label: string } | null;
+    // one line about how this record was reached (a card scan shown as its contact)
+    note: string | null;
   };
 }
 
@@ -304,7 +309,8 @@ export function withoutShownCurrency(list: PropertyDef[]): PropertyDef[] {
 }
 
 export async function buildRecordCard(
-  p: Principal, obj: ObjectDef, id: string, opts: { properties?: string[]; associations?: string[]; title: string }
+  p: Principal, obj: ObjectDef, id: string,
+  opts: { properties?: string[]; associations?: string[]; title: string; imageFile?: string | null; note?: string | null }
 ): Promise<RecordCard> {
   const reg = await getRegistry();
   const visible = visibleProperties(obj, p).filter((pr) => !skip(obj, pr));
@@ -379,8 +385,71 @@ export async function buildRecordCard(
       details: details.map(field),
       associations: associations.filter((g) => g.records.length > 0),
       created: stamp('created_at'),
-      updated: stamp('updated_at')
+      updated: stamp('updated_at'),
+      image: await cardImage(visible, props, opts.imageFile ?? null),
+      note: opts.note ?? null
     }
+  };
+}
+
+// The photo a record card shows: the one asked for, else the first image in a
+// file property, business card photos first.
+const IMAGE_PROPERTIES = ['business_card', 'card_image'];
+async function cardImage(visible: PropertyDef[], props: Record<string, unknown>, preferred: string | null): Promise<RecordCard['record']['image']> {
+  const files = visible.filter((pr) => pr.type === 'file' && !isEmpty(props[pr.api_name]))
+    .sort((a, b) => rank(a.api_name) - rank(b.api_name));
+  const tries: { id: string; label: string }[] = preferred ? [{ id: preferred, label: 'Business card' }] : [];
+  for (const pr of files.slice(0, 3)) {
+    const v = props[pr.api_name];
+    const first = Array.isArray(v) ? v[0] : v;
+    if (typeof first === 'string') tries.push({ id: first, label: pr.label });
+  }
+  for (const t of tries) {
+    const url = await signedImageLink(pool, t.id);
+    if (url) return { url, label: t.label };
+  }
+  return null;
+}
+const rank = (name: string) => {
+  const i = IMAGE_PROPERTIES.indexOf(name);
+  return i === -1 ? IMAGE_PROPERTIES.length : i;
+};
+
+// A card scan is about a person: show_record shows the contact it was saved
+// as, with the card photo. A scan never saved (the same card scanned again
+// once the contact existed) goes to the contact of the newest earlier saved
+// scan with the same name. Null when there is none the caller can read.
+export async function scanContact(p: Principal, scans: ObjectDef, id: string): Promise<{ contactId: string; imageFile: string | null; note: string | null } | null> {
+  const reg = await getRegistry();
+  const contacts = reg.byKey.get('contacts');
+  if (!contacts || contacts.record_status !== 'active' || !canRead(p, contacts)) return null;
+  const spec = [{ object: 'contacts', limit: 1 }];
+  const scan = await getRecord(pool, scans, p, id, ['name', 'card_image', 'created_at'], spec);
+  const image = Array.isArray(scan.properties.card_image) && typeof scan.properties.card_image[0] === 'string' ? scan.properties.card_image[0] : null;
+  const direct = scan.associations?.contacts?.[0]?.id;
+  if (direct) return { contactId: direct, imageFile: image, note: null };
+  const name = typeof scan.properties.name === 'string' ? scan.properties.name : '';
+  if (!name || !scan.properties.created_at || scan.via_mention) return null;
+  const earlier = await searchRecords(scans, p, {
+    filter_groups: [{ filters: [
+      { property: 'name', operator: 'eq', value: name },
+      { property: 'created_at', operator: 'lt', value: scan.properties.created_at },
+      { property: '__count', operator: 'has_property', association: { object: 'contacts' } }
+    ] }],
+    sorts: [{ property: 'created_at', direction: 'desc' }],
+    limit: 1,
+    properties: ['name']
+  });
+  const match = earlier.results[0];
+  if (!match) return null;
+  const again = await getRecord(pool, scans, p, match.id, ['name'], spec);
+  const contactId = again.associations?.contacts?.[0]?.id;
+  if (!contactId) return null;
+  const when = scan.properties.created_at ? cell(scans.properties.find((x) => x.api_name === 'created_at')!, scan.properties.created_at, scan.properties) : null;
+  return {
+    contactId,
+    imageFile: image,
+    note: `This card was scanned again${when ? ` on ${when.text}` : ''} and that scan was not saved; this is the contact an earlier scan of the same card created.`
   };
 }
 
@@ -412,6 +481,15 @@ export async function buildListCard(
     total = out.total;
     next = out.next;
   }
+  // a card scan's row opens the contact it was saved as
+  const contactsObj = obj.api_name === 'card_scans' ? (await getRegistry()).byKey.get('contacts') : undefined;
+  if (contactsObj && contactsObj.record_status === 'active' && canRead(p, contactsObj)) {
+    await attachAssociations(pool, obj, p, records, [{ object: 'contacts', limit: 1 }]);
+  }
+  const rowUrl = (r: RecordOut) => {
+    const c = r.associations?.contacts?.[0];
+    return c ? recordUrl('contacts', c.id) : recordUrl(obj.api_name, r.id);
+  };
   const [fr, objOut] = await Promise.all([frame(opts.title), cardObject(obj)]);
   const nameSort = NAME_SORTS.map((n) => visible.find((pr) => pr.api_name === n)).find((pr) => pr && sortKind(pr)) ?? null;
   const first = opts.search.sorts?.[0];
@@ -427,7 +505,7 @@ export async function buildListCard(
       const n = displayName(r.properties, r.id);
       const cells = cols.map((c) => cell(c, r.properties[c.api_name], r.properties));
       return {
-        id: r.id, name: n, initials: initials(n), url: recordUrl(obj.api_name, r.id), cells,
+        id: r.id, name: n, initials: initials(n), url: rowUrl(r), cells,
         keys: [n.toLowerCase(), ...cols.map((c, i) => sortKey(c, r.properties[c.api_name], cells[i]))]
       };
     }),
@@ -457,6 +535,8 @@ const mdName = (name: string, url: string | null, id: string) => (url ? `[${md(n
 export function recordMarkdown(card: RecordCard): string {
   const r = card.record;
   const lines = [`**${mdName(r.name, r.url, r.id)}**, ${md(card.object.label.toLowerCase())}${r.archived ? ' (archived)' : ''}${r.subtitle ? `  \n${md(r.subtitle)}` : ''}`, ''];
+  if (r.note) lines.push(`_${md(r.note)}_`, '');
+  if (r.image) lines.push(`![${md(r.image.label)}](${r.image.url})`, '');
   const rows = [...r.highlights, ...r.details];
   if (rows.length) lines.push('| Property | Value |', '| --- | --- |', ...rows.map((f) => `| ${md(f.label)} | ${mdCell(f.value)} |`), '');
   for (const g of r.associations) lines.push(`**${md(g.label)}:** ${g.records.map((x) => mdName(x.name, x.url, x.id)).join(', ')}${g.more ? ' and more' : ''}`);

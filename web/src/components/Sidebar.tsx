@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type 
 import type { LucideProps } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { Link, useLocation } from 'react-router-dom';
-import { ChevronDown, ChevronRight, Ellipsis, Eye, Folder, Keyboard, LogOut, PanelLeftClose, PanelLeftOpen, Search, Settings as SettingsIcon } from 'lucide-react';
+import { ChevronDown, ChevronRight, Ellipsis, Eye, Folder, Keyboard, LogOut, PanelLeftClose, PanelLeftOpen, Search, Settings as SettingsIcon, Sparkles } from 'lucide-react';
 import { useApp } from '../lib/app-context';
 import type { NavItem } from '../lib/api';
 import { MORE_OFF, moreGroups, objectIcon } from '../lib/display';
@@ -16,6 +16,7 @@ import { BrandMark } from './Logo';
 import { MentionsButton } from './MentionsMenu';
 import { UserAvatar } from './UserAvatar';
 import { ShortcutsHost, openShortcuts } from './ShortcutsSheet';
+import { ConnectAiModal } from './ConnectAi';
 import '../nav.css';
 
 const EXPANDED_KEY = 'pcrm.sidebarExpanded';
@@ -363,6 +364,7 @@ function UserMenu({ userName, expanded, drawer }: { userName: string; expanded: 
   // width is set in the drawer so the menu lines up with the drawer's rows;
   // byKey is true when Enter or Space opened it, the only time focus moves in.
   const [at, setAt] = useState<{ left: number; bottom: number; width?: number; byKey: boolean } | null>(null);
+  const [connecting, setConnecting] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const location = useLocation();
@@ -421,6 +423,9 @@ function UserMenu({ userName, expanded, drawer }: { userName: string; expanded: 
           <Link to="/settings" state={FRESH_TRAIL} className="user-menu-item" onClick={close}>
             <SettingsIcon size={16} strokeWidth={1.75} /> Settings
           </Link>
+          <button type="button" className="user-menu-item" onClick={() => { close(); setConnecting(true); }}>
+            <Sparkles size={16} strokeWidth={1.75} /> Connect Claude
+          </button>
           <div className="menu-label" id="user-menu-appearance">Appearance</div>
           <div className="segmented user-menu-modes" role="group" aria-labelledby="user-menu-appearance">
             {COLOR_MODES.map((m) => (
@@ -439,6 +444,8 @@ function UserMenu({ userName, expanded, drawer }: { userName: string; expanded: 
         </div>,
         document.body
       )}
+      {/* on <body>, so it doesn't pick up the sidebar's colors */}
+      {connecting && createPortal(<ConnectAiModal providerId="claude" onClose={() => setConnecting(false)} />, document.body)}
     </>
   );
 }

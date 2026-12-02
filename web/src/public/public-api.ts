@@ -87,6 +87,8 @@ export interface PublicForm {
   html?: string | null;
   definition: { fields: FormField[]; submit_label: string; success_message: string };
   theme: Record<string, string>;
+  // a draft form shown inside a landing page's draft: drawn, never sent
+  draft?: boolean;
 }
 
 export interface PhoneResult {

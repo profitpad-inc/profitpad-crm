@@ -12,13 +12,26 @@ const OVERVIEW = `# Automations
 Automations are JavaScript (or TypeScript) modules the CRM runs on record changes, criteria, schedules, inbound webhooks, or on request (Run now, the MCP, custom views, other automations). There is no builder UI: you write them. Each is a record of the object "automations" (Data in the More menu) with a draft and a published version, version history, read-only SQL queries (like custom views), its own HANDOFF.md, and execution history.
 
 ## Workflow (follow it)
-1. Ask what it should do, if unclear. Then call list_automations and compare triggers and scopes with what is asked. If one already does this, say so ("We already have X that does this"). If one has the same trigger, ask whether to add this to it instead of making a new one.
+1. Do not interview the user. Work out the request with sensible defaults (section "What people expect without asking" below) and build the draft; your reply lists what you assumed, and one line changes any of it. Ask first only for something you can neither look up nor safely assume, at most two short questions, each with the default you will use if they do not mind ("I'll check open deals only and remind you with a task each weekday at 9: OK, or something else?"). "Me" is the signed-in user you act for: never ask who they are. Then call list_automations and compare triggers and scopes with what is asked. If one already does this, say so ("We already have X that does this"). If one has the same trigger, ask whether to add this to it instead of making a new one.
 2. Read automations_guide topics code and settings (and scopes, credentials when outside services are involved). Use describe_object for property api_names and dropdown values; never guess them.
 3. create_automation with name, description, folder, config (triggers, scopes, ...), queries, source and handoff. Put every unit of work, and every write, in step('Name', ...): steps are what the flowchart and history show, and what is not repeated after a delay or retry.
 4. test_automation (dry run by default: writes, emails and outside calls that change things are reported, not made). Fix and test again. Test on a real record with record: {object, id}. Use as: "automation" to test exactly as the trigger would run it.
-5. Show the user what it does: show_automation (the flowchart) and the test result. Then ask whether to publish and turn it on. Never publish or turn on unless the user asked.
+4b. A test only counts when it went down the path that does the work, on a real record, and you read what it produced. Zero records found, or a step that failed, is not a pass: find or describe a record that fits, or tell the user plainly that it is untested and why (a connection has no key yet). Open the run (get_automation_run) and read the message, task or email it would send, word for word: no "[object Object]", raw ids, unformatted money or ISO dates. Fix and run again before you say it works; never report a fix you did not re-run.
+5. In the same reply as the build (not only when asked), show the user what it does: show_automation (the flowchart), and the exact message or record the test would have produced. Say it in plain words: what starts it, what happens, who gets it. Leave out scope names, permission names and the handoff unless they ask. Then ask whether to publish and turn it on. Never publish or turn on unless the user asked.
 6. publish_automation, then set_automation_enabled true. Publishing lists scopes the version adds; tell the user.
 7. Keep the handoff current on every change (below), with a change log line each time.
+8. Deleting: "delete that automation", or cleaning up a draft you made and no longer need, is archive_automation. It turns the automation off, stops its triggers and takes it out of list_automations; runs waiting on a delay never wake while it is archived. Ask the user first, naming it. It can be undone in the CRM (the Automations list with "Archived only" on, open it, Restore; it comes back off). A connection made by mistake: delete_connection (only one with no key yet, or that nothing uses).
+
+## What people expect without asking
+- Who gets it: "let me know", "remind me", "send me" go to the signed-in user, by their user id, not to each record's owner and not to "the team". "Remind the owner", "tell the rep" go to the record's owner; when a record has no owner, send it to the user instead of skipping it silently.
+- How they hear: "let me know", "notify me", "send me a summary" is notify() (an email from the CRM to a CRM user). "Remind me to do something" is a task for them. An email to a customer or lead is sendEmail() from a connected mailbox, set off by a trigger; that is an automation, not an email campaign (campaigns are one email to a list, sent by hand).
+- Slack, Teams and other chat tools: post through the tool's own incoming webhook, with a webhook_url connection (topic credentials). Never send the user off to create an app, a bot or a token for this. For Slack, tell them exactly: "In Slack, add an Incoming Webhook to the channel and copy its URL. Then open this link and paste the URL there." with set_secret_url from request_connection (type webhook_url). Teams, Discord, Zapier and Make work the same way, with that tool's webhook URL. Say it in one or two plain sentences, before the link, and never ask for the URL in the chat: it is a secret.
+- Record triggers, think of every way the record gets there: a deal can be created already won (trigger on created and on updated, same filter); records arrive by import and by bulk edit, dozens at once. Anything that emails people outside the company or posts to a channel must be guarded, not only noted under Edge cases: filter the trigger on how the record came in (the source property, see describe_object), and never send a "thanks for getting in touch" to someone who did not get in touch.
+- Time: schedules and all date math (which day is "today", weekdays, "last week") in one time zone, the one the CRM's other schedules use (list_automations) unless the user names one. Say which you used. A schedule with no timezone is UTC, which is rarely what they mean.
+- "Last week" is the last full Monday to Sunday; "this month" the calendar month; "2 weeks" 14 days. "Untouched" means no call, email, note, task or meeting on the record, not updated_at alone (imports and recalculations change that).
+- Values in messages, as a person would write them: money with new Intl.NumberFormat('en-US', {style: 'currency', currency}).format(amount) ("$4,692.66"), dates with toLocaleDateString('en-US', {month: 'short', day: 'numeric', timeZone}) ("Nov 25"), names instead of ids ("Unknown owner" when a lookup fails, never the id). email and phone properties are lists: [{value, label}], the first is the primary, so write contact.email?.[0]?.value. Text shown in a Markdown property (a task or note body) needs a blank line between lines, or a list.
+- Once per record unless they asked otherwise, and no pile-up: the first run of a schedule must not create hundreds of tasks or emails; cap it and say so, or send one summary.
+- "Use our existing X" (a template, a form): use that record. When the kit cannot refer to it and you have to copy its text, say so and ask before copying.
 
 ## The handoff (HANDOFF.md)
 Every automation has one, and publishing refuses until it has all six sections with real content. It is for the next person or AI who has to understand, trust or change the automation without reading the code, so write it from what the code actually does, not from the request:
@@ -69,6 +82,7 @@ export default async function run(ctx) {
 - api.get(path, query) / api.post(path, body) / api.patch / api.put / api.delete: the CRM's own REST API (the same as /v1/... over HTTP), called in-process with every normal check. Errors throw (e.status, e.message). Records: POST /v1/objects/<object> {properties, associations}, PATCH /v1/objects/<object>/<id> {properties}, GET /v1/objects/<object>/<id>, POST /v1/objects/<object>/search {filter_groups, properties, limit}. Notes are records of notes associated with the record.
 - ai(prompt, {system, schema, model, effort, web_search, max_tokens, connection}): an AI model with the CRM's own key. connection names an AI connection (types anthropic, openai, gemini; list_connections); without it, the default from Settings > Automations. schema: a JSON schema (objects need "additionalProperties": false and "required"); the answer is then .data. Without schema, .text. With an Anthropic connection: model claude-opus-5-5 (default), claude-sonnet-5-5 or claude-haiku-5-5 (cheapest, for simple extraction); effort low|medium (default)|high|xhigh|max; web_search true or {max_uses, allowed_domains} (.sources lists what it read). With OpenAI or Gemini: model is required (the provider's model name; ask the user which), and effort and web_search are not available; their calls are not priced in the run's cost. Needs scope "ai". Costs money: keep prompts short, call it inside a step so it is not repeated.
 - connection(name).fetch(url, {method, headers, json, body}): an outside API with the connection's stored credentials added; only to the connection's allowed hosts. Returns {status, ok, headers, body} (body parsed when JSON). Needs scope connection:<name>.
+- connection(name).post(data, {headers}): for a webhook_url connection (Slack, Teams, Discord, Zapier, Make): POSTs data as JSON (or a string as it is) to the connection's stored webhook URL. There is no address to give: the URL is the secret and the code never sees it; history shows only its host. Same return value and scope as fetch, and like every write it goes inside a step. Slack: connection('slack').post({ text: 'A new deal: ...' }). fetch() on a webhook_url connection, or post() on any other type, is refused.
 - fetch(url, options): an outside https API without credentials. Needs scope fetch:<host>. In Strict mode, fetch and connection fetch only reach domains an admin allowed in Settings > Security, redirects included, and ai() needs an Anthropic agreement there (OpenAI and Gemini: their API host allowed).
 - notify({to: [user ids or emails of CRM users], subject, text or html, link}): a notification email to CRM users. Needs scope notify_users.
 - sendEmail({as, to, cc, bcc, subject, html, record: {object, id}}): an email from someone's Gmail or Outlook mailbox, logged on the record. as: "self" (the person running it), "record_owner", or a user id. Needs scope mailbox:send:self|record_owner|any_user|<user id>; anything but self needs a Super Admin to publish. Automations never send through Postmark: to email many contacts, create an email campaign (api.post on email campaigns) and notify an admin to send it.
@@ -136,10 +150,18 @@ const TESTING = `# Testing
 
 const CREDENTIALS = `# Credentials
 
-Never ask the user for an API key, token or password in the chat, and never put one in the code, queries or handoff (saving refuses them). Say exactly: "Don't paste API keys or passwords in the chat. Open this link, paste the key there, then come back here."
-1. request_connection with a name, type (header, bearer, basic, query, anthropic, openai, gemini, s3), allowed_hosts (where the credentials may be sent) and settings. It starts without a key and answers with set_secret_url.
+Never ask the user for an API key, token, password or webhook URL in the chat, and never put one in the code, queries, settings or handoff (saving refuses them). Say exactly: "Don't paste API keys or passwords in the chat. Open this link, paste the key there, then come back here."
+1. request_connection with a name, type (header, bearer, basic, query, anthropic, openai, gemini, s3, webhook_url), allowed_hosts (where the credentials may be sent) and settings. It starts without a key and answers with set_secret_url.
 2. Give the user set_secret_url with the sentence above. Only a person in the CRM can paste the key.
 3. The code uses connection('<name>').fetch(...) and the scope connection:<name>.
+
+## Slack, Teams, Discord, Zapier, Make: a webhook URL (type webhook_url)
+These tools give out an address that anyone holding it can post to, so the address itself is the secret. Use type webhook_url: it is the shortest setup there is, with no app, bot, token or scope to create.
+1. request_connection with name (e.g. "slack") and type webhook_url. No settings; leave allowed_hosts out (the host is taken from the URL the user pastes, and only that host is ever posted to), or give it to pin the host beforehand (["hooks.slack.com"]).
+2. Tell the user, for Slack: "In Slack, add an Incoming Webhook to the channel and copy its URL. Then open this link and paste the URL there, not in this chat." and give set_secret_url. One webhook posts to one channel; another channel is another connection. For Teams, Discord, Zapier or Make: the webhook URL that tool gives for the channel or the catch hook, pasted at the same kind of link.
+3. The code posts with connection('<name>').post({...}) inside a step, with the scope connection:<name>. Slack takes {text: '...'}; each other tool has its own body format, so follow that tool's webhook documentation and check the answer's status. A dry run reports "would POST" and sends nothing.
+The URL is stored encrypted, must be https, is never shown again and is never returned by any tool, in history or in errors (only its host). To change the channel, the user pastes a new URL at the same link.
+Mistakes: delete_connection removes a connection that has no key yet or that nothing uses.
 For ai(), Settings > Automations names the default AI connection (Anthropic, OpenAI or Gemini); without one, the first Anthropic connection is used. An automation can name another with ai(prompt, {connection: '<name>'}).
 Inbound webhooks work the same way: request_inbound_webhook_source, then the user sets its secret and turns it on in the CRM.`;
 
@@ -178,6 +200,28 @@ export default async function run(ctx) {
 }
 \`\`\`
 (short_description stands for a text property on companies; create it first, with the user's OK, if there is none.)
+
+## Post new deals to Slack (a webhook_url connection)
+First: request_connection {"name": "slack", "type": "webhook_url"}, and the user pastes the channel's Incoming Webhook URL at set_secret_url.
+config: {"triggers": [{"type": "record", "object": "deals", "events": ["created"]}], "enrollment": {"reenroll": "never"}, "scopes": ["deals:read", "connection:slack"]}
+queries: {"recent_deals": {"sql": "select count(*)::int as n from deals where created_at > now() - interval '5 minutes'"}}
+\`\`\`ts
+import { step, query, connection } from '@pcrm/automation';
+export default async function run(ctx) {
+  const deal = ctx.record.properties;
+  // an import or a bulk create makes dozens of deals at once: stay quiet instead of flooding the channel
+  const [{ n }] = await query('recent_deals');
+  if (n > 5) return { skipped: 'more than 5 deals in 5 minutes: an import, not posted' };
+  const amount = deal.amount == null ? 'no amount yet'
+    : new Intl.NumberFormat('en-US', { style: 'currency', currency: deal.currency || 'USD' }).format(deal.amount);
+  return step('Post to Slack', async () => {
+    const res = await connection('slack').post({ text: 'New deal: ' + deal.name + ' (' + amount + ')' });
+    if (!res.ok) throw new Error('Slack answered ' + res.status);
+    return { status: res.status };
+  });
+}
+\`\`\`
+(amount and currency stand for the deal's money and currency properties: read their api_names with describe_object. When deals carry a source property that marks imports, filter the trigger on it as well.)
 
 ## Parse RFP emails arriving at an inbound webhook (forwarded email)
 config: {"triggers": [{"type": "webhook", "source": "rfp-inbox"}], "scopes": ["webhook_source:rfp-inbox", "contacts:read", "contacts:create", "notes:create", "ai"]}

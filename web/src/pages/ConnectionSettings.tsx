@@ -15,6 +15,9 @@ import '../settings-access.css';
 // connection through the MCP but never its key: the key is pasted here, by a
 // person, and stored encrypted. The AI's link (?connection=<name>) opens that
 // connection's key dialog. Each connection lists the hosts its key may be sent to.
+// A "Webhook URL" connection (Slack, Teams, Discord, Zapier, Make) holds an
+// address that is itself the secret: it is pasted and hidden like a key, and
+// its host becomes the allowed host.
 // Below them, the built-in services (Stripe, Postmark, card scanner, address
 // autocomplete) are listed read-only: each keeps its own key on its own settings
 // page, and automations can't use them through connection().
@@ -33,6 +36,7 @@ interface Connection {
 }
 
 const TYPES: { value: string; label: string; short: string; settings: { key: string; label: string; placeholder: string; optional?: boolean }[]; hosts: boolean; secret: string }[] = [
+  { value: 'webhook_url', label: 'Webhook URL (Slack, Teams, Discord, Zapier, Make)', short: 'Webhook URL', settings: [], hosts: false, secret: 'Webhook URL' },
   { value: 'bearer', label: 'Bearer token (Authorization: Bearer)', short: 'Bearer token', settings: [], hosts: true, secret: 'Token' },
   { value: 'header', label: 'Secret header', short: 'Secret header', settings: [{ key: 'header_name', label: 'Header name', placeholder: 'X-API-Key' }], hosts: true, secret: 'Key' },
   { value: 'basic', label: 'User name and password (basic auth)', short: 'Basic auth', settings: [{ key: 'username', label: 'User name', placeholder: 'api' }], hosts: true, secret: 'Password' },
@@ -49,11 +53,13 @@ const TYPES: { value: string; label: string; short: string; settings: { key: str
 ];
 
 const typeOf = (type: string) => TYPES.find((t) => t.value === type);
-// "API key" keeps its capitals; "Token", "Password" read lowercase mid-sentence
+// "API key" and "Webhook URL" keep their capitals; "Token", "Password" read lowercase mid-sentence
 const nounOf = (type: string, lower = false) => {
   const n = typeOf(type)?.secret ?? 'Key';
-  return lower && !n.startsWith('API') ? n.toLowerCase() : n;
+  if (!lower || n.startsWith('API')) return n;
+  return n === 'Webhook URL' ? 'webhook URL' : n.toLowerCase();
 };
+const isHook = (type: string) => type === 'webhook_url';
 
 // Pasting or replacing a connection's key, in a dialog over the table.
 function KeyModal({ c, onSaved, onClose }: { c: Connection; onSaved: (c: Connection) => void; onClose: () => void }) {
@@ -80,7 +86,12 @@ function KeyModal({ c, onSaved, onClose }: { c: Connection; onSaved: (c: Connect
         <button className="btn ghost" disabled={busy} onClick={onClose}>Cancel</button>
         <button className="btn primary" disabled={busy || !value.trim()} onClick={() => void save()}>{busy ? 'Saving…' : 'Save'}</button>
       </>}>
-      <p className="muted small">Stored encrypted and only sent to {c.allowed_hosts.join(', ') || 'its service'}. It is never shown again, only its last four characters.</p>
+      <p className="muted small">
+        {isHook(c.type)
+          ? <>The whole address, starting with https://. It works like a password: anyone who has it can post to your channel. Stored encrypted and only posted to {c.allowed_hosts.join(', ') || 'the host in the address'}.</>
+          : <>Stored encrypted and only sent to {c.allowed_hosts.join(', ') || 'its service'}.</>}
+        {' '}It is never shown again, only its last four characters.
+      </p>
       <input type="password" autoComplete="off" autoFocus aria-label={nounOf(c.type)} placeholder={`Paste the ${nounOf(c.type, true)}`}
         value={value} onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => e.key === 'Enter' && void save()} />
       {error && <div className="error">{error}</div>}
@@ -210,7 +221,7 @@ export function ConnectionSettings() {
       if (form.secret.trim()) await api('PUT', `/v1/connections/${name}/secret`, { secret: form.secret.trim() });
       setAdding(false);
       setForm({ name: '', type: 'bearer', description: '', hosts: '', settings: {}, secret: '' });
-      toast(form.secret.trim() ? 'Connection created' : 'Connection created. Paste its key from the table.');
+      toast(form.secret.trim() ? 'Connection created' : `Connection created. Paste its ${nounOf(form.type, true)} from the table.`);
       await load();
     } catch (e) {
       setError((e as Error).message);
@@ -261,7 +272,10 @@ export function ConnectionSettings() {
               <input id="conn-hosts" value={form.hosts} onChange={(e) => setForm({ ...form, hosts: e.target.value })} placeholder="api.example.com" />
             </SettingRow>
           )}
-          <SettingRow label={type.secret} htmlFor="conn-secret" hint="Stored encrypted. It is never shown again, only its last four characters. You can also add it later.">
+          <SettingRow label={type.secret} htmlFor="conn-secret"
+            hint={isHook(form.type)
+              ? 'The whole address, starting with https://. It works like a password: stored encrypted, only posted to its own host, and never shown again, only its last four characters. You can also add it later.'
+              : 'Stored encrypted. It is never shown again, only its last four characters. You can also add it later.'}>
             <input id="conn-secret" type="password" autoComplete="off" value={form.secret} onChange={(e) => setForm({ ...form, secret: e.target.value })} placeholder={`Paste the ${nounOf(form.type, true)}`} />
           </SettingRow>
           <SettingRow label="Description" htmlFor="conn-desc">
@@ -298,11 +312,14 @@ export function ConnectionSettings() {
                       <span key={k} className="sub">{typeOf(c.type)?.settings.find((x) => x.key === k)?.label ?? k}: {v}</span>
                     ))}
                   </td>
-                  <td className="small wrap">{c.allowed_hosts.map((h) => <code key={h} className="scope-pill">{h}</code>)}</td>
+                  <td className="small wrap">
+                    {c.allowed_hosts.map((h) => <code key={h} className="scope-pill">{h}</code>)}
+                    {isHook(c.type) && c.allowed_hosts.length === 0 && <span className="muted">The host of the URL</span>}
+                  </td>
                   <td>
                     {c.ready
                       ? <StatusPill tone="on">Saved{c.secret_hint ? ` ••••${c.secret_hint.replace('…', '')}` : ''}</StatusPill>
-                      : <StatusPill tone="pending">Needs its key</StatusPill>}
+                      : <StatusPill tone="pending">{isHook(c.type) ? 'Needs its URL' : 'Needs its key'}</StatusPill>}
                   </td>
                   <td className="small">{c.last_used_at ? friendlyDate(c.last_used_at, true) : <span className="muted">Never</span>}</td>
                   <td className="row-actions">

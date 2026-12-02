@@ -4,7 +4,8 @@ import { badRequest, forbidden, notFound } from '../errors.js';
 import { hasPermission, requireRecentSignIn, type Principal } from '../auth.js';
 import { open, seal, secretBoxReady } from '../secret-box.js';
 import { auditEvent } from './audit.js';
-import { PASTE_WARNING } from './compile.js';
+import { PASTE_WARNING, refuseSecrets } from './compile.js';
+import { publicHttpsUrl } from '../safe-fetch.js';
 
 // Connections (migration 0179, auth.automation_connections): credentials
 // automations use for outside APIs, named so code says connection('stripe')
@@ -12,6 +13,13 @@ import { PASTE_WARNING } from './compile.js';
 // only by a person in the CRM (Settings > Connections, a recent sign-in):
 // never through the MCP or an API key, so nobody pastes keys into a chat.
 // Each connection lists the hosts its credentials may be sent to.
+//
+// webhook_url (migration 0188): the address itself is the secret (a Slack
+// incoming webhook, a Teams or Discord webhook, a Zapier or Make catch hook).
+// The whole URL is pasted where a key would be and sealed the same way; code
+// posts to it with connection('<name>').post({...}) and never sees it. Its
+// host comes from the pasted URL: checked against allowed_hosts when there
+// are some, and becoming allowed_hosts when there are none.
 
 export const CONNECTION_TYPES = {
   header: 'A secret header (settings.header_name, e.g. X-API-Key)',
@@ -21,7 +29,8 @@ export const CONNECTION_TYPES = {
   anthropic: 'An Anthropic API key, for the ai() action with Claude (api.anthropic.com)',
   openai: 'An OpenAI API key, for the ai() action with GPT models (api.openai.com)',
   gemini: 'A Google Gemini API key, for the ai() action with Gemini models (generativelanguage.googleapis.com)',
-  s3: 'S3-compatible storage for exporting execution history (settings.bucket, settings.region, settings.endpoint, settings.access_key_id; the secret is the secret access key)'
+  s3: 'S3-compatible storage for exporting execution history (settings.bucket, settings.region, settings.endpoint, settings.access_key_id; the secret is the secret access key)',
+  webhook_url: 'A webhook address that is itself the secret: a Slack incoming webhook, a Teams or Discord webhook, a Zapier or Make catch hook. The person pastes the whole URL where a key would go; the code posts to it with connection(name).post({...}) and never sees it. No settings; allowed_hosts is optional (taken from the pasted URL)'
 } as const;
 export type ConnectionType = keyof typeof CONNECTION_TYPES;
 
@@ -113,6 +122,8 @@ function readHosts(type: ConnectionType, raw: unknown, settings: Record<string, 
   if (type === 'openai') return ['api.openai.com'];
   if (type === 'gemini') return ['generativelanguage.googleapis.com'];
   if (type === 's3') return [settings.endpoint ? new URL(settings.endpoint).hostname : `${settings.bucket}.s3.${settings.region}.amazonaws.com`];
+  // a webhook URL's host comes from the URL a person pastes (setConnectionSecret)
+  if (type === 'webhook_url' && (raw === undefined || raw === null || (Array.isArray(raw) && !raw.length))) return [];
   if (!Array.isArray(raw) || !raw.length) throw badRequest('allowed_hosts lists the hosts this connection\'s credentials may be sent to, e.g. ["api.stripe.com"] (*.example.com for subdomains)');
   const hosts = raw.map((h) => (typeof h === 'string' ? h.trim().toLowerCase() : ''));
   for (const h of hosts) if (!HOST_RE.test(h)) throw badRequest(`"${h}" is not a host name (no scheme or path)`);
@@ -139,6 +150,7 @@ export async function createConnection(p: Principal, input: ConnectionInput, req
   const settings = readSettings(type, input.settings);
   const hosts = readHosts(type, input.allowed_hosts, settings);
   const description = typeof input.description === 'string' ? input.description.slice(0, 500) : null;
+  refuseSecrets(description, 'the description', connectionUrl(input.name));
   const { rows } = await pool.query(
     `insert into auth.automation_connections (name, type, description, settings, allowed_hosts, created_by, updated_by)
      values ($1, $2, $3, $4, $5, $6, $6) on conflict (name) do nothing returning id::text as id, *`,
@@ -146,7 +158,10 @@ export async function createConnection(p: Principal, input: ConnectionInput, req
   );
   if (!rows[0]) throw badRequest(`a connection named "${input.name}" already exists`);
   await auditEvent(p, 'connection.created', { type: 'connection', id: rows[0].id }, { name: input.name, type, allowed_hosts: hosts }, req);
-  return { ...connectionOut(rows[0]), next_step: `${PASTE_WARNING} The key goes here: ${connectionUrl(input.name)}` };
+  const next = type === 'webhook_url'
+    ? `Don't paste the webhook URL in the chat or in the code: the URL is the secret. Open the link, paste the URL there, then come back here. It goes here: ${connectionUrl(input.name)}. The code then posts with connection('${input.name}').post({...}).`
+    : `${PASTE_WARNING} The key goes here: ${connectionUrl(input.name)}`;
+  return { ...connectionOut(rows[0]), next_step: next };
 }
 
 export async function updateConnection(p: Principal, name: string, input: ConnectionInput, req?: FastifyRequest) {
@@ -155,6 +170,7 @@ export async function updateConnection(p: Principal, name: string, input: Connec
   const settings = input.settings !== undefined ? readSettings(c.type, input.settings) : c.settings;
   const hosts = input.allowed_hosts !== undefined || input.settings !== undefined ? readHosts(c.type, input.allowed_hosts ?? c.allowed_hosts, settings) : c.allowed_hosts;
   const description = input.description !== undefined ? (typeof input.description === 'string' ? input.description.slice(0, 500) : null) : c.description;
+  if (input.description !== undefined) refuseSecrets(description, 'the description', connectionUrl(name));
   // where the credentials may go changed: the secret must be entered again
   const widened = hosts.some((h) => !c.allowed_hosts.includes(h));
   const { rows } = await pool.query(
@@ -177,10 +193,96 @@ export async function setConnectionSecret(p: Principal, name: string, secret: un
   if (typeof secret !== 'string' || !secret.trim() || secret.length > 8000) throw badRequest('paste the key or password (up to 8000 characters)');
   const c = await load(name);
   const value = secret.trim();
-  await pool.query('update auth.automation_connections set secret = $2, secret_hint = $3, updated_by = $4, updated_at = now() where name = $1',
-    [name, seal(value), value.length > 8 ? `…${value.slice(-4)}` : '…', p.actor]);
-  await auditEvent(p, 'connection.secret_set', { type: 'connection', id: c.id }, { name }, req);
+  // a webhook URL: https on a public host name, and only on a host the
+  // connection allows; with none listed yet, the URL's host becomes the list
+  const hosts = c.type === 'webhook_url' ? webhookHosts(value, c.allowed_hosts) : c.allowed_hosts;
+  await pool.query('update auth.automation_connections set secret = $2, secret_hint = $3, allowed_hosts = $5, updated_by = $4, updated_at = now() where name = $1',
+    [name, seal(value), value.length > 8 ? `…${value.slice(-4)}` : '…', p.actor, hosts]);
+  await auditEvent(p, 'connection.secret_set', { type: 'connection', id: c.id }, { name, ...(c.type === 'webhook_url' ? { allowed_hosts: hosts } : {}) }, req);
   return connectionOut(await load(name));
+}
+
+// The pasted webhook URL's host, checked: the allowed hosts to store with it.
+// Messages never repeat the URL.
+export function webhookHosts(url: string, allowed: string[]): string[] {
+  const u = publicHttpsUrl(url);
+  if (!u) throw badRequest('paste the whole webhook URL: it starts with https:// and is on a public host name (no IP addresses, no user name or password in it)');
+  const host = u.hostname.toLowerCase();
+  if (u.pathname.length < 2 && !u.search) throw badRequest(`that is only the address of ${host}: paste the whole webhook URL, with everything after the host name`);
+  if (!allowed.length) return [host];
+  if (!hostAllowed(host, allowed)) throw badRequest(`this connection may only post to ${allowed.join(', ')}, and that URL is on ${host}. Paste a URL on an allowed host, or change the connection's allowed hosts first.`);
+  return allowed;
+}
+
+// The stored webhook URL of a webhook_url connection, checked again each time
+// it is used (the allowed hosts may have been narrowed since it was pasted).
+export function webhookTarget(c: { name: string; allowed_hosts: string[]; secret: string }): URL {
+  const u = publicHttpsUrl(c.secret);
+  if (!u) throw badRequest(`connection "${c.name}" does not hold a public https webhook URL; paste it again at ${connectionUrl(c.name)}`);
+  const host = u.hostname.toLowerCase();
+  if (!hostAllowed(host, c.allowed_hosts)) throw forbidden(`connection "${c.name}" may only be sent to ${c.allowed_hosts.join(', ') || 'no host'}, not ${host}`);
+  return u;
+}
+
+// Removes every trace of a webhook URL from text that goes to the code, the
+// run history or an error: the whole URL, its path and query on their own,
+// and the long pieces of either (a token in the path, a signature in the query).
+export function scrubWebhookUrl(text: string, url: URL): string {
+  const pieces = [...url.pathname.split('/').filter((x) => x.length >= 16), ...[...url.searchParams.values()], ...url.search.slice(1).split('&').map((kv) => kv.slice(kv.indexOf('=') + 1))];
+  const parts = [url.href, url.pathname + url.search, url.pathname, url.search.slice(1), ...pieces]
+    .flatMap((x) => {
+      let decoded = x;
+      try {
+        decoded = decodeURIComponent(x);
+      } catch {
+        // not valid escapes: the raw form only
+      }
+      return decoded === x ? [x] : [x, decoded];
+    })
+    .filter((x) => x.length >= 8)
+    .sort((a, b) => b.length - a.length);
+  let out = text;
+  for (const part of parts) out = out.split(part).join('[webhook URL]');
+  return out;
+}
+
+// Where a connection is used: automations whose draft or published settings
+// declare its scope, the default AI connection and the history export.
+export async function connectionUsage(name: string): Promise<string[]> {
+  const scope = `connection:${name}`;
+  const used: string[] = [];
+  const { rows } = await pool.query<{ key: string; draft_config: string | null; config: string | null }>(
+    `select key, draft_config, config from crm.pc_0065 where record_status = 'active'`
+  );
+  for (const r of rows) {
+    const has = [r.draft_config, r.config].some((raw) => {
+      try {
+        const scopes = (raw ? JSON.parse(raw) : {}).scopes;
+        return Array.isArray(scopes) && scopes.includes(scope);
+      } catch {
+        return false;
+      }
+    });
+    if (has) used.push(`automation ${r.key}`);
+  }
+  const s = await pool.query<{ ai_connection: string | null; export_connection: string | null }>('select ai_connection, export_connection from auth.automation_settings');
+  if (s.rows[0]?.ai_connection === name) used.push('the default AI connection (Settings > Automations)');
+  if (s.rows[0]?.export_connection === name) used.push('the history export (Settings > Automations)');
+  return used;
+}
+
+// For the MCP (delete_connection): an AI may remove a connection it made by
+// mistake, so only one that has no key yet or that nothing uses. Anything
+// else is deleted by a person in Settings > Connections.
+export async function deleteSpareConnection(p: Principal, name: string) {
+  requireAdmin(p);
+  const c = await load(name);
+  const used = await connectionUsage(c.name);
+  if (c.secret && used.length) {
+    throw badRequest(`connection "${c.name}" has a key and is used by ${used.join(', ')}, so it is deleted in the CRM only: ${connectionUrl(c.name)} (Settings > Connections)`);
+  }
+  await deleteConnection(p, c.name);
+  return { deleted: c.name, had_key: !!c.secret, ...(used.length ? { still_named_by: used, note: 'These still name it and will fail until a connection with this name exists again.' } : {}) };
 }
 
 export async function deleteConnection(p: Principal, name: string, req?: FastifyRequest) {
@@ -233,5 +335,8 @@ export function withCredentials(c: { type: ConnectionType; settings: Record<stri
       break;
     case 's3':
       throw badRequest('s3 connections are only for exporting execution history');
+    case 'webhook_url':
+      // the secret is the address itself (runtime.ts posts to it); nothing to add
+      break;
   }
 }

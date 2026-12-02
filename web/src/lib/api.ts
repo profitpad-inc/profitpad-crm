@@ -96,7 +96,7 @@ export interface Me {
   // after that long without use; locked lists outside services Strict mode
   // stopped sending to (admins only); image_sources, in Strict mode, the CSP
   // sources images may load from besides the CRM itself (lib/strict-csp.ts)
-  security?: { strict_mode: boolean; idle_minutes: number | null; locked: string[]; image_sources?: string[] };
+  security?: { strict_mode: boolean; mcp_enabled?: boolean; idle_minutes: number | null; locked: string[]; image_sources?: string[] };
   readable_objects: string[];
 }
 

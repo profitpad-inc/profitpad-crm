@@ -539,19 +539,65 @@ class Generator:
 
         self.email_marketing(contact_ids, contact_row, contact_email)
 
-        # a form's fields are objects (api/src/forms.ts FormField): a contact
-        # property field names its property and is keyed "contact_<property>";
-        # a form with contact properties must ask the email, required
+        # A form's definition is {"fields": [...], "submit_label", "success_message"}
+        # and every field is an object (api/src/forms.ts FormField, the shape
+        # create_form takes): a contact property field names its property and
+        # is keyed "contact_<property>"; other fields have their own key. A
+        # form with contact properties must ask the contact email, required.
+        # Records written here are not checked the way the form builder's save
+        # is, so a wrong shape (once: property names as plain strings) is
+        # stored as it is and gives a published form nobody can open.
         def contact_field(prop, label, required=False):
             return {"name": "contact_%s" % prop, "label": label, "type": "text", "required": required,
                     "property": {"object": "contacts", "name": prop}}
-        form_fields = [contact_field("first_name", "First name"), contact_field("last_name", "Last name"),
-                       contact_field("email", "Email", True)]
+
+        def own_field(name, label, kind, required=False, options=None):
+            field = {"name": name, "label": label, "type": kind, "required": required}
+            if options:
+                field["options"] = [{"value": v, "label": l} for v, l in options]
+            return field
+
+        first, last = contact_field("first_name", "First name", True), contact_field("last_name", "Last name")
+        email, phone = contact_field("email", "Email", True), contact_field("phone", "Phone")
+        form_specs = [
+            ("Contact us", "contact-us", "Questions from the website's contact page", "Send message",
+             "Thanks, we will be in touch soon.",
+             [first, last, email, phone, own_field("message", "How can we help?", "textarea", True)]),
+            ("Request a demo", "request-a-demo", "Asks for a product demo", "Request a demo",
+             "Thanks! We will reach out to set up your demo.",
+             [first, last, email, phone, contact_field("job_title", "Job title"),
+              own_field("team_size", "Team size", "select", False,
+                        [("1-10", "1 to 10"), ("11-50", "11 to 50"), ("51-200", "51 to 200"), ("201+", "More than 200")]),
+              own_field("goals", "What would you like to see?", "textarea")]),
+            ("Newsletter signup", "newsletter-signup", "Signs a contact up for the newsletter", "Sign up",
+             "Thanks for signing up!",
+             [contact_field("first_name", "First name"), email]),
+            ("Event registration", "event-registration", "Registers a contact for an event", "Register",
+             "You are registered. See you there!",
+             [first, last, email, phone,
+              own_field("attendance", "How will you attend?", "select", True, [("in_person", "In person"), ("online", "Online")]),
+              own_field("notes", "Anything we should know?", "textarea")]),
+        ]
+
+        # complete: every field has a key, a label and a type, choices have
+        # options, and a form with contact fields asks the email, required
+        def form_complete(fields):
+            if not fields or any(not (isinstance(f, dict) and f.get("name") and f.get("label") and f.get("type")) for f in fields):
+                return False
+            if any(f["type"] in ("select", "multiselect") and not f.get("options") for f in fields):
+                return False
+            contact = [f for f in fields if (f.get("property") or {}).get("object") == "contacts"]
+            return not contact or any(f["property"]["name"] == "email" and f.get("required") for f in contact)
+
         forms = []
-        for name in ["Contact us", "Request a demo", "Newsletter signup", "Event registration"][:COUNTS["forms"]]:
-            forms.append({"name": name, "description": "%s form" % name, "status": "published",
-                          "definition": json.dumps({"fields": form_fields, "submit_label": "Submit",
-                                                    "success_message": "Thanks, we will be in touch."})})
+        form_keys = []
+        for name, slug, description, submit_label, success, fields in form_specs[:COUNTS["forms"]]:
+            # the slug is the form's embed key (<div data-pcrm-form="...">) and is
+            # unique, so each run adds its own ending
+            forms.append({"name": name, "description": description, "slug": "%s-%s" % (slug, RUN),
+                          "status": "published" if form_complete(fields) else "draft",
+                          "definition": json.dumps({"fields": fields, "submit_label": submit_label, "success_message": success})})
+            form_keys.append([f["name"] for f in fields])
         self.create("forms", forms)
 
         # a submission carries the name and email of the contact it is associated with
@@ -559,11 +605,12 @@ class Generator:
         subs = []
         for i, cid in enumerate(submitters):
             row = contact_row[cid]
-            subs.append({"name": "Submission %d" % i, "form_id": random.choice(self.ids["forms"]),
+            at = random.randrange(len(self.ids["forms"]))
+            answers = {"contact_first_name": row["first_name"], "contact_last_name": row["last_name"], "contact_email": contact_email[cid]}
+            subs.append({"name": "Submission %d" % i, "form_id": self.ids["forms"][at],
                          "submitted_at": iso(past(90)), "page_url": "https://example.com/contact",
                          # keyed by the form's field keys, as a real submission is
-                         "submission_values": json.dumps({"contact_first_name": row["first_name"], "contact_last_name": row["last_name"],
-                                                          "contact_email": contact_email[cid]})})
+                         "submission_values": json.dumps({k: v for k, v in answers.items() if k in form_keys[at]})})
         self.create("form_submissions", subs)
         # only the system associates submissions with their forms (on a real submission),
         # so these keep just their form_id

@@ -97,3 +97,10 @@
 .mcp-explainer p { margin: 0 0 8px; line-height: 1.5; }
 .mcp-explainer ol, .mcp-explainer ul { margin: 0 0 8px; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; line-height: 1.5; }
 .mcp-explainer .copy-field { margin: 4px 0 8px; }
+.connect-ai .callout { margin-bottom: 14px; }
+.connect-ai-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 14px; }
+/* equal columns, so on a phone each label wraps inside its own button */
+.connect-ai-plans { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); width: 100%; margin: 2px 0 12px; }
+.connect-ai-plans button { white-space: normal; line-height: 1.25; text-align: center; }
+.connect-ai a { white-space: nowrap; }
+.connect-ai a svg { vertical-align: -1px; }

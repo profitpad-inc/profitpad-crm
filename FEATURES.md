@@ -53,6 +53,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Built-in automations tool that can replace Zapier or n8n
 - Triggers: record changes, criteria, schedules, inbound webhooks, or on request (views, other automations, the MCP, Run now)
 - Saved connections to outside services, called from automation code
+- Webhook URL connections for Slack, Teams, Discord, Zapier and Make: paste the webhook address once in Settings > Connections, and automations post to it without ever seeing it
 - General AI action (Anthropic, OpenAI or Gemini, with the tenant's own key)
 - Sandboxed runs, execution history, replay, versions and restore, flowchart of each automation
 - Automations shown on the record pages they act on
@@ -89,6 +90,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 ## Marketing and website
 
 - Website and landing pages: drafts, versions, preview links, publishing, assets
+- Draft forms show inside a landing page's draft and preview links with a "Draft form" notice, to check their look; they take answers only once published
 - Forms: form builder, conditions, custom HTML, hosted page or embedded on any website, spam protection
 - UTM and campaign tracking on form submissions
 - Page view analytics for websites and landing pages, tied to contacts
@@ -104,8 +106,10 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 ## AI
 
 - MCP server: connect Claude or another AI client to the CRM, acting as the signed-in user
+- Connect Claude: a step-by-step guide (account menu > Connect Claude, or Settings > Connected apps) for Free/Pro/Max, Team/Enterprise and Claude Code, with the MCP address to copy, whether you are already connected, and a notice when AI access is off
 - Guided setup with Claude: SETUP_WITH_CLAUDE.md walks a new installer from buying the server to email and address autocomplete; once connected, the MCP's setup checklist (get_setup_status) checks each step and links its Settings page, and send_setup_test_email checks Postmark
 - Admins customize the CRM (views, automations, landing pages, forms, templates, properties) through their AI
+- The AI can archive an automation or a form it made (asking first; undone by restoring the record in the CRM) and delete a connection that has no key or that nothing uses
 - Knowledge base: articles about the business that people and AI agents read
 - AI reporting with read-only access to a reporting schema
 

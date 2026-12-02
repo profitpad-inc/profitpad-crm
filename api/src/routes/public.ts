@@ -13,6 +13,7 @@ import { invoicePayable, publicPayment, quotePayable, type PublicPayment } from 
 import { GMAIL_TYPO_MESSAGE, isGmailTypo } from '../email-typo.js';
 import { readVisitorId } from '../page-views.js';
 import { nextInvoiceNumber, splitInvoiceNumber } from '../invoice-number.js';
+import { draftEmbedsForm, pageForFormPreview } from '../landing-pages.js';
 
 // Public pages: customers open quotes (/p/quote/#key) and fill in forms
 // (/p/form/#key, or the embed snippet on an allowed website) without signing
@@ -466,6 +467,25 @@ async function loadPublishedForm(key: string): Promise<{ id: string; name: strin
   return { id: rows[0].id, name: rows[0].name, description: rows[0].description, html: rows[0].html, definition: await readDefinition(rows[0].definition ?? '', false) };
 }
 
+// A draft form, for the draft of a landing page that embeds it (the admin's
+// draft view, a preview link, render_landing_page). Needs the page's signed
+// form preview value (landing-pages.ts formPreviewToken) and the form's embed
+// in that page's draft HTML; anything else is "not found", as for any draft
+// form. Reading only: submissions and phone checks still need a published form.
+async function loadDraftFormForPage(key: string, pageSlug: unknown, token: unknown): Promise<Awaited<ReturnType<typeof loadPublishedForm>> | null> {
+  if (typeof pageSlug !== 'string' || typeof token !== 'string' || !pageSlug || !token) return null;
+  const page = await pageForFormPreview(pageSlug, token);
+  if (!page) return null;
+  const { rows } = await pool.query(
+    `select pc_0052_id as id, coalesce(nullif(btrim(public_name), ''), name) as name, description, html, definition, slug, public_key from crm.pc_0052
+     where ${byKey} ${keyFirst}`,
+    [checkKey(key)]
+  );
+  const r = rows[0];
+  if (!r || !draftEmbedsForm(page.draft_html, [r.slug, r.public_key])) return null;
+  return { id: r.id, name: r.name, description: r.description, html: r.html, definition: await readDefinition(r.definition ?? '', false) };
+}
+
 // Submissions faster than this are treated as bots.
 export const MIN_FILL_MS = 2000;
 
@@ -589,11 +609,24 @@ export async function publicRoutes(app: FastifyInstance) {
     }
   );
 
-  app.get<{ Params: { key: string } }>('/v1/public/forms/:key', async (req, reply) => {
+  // preview_page + preview_token: sent by the page shell of a landing page's
+  // draft, so a draft form embedded in that draft can be seen (draft: true;
+  // it cannot be sent). Without them, or for a published form, as always.
+  app.get<{ Params: { key: string }; Querystring: { preview_page?: string; preview_token?: string } }>('/v1/public/forms/:key', async (req, reply) => {
     rateLimit(req, 'form-read', 120);
-    const form = await loadPublishedForm(req.params.key);
     reply.header('cache-control', 'no-store');
-    return { name: form.name, description: form.description, html: form.html || null, definition: publicDefinition(form.definition), theme: await theme() };
+    let draft = false;
+    const form = await loadPublishedForm(req.params.key).catch(async (err) => {
+      if (!(err instanceof ApiError) || err.status !== 404) throw err;
+      const found = await loadDraftFormForPage(req.params.key, req.query.preview_page, req.query.preview_token);
+      if (!found) throw err;
+      draft = true;
+      return found;
+    });
+    return {
+      name: form.name, description: form.description, html: form.html || null, definition: publicDefinition(form.definition), theme: await theme(),
+      ...(draft ? { draft: true } : {})
+    };
   });
 
   app.post<{ Params: { key: string }; Body: { values?: unknown; page_url?: unknown; visitor_id?: unknown; _hp?: unknown; _elapsed?: unknown } }>(

@@ -75,6 +75,7 @@ export const FORM_CSS = `
 .pcrm-form .pcrm-hp { position: absolute !important; left: -10000px !important; width: 1px; height: 1px; overflow: hidden; }
 .pcrm-form .pcrm-done { padding: 16px 18px; border-radius: 8px; background: #ecfdf3; border-left: 3px solid #17b26a; color: #05603a; white-space: pre-line; }
 .pcrm-form .pcrm-muted { color: var(--pcrm-muted); }
+.pcrm-form .pcrm-draft-note { margin: 0 0 14px; padding: 8px 12px; border-radius: 8px; font-size: 13px; line-height: 1.4; background: #fffaeb; border-left: 3px solid #f79009; color: #93370d; }
 @media (prefers-reduced-motion: reduce) { .pcrm-form *, .pcrm-form *::before, .pcrm-form *::after { transition: none !important; } }
 ${DROPDOWN_CSS}`;
 
@@ -220,6 +221,8 @@ function formatProblem(f: FormField, v: unknown): string | null {
 
 let counter = 0;
 
+const DRAFT_NOTE = 'Draft form: it will accept answers once it is published.';
+
 // preview: the builder's preview; checks answers but sends nothing.
 // params: query parameters to use instead of the page's (the preview).
 // checkPhone: how phone answers are checked (default: the form's public
@@ -263,6 +266,8 @@ export function renderForm(container: HTMLElement, opts: {
   }
   form.noValidate = true;
   form.removeAttribute('action');
+  // a draft form inside a landing page's draft: shown to be checked, not sent
+  if (opts.form.draft) container.prepend(el('p', { class: 'pcrm-draft-note', role: 'note' }, DRAFT_NOTE));
   // Enter / Shift+Enter move between fields, Cmd/Ctrl+Enter sends (form-keys.ts)
   formKeys(form);
   // every single-choice select opens the CRM's dropdown list
@@ -481,6 +486,10 @@ export function renderForm(container: HTMLElement, opts: {
     }
     if (firstBad) {
       controlsNamed(form, firstBad)[0]?.focus();
+      return;
+    }
+    if (opts.form.draft) {
+      formError!.textContent = DRAFT_NOTE;
       return;
     }
     if (opts.preview) {

@@ -22,6 +22,8 @@ interface PageInfo {
   title: string;
   html_url: string;
   draft?: boolean;
+  // with a draft: lets draft forms embedded in it be seen (not sent); see answer()
+  form_preview?: string;
 }
 
 // The frame gets every sandbox flag the API may give; the API's own CSP
@@ -88,6 +90,7 @@ async function load(): Promise<void> {
   if (!res.ok) return message('Could not load this page', `The server answered ${res.status}. Try again in a moment.`);
   const page = (await res.json()) as PageInfo;
   document.title = page.title;
+  if (page.draft && typeof page.form_preview === 'string') formPreview = { page: page.slug, token: page.form_preview };
 
   const frame = document.createElement('iframe');
   frame.className = 'lp-frame';
@@ -202,6 +205,13 @@ interface BridgeRequest {
 
 const BRIDGED = /^\/v1\/public\/(forms|booking|phone)\/[^?#]*(\?[^#]*)?$/;
 const MAX_BODY = 1_000_000;
+// Showing a draft (?draft=1 or a preview link): the API's signed value for
+// this page. It goes with the request that reads a form, and only that one,
+// so a draft form embedded in the draft is drawn (the API checks the value
+// and that the draft embeds the form; it still refuses submissions). The
+// page in the frame never sees it.
+let formPreview: { page: string; token: string } | null = null;
+const FORM_READ = /^\/v1\/public\/forms\/[^/?#]+$/;
 
 async function answer(d: BridgeRequest, target: Window): Promise<void> {
   const reply = (r: { status?: number; type?: string; body?: string; error?: string }) =>
@@ -233,8 +243,12 @@ async function answer(d: BridgeRequest, target: Window): Promise<void> {
       // not JSON: sent as it is
     }
   }
+  let url = `${API_BASE}${path}`;
+  if (formPreview && method === 'GET' && FORM_READ.test(path)) {
+    url += `?preview_page=${encodeURIComponent(formPreview.page)}&preview_token=${encodeURIComponent(formPreview.token)}`;
+  }
   try {
-    const res = await fetch(`${API_BASE}${path}`, {
+    const res = await fetch(url, {
       method,
       credentials: 'omit',
       headers: body ? { 'content-type': typeof d.type === 'string' ? d.type : 'application/json' } : undefined,

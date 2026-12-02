@@ -10,7 +10,9 @@
      data). It mirrors the CRM's record header and table (web/src/styles.css)
      and takes its colours from the tenant theme sent with each result. -->
 <!-- No web fonts: the card loads nothing from other sites (Strict mode,
-     docs/hipaa.md). Inter where the viewer has it, else the system font. -->
+     docs/hipaa.md). Inter where the viewer has it, else the system font.
+     The one exception is a record photo (a contact's business card), a
+     signed link to the CRM's own API, never sent in Strict mode. -->
 <style>
   :root {
     --primary: #1d4ed8;
@@ -88,6 +90,11 @@
   .identity p { margin: 2px 0 0; overflow-wrap: anywhere; }
   .tag { display: inline-block; margin-left: 8px; padding: 0 7px; border-radius: 999px; font-size: 12px; font-weight: 500; line-height: 18px; vertical-align: 2px;
     border: 1px solid var(--border); color: var(--muted-text); background: var(--surface); }
+
+  /* a record photo (business card) and a note on how the record was reached */
+  .photo { display: block; padding: 0 16px 14px; }
+  .photo img { display: block; max-width: 100%; max-height: 260px; border-radius: var(--radius); border: 1px solid var(--border); background: var(--surface); }
+  .note { margin: -6px 16px 12px; font-size: 13px; color: var(--muted-text); }
 
   /* properties: label above value */
   .fields { margin: 0; padding: 0 16px 14px; display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 10px 20px; }
@@ -407,6 +414,14 @@
         ])
       ])
     ];
+    if (r.note) kids.push(h('p', { class: 'note', text: r.note }));
+    if (r.image && SAFE_HREF.test(r.image.url)) {
+      var img = h('img', { src: r.image.url, alt: r.image.label, loading: 'lazy' });
+      // an expired or blocked link: leave the photo out rather than show a broken image
+      img.addEventListener('error', function () { if (img.parentNode && img.parentNode.parentNode) img.parentNode.parentNode.removeChild(img.parentNode); reportSize(); });
+      img.addEventListener('load', function () { reportSize(); });
+      kids.push(r.url ? h('a', { class: 'photo', href: r.url, target: '_blank', rel: 'noopener noreferrer', 'data-open': '' }, [img]) : h('div', { class: 'photo' }, [img]));
+    }
     if (r.highlights.length) kids.push(fields(r.highlights));
     if (r.associations.length) {
       kids.push(h('div', { class: 'associations' }, r.associations.map(function (g) {

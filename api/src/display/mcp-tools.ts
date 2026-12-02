@@ -1,11 +1,11 @@
 import type { CallToolResult, McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
-import { requireObjectPermission, requireScope, type Principal } from '../auth.js';
+import { publicApiUrl, requireObjectPermission, requireScope, type Principal } from '../auth.js';
 import { ApiError, fromPg } from '../errors.js';
 import { objectForWrite } from '../records.js';
 import { OPERATORS } from '../search.js';
 import {
-  APP_MIME, buildListCard, buildRecordCard, displayNote, DISPLAY_HTML, DISPLAY_URI, listMarkdown, recordMarkdown, type ListCard, type RecordCard
+  APP_MIME, buildListCard, buildRecordCard, scanContact, displayNote, DISPLAY_HTML, DISPLAY_URI, listMarkdown, recordMarkdown, type ListCard, type RecordCard
 } from './cards.js';
 import { buildChartCard, chartMarkdown, type ChartCard } from './charts.js';
 import { logRecordRead } from '../access-log.js';
@@ -16,6 +16,10 @@ import { logRecordRead } from '../access-log.js';
 // how the tools point at the card (MCP Apps; the flat key is the older form some hosts still read).
 // The card itself may call them too: a list asks for itself again, sorted another way.
 const UI_META = { ui: { resourceUri: DISPLAY_URI, visibility: ['model', 'app'] }, 'ui/resourceUri': DISPLAY_URI };
+
+// the card loads nothing from other sites, except record photos (a contact's
+// business card) through signed links from the CRM's own API
+const RESOURCE_META = { ui: { prefersBorder: false, csp: { resourceDomains: publicApiUrl ? [new URL(publicApiUrl).origin] : [] } } };
 
 const filterGroupsArg = z.array(z.object({
   filters: z.array(z.object({
@@ -45,20 +49,19 @@ export function registerDisplayTools(server: McpServer, p: Principal, crmTitle: 
     title: 'Record card',
     description: 'How the CRM shows a record or a list of records in a chat (show_record, show_records).',
     mimeType: APP_MIME,
-    // the page loads Inter from Google Fonts and nothing else
-    _meta: { ui: { prefersBorder: false, csp: { resourceDomains: [] } } }
+    _meta: RESOURCE_META
   }, async (uri) => ({
     contents: [{
       uri: uri.href,
       mimeType: APP_MIME,
       text: DISPLAY_HTML,
-      _meta: { ui: { prefersBorder: false, csp: { resourceDomains: [] } } }
+      _meta: RESOURCE_META
     }]
   }));
 
   server.registerTool('show_record', {
     title: 'Show record',
-    description: 'Shows the user one record (a contact, company, deal or any object) as a card in the CRM\'s own style and theme: name, key properties, associated records, the rest folded away, and a link to open it in the CRM. Use it whenever the user wants to see, show, open, pull up or look at a record. The card is drawn for you: never make your own visual, widget, artifact or table of a record. Find the id first with search_records if you only have a name. Use get_record instead when you need the data for yourself.',
+    description: 'Shows the user one record (a contact, company, deal or any object) as a card in the CRM\'s own style and theme: name, key properties, associated records, the rest folded away, and a link to open it in the CRM. Use it whenever the user wants to see, show, open, pull up or look at a record. The card is drawn for you: never make your own visual, widget, artifact or table of a record. Find the id first with search_records if you only have a name. A business card scan (card_scans) shows as the contact it was saved as, with the card photo: when the user asks about a scanned card ("the last card scanned"), find it among saved scans only (saved_as has_property; a scan with saved_as empty was never saved and is left out unless they ask about unsaved scans or scanner cost) and show_record it rather than describing the scan record. Use get_record instead when you need the data for yourself.',
     inputSchema: z.object({
       object: z.string().describe('Object api_name from list_objects, e.g. contacts'),
       id: z.string(),
@@ -71,6 +74,15 @@ export function registerDisplayTools(server: McpServer, p: Principal, crmTitle: 
     requireScope(p, 'read');
     // getRecord checks the role, and lets an @mentioned user read that one record
     const obj = await objectForWrite(object);
+    if (obj.api_name === 'card_scans') {
+      const found = await scanContact(p, obj, id);
+      if (found) {
+        const contacts = await objectForWrite('contacts');
+        const shown = await buildRecordCard(p, contacts, found.contactId, { associations, title: crmTitle, imageFile: found.imageFile, note: found.note });
+        await logRecordRead(p, contacts, found.contactId);
+        return shown;
+      }
+    }
     const shown = await buildRecordCard(p, obj, id, { properties, associations, title: crmTitle });
     await logRecordRead(p, obj, id);
     return shown;

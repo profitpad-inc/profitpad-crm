@@ -304,6 +304,73 @@ export function draftTokenOk(page: LandingPageRow, token: string): boolean {
   return want.length === got.length && timingSafeEqual(want, got);
 }
 
+// ---- draft forms in a draft page -------------------------------------------------------
+
+// A draft form embedded in a page's draft can be seen (never sent) where that
+// draft is shown: the admin's draft view, a preview link and
+// render_landing_page. The page shell gets this signed value with the draft
+// (draftPageOut) and adds it to the form request; the public form route then
+// serves a draft form only when the value is good for the page AND the page's
+// draft HTML embeds that form (draftEmbedsForm). An hour, like the draft link;
+// signed apart from it, so one cannot stand in for the other.
+const signFormPreview = (id: string, exp: number) => createHmac('sha256', draftKey()).update(`forms:${id}:${exp}`).digest('base64url');
+
+export function formPreviewToken(page: LandingPageRow): string {
+  const exp = Math.floor(Date.now() / 1000) + 3600;
+  return `${exp}.${signFormPreview(page.id, exp)}`;
+}
+
+export function formPreviewTokenOk(page: LandingPageRow, token: string): boolean {
+  const [expText, sig] = token.split('.');
+  const exp = Number(expText);
+  if (!Number.isInteger(exp) || exp * 1000 <= Date.now() || !sig) return false;
+  const want = Buffer.from(signFormPreview(page.id, exp));
+  const got = Buffer.from(sig);
+  return want.length === got.length && timingSafeEqual(want, got);
+}
+
+// Whether the HTML embeds a form under one of these keys (its slug or its
+// random key): data-pcrm-form="KEY" written in the HTML itself. Slugs match
+// in any case, like the form routes.
+export function draftEmbedsForm(html: string | null, keys: (string | null | undefined)[]): boolean {
+  if (!html) return false;
+  const wanted = new Set(keys.filter((k): k is string => !!k).map((k) => k.toLowerCase()));
+  if (!wanted.size) return false;
+  for (const m of html.matchAll(/data-pcrm-form\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi)) {
+    if (wanted.has((m[1] ?? m[2] ?? m[3] ?? '').trim().toLowerCase())) return true;
+  }
+  return false;
+}
+
+// The page a form preview value is good for (by slug), or null.
+export async function pageForFormPreview(slug: string, token: string): Promise<LandingPageRow | null> {
+  if (!/^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$/i.test(slug) || !/^\d{1,12}\.[A-Za-z0-9_-]{20,64}$/.test(token)) return null;
+  try {
+    const page = await loadPage(pool, slug);
+    return formPreviewTokenOk(page, token) ? page : null;
+  } catch {
+    return null;
+  }
+}
+
+// The form request of a draft page, with the value that lets a draft form in
+// it be seen. Only the form read (GET /v1/public/forms/<key>), never a
+// submission. Used by render_landing_page; the page shell does the same in
+// the browser (web/src/public/page.ts).
+export function withFormPreview(rawUrl: string, method: string, page: LandingPageRow): string {
+  if (method.toUpperCase() !== 'GET') return rawUrl;
+  let u: URL;
+  try {
+    u = new URL(rawUrl);
+  } catch {
+    return rawUrl;
+  }
+  if (!ownOrigins().includes(u.origin) || !/^\/v1\/public\/forms\/[^/]+$/.test(u.pathname)) return rawUrl;
+  u.searchParams.set('preview_page', page.slug);
+  u.searchParams.set('preview_token', formPreviewToken(page));
+  return u.href;
+}
+
 // ---- shareable previews --------------------------------------------------------------
 
 // A preview link shows the current draft to anyone holding it (a client, a
@@ -561,7 +628,8 @@ export function publicPageOut(page: LandingPageRow) {
 }
 
 export function draftPageOut(page: LandingPageRow) {
-  return { slug: page.slug, title: pageTitle(page, page.draft_html), html_url: draftHtmlUrl(page), draft: true };
+  // form_preview: lets draft forms embedded in this draft be seen (formPreviewToken)
+  return { slug: page.slug, title: pageTitle(page, page.draft_html), html_url: draftHtmlUrl(page), draft: true, form_preview: formPreviewToken(page) };
 }
 
 const originOf = (url: string) => {
@@ -831,7 +899,8 @@ export async function renderPage(page: LandingPageRow, o: PageRenderOptions = {}
     try {
       await context.route('**/*', async (route) => {
         const req = route.request();
-        const url = req.url();
+        // a draft render shows the draft forms embedded in the draft (withFormPreview)
+        const url = o.published ? req.url() : withFormPreview(req.url(), req.method(), page);
         if (url.startsWith('data:') || url.startsWith('blob:') || url === 'about:blank') return route.continue();
         // in Strict mode only what a visitor's browser may load (pageCsp)
         if (!renderRequestAllowed(url) || !(await renderHostAllowed(url)) || requests >= MAX_REQUESTS || totalBytes >= MAX_TOTAL_BYTES) {

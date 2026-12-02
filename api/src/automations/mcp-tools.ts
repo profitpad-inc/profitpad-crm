@@ -6,14 +6,14 @@ import { sourceExcerpt } from '../views.js';
 import { clientRequestIdArg, once } from '../request-ids.js';
 import { AUTOMATION_GUIDE_TOPICS, automationGuide } from './guide.js';
 import {
-  automationOut, automationSummary, createAutomation, flowchart, getVersion, listAutomationRows, listVersions, loadAutomation, publishAutomation,
+  archiveAutomation, automationOut, automationSummary, createAutomation, flowchart, getVersion, listAutomationRows, listVersions, loadAutomation, publishAutomation,
   restoreVersion, revertDraft, saveDraft, setAutomationState, updateAutomationSettings
 } from './store.js';
 import { requireViewAutomations } from './access.js';
 import { cancelRun, replayRun, runAutomationNow, testAutomation } from './routes.js';
 import { getRun, listRuns, recordAutomations } from './history.js';
 import { getSettings } from './settings.js';
-import { CONNECTION_TYPES, createConnection, listConnections } from './connections.js';
+import { CONNECTION_TYPES, createConnection, deleteSpareConnection, listConnections } from './connections.js';
 import { createSource, listSources } from './webhook-sources.js';
 import { auditEvent } from './audit.js';
 import { describeTrigger } from './model.js';
@@ -42,7 +42,7 @@ const queriesArg = z.union([z.string(), z.record(z.string(), z.union([z.string()
 const configArg = z.record(z.string(), z.unknown()).describe('Triggers, enrollment, callable, scopes, history, concurrency, timeout_seconds, retries (automations_guide topic settings)');
 const recordArg = z.object({ object: z.string(), id: z.string() }).optional().describe('The record the run is about: ctx.record');
 
-const NEXT_TEST = 'Saved as a draft (nothing runs until published and turned on). Test it with test_automation (dry run), show the user the flowchart (show_automation) and the result, then ask before publishing.';
+const NEXT_TEST = 'Saved as a draft (nothing runs until published and turned on). Now, before replying: test it with test_automation (dry run) on a real record that goes down the working path, read what it would send or create (get_automation_run) and fix anything a person would not write (raw ids, [object Object], unformatted money or dates). Then in one plain reply show the user the flowchart (show_automation), the exact message or record it would produce, what you assumed, and its link; ask before publishing. If it could not be tested (a connection has no key yet), say so first.';
 
 export function registerAutomationTools(server: McpServer, p: Principal) {
   server.registerTool('automations_guide', {
@@ -179,6 +179,23 @@ export function registerAutomationTools(server: McpServer, p: Principal) {
     return automationOut(a, false);
   }));
 
+  server.registerTool('archive_automation', {
+    title: 'Archive automation',
+    description: 'Archives an automation, which is how one is deleted: it is turned off first, its triggers stop, and it leaves list_automations. Runs that were waiting on a delay are kept but never wake while it is archived (the answer says how many). It can be undone in the CRM: the Automations list with "Archived only" on, open it, Restore; it comes back off. Ask the user first, naming the automation.',
+    inputSchema: z.object({ automation: automationArg }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true }
+  }, async ({ automation }) => run(async () => {
+    const r = await archiveAutomation(p, automation);
+    // the archive itself is in the record's history; the security log notes an automation that was on being turned off
+    if (r.was !== 'off') await auditEvent(p, 'automation.state_changed', { type: 'automation', id: r.automation.id }, { key: r.automation.key, state: 'off', archived: true });
+    return {
+      archived: r.automation.key,
+      was: r.was,
+      waiting_runs: r.waiting_runs,
+      note: `${r.was === 'off' ? 'Archived.' : `It was ${r.was}: turned off, then archived.`}${r.waiting_runs ? ` ${r.waiting_runs} waiting or queued run${r.waiting_runs === 1 ? ' was' : 's were'} kept and will not run while it is archived.` : ''} To undo: in the CRM, the Automations list with "Archived only" on, open it, Restore; it comes back off.`
+    };
+  }));
+
   server.registerTool('run_automation', {
     title: 'Run automation now',
     description: 'Runs the PUBLISHED version once, now, as the user (not a dry run: it really writes). Only when the user asked.',
@@ -268,7 +285,7 @@ export function registerAutomationTools(server: McpServer, p: Principal) {
 
   server.registerTool('request_connection', {
     title: 'Request a connection',
-    description: `Creates a connection WITHOUT its key, for an outside API an automation needs, and returns set_secret_url. ${PASTE_WARNING} Tell the user exactly that, with the link; never ask for the key in the chat. Types: ${Object.entries(CONNECTION_TYPES).map(([k, v]) => `${k}: ${v}`).join('; ')}. allowed_hosts: the hosts the key may be sent to.`,
+    description: `Creates a connection WITHOUT its key, for an outside API an automation needs, and returns set_secret_url. ${PASTE_WARNING} Tell the user exactly that, with the link; never ask for the key in the chat. Types: ${Object.entries(CONNECTION_TYPES).map(([k, v]) => `${k}: ${v}`).join('; ')}. allowed_hosts: the hosts the key may be sent to (required, except for webhook_url, where the host of the pasted URL is used). For Slack, Teams, Discord, Zapier or Make, use webhook_url: the user copies the webhook URL from that tool and pastes it at set_secret_url; a webhook URL is a secret like a key, so never ask for it in the chat or put it in code.`,
     inputSchema: z.object({
       name: z.string(),
       type: z.enum(Object.keys(CONNECTION_TYPES) as [keyof typeof CONNECTION_TYPES, ...(keyof typeof CONNECTION_TYPES)[]]),
@@ -277,6 +294,13 @@ export function registerAutomationTools(server: McpServer, p: Principal) {
       settings: z.record(z.string(), z.string()).optional()
     })
   }, async (input) => run(() => createConnection(p, input)));
+
+  server.registerTool('delete_connection', {
+    title: 'Delete a connection',
+    description: 'Deletes a connection you made by mistake: only one that has no key yet, or that no automation or setting uses. A connection with a key that is in use is deleted by a person in Settings > Connections. It cannot be undone (the key, if any, is gone). Ask the user first, naming the connection.',
+    inputSchema: z.object({ name: z.string() }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true }
+  }, async ({ name }) => run(() => deleteSpareConnection(p, name)));
 
   server.registerTool('list_inbound_webhook_sources', {
     title: 'List inbound webhook sources',

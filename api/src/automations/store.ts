@@ -3,7 +3,7 @@ import { pool, withTx, type Db } from '../db.js';
 import { badRequest, notFound } from '../errors.js';
 import { isSuperAdmin, type Principal } from '../auth.js';
 import { getRegistry } from '../registry.js';
-import { createRecord, onWrite, updateRecord } from '../records.js';
+import { assertAccessible, createRecord, onWrite, updateRecord } from '../records.js';
 import { recordUrl } from '../record-url.js';
 import { applyEdits, checkQueriesOn, parseQueries, type Queries, type SourceEdit } from '../views.js';
 import { compileAutomation, flowOf, HANDOFF_SECTIONS, HANDOFF_TEMPLATE, handoffGaps, MAX_HANDOFF, mermaid, refuseSecrets } from './compile.js';
@@ -202,11 +202,12 @@ export interface AutomationInput extends DraftInput {
   folder?: string | null;
 }
 
-async function checkDraftParts(c: pg.PoolClient, a: { source: string | null; queries: Queries; handoff: string | null }, label: string) {
+async function checkDraftParts(c: pg.PoolClient, a: { source: string | null; queries: Queries; handoff: string | null; config: AutomationConfig }, label: string) {
   if (a.source) compileAutomation(a.source);
   refuseSecrets(a.source, 'the code', connectionsUrl());
   refuseSecrets(a.handoff, 'the handoff', connectionsUrl());
   refuseSecrets(JSON.stringify(a.queries), 'the queries', connectionsUrl());
+  refuseSecrets(JSON.stringify(a.config), 'the settings (config)', connectionsUrl());
   if (a.handoff && a.handoff.length > MAX_HANDOFF) throw badRequest(`the handoff is longer than ${MAX_HANDOFF} characters`);
   await checkQueriesOn(c, label, a.queries);
 }
@@ -221,7 +222,7 @@ export async function createAutomation(p: Principal, input: AutomationInput): Pr
   const src = input.source ?? null;
   const handoff = input.handoff ?? null;
   const id = await withTx({ principal: p, source: source(p) }, async (c) => {
-    await checkDraftParts(c, { source: src, queries, handoff }, 'the automation');
+    await checkDraftParts(c, { source: src, queries, handoff, config }, 'the automation');
     const props: Record<string, unknown> = { name: input.name!.trim(), description: input.description ?? null, folder: cleanFolder(input.folder) };
     if (input.key) props.key = input.key;
     const newId = await createRecord(c, obj, p, props);
@@ -313,7 +314,7 @@ export async function saveDraft(p: Principal, keyOrId: string, input: DraftInput
     throw badRequest('send source or edits, queries, config, or handoff');
   }
   await withTx({ principal: p, source: source(p) }, async (c) => {
-    await checkDraftParts(c, { source: src, queries, handoff }, 'the draft');
+    await checkDraftParts(c, { source: src, queries, handoff, config }, 'the draft');
     await c.query(
       'update crm.pc_0065 set draft_source = $2, draft_queries = $3, draft_config = $4, draft_handoff = $5 where pc_0065_id = $1',
       [a.id, src, JSON.stringify(queries), JSON.stringify(config), handoff]
@@ -400,6 +401,33 @@ export async function setAutomationState(p: Principal, keyOrId: string, on: bool
   const { syncTriggers } = await import('./engine.js');
   await syncTriggers();
   return loadAutomation(a.id);
+}
+
+// ---- archive ------------------------------------------------------------------------
+
+// Archiving (the MCP's archive_automation). In the CRM, archiving an
+// automation's record already stops it: only active records have live
+// triggers (engine.ts liveAutomations) and only their runs are picked up
+// (claim), so nothing starts and waiting runs do not wake. What the CRM
+// leaves alone is the state: restored, an automation that was on runs again
+// at once, and its overdue waiting runs with it. So this turns it off first:
+// restored, it stays off until someone turns it on. Waiting and queued runs
+// are kept, as the CRM keeps them; they wake only after a restore and On.
+export async function archiveAutomation(p: Principal, keyOrId: string) {
+  await requireEditAutomations(p, 'delete');
+  const a = await loadAutomation(keyOrId);
+  // the same checks as archiving its record in the CRM (routes/records.ts)
+  await assertAccessible(pool, (await getRegistry()).byKey.get('automations')!, p, [a.id], 'delete');
+  const { rows } = await pool.query<{ n: number }>(
+    `select count(*)::int as n from auth.automation_runs where automation_id = $1 and status in ('queued', 'waiting')`, [a.id]
+  );
+  await withTx({ principal: p, source: source(p) }, async (c) => {
+    if (a.state !== 'off') await c.query(`update crm.pc_0065 set state = '{off}', paused_reason = null where pc_0065_id = $1`, [a.id]);
+    await c.query('select meta.set_record_status($1, $2, $3)', ['pc_0065', [a.id], 'archived']);
+  });
+  const { syncTriggers } = await import('./engine.js');
+  await syncTriggers();
+  return { automation: a, was: a.state, waiting_runs: rows[0]?.n ?? 0 };
 }
 
 // ---- output -------------------------------------------------------------------------

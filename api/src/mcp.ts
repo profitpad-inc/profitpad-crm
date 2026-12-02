@@ -32,7 +32,7 @@ import {
   pageStats, pageSummary, publishPage, renderPage, restoreVersion, revertPageDraft, revokePreviewLink, savePageDraft, unpublishPage,
   updatePageSettings, uploadAsset, type LandingPageRow
 } from './landing-pages.js';
-import { createForm, listBookingPages, listForms, setFormPublished } from './form-tools.js';
+import { archiveForm, createForm, listBookingPages, listForms, setFormPublished } from './form-tools.js';
 import {
   createTemplate, listTemplates, loadTemplate, pdfPages, publishTemplate, renderPdf, renderScreenshot, renderTemplate, requireTemplateAdmin,
   sampleRecord, saveTemplateDraft, setDefaultTemplate, templateData, templateOut
@@ -44,6 +44,7 @@ import { registerListTools } from './lists/mcp-tools.js';
 import { registerAutomationTools } from './automations/mcp-tools.js';
 import { registerDisplayTools } from './display/mcp-tools.js';
 import { setupStatus } from './setup.js';
+import { userName } from './mailbox/senders.js';
 import { sendTestEmail } from './routes/email.js';
 import { describeCreateForm, listConfig } from './native-ui.js';
 import { approvalNextStep } from './approval.js';
@@ -84,7 +85,34 @@ export const mcpOriginAllowed = (origin: string | undefined) => !origin || allow
 const SERVER_TITLE = process.env.MCP_SERVER_NAME?.trim() || 'ProfitPad CRM';
 const SERVER_ABOUT = process.env.MCP_SERVER_ABOUT?.trim();
 
-const INSTRUCTIONS = `${SERVER_TITLE}: records (contacts, companies, deals, tickets, quotes and more) organised as objects with typed properties, connected to each other by associations.${SERVER_ABOUT ? `\n${SERVER_ABOUT}` : ''}
+// Some clients keep only the first 2,000 or so characters of the instructions
+// (Claude Code cuts them there), so what matters most comes first: who the
+// user is, which tool family a plain request means, and how to behave when
+// building. Keep this under 2,000 characters; the details follow in INSTRUCTIONS.
+// (scripts/mcp-eval has the user-experience tests this wording came from.)
+export function headInstructions(p: Pick<Principal, 'scopes' | 'permissions' | 'userId'>, who: string | null): string {
+  const admin = p.scopes.has('schema');
+  const automations = !p.permissions || p.permissions.objects.get('pc_0065')?.read === true;
+  return [
+    `${SERVER_TITLE}: the user's CRM (contacts, companies, deals, tickets, quotes and more).`,
+    ...(SERVER_ABOUT ? [SERVER_ABOUT] : []),
+    ...(who && p.userId ? [`You act for ${who} (user id ${p.userId}): "me", "my" and "I" mean this user. Never ask who they are.`] : []),
+    'The user is probably not technical. Pick the tools by what they mean, not by their words:',
+    admin
+      ? '- a page, dashboard, report, board or screen inside the CRM: a custom view. Read view_guide overview first.'
+      : '- a page, dashboard or board inside the CRM, or a public web page: only an admin connection can build these; say so.',
+    ...(automations ? ['- "when X happens, do Y", a reminder, an alert, a scheduled summary, an email sent when something happens, posting to Slack: an automation. Read automations_guide overview first.'] : []),
+    ...(admin ? ['- a public web page (event, contact, booking or intro page): a landing page. Read view_guide topic landing_pages first.'] : []),
+    '- "show me", "how are we doing": answer now with show_chart or show_records; build nothing.',
+    `- one email to many contacts: an email campaign (email_guide).${admin ? ' Setting up the CRM itself: get_setup_status.' : ''}`,
+    'Build first: look up what you can (list_objects, describe_object, get_knowledge), choose sensible defaults and make a draft. Ask at most two short questions, only for facts you cannot look up or safely assume (a date, a name, who receives it), and say what you will assume if they do not mind.',
+    'What you build is a draft: never publish, turn on or send without a clear yes.',
+    'End with a short plain reply: what it does, the link, what you assumed, what is not working or not checked yet, and one question (usually whether to publish). No code, api names or permission names unless asked.'
+  ].join('\n');
+}
+
+const INSTRUCTIONS = `
+Records are organised as objects with typed properties, connected to each other by associations.
 Start with list_objects, then describe_object to learn an object's property api_names and dropdown values before searching or writing.
 Records are addressed by object api_name and record ID. You act as the signed-in user and see only what they may see.
 get_record, create_record and update_record answer with url, the record's page in the CRM: whenever you create or change a record, or point the user to one, give them that url as a link (never a bare path or id).
@@ -103,14 +131,14 @@ You can also add and change knowledge base articles. When the user tells you a l
 
 // for connections with the schema scope (admins)
 const ADMIN_INSTRUCTIONS = `
-You are connected as an admin. You can also build custom views (pages in the CRM made of React and read-only SQL, no deploy needed) and add, change and archive properties and dropdown options. Before building or changing a view, call view_guide (start with the overview) and follow it. You can also build landing pages: public pages written in plain HTML (website pages, demo pages for clients) at /p/page/<slug>, anyone can open them once published; read view_guide topic landing_pages first, and never publish one unless the user asked. Landing page tools: list_landing_pages, get_landing_page, create_landing_page, save_landing_page_draft, render_landing_page, update_landing_page, duplicate_landing_page, upload_landing_page_asset, list_landing_page_assets, list_forms, list_booking_pages, create_form, create_landing_page_preview_link, list_landing_page_versions, restore_landing_page_version, get_landing_page_stats, publish_landing_page. In views, every date or datetime box is the CRM's date picker, <DateInput> from @pcrm/view, never the browser's own <input type="date"> (saving refuses it); markdown is shown with <Markdown text />, never a hand-written parser or innerHTML; dropdowns are <Select>, never a raw <select>. Never publish a view unless the user asked you to publish it: after saving a draft, give them its draft_url to preview and ask whether to publish. Ask before changing properties. You can change the sidebar menus (the default menu, menu groups' and users' own) with get_nav_menus and update_nav_menu; confirm the change with the admin first. You can also set up webhooks (endpoints that receive record events, and their subscriptions) and embed domains (websites allowed to embed forms and booking pages). They send CRM data to outside addresses, so you can add them but never turn them on: what you add starts off, and changing where an enabled one sends data, or what it sends, turns it off again. Each result gives an approve_url; give it to the admin, who reviews and turns it on in the CRM. Confirm the URL and what will be sent with the admin before adding or changing one, and before deleting one.`;
+You are connected as an admin. You can also build custom views (pages in the CRM made of React and read-only SQL, no deploy needed) and add, change and archive properties and dropdown options. Before building or changing a view, call view_guide (start with the overview) and follow it. You can also build landing pages: public pages written in plain HTML (website pages, demo pages for clients) at /p/page/<slug>, anyone can open them once published; read view_guide topic landing_pages first, and never publish one unless the user asked. Landing page tools: list_landing_pages, get_landing_page, create_landing_page, save_landing_page_draft, render_landing_page, update_landing_page, duplicate_landing_page, upload_landing_page_asset, list_landing_page_assets, list_forms, list_booking_pages, create_form, publish_form, archive_form, create_landing_page_preview_link, list_landing_page_versions, restore_landing_page_version, get_landing_page_stats, publish_landing_page. In views, every date or datetime box is the CRM's date picker, <DateInput> from @pcrm/view, never the browser's own <input type="date"> (saving refuses it); markdown is shown with <Markdown text />, never a hand-written parser or innerHTML; dropdowns are <Select>, never a raw <select>. Never publish a view unless the user asked you to publish it: after saving a draft, give them its draft_url to preview and ask whether to publish. Ask before changing properties. You can change the sidebar menus (the default menu, menu groups' and users' own) with get_nav_menus and update_nav_menu; confirm the change with the admin first. You can also set up webhooks (endpoints that receive record events, and their subscriptions) and embed domains (websites allowed to embed forms and booking pages). They send CRM data to outside addresses, so you can add them but never turn them on: what you add starts off, and changing where an enabled one sends data, or what it sends, turns it off again. Each result gives an approve_url; give it to the admin, who reviews and turns it on in the CRM. Confirm the URL and what will be sent with the admin before adding or changing one, and before deleting one.`;
 
 // for admins (registerSetupTools)
 const SETUP_INSTRUCTIONS = `
 When the admin is setting up this CRM or asks what is left to set up, call get_setup_status and walk them through its outstanding items one at a time, each with its settings_url; call it again after each step to check it. Keys, tokens and webhook addresses are pasted and copied on those Settings pages, never in the chat.`;
 
 const AUTOMATION_INSTRUCTIONS = `
-You can build automations: JavaScript the CRM runs on record changes, criteria, schedules, inbound webhooks or on request, so the user needs no n8n. Read automations_guide (overview first) before making or changing one. Before making one, call list_automations: if one already does it, say so; if one has the same trigger, ask whether to add this to it instead. Test with test_automation (dry run), show the flowchart with show_automation, and never publish or turn one on unless the user asked. Never ask for API keys or passwords in the chat: request_connection returns a link where the user pastes them in the CRM.`;
+You can build automations: JavaScript the CRM runs on record changes, criteria, schedules, inbound webhooks or on request, so the user needs no n8n. Read automations_guide (overview first) before making or changing one. Before making one, call list_automations: if one already does it, say so; if one has the same trigger, ask whether to add this to it instead. Test with test_automation (dry run), show the flowchart with show_automation, and never publish or turn one on unless the user asked. Never ask for API keys, passwords or webhook URLs in the chat: request_connection returns a link where the user pastes them in the CRM. To post to Slack, Teams or another chat tool, use a webhook_url connection (the user pastes the channel's incoming webhook URL at that link); never send them to create an app or a bot token for it. Deleting an automation is archive_automation (ask first; it can be undone in the CRM).`;
 
 const ok = (data: unknown): CallToolResult => ({ content: [{ type: 'text', text: JSON.stringify(data) }] });
 
@@ -157,10 +185,10 @@ const filterGroupsArg = z.array(z.object({
   }))
 })).optional().describe('Filters within a group are ANDed; groups are ORed. between uses values [low, high]; in/not_in use values. property "__list" filters on list membership: in (in any of these lists) or not_in (in none of them), values the list ids (object lists, of the same object; with association, the associated records\' lists). property "__automation" filters on what automations did, values the automation ids: enrolled_or_modified_by (ever enrolled, changed or created by any of them) or not_enrolled_or_modified_by (by none of them), in (ever enrolled by any of them) or not_in (by none of them), modified_by (ever changed or created by any of them, whatever object they run on) or not_modified_by (by none of them); the operators other than in and not_in apply to "__automation" only.');
 
-export function buildServer(p: Principal, icons: { src: string; mimeType: string; sizes: string[] }[], req?: FastifyRequest): McpServer {
+export function buildServer(p: Principal, icons: { src: string; mimeType: string; sizes: string[] }[], req?: FastifyRequest, who: string | null = null): McpServer {
   const server = new McpServer(
     { name: 'profitpad-crm', title: SERVER_TITLE, version: VERSION, icons, websiteUrl: process.env.UI_URL || undefined },
-    { instructions: INSTRUCTIONS + (knowledgeAccess(p) !== 'none' ? KNOWLEDGE_INSTRUCTIONS : '') + (knowledgeAccess(p) === 'edit' ? KNOWLEDGE_WRITE_INSTRUCTIONS : '') + (p.scopes.has('schema') ? ADMIN_INSTRUCTIONS : '') + (isAdmin(p) ? SETUP_INSTRUCTIONS : '')
+    { instructions: headInstructions(p, who) + INSTRUCTIONS + (knowledgeAccess(p) !== 'none' ? KNOWLEDGE_INSTRUCTIONS : '') + (knowledgeAccess(p) === 'edit' ? KNOWLEDGE_WRITE_INSTRUCTIONS : '') + (p.scopes.has('schema') ? ADMIN_INSTRUCTIONS : '') + (isAdmin(p) ? SETUP_INSTRUCTIONS : '')
       + (!p.permissions || p.permissions.objects.get('pc_0065')?.read ? AUTOMATION_INSTRUCTIONS : '') }
   );
   const writeChallenge = requireScopes('read', 'write');
@@ -716,7 +744,7 @@ const SCHEMA_SOURCE = 'mcp';
 const draftSaved = async (v: ViewRow, withCode = false) => ({
   ...(withCode ? viewOut(v) : viewSummary(v)),
   ...(await publishState(v)),
-  next_step: `Saved as a draft; the published version (if any) is unchanged. Before handing it over, check it with render_view at ${CHECK_SIZES_TEXT} (it must look right on phones unless the user said it is desktop only) and fix what you find. Then give the user this link to preview it: ${viewOut(v).draft_url} . After they open it, get_view_runtime_errors shows anything that went wrong in their browser. Then ask whether to publish. Do not call publish_view unless they say yes.`
+  next_step: `Saved as a draft; the published version (if any) is unchanged. Before handing it over, check it with render_view at ${CHECK_SIZES_TEXT} (it must look right on phones unless the user said it is desktop only) and fix what you find. Then give the user this link to preview it: ${viewOut(v).draft_url} . After they open it, get_view_runtime_errors shows anything that went wrong in their browser. Your reply, in plain words and short: what the view shows and lets them do, the link, what you assumed (the period, who it is for), what you could not check (saving, dragging), and an offer to add it to their menu. Then ask whether to publish. Do not call publish_view unless they say yes.`
 });
 
 const editsArg = z.array(z.object({ old_str: z.string(), new_str: z.string() }))
@@ -1123,7 +1151,7 @@ function registerAdminTools(server: McpServer, p: Principal, req?: FastifyReques
   };
   const pageSaved = (pg: LandingPageRow, withHtml = false) => ({
     ...(withHtml ? pageOut(pg) : pageSummary(pg)),
-    next_step: `Saved as a draft; the published page (if any) is unchanged. Check it with render_landing_page at ${CHECK_SIZES_TEXT} and fix what you find. Then give the user this link to preview it: ${pageOut(pg).draft_url} (admins only, signed in; for someone without a CRM login, make one with create_landing_page_preview_link). Ask before publish_landing_page: a published page is public.`
+    next_step: `Saved as a draft; the published page (if any) is unchanged. Check it with render_landing_page at ${CHECK_SIZES_TEXT} and fix what you find. Then give the user this link to preview it: ${pageOut(pg).draft_url} (admins only, signed in; for someone without a CRM login, make one with create_landing_page_preview_link). A draft form shows in the render and in the preview with a "Draft form" notice and cannot be sent until publish_form. A form or booking embed that shows "not available" in the render, or a 4xx in its report, does not work yet: fix it or say so first. Your reply, in plain words and short: what the page is, the link, the lines you wrote yourself for them to check, and what is not working or missing yet (a draft form, no preview image). Ask before publish_landing_page: a published page is public.`
   });
 
   server.registerTool('list_landing_pages', {
@@ -1321,7 +1349,7 @@ function registerAdminTools(server: McpServer, p: Principal, req?: FastifyReques
 
   server.registerTool('create_form', {
     title: 'Create form',
-    description: `Creates a CRM form as a draft, to embed in a landing page. definition: {"fields": [...], "submit_label": "Send", "success_message": "Thanks!"}. A field: {"name": "email" (lowercase, digits, _), "label": "Work email", "type": text|textarea|number|select|multiselect|checkbox|date|datetime, "required": true, "placeholder"?, "help"?, "options"? [{"value","label"}] for select/multiselect, "format"? email|phone|url|regex with "pattern", "property"? {"object": "contacts"|"tickets", "name": "<property api_name>"} to fill a CRM property (use describe_object; contact properties update or create a contact by email, so include contacts.email), "hidden"? true with "value" (a fixed value, e.g. lead source), "from_url"? true (filled only from the page address's query parameter of the same name)}. Fields filling a property take its type. slug sets the key used in the embed (else a random key). Draft forms cannot be filled in: ask the user, then publish_form.`,
+    description: `Creates a CRM form as a draft, to embed in a landing page. definition: {"fields": [...], "submit_label": "Send", "success_message": "Thanks!"}. A field: {"name": "email" (lowercase, digits, _), "label": "Work email", "type": text|textarea|number|select|multiselect|checkbox|date|datetime, "required": true, "placeholder"?, "help"?, "options"? [{"value","label"}] for select/multiselect, "format"? email|phone|url|regex with "pattern", "property"? {"object": "contacts"|"tickets", "name": "<property api_name>"} to fill a CRM property (use describe_object; contact properties update or create a contact by email, so include contacts.email), "hidden"? true with "value" (a fixed value, e.g. lead source), "from_url"? true (filled only from the page address's query parameter of the same name)}. Fields filling a property take its type. slug sets the key used in the embed (else a random key). A draft form shows in a landing page's draft and previews (with a "Draft form" notice) but cannot be sent, and does not show on a published page: ask the user, then publish_form.`,
     inputSchema: z.object({
       client_request_id: clientRequestIdArg,
       name: z.string(),
@@ -1334,7 +1362,7 @@ function registerAdminTools(server: McpServer, p: Principal, req?: FastifyReques
     scopeChallenge: requireScopes('read', 'write')
   }, async ({ client_request_id, ...input }) => run(() => once(p, 'create_form', client_request_id, async () => ({
     ...(await createForm(p, input)),
-    next_step: 'Created as a draft. Put its embed in the landing page; ask the user before publish_form, which lets anyone send it.'
+    next_step: 'Created as a draft. Put its embed in the landing page: it shows in the page\'s draft render and previews with a "Draft form" notice, but cannot be sent yet. Ask the user before publish_form, which lets anyone send it.'
   }))));
 
   server.registerTool('publish_form', {
@@ -1344,6 +1372,14 @@ function registerAdminTools(server: McpServer, p: Principal, req?: FastifyReques
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
     scopeChallenge: requireScopes('read', 'write')
   }, async ({ form, published }) => run(() => setFormPublished(p, form, published)));
+
+  server.registerTool('archive_form', {
+    title: 'Archive form',
+    description: 'Archives a form, which is how one is deleted (a draft you made and no longer need, or "delete that form"): it leaves list_forms, and its hosted page and every embed stop showing it and taking answers at once, published or not. Answers already received are kept. A page that embeds it no longer has a working form, so take the embed out of the page too. It can be undone in the CRM (the Forms list with "Archived only" on, open it, Restore; a form that was published is published again when restored). Ask the user first, naming the form.',
+    inputSchema: z.object({ form: z.string().describe('Form id, slug or key') }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    scopeChallenge: requireScopes('read', 'write')
+  }, async ({ form }) => run(() => archiveForm(p, form)));
 
   server.registerTool('create_landing_page_preview_link', {
     title: 'Create landing page preview link',
@@ -1853,7 +1889,8 @@ function registerAdminTools(server: McpServer, p: Principal, req?: FastifyReques
 }
 
 const handler = createMcpHandler((ctx) => buildServer(
-  ctx.authInfo!.extra!.principal as Principal, ctx.authInfo!.extra!.icons as ReturnType<typeof brandIcons>, ctx.authInfo!.extra!.req as FastifyRequest
+  ctx.authInfo!.extra!.principal as Principal, ctx.authInfo!.extra!.icons as ReturnType<typeof brandIcons>, ctx.authInfo!.extra!.req as FastifyRequest,
+  (ctx.authInfo!.extra!.who as string | null) ?? null
 ), {
   legacy: 'stateless',
   onerror: (err) => console.error('mcp error', err)
@@ -1885,6 +1922,10 @@ export async function mcpRoutes(app: FastifyInstance) {
       }
       p.channel = 'mcp';
       req.principal = p;
+      // the user's name, for the instructions ("you act for ..."): only the
+      // initialize request sends instructions, so only that one looks it up
+      const initializing = (req.body as { method?: unknown } | undefined)?.method === 'initialize';
+      const who = initializing && p.userId ? (await userName(pool, p.userId).catch(() => null))?.name ?? null : null;
       const authInfo: AuthInfo = {
         token: match![1],
         clientId: p.oauth.clientId,
@@ -1892,7 +1933,7 @@ export async function mcpRoutes(app: FastifyInstance) {
         expiresAt: Math.floor(p.oauth.expiresAt.getTime() / 1000),
         resource: new URL(mcpResourceUrl(req)),
         resourceMetadataUrl: mcpResourceMetadataUrl(req),
-        extra: { principal: p, icons: brandIcons(req), req }
+        extra: { principal: p, icons: brandIcons(req), req, who }
       };
 
       // hand the request to the SDK as a web Request; abort it if the client goes away

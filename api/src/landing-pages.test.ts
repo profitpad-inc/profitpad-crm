@@ -162,3 +162,47 @@ test('links, mailto: and tel: included, open in the whole window, not the sandbo
   assert.equal(click('javascript:void(0)'), '');
   assert.equal(click('mailto:a@b.com', '_blank'), '_blank');
 });
+
+test('form preview value: good for its page for an hour, not for another page, not as a draft link', () => {
+  const page = row();
+  const token = lp.formPreviewToken(page);
+  assert.equal(lp.formPreviewTokenOk(page, token), true);
+  assert.equal(lp.formPreviewTokenOk(row({ id: '00000000bb' }), token), false);
+  assert.equal(lp.formPreviewTokenOk(page, token.slice(0, -2) + 'xx'), false);
+  assert.equal(lp.formPreviewTokenOk(page, `1.${token.split('.')[1]}`), false);
+  assert.equal(lp.formPreviewTokenOk(page, ''), false);
+  // the two signed values do not stand in for each other
+  assert.equal(lp.draftTokenOk(page, token), false);
+  const draftToken = new URL(lp.draftHtmlUrl(page)).searchParams.get('draft')!;
+  assert.equal(lp.draftTokenOk(page, draftToken), true);
+  assert.equal(lp.formPreviewTokenOk(page, draftToken), false);
+  // the draft's page info carries it; the published page's does not
+  assert.equal(lp.formPreviewTokenOk(page, lp.draftPageOut(page).form_preview), true);
+  assert.equal('form_preview' in lp.publicPageOut(page), false);
+});
+
+test('draftEmbedsForm: only a form embedded in the HTML itself, by slug or key', () => {
+  const html = `<main><div data-pcrm-form="Contact-Us"></div><div data-pcrm-form='AbCdEfGhIjKlMnOpQrStUv'></div><div data-pcrm-form=bare-one></div></main>`;
+  assert.equal(lp.draftEmbedsForm(html, ['contact-us', null]), true);
+  assert.equal(lp.draftEmbedsForm(html, [null, 'AbCdEfGhIjKlMnOpQrStUv']), true);
+  assert.equal(lp.draftEmbedsForm(html, ['bare-one']), true);
+  assert.equal(lp.draftEmbedsForm(html, ['other-form', 'ZZZZZZZZZZZZZZZZZZZZZZ']), false);
+  assert.equal(lp.draftEmbedsForm(html, ['contact']), false);
+  assert.equal(lp.draftEmbedsForm(html, [null, undefined]), false);
+  assert.equal(lp.draftEmbedsForm(null, ['contact-us']), false);
+  assert.equal(lp.draftEmbedsForm('<div data-pcrm-booking="contact-us"></div>', ['contact-us']), false);
+});
+
+test('withFormPreview: only the form read on the CRM\'s own addresses', () => {
+  const page = row();
+  const out = new URL(lp.withFormPreview('https://crm.example.com/v1/public/forms/contact-us', 'GET', page));
+  assert.equal(out.searchParams.get('preview_page'), 'acme-demo');
+  assert.equal(lp.formPreviewTokenOk(page, out.searchParams.get('preview_token')!), true);
+  for (const [url, method] of [
+    ['https://crm.example.com/v1/public/forms/contact-us', 'POST'],
+    ['https://crm.example.com/v1/public/forms/contact-us/submissions', 'GET'],
+    ['https://crm.example.com/v1/public/booking/intro', 'GET'],
+    ['https://evil.example.net/v1/public/forms/contact-us', 'GET'],
+    ['not a url', 'GET']
+  ]) assert.equal(lp.withFormPreview(url, method, page), url);
+});

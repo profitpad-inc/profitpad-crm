@@ -5,6 +5,7 @@ import { api, API_BASE } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { CopyField, EmptyState, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
 import { confirmDialog } from '../components/confirm';
+import { ConnectAiButtons } from '../components/ConnectAi';
 import { friendlyDate } from '../lib/date-format';
 import '../settings-access.css';
 
@@ -109,7 +110,9 @@ export function ConnectedApps() {
       title="Connected apps"
       description="Apps such as AI assistants can use the CRM as you once you allow them. They see and change only what you can, and only with the access you gave."
     >
-      <SettingsSection title="MCP server address" description="To connect an MCP client, add this address in the client. It will ask you to sign in and allow access.">
+      <SettingsSection title="Connect an AI assistant" description="Chat with the CRM from your AI assistant. The guide walks you through it step by step."
+        actions={<ConnectAiButtons />} />
+      <SettingsSection title="MCP server address" description="To connect another MCP client, add this address in the client. It will ask you to sign in and allow access.">
         <CopyField value={MCP_URL} label="MCP server address" />
       </SettingsSection>
       {error && <div className="error">{error}</div>}
