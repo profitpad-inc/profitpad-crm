@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { ChevronLeft, Columns3, Plus, RefreshCw, RotateCcw, Search, Trash2, UserMinus, UserPlus, X } from 'lucide-react';
+import { Archive, ChevronLeft, Columns3, Plus, RefreshCw, RotateCcw, Search, Trash2, UserMinus, UserPlus, X } from 'lucide-react';
 import { api, getSchema, type AssociationLabel, type Column, type CrmRecord, type ObjectDef, type SearchResult, type View } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { displayName, displayValue, initials, objectIcon } from '../lib/display';
@@ -31,7 +31,7 @@ import '../lists.css';
 //   right    the records: Members (the actual records, searchable; static
 //            lists add and remove), Associations (email campaigns), History
 //            (who joined and left), Settings (properties, custom ones too,
-//            type, recycle bin)
+//            type, archived)
 
 type RightTab = 'members' | 'associations' | 'history' | 'changes' | 'sql' | 'settings';
 const RIGHT_TABS: { key: RightTab; label: string }[] = [
@@ -256,7 +256,7 @@ export function ListPage() {
           <span className="list-count"><strong>{memberCount.toLocaleString()}</strong> {noun(memberCount)}</span>
           <span className="list-head-gap" />
           {archived ? (
-            <span className="muted small">In the recycle bin: it doesn't refresh, and campaigns skip it.</span>
+            <span className="muted small">Archived: it doesn't refresh, and campaigns skip it.</span>
           ) : dynamic ? (
             <>
               {waiting ? (
@@ -850,9 +850,9 @@ function SettingsTab({ record, listsSchema, schema, dynamic, archived, ruleText,
   }
 
   async function archive() {
-    if (!(await confirmDialog(`The ${plural} in it are not deleted, and campaigns stop sending to it. You can restore the list from the recycle bin.`, { title: 'Move this list to the recycle bin?', confirmLabel: 'Move to recycle bin', danger: true }))) return;
+    if (!(await confirmDialog(`The ${plural} in it are not deleted, and campaigns stop sending to it. You can restore the list from the archived lists.`, { title: 'Archive this list?', confirmLabel: 'Archive', danger: true }))) return;
     await api('DELETE', `/v1/objects/lists/${record.id}`);
-    toast('List moved to the recycle bin.');
+    toast('List archived.');
     onArchived();
   }
 
@@ -886,7 +886,7 @@ function SettingsTab({ record, listsSchema, schema, dynamic, archived, ruleText,
         {archived ? (
           <button className="btn" onClick={restore}><RotateCcw size={14} aria-hidden /> Restore list</button>
         ) : (
-          <button className="btn danger-text" onClick={archive}><Trash2 size={14} aria-hidden /> Move to recycle bin</button>
+          <button className="btn danger-text" onClick={archive}><Archive size={14} aria-hidden /> Archive</button>
         )}
         <p className="muted small">The {plural} in it are not deleted.</p>
       </div>

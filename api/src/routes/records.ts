@@ -131,7 +131,7 @@ export async function recordRoutes(app: FastifyInstance) {
     return getRecord(pool, obj, p, req.params.id);
   });
 
-  // DELETE archives (recycle bin). Permanent deletion is a separate, admin-only call.
+  // DELETE archives. Permanent deletion is a separate, admin-only call.
   app.delete<{ Params: RecParams }>('/v1/objects/:object/:id', async (req, reply) => {
     const p = req.principal!;
     requireScope(p, 'write');
@@ -295,7 +295,7 @@ export async function recordRoutes(app: FastifyInstance) {
     }
   );
 
-  // Archives up to 500 records (recycle bin), all or nothing.
+  // Archives up to 500 records, all or nothing.
   app.post<{ Params: ObjParams; Body: { ids?: string[] } }>('/v1/objects/:object/bulk/archive', async (req) => {
     const obj = await objectForWrite(req.params.object);
     return { archived: await applyBulk(obj, req.principal!, 'archive', bulkIds(req.body?.ids), {}) };
@@ -309,7 +309,7 @@ export async function recordRoutes(app: FastifyInstance) {
 
   // Permanently deletes up to 500 archived records, all or nothing: like
   // /:id/permanently-delete (every value and the history wiped, only the id
-  // kept), but only for records already in the recycle bin. Admin only.
+  // kept), but only for records already archived. Admin only.
   app.post<{ Params: ObjParams; Body: { ids?: string[] } }>('/v1/objects/:object/bulk/permanently-delete', async (req) => {
     const obj = await objectForWrite(req.params.object);
     return { deleted: await applyBulk(obj, req.principal!, 'permanently_delete', bulkIds(req.body?.ids), {}) };

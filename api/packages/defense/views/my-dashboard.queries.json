@@ -3,7 +3,7 @@
   "my_deals": "select d.pc_0012_id as id, d.name, d.stage__label as stage, d.amount, d.currency, d.pwin, d.next_step, d.next_step_date, d.close_date from deals d left join property_options s on s.object_type_id = 'pc_0012' and s.property = 'stage' and s.api_value = d.stage where d.pipeline = 'defense' and d.owner = :me and not coalesce(s.is_closed, false) order by d.next_step_date nulls last, d.name limit 100",
   "my_tasks": "select t.pc_0033_id as id, t.name, t.due_at, t.status, t.status__label as status_label, t.priority, t.priority__label as priority_label from tasks t where t.owner = :me and coalesce(t.status, '') <> 'completed' order by t.due_at nulls last, t.created_at limit 100",
   "month_steps": {
-    "sql": "select d.pc_0012_id as id, d.name, d.next_step, d.next_step_date as day from deals d where d.pipeline = 'defense' and d.next_step_date between :from and :to and (:all or d.owner = :me) order by d.next_step_date",
+    "sql": "select d.pc_0012_id as id, d.name, d.next_step, d.next_step_date as day, d.stage__label as stage, d.amount, d.currency, d.pwin, d.close_date, d.solicitation_number, d.owner__label as owner_name, (select c.name from associations a join companies c on c.pc_0011_id = a.other_record_id where a.object = 'deals' and a.other_object = 'companies' and a.record_id = d.pc_0012_id order by c.name limit 1) as company from deals d where d.pipeline = 'defense' and d.next_step_date between :from and :to and (:all or d.owner = :me) order by d.next_step_date",
     "params": {
       "from": "date",
       "to": "date",
@@ -11,14 +11,14 @@
     }
   },
   "month_tasks": {
-    "sql": "select t.pc_0033_id as id, t.name, (t.due_at at time zone 'UTC')::date as day from tasks t where t.owner = :me and t.due_at is not null and (t.due_at at time zone 'UTC')::date between :from and :to and coalesce(t.status, '') <> 'completed' order by t.due_at",
+    "sql": "select t.pc_0033_id as id, t.name, (t.due_at at time zone 'UTC')::date as day, t.due_at, t.status__label as status_label, t.priority__label as priority_label, t.task_type__label as type_label, left(t.body, 300) as body from tasks t where t.owner = :me and t.due_at is not null and (t.due_at at time zone 'UTC')::date between :from and :to and coalesce(t.status, '') <> 'completed' order by t.due_at",
     "params": {
       "from": "date",
       "to": "date"
     }
   },
   "month_trips": {
-    "sql": "select r.{{id:trips}} as id, r.name, r.destination, r.start_date, coalesce(r.end_date, r.start_date) as end_date from trips r where r.start_date <= :to and coalesce(r.end_date, r.start_date) >= :from and (:all or r.owner = :me) order by r.start_date",
+    "sql": "select r.{{id:trips}} as id, r.name, r.destination, r.purpose, r.status__label as status_label, r.start_date, coalesce(r.end_date, r.start_date) as end_date, r.est_total, r.owner__label as traveller from trips r where r.start_date <= :to and coalesce(r.end_date, r.start_date) >= :from and (:all or r.owner = :me) order by r.start_date",
     "params": {
       "from": "date",
       "to": "date",

@@ -40,7 +40,7 @@ interface Setup {
 }
 
 interface CardFields {
-  first_name: string; last_name: string; job_title: string; department: string; company: string; email: string; phone: string;
+  first_name: string; last_name: string; job_title: string; department: string; company: string; email: string; phone: string; phone_label?: string;
   other_phones: { label: string; number: string }[]; website: string; linkedin_url: string;
   address_street_1: string; address_street_2: string; address_city: string; address_province: string; address_postalcode: string; address_country: string;
   other_text: string; is_business_card: boolean;
@@ -114,7 +114,7 @@ function phoneLabel(label: string): string | undefined {
   if (!l) return undefined;
   const k = l.toLowerCase();
   if (/^(mobile|mob|cell|cellular|m|c)$/.test(k)) return 'cell';
-  if (/^(office|work|direct|direct line|business|o|w|d|t|tel|telephone|phone|main)$/.test(k)) return 'work';
+  if (/^(office|work|direct|direct line|business|o|w|d|p|t|tel|telephone|phone|main)$/.test(k)) return 'work';
   if (k === 'landline') return 'landline';
   if (/^(home|h)$/.test(k)) return 'Home';
   return l;
@@ -124,7 +124,10 @@ function phoneLabel(label: string): string | undefined {
 // first, then the others with their labels.
 function cardPhones(fields: CardFields): string {
   const list: MultiEntry[] = [];
-  if (fields.phone?.trim()) list.push({ value: fields.phone.trim() });
+  if (fields.phone?.trim()) {
+    const label = phoneLabel(fields.phone_label ?? '');
+    list.push(label ? { value: fields.phone.trim(), label } : { value: fields.phone.trim() });
+  }
   for (const o of fields.other_phones ?? []) {
     if (!o.number?.trim() || list.some((e) => e.value === o.number.trim())) continue;
     const label = phoneLabel(o.label ?? '');

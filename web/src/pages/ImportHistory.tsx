@@ -67,7 +67,7 @@ function filterSummary(f: Record<string, unknown>): string {
   const g = Array.isArray(f.filter_groups) ? (f.filter_groups as { filters?: { property?: string; operator?: string; values?: unknown[] }[] }[]) : [];
   // the Export button's "picked rows": one id filter
   const ids = g.length === 1 && g[0].filters?.length === 1 && g[0].filters[0].property === 'id' && g[0].filters[0].operator === 'in' ? g[0].filters[0].values?.length ?? 0 : null;
-  const bin = f.status === 'archived' ? ' in the recycle bin' : '';
+  const bin = f.status === 'archived' ? ', archived' : '';
   if (ids !== null) return `${ids} picked ${ids === 1 ? 'row' : 'rows'}${bin}`;
   const groups = g.length;
   const q = typeof f.query === 'string' && f.query.trim() ? `search "${f.query.trim()}"` : '';

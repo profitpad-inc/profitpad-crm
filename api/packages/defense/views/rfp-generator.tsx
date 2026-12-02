@@ -16,7 +16,7 @@ import {
 // "defense-opportunity-evaluator" automation and keeps the result on the proposal.
 // The open proposal also has Print or PDF, Email (the CRM's composer, logged
 // on the proposal), Share (notifies teammates through "defense-notify-team",
-// with a link back here) and Delete (the CRM's Delete dialog, to the recycle bin).
+// with a link back here) and Delete (the CRM's Delete dialog, which archives it).
 // Address params: edit (a proposal id, or "new"), tab (fit). Escape closes.
 
 // Runs one of the package's AI automations and gives back what it returned

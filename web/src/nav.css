@@ -17,7 +17,11 @@
 @media (hover: hover) { .user-menu .user-menu-item:hover { background: var(--surface); } }
 .user-menu .user-menu-item kbd { margin-left: auto; }
 .user-menu-modes { display: flex; margin: 0 6px 6px; }
-.user-menu-modes button { flex: 1; justify-content: center; padding: 5px 6px; font-size: 13px; }
+.user-menu-modes button { flex: 1 1 auto; justify-content: center; padding: 5px 8px; font-size: 13px; white-space: nowrap; }
+@media (max-width: 767px) { .user-menu-modes button { min-height: 36px; height: 36px; } }
+/* keyboard focus stays inside the row, and the Settings link is a menu row, not a text link */
+.user-menu .user-menu-item:focus-visible { outline-offset: -2px; text-decoration: none; }
+@media (hover: hover) { .user-menu a.user-menu-item:hover { text-decoration: none; } }
 .user-menu kbd, .palette-foot kbd, .shortcuts-sheet kbd {
   font: inherit; font-size: 12px; font-weight: 500; padding: 1px 6px; min-width: 22px; text-align: center; display: inline-block;
   border: 1px solid var(--border); border-bottom-width: 2px; border-radius: var(--radius-sm); background: var(--page-background); color: var(--text);

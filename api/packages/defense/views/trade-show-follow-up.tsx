@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import {
   Page, Grid, Stack, Row, Card, Stat, Badge, Button, Select, TextInput, TextArea, Loading, ErrorBox, Empty,
-  RecordLink, useQuery, useParams, setParams, updateRecord, openRecord, navigate, formatDate, formatNumber, type BadgeTone
+  RecordLink, FileImage, useQuery, useParams, setParams, updateRecord, openRecord, openFile, navigate, formatDate, formatNumber, type BadgeTone
 } from '@pcrm/view'
 
 // The follow-up plan from trade show mode in the card scanner: everyone met at
@@ -44,6 +44,7 @@ const CSS = `
 .sp-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; margin-bottom: 16px; }
 .sp-facts dt { font-size: 12px; font-weight: 600; color: var(--muted-text); }
 .sp-facts dd { margin: 0; overflow-wrap: anywhere; }
+.sp-card { display: block; width: 100%; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--surface, transparent); overflow: hidden; cursor: zoom-in; }
 @media (max-width: 900px) {
   .sp-layout.open { grid-template-columns: minmax(0, 1fr); }
   .sp-panel { position: fixed; inset: 0; z-index: 40; border: 0; border-radius: 0; }
@@ -95,6 +96,8 @@ function PersonPanel({ p, priorities, followUps, onClose, onSaved }) {
     }
   }
   const status = p.follow_up_status || 'pending'
+  // the contact's scanned card photos (a file list on the contact)
+  const cards: string[] = Array.isArray(p.business_card) ? p.business_card : []
   return (
     <section className="sp-panel" role="region" aria-label={`Follow-up: ${p.contact || 'unknown contact'}`}>
       <header className="sp-head">
@@ -127,6 +130,18 @@ function PersonPanel({ p, priorities, followUps, onClose, onSaved }) {
           {p.contact_id && <Field label="Job title"><TextInput value={f.job_title} onChange={set('job_title')} /></Field>}
           <Field label="Notes" wide><TextArea value={f.notes} onChange={set('notes')} rows={5} /></Field>
         </div>
+        {cards.length > 0 && (
+          <div style={{ marginTop: 16 }}>
+            <div className="sp-label">{cards.length > 1 ? 'Business cards' : 'Business card'}</div>
+            <Stack gap={8}>
+              {cards.map((id) => (
+                <button key={id} type="button" className="sp-card" onClick={() => openFile(id)} aria-label="Open the business card full size">
+                  <FileImage id={id} fit="contain" alt="Business card" width="100%" style={{ display: 'block', maxHeight: 320 }} />
+                </button>
+              ))}
+            </Stack>
+          </div>
+        )}
       </div>
       <footer className="sp-foot">
         <div className="grow">{error && <ErrorBox error={error} />}</div>

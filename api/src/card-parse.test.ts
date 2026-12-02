@@ -15,6 +15,7 @@ test('a classic card: company, name, title, two phones, address', () => {
   assert.equal(f.company, 'NORTHGATE AVIONICS');
   assert.equal(f.email, 'dana.whitfield@northgateavionics.com');
   assert.equal(f.phone, '+1 613-555-0142');
+  assert.equal(f.phone_label, 'Direct');
   assert.deepEqual(f.other_phones, [{ label: 'Mobile', number: '+1 613 555 0199' }]);
   assert.equal(f.website, 'northgateavionics.com');
   assert.equal(f.address_street_1, '1200 Merivale Road, Suite 400');
@@ -114,4 +115,10 @@ test('card corners from Claude: kept when they make a card, dropped otherwise', 
   assert.equal(cardCorners({ top_left: pt(0.5, 0.5), top_right: pt(0.52, 0.5), bottom_right: pt(0.52, 0.52), bottom_left: pt(0.5, 0.52) }), null);
   assert.equal(cardCorners({ ...tilted, top_right: tilted.bottom_left, bottom_left: tilted.top_right }), null);
   assert.equal(cardCorners(null), null);
+});
+
+test('single-letter labels: the main number keeps its C (cell) label', () => {
+  const f = parseCard(['Fairbank', 'CASEY ALT Sales Team', 'caseya@fairbankequipment.com', 'C 970.616.2255', 'P 800.333.3800', 'F 970.339.5001']);
+  assert.equal(f.phone_label, 'C');
+  assert.deepEqual(f.other_phones.map((p) => p.label), ['P', 'F']);
 });

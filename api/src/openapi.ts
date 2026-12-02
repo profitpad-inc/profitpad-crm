@@ -455,7 +455,7 @@ function recordPaths(o: ObjectDef): Record<string, Schema> {
           { name: 'limit', in: 'query', schema: { type: 'integer', maximum: 200 } },
           { name: 'after', in: 'query', schema: { type: 'string' } },
           { name: 'properties', in: 'query', description: 'Comma-separated property api_names', schema: { type: 'string' } },
-          { name: 'status', in: 'query', description: 'archived = recycle bin', schema: { type: 'string', enum: ['active', 'archived'] } }
+          { name: 'status', in: 'query', description: 'archived = archived records only', schema: { type: 'string', enum: ['active', 'archived'] } }
         ],
         responses: { 200: json(list), ...errors }
       },
@@ -517,7 +517,7 @@ function recordPaths(o: ObjectDef): Record<string, Schema> {
     [`${base}/bulk/archive`]: {
       post: {
         tags: [tag], summary: 'Archive many records', operationId: `bulk_archive_${o.api_name}`,
-        description: 'Up to 500 records in one all-or-nothing transaction; they go to the recycle bin like DELETE.',
+        description: 'Up to 500 records in one all-or-nothing transaction; they are archived like DELETE.',
         requestBody: body({ type: 'object', required: ['ids'], properties: { ids: { type: 'array', maxItems: 500, items: { type: 'string' } } } }),
         responses: { 200: json({ type: 'object', properties: { archived: { type: 'integer' } } }), ...errors }
       }
@@ -525,7 +525,7 @@ function recordPaths(o: ObjectDef): Record<string, Schema> {
     [`${base}/bulk/restore`]: {
       post: {
         tags: [tag], summary: 'Restore many records', operationId: `bulk_restore_${o.api_name}`,
-        description: 'Up to 500 archived records in one all-or-nothing transaction; they come back out of the recycle bin like /restore.',
+        description: 'Up to 500 archived records in one all-or-nothing transaction; they are restored like /restore.',
         requestBody: body({ type: 'object', required: ['ids'], properties: { ids: { type: 'array', maxItems: 500, items: { type: 'string' } } } }),
         responses: { 200: json({ type: 'object', properties: { restored: { type: 'integer' } } }), ...errors }
       }
@@ -589,7 +589,7 @@ function recordPaths(o: ObjectDef): Record<string, Schema> {
         requestBody: body({ type: 'object', properties: { properties: ref(`${n}Input`) } }),
         responses: { 200: json(rec), ...errors }
       },
-      delete: { tags: [tag], summary: 'Archive', description: 'Moves the record to the recycle bin (record_status archived). Restore with /restore.', operationId: `archive_${o.api_name}`, parameters: [idParam], responses: { 204: { description: 'Archived' }, ...errors } }
+      delete: { tags: [tag], summary: 'Archive', description: 'Archives the record (record_status archived). Restore with /restore.', operationId: `archive_${o.api_name}`, parameters: [idParam], responses: { 204: { description: 'Archived' }, ...errors } }
     },
     [`${base}/{id}/history`]: {
       get: {
@@ -665,7 +665,7 @@ function recordPaths(o: ObjectDef): Record<string, Schema> {
       post: { tags: [tag], summary: 'Export a search as CSV', description: 'Same body as search, plus headings and format. Up to 10,000 records: Record ID, then the requested properties in order (every property you can see when none). headings: names (default) uses internal names and values; labels uses property and dropdown choice labels, which an import matches. format: csv (default), or xlsx to get { columns, rows } as JSON for writing a workbook. Logged in the export history.', operationId: `export_${o.api_name}`, requestBody: body({ allOf: [ref('SearchRequest'), { type: 'object', properties: { headings: { type: 'string', enum: ['names', 'labels'] }, format: { type: 'string', enum: ['csv', 'xlsx'] } } }] }), responses: { 200: { description: 'CSV, or JSON for format xlsx', content: { 'text/csv': { schema: { type: 'string' } }, 'application/json': { schema: { type: 'object' } } } }, ...errors } }
     },
     [`${base}/{id}/restore`]: {
-      post: { tags: [tag], summary: 'Restore from recycle bin', operationId: `restore_${o.api_name}`, parameters: [idParam], responses: { 200: json(rec), ...errors } }
+      post: { tags: [tag], summary: 'Restore from archived', operationId: `restore_${o.api_name}`, parameters: [idParam], responses: { 200: json(rec), ...errors } }
     },
     ...(o.associates_with.includes('lines') && o.api_name !== 'products' ? {
       [`${base}/{id}/lines/copy`]: {

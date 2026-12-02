@@ -65,6 +65,17 @@ export function subscribeParams(fn: () => void): () => void {
   return () => listeners.delete(fn);
 }
 
+// the CRM's colours on the frame's <html>; mode sets color-scheme so
+// scrollbars and native controls match
+export function applyFrameTheme(theme: Record<string, string> | undefined, mode?: 'light' | 'dark'): void {
+  const root = document.documentElement;
+  for (const [k, v] of Object.entries(theme ?? {})) root.style.setProperty(k, v);
+  if (mode) {
+    root.dataset.mode = mode;
+    root.style.colorScheme = mode;
+  }
+}
+
 export function listen(onInit: (msg: ViewInit) => void): void {
   window.addEventListener('message', (e: MessageEvent<ToFrame>) => {
     if (e.source !== window.parent || !e.data || typeof e.data !== 'object') return;
@@ -80,6 +91,8 @@ export function listen(onInit: (msg: ViewInit) => void): void {
       if (!v || (v.scrollTop === viewport.scrollTop && v.viewportHeight === viewport.viewportHeight)) return;
       viewport = { scrollTop: Number(v.scrollTop) || 0, viewportHeight: Number(v.viewportHeight) || window.innerHeight };
       viewportListeners.forEach((fn) => fn());
+    } else if (msg.type === 'pcrm:theme') {
+      if (init) applyFrameTheme(msg.theme, msg.mode);
     } else if (msg.type === 'pcrm:params') {
       params = msg.params ?? {};
       listeners.forEach((fn) => fn());

@@ -17,6 +17,7 @@ Owners and other user pickers use the tenant's existing users.
 """
 
 import getpass
+import json
 import os
 import random
 import sys
@@ -30,6 +31,35 @@ from generate_sample_data import EMAIL_LABELS, PHONE_LABELS, entries, many_of, g
 
 RUN = base.RUN
 NOW = base.NOW
+
+# The BANT calculator's questions and points (api/packages/defense/views/bant-calculator.tsx).
+# Seeded deals get answers to every question, and their section scores add up from them,
+# so the calculator shows the picked answers.
+BANT = {
+    "budget": {"budget_exists": [("yes", 5), ("no", 0)],
+               "budget_amount": [("5m", 10), ("3m", 8), ("1m", 6), ("500k", 4), ("100k", 2), ("under", 0)],
+               "funding_line": [("yes", 5), ("no", 0)],
+               "product_priority": [("first", 5), ("second", 3), ("third", 1)]},
+    "authority": {"authority_grade": [("o6", 15), ("o7", 12), ("o8", 9), ("o9", 6), ("o10", 3), ("civilian", 11), ("unknown", 0)],
+                  "vehicle_known": [("identified", 10), ("partial", 5), ("unknown", 0)]},
+    "need": {"event_need": [("yes", 10), ("no", 0)],
+             "existing_program": [("none", 5), ("building", 3), ("active", 0)],
+             "incumbent": [("none", 5), ("weak", 3), ("strong", 0)],
+             "operators": [("qualified", 5), ("unqualified", 3), ("none", 0)]},
+    "timeline": {"timeline": [("120_180d", 25), ("6_12m", 20), ("12_18m", 15), ("18_24m", 10), ("over_24m", 0)]},
+}
+
+
+def bant_answers():
+    """Random answers to every BANT question, the four section scores and the total."""
+    answers, scores = {}, {}
+    for section, questions in BANT.items():
+        scores[section] = 0
+        for key, choices in questions.items():
+            value, points = random.choice(choices)
+            answers[key] = value
+            scores[section] += points
+    return answers, scores
 
 FIRST = ["James", "Maria", "Robert", "Linda", "Michael", "Patricia", "David", "Jennifer", "Carlos", "Aisha",
          "Kevin", "Rachel", "Brian", "Nicole", "Marcus", "Laura", "Derek", "Sofia", "Trevor", "Hannah",
@@ -243,7 +273,7 @@ class Seeder(base.Generator):
         for n, (ci, stage) in enumerate(zip(deal_company, DEAL_STAGES)):
             cname, ctype = COMPANIES[ci][0], COMPANIES[ci][1]
             category = random.choice(list(CATEGORY_PRODUCTS))
-            b = [random.randint(5, 25) for _ in range(4)]
+            answers, scores = bant_answers()
             closed = stage in ("awarded", "lost")
             row = {"name": "%s %s" % (cname, random.choice(CATEGORY_PRODUCTS[category])),
                    "pipeline": "defense", "stage": stage, "currency": "USD",
@@ -253,8 +283,8 @@ class Seeder(base.Generator):
                    "contract_vehicle": random.choice(["rfi", "rfq", "sole_source", "idiq", "bpa", "gsa_schedule", "other"]),
                    "region": "europe" if COMPANIES[ci][4] in ("LU", "GB") else "noram",
                    "solicitation_number": "W%s-%02d-R-%04d" % (RUN.upper(), 26 + n % 2, random.randrange(10000)),
-                   "bant_budget": b[0], "bant_authority": b[1], "bant_need": b[2], "bant_timeline": b[3],
-                   "pwin": 100 if stage == "awarded" else 0 if stage == "lost" else sum(b),
+                   **{"bant_" + k: v for k, v in scores.items()}, "bant_answers": json.dumps(answers),
+                   "pwin": 100 if stage == "awarded" else 0 if stage == "lost" else sum(scores.values()),
                    "description": random.choice(DEAL_DESCRIPTIONS), "created_at": iso(past(240))}
             if not closed:
                 row["next_step"] = random.choice(NEXT_STEPS)
@@ -530,7 +560,6 @@ class Seeder(base.Generator):
 
 
 def default_sources():
-    import json
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "api", "packages", "defense", "manifest.json")
     with open(path) as f:
         manifest = json.load(f)

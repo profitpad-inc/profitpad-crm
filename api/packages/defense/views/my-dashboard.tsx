@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react'
 import {
   Page, Grid, Stack, Row, Card, Stat, Table, Tabs, Badge, Button, Select, TextInput, Loading, ErrorBox, Empty, RecordLink, ExternalLink,
   useQuery, useParams, setParams, useMe, useViewSetting, createRecord, updateRecord, navigate, runAutomation,
-  formatMoney, formatNumber, formatDate, type BadgeTone
+  formatMoney, formatNumber, formatDate, formatDateTime, type BadgeTone
 } from '@pcrm/view'
 
 // Each person's home page: the numbers they chose, their quick links, a month
@@ -109,10 +109,11 @@ function Calendar({ ym, all, me }) {
   const today = new Date().toISOString().slice(0, 10)
   const lead = b.first.getUTCDay()
   const cells = [...Array(lead).fill(null), ...Array.from({ length: b.days }, (_, i) => `${ym}-${String(i + 1).padStart(2, '0')}`)]
+  const [hover, setHover] = useState(null)
   const on = (day) => [
-    ...steps.data.filter((s) => s.day === day).map((s) => ({ key: 's' + s.id, color: 'var(--primary)', text: s.next_step || s.name, href: dealHref(s.id) })),
-    ...tasks.data.filter((t) => t.day === day).map((t) => ({ key: 't' + t.id, color: '#d97706', text: t.name, href: `/objects/tasks/${t.id}` })),
-    ...trips.data.filter((t) => t.start_date <= day && t.end_date >= day).map((t) => ({ key: 'r' + t.id + day, color: '#0e9f6e', text: t.name, href: tripHref(t.id) }))
+    ...steps.data.filter((s) => s.day === day).map((s) => ({ key: 's' + s.id, color: 'var(--primary)', text: s.next_step || s.name, href: dealHref(s.id), info: stepInfo(s) })),
+    ...tasks.data.filter((t) => t.day === day).map((t) => ({ key: 't' + t.id, color: '#d97706', text: t.name, href: `/objects/tasks/${t.id}`, info: taskInfo(t) })),
+    ...trips.data.filter((t) => t.start_date <= day && t.end_date >= day).map((t) => ({ key: 'r' + t.id + day, color: '#0e9f6e', text: t.name, href: tripHref(t.id), info: tripInfo(t) }))
   ]
   const err = steps.error || tasks.error || trips.error
   return (
@@ -131,7 +132,9 @@ function Calendar({ ym, all, me }) {
             <div key={day ?? `x${i}`} style={{ minHeight: 64, border: '1px solid var(--border)', borderRadius: 'var(--radius-sm)', padding: 4, background: day === today ? 'var(--surface)' : 'transparent', overflow: 'hidden' }}>
               {day && <div className="small figures" style={{ fontWeight: day === today ? 700 : 400 }}>{Number(day.slice(8))}</div>}
               {day && on(day).slice(0, 3).map((e) => (
-                <div key={e.key} onClick={() => navigate(e.href)} title={e.text}
+                <div key={e.key} onClick={() => { setHover(null); navigate(e.href) }}
+                  onMouseEnter={(ev) => { const r = ev.currentTarget.getBoundingClientRect(); setHover({ e, r }) }}
+                  onMouseLeave={() => setHover(null)}
                   style={{ fontSize: 11, lineHeight: 1.3, borderLeft: `3px solid ${e.color}`, paddingLeft: 4, cursor: 'pointer', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>{e.text}</div>
               ))}
               {day && on(day).length > 3 && <div className="small muted">{`+${on(day).length - 3} more`}</div>}
@@ -139,7 +142,78 @@ function Calendar({ ym, all, me }) {
           ))}
         </div>
       )}
+      {hover && <HoverCard item={hover.e} rect={hover.r} />}
     </Card>
+  )
+}
+
+// What the calendar popup shows for each kind of item: a heading, the kind of
+// record it is, and label/value rows (empty values are left out).
+function stepInfo(s) {
+  return {
+    kind: 'Next step · Opportunity', title: s.next_step || 'Next step', subtitle: s.name,
+    rows: [
+      ['Due', formatDate(s.day)],
+      ['Customer', s.company],
+      ['Stage', s.stage],
+      ['Value', s.amount != null ? formatMoney(s.amount, s.currency || 'USD') : null],
+      ['PWIN', s.pwin != null ? `${formatNumber(s.pwin)}%` : null],
+      ['Close date', s.close_date ? formatDate(s.close_date) : null],
+      ['Solicitation', s.solicitation_number],
+      ['Owner', s.owner_name]
+    ]
+  }
+}
+function taskInfo(t) {
+  return {
+    kind: 'Task', title: t.name || 'Task',
+    rows: [
+      ['Due', t.due_at ? formatDateTime(t.due_at) : formatDate(t.day)],
+      ['Type', t.type_label],
+      ['Status', t.status_label],
+      ['Priority', t.priority_label]
+    ],
+    note: t.body
+  }
+}
+function tripInfo(t) {
+  return {
+    kind: 'Trip', title: t.name || 'Trip', subtitle: t.destination,
+    rows: [
+      ['Dates', t.end_date && t.end_date !== t.start_date ? `${formatDate(t.start_date)} to ${formatDate(t.end_date)}` : formatDate(t.start_date)],
+      ['Status', t.status_label],
+      ['Traveller', t.traveller],
+      ['Estimated cost', t.est_total != null ? formatMoney(t.est_total) : null]
+    ],
+    note: t.purpose
+  }
+}
+
+// Shown below the hovered item (above it when there is no room), kept inside
+// the window. pointerEvents none so it never steals the hover from the item.
+function HoverCard({ item, rect }) {
+  const W = 300
+  const { kind, title, subtitle, rows, note } = item.info
+  const vw = document.documentElement.clientWidth
+  const vh = document.documentElement.clientHeight
+  const left = Math.min(Math.max(rect.left, 8), Math.max(8, vw - W - 8))
+  const below = rect.bottom + 6
+  const style = { position: 'fixed', left, width: W, zIndex: 1000, pointerEvents: 'none', background: 'var(--page-background)', border: '1px solid var(--border)', borderTop: `3px solid ${item.color}`, borderRadius: 'var(--radius)', boxShadow: 'var(--shadow-pop)', padding: '10px 12px', fontSize: 12, lineHeight: 1.4 }
+  const place = below + 220 > vh && rect.top > 230 ? { bottom: vh - rect.top + 6 } : { top: below }
+  return (
+    <div role="tooltip" style={{ ...style, ...place }}>
+      <div className="small muted" style={{ textTransform: 'uppercase', letterSpacing: 0.4, fontSize: 10 }}>{kind}</div>
+      <div style={{ fontWeight: 600, fontSize: 13, marginTop: 2 }}>{title}</div>
+      {subtitle && <div className="muted">{subtitle}</div>}
+      <div style={{ display: 'grid', gridTemplateColumns: 'auto 1fr', columnGap: 10, rowGap: 2, marginTop: 8 }}>
+        {rows.filter(([, v]) => v != null && v !== '').map(([k, v]) => [
+          <div key={k + 'k'} className="muted">{k}</div>,
+          <div key={k + 'v'} className="figures">{v}</div>
+        ])}
+      </div>
+      {note && <div className="muted" style={{ marginTop: 8, display: '-webkit-box', WebkitLineClamp: 3, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{note}</div>}
+      <div className="small muted" style={{ marginTop: 8 }}>Click to open</div>
+    </div>
   )
 }
 

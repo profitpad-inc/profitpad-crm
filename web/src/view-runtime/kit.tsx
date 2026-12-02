@@ -151,7 +151,7 @@ export const associateRecords = (object: string, id: string, toObject: string, t
 export const editLineItems = (object: string, id: string) => call<{ saved: boolean }>('editLineItems', [object, id]);
 
 // The CRM's own Edit all (set one property on every record) and Delete all
-// (archive, to the recycle bin) dialogs, over the ids a view picked. Resolve
+// (archive) dialogs, over the ids a view picked. Resolve
 // with how many records changed: 0 when the viewer cancelled.
 export const bulkEdit = (object: string, ids: string[]) => call<{ updated: number }>('bulkEdit', [object, ids]);
 export const bulkDelete = (object: string, ids: string[]) => call<{ deleted: number }>('bulkDelete', [object, ids]);

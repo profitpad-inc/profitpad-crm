@@ -108,7 +108,7 @@ function ObjectTableFor({ object }: { object: string }) {
   const [showFilters, setShowFilters] = useState(false);
   const [appliedViewId, setAppliedViewId] = useState<number | null>(null);
   const [dirty, setDirty] = useState(false);
-  // ?status=archived shows the recycle bin instead of the active records
+  // ?status=archived shows the archived records instead of the active records
   const archived = searchParams.get('status') === 'archived';
   // the search lives in ?s= so a refresh or shared link keeps it
   const [query, setQuery, debounced] = useUrlSearch();
@@ -407,7 +407,7 @@ function ObjectTableFor({ object }: { object: string }) {
     fetchPage();
   }, [fetchPage]);
 
-  // a new search, sort, view or the recycle bin shows different records, so start over
+  // a new search, sort, view or the archived view shows different records, so start over
   useEffect(() => {
     setPicked(new Set());
     setAllMatching(false);
@@ -1274,7 +1274,7 @@ function ObjectTableFor({ object }: { object: string }) {
           )}
           {!archived && schema?.permissions.delete && (
             <button className="btn small ghost danger-text" onClick={() => setBulk('delete')} disabled={pickedTotal === 0}>
-              <Trash2 size={14} /> Move to recycle bin
+              <Archive size={14} /> Archive
             </button>
           )}
           {isMobile && (
@@ -1571,7 +1571,7 @@ function ObjectTableFor({ object }: { object: string }) {
             {debounced || allFilters > 0 ? (
               <EmptyState
                 icon={debounced ? <Search size={18} /> : <ListFilter size={18} />}
-                title={`No ${plural}${archived ? ' in the recycle bin' : ''} match ${
+                title={`No ${plural}${archived ? ' archived' : ''} match ${
                   debounced && allFilters > 0 ? `"${debounced}" and ${filtersWord}`
                     : debounced ? `"${debounced}"` : filtersWord}`}
                 action={
@@ -1589,11 +1589,11 @@ function ObjectTableFor({ object }: { object: string }) {
               </EmptyState>
             ) : archived ? (
               <EmptyState
-                icon={<Trash2 size={18} />}
-                title="The recycle bin is empty"
+                icon={<Archive size={18} />}
+                title={`No archived ${plural}`}
                 action={<button className="btn" onClick={() => showArchived(false)}>Back to {plural}</button>}
               >
-                Deleted {plural} go to the recycle bin, where they can be restored.
+                Archived {plural} show up here, where they can be restored.
               </EmptyState>
             ) : (
               <EmptyState icon={<Icon size={18} />} title={`No ${plural} yet`} action={createButton}>
@@ -1664,7 +1664,7 @@ function ObjectTableFor({ object }: { object: string }) {
           onClose={() => setBulk(null)}
           onDone={(ids) => {
             const n = ids.length;
-            bulkDone(`${n.toLocaleString()} ${n === 1 ? 'record' : 'records'} moved to the recycle bin`, true);
+            bulkDone(`${n.toLocaleString()} ${n === 1 ? 'record' : 'records'} archived`, true);
             void offerForLines(ids);
           }}
         />
@@ -2022,7 +2022,7 @@ export interface BulkJob {
 }
 const JOB_OPEN: BulkJob['status'][] = ['queued', 'collecting', 'running'];
 const JOB_VERB: Record<BulkAction, string> = { update: 'Updating', archive: 'Moving', restore: 'Restoring', permanently_delete: 'Permanently deleting' };
-const JOB_DONE: Record<BulkAction, string> = { update: 'updated', archive: 'moved to the recycle bin', restore: 'restored', permanently_delete: 'permanently deleted' };
+const JOB_DONE: Record<BulkAction, string> = { update: 'updated', archive: 'archived', restore: 'restored', permanently_delete: 'permanently deleted' };
 const BULK_PATH: Record<BulkAction, string> = { update: 'update', archive: 'archive', restore: 'restore', permanently_delete: 'permanently-delete' };
 
 // Up to 500 ticked records change at once. More, or "Select all", start a
@@ -2175,7 +2175,7 @@ export function BulkEditModal({ object, schema, target, onClose, onDone, onStart
 }
 
 // Deleting from the table archives, like the record page: the records go to
-// the recycle bin rather than being removed for good.
+// archived rather than being removed for good.
 export function BulkDeleteModal({ object, schema, target, onClose, onDone, onStarted }: {
   object: string; schema: ObjectDef; target: BulkTarget; onClose: () => void; onDone: (ids: string[]) => void; onStarted?: (job: BulkJob) => void;
 }) {
@@ -2199,16 +2199,16 @@ export function BulkDeleteModal({ object, schema, target, onClose, onDone, onSta
 
   return (
     <Modal
-      title={`Move ${count.toLocaleString()} ${label} to the recycle bin?`}
+      title={`Archive ${count.toLocaleString()} ${label}?`}
       onClose={onClose}
       footer={
         <>
           <button className="btn" onClick={onClose}>Cancel</button>
-          <button className="btn danger" onClick={remove} disabled={saving}>{saving ? 'Moving…' : 'Move to recycle bin'}</button>
+          <button className="btn danger" onClick={remove} disabled={saving}>{saving ? 'Archiving…' : 'Archive'}</button>
         </>
       }
     >
-      <p>{count === 1 ? `The selected ${label} is` : `The selected ${label} are`} moved to the recycle bin, not removed for good. Turn on Recycle bin above the table to restore them.</p>
+      <p>{count === 1 ? `The selected ${label} is` : `The selected ${label} are`} archived, not removed for good. Use View archived in the table's three dots menu to restore them.</p>
       {error && <div className="error">{error}</div>}
     </Modal>
   );

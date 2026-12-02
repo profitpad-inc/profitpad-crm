@@ -93,6 +93,14 @@ const MAX_HIDDEN_MS = 10_000;
 // the calls that read what the view first shows (a query often waits on a setting)
 const HOLDING_CALLS = new Set<string>(['query', 'getSettings', 'objectFields', 'getFiles']);
 
+// the CRM's colours as they are now, read from <html> once lib/theme.ts has set them
+function currentTheme(): { theme: Record<string, string>; mode: 'light' | 'dark' } {
+  const root = document.documentElement;
+  const style = getComputedStyle(root);
+  const theme = Object.fromEntries(THEME_VARS.map((k) => [k, style.getPropertyValue(k).trim()]).filter(([, val]) => val));
+  return { theme, mode: root.dataset.mode === 'dark' ? 'dark' : 'light' };
+}
+
 function parseHash(hash: string): { slug: string; params: Params } {
   const raw = hash.replace(/^#/, '');
   const q = raw.indexOf('?');
@@ -398,6 +406,22 @@ export function CustomView() {
 
   const send = useCallback((msg: ToFrame) => frameRef.current?.contentWindow?.postMessage(msg, '*'), []);
 
+  // light, dark or the palette changed: the open view repaints at once. Watches
+  // <html> itself, since lib/theme.ts sets the colours there after React renders.
+  useEffect(() => {
+    const root = document.documentElement;
+    let frame = 0;
+    const watch = new MutationObserver(() => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => send({ type: 'pcrm:theme', ...currentTheme() }));
+    });
+    watch.observe(root, { attributes: true, attributeFilter: ['style', 'data-mode'] });
+    return () => {
+      watch.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, [send]);
+
   // address params changed (back/forward, or the view's own setParams)
   const paramKey = JSON.stringify(params);
   useEffect(() => {
@@ -698,13 +722,11 @@ export function CustomView() {
       const msg = e.data;
       const v = latest.current.view;
       if (msg.type === 'pcrm:ready' && v) {
-        const style = getComputedStyle(document.documentElement);
-        const theme = Object.fromEntries(THEME_VARS.map((k) => [k, style.getPropertyValue(k).trim()]).filter(([, val]) => val));
         send({
           type: 'pcrm:init',
           module: v.module,
           queries: v.queries,
-          theme,
+          ...currentTheme(),
           me: { id: me.user?.id ?? null, name: me.user?.name ?? null, is_admin: me.is_admin },
           params: latest.current.params,
           view: { id: v.id, name: v.name, slug: v.slug, draft: v.draft },
@@ -861,7 +883,7 @@ export function CustomView() {
       {bulk?.kind === 'delete' && (
         <BulkDeleteModal object={bulk.object} schema={bulk.schema} target={{ ids: bulk.ids }}
           onClose={() => { bulkRef.current?.resolve(0); setBulk(null); }}
-          onDone={({ length: n }) => { bulkRef.current?.resolve(n); setBulk(null); toast(`${n.toLocaleString()} ${n === 1 ? 'record' : 'records'} moved to the recycle bin`); }} />
+          onDone={({ length: n }) => { bulkRef.current?.resolve(n); setBulk(null); toast(`${n.toLocaleString()} ${n === 1 ? 'record' : 'records'} archived`); }} />
       )}
       {emailing && (
         <ViewEmailComposer request={emailing} onDone={(sent) => {

@@ -16,7 +16,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Address autocomplete through Google Places
 - Record history: every change kept, with who made it and how
 - Merge duplicate records, side by side
-- Recycle bin, clone, bulk edit and bulk delete (in the background for large sets)
+- Archived records, clone, bulk edit and bulk delete (in the background for large sets)
 - Import from CSV or Excel, with import history
 - Export to CSV or Excel, with export history
 - Static and dynamic lists (filters, refreshed on a schedule)
@@ -35,7 +35,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Email signature preview in light and dark, to check it for email apps in dark mode
 - Global search palette: records, pages ("Go to") and actions, with recently viewed
 - Keyboard shortcuts sheet (press ?)
-- Undo on "Move to recycle bin" and on completing a task
+- Undo on "Archive" and on completing a task
 - File storage, file viewer and PDF preview
 - Notification emails (tasks assigned, mentions)
 - Phone layout with a bottom hotbar and tabbed record pages; tablet layout

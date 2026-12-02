@@ -10,6 +10,7 @@ export interface ViewInit {
   module: string;
   queries: Record<string, { params: Record<string, string> }>;
   theme: Record<string, string>;
+  mode?: 'light' | 'dark';
   me: { id: string | null; name: string | null; is_admin: boolean };
   params: Params;
   view: { id: string; name: string | null; slug: string; draft: boolean };
@@ -94,6 +95,8 @@ export type ToFrame =
   | ViewInit
   | { type: 'pcrm:viewport'; viewport: Viewport }
   | { type: 'pcrm:params'; params: Params }
+  // the viewer switched light or dark (or an admin changed the palette): the new colours
+  | { type: 'pcrm:theme'; theme: Record<string, string>; mode: 'light' | 'dark' }
   // how far an uploadFile call (id) has got, 0 to 1
   | { type: 'pcrm:progress'; id: number; fraction: number }
   | { type: 'pcrm:reply'; id: number; ok: true; value: unknown }

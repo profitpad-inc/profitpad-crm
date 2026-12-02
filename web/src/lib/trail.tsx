@@ -94,7 +94,7 @@ interface TrailValue {
   // the menu section the trail started in, when it started from a menu page inside one
   section: string | null;
   // the crumb bar's content: where this page sits in the app (Object > Record), worked out from
-  // the address alone, never from the pages visited before, so a record moved to the recycle bin
+  // the address alone, never from the pages visited before, so an archived record
   // is never shown as a parent and a record opened straight from a link still gets its object
   place: { crumbs: { key: string; to: string; label: string }[]; section: string | null };
   // where the menu should show the user as being: the page itself when it is in the menu, else the

@@ -51,10 +51,24 @@ export function PhoneInput({ value, onChange, autoFocus, onCommit, source, check
   textRef.current = text;
 
   useEffect(() => {
+    let live = true;
     source.regions().then((r) => {
+      if (!live) return;
       setRegions(r);
-      setRegion((cur) => cur || (regionForNumber(value, r.regions, r.default) ?? r.default));
+      const guess = regionForNumber(value, r.regions, r.default);
+      setRegion((cur) => cur || (guess ?? r.default));
+      // a calling code several countries share (+1 is the US, Canada and
+      // the Caribbean) only gives a guess; the check knows the area code
+      const code = r.regions.find((x) => x.region === guess)?.code;
+      if (!value || !guess || r.regions.filter((x) => x.code === code).length < 2) return;
+      source.check(value).then((res) => {
+        if (!live || !res.valid || !res.region || res.region === guess) return;
+        if (!r.regions.some((x) => x.region === res.region)) return;
+        // only if the picker still shows the guess (not picked by hand since)
+        setRegion((cur) => (cur === guess ? res.region! : cur));
+      }).catch(() => undefined);
     }).catch(() => undefined);
+    return () => { live = false; };
     // only the starting value picks the region
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 

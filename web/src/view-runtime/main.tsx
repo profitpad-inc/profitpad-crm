@@ -6,7 +6,7 @@ import '@fontsource/inter/latin-400.css';
 import '@fontsource/inter/latin-500.css';
 import '@fontsource/inter/latin-600.css';
 import * as kit from './kit';
-import { call, listen, post, report } from './bridge';
+import { applyFrameTheme, call, listen, post, report } from './bridge';
 import { hasScheme } from './external-url';
 import 'flatpickr/dist/flatpickr.min.css';
 import '../date-picker.css';
@@ -92,7 +92,7 @@ function installSnippets(): void {
 
 listen((msg) => {
   if (msg.snippets) installSnippets();
-  for (const [k, v] of Object.entries(msg.theme ?? {})) document.documentElement.style.setProperty(k, v);
+  applyFrameTheme(msg.theme, msg.mode);
   const el = document.getElementById('root')!;
   try {
     const { View, fill } = load(msg.module);

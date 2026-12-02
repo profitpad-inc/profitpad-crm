@@ -527,7 +527,7 @@ export async function updateRecord(
      where t.${quoteIdent(obj.id_column)} = $1 and t.record_status in ('active', 'archived') and ${access} for update`,
     params
   );
-  if (rows.length === 0) throw notFound(`This ${obj.label_singular.toLowerCase()} was not found. It may have been moved to the recycle bin, or you may not have access to edit it.`);
+  if (rows.length === 0) throw notFound(`This ${obj.label_singular.toLowerCase()} was not found. It may have been archived, or you may not have access to edit it.`);
   // only the person who wrote a comment changes it, whatever the path
   if (obj.object_type_id === 'pc_0034' && rows[0].created_by !== principal.actor) {
     throw forbidden('only the person who wrote a comment can change it');

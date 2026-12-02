@@ -122,6 +122,8 @@ export interface CardFields {
   company: string;
   email: string;
   phone: string;
+  // the main number's label as printed (Mobile, C, Office), '' if none
+  phone_label: string;
   other_phones: { label: string; number: string }[];
   website: string;
   linkedin_url: string;
@@ -147,8 +149,8 @@ export interface CardFields {
 }
 
 // The details that belong to one person on a card (not the company's).
-export type PersonFields = Pick<CardFields, 'first_name' | 'last_name' | 'job_title' | 'department' | 'email' | 'phone' | 'other_phones' | 'linkedin_url' | 'extra'>;
-const PERSON_KEYS = ['first_name', 'last_name', 'job_title', 'department', 'email', 'phone', 'other_phones', 'linkedin_url'] as const;
+export type PersonFields = Pick<CardFields, 'first_name' | 'last_name' | 'job_title' | 'department' | 'email' | 'phone' | 'phone_label' | 'other_phones' | 'linkedin_url' | 'extra'>;
+const PERSON_KEYS = ['first_name', 'last_name', 'job_title', 'department', 'email', 'phone', 'phone_label', 'other_phones', 'linkedin_url'] as const;
 
 // Each further person on the card as full fields: the card's shared details
 // (company, website, address, other text) with their own personal ones.
@@ -182,13 +184,13 @@ const personSchema = (extra?: object) => ({
   type: 'object',
   additionalProperties: false,
   required: [...PERSON_KEYS, ...(extra ? ['extra'] : [])],
-  properties: { first_name: str, last_name: str, job_title: str, department: str, email: str, phone: str, other_phones: phoneList, linkedin_url: str, ...(extra ? { extra } : {}) }
+  properties: { first_name: str, last_name: str, job_title: str, department: str, email: str, phone: str, phone_label: str, other_phones: phoneList, linkedin_url: str, ...(extra ? { extra } : {}) }
 });
 const BASE_SCHEMA = {
   type: 'object',
   additionalProperties: false,
   required: [
-    'is_business_card', 'first_name', 'last_name', 'job_title', 'department', 'company', 'email', 'phone', 'other_phones',
+    'is_business_card', 'first_name', 'last_name', 'job_title', 'department', 'company', 'email', 'phone', 'phone_label', 'other_phones',
     'website', 'linkedin_url', 'address_street_1', 'address_street_2', 'address_city', 'address_province',
     'address_postalcode', 'address_country', 'other_text', 'more_people', 'card_corners'
   ],
@@ -201,6 +203,7 @@ const BASE_SCHEMA = {
     company: str,
     email: str,
     phone: str,
+    phone_label: str,
     other_phones: {
       type: 'array',
       items: { type: 'object', additionalProperties: false, required: ['label', 'number'], properties: { label: str, number: str } }
@@ -254,10 +257,10 @@ const INSTRUCTIONS_TEXT = `Read the business card in the photo and return the pe
 - first_name and last_name: the person's own name, without honorifics or post-nominals (put a military rank, "Dr." or "Col." in job_title only if the card shows no other title).
 - job_title: the title or rank as printed. department: a division, unit or office under the organization.
 - company: the organization's name as printed (spell out only what the card spells out).
-- phone: the person's main number, preferring a direct line or mobile over a switchboard. Put every other number in other_phones with a short label (Mobile, Office, Fax, ...). Keep extensions as "ext 123".
+- phone: the person's main number, preferring a direct line or mobile over a switchboard, and phone_label its label as printed (Mobile, Cell, Office, or the single letter a card uses, such as C for cell), empty if the card gives none. Put every other number in other_phones with a short label (Mobile, Office, Fax, ...). Keep extensions as "ext 123".
 - website: the organization's site, without the protocol. linkedin_url: only if printed.
 - address: address_province is the two-letter code for a US state or Canadian province, otherwise the region's name; address_country is the ISO 3166-1 alpha-2 code (US, CA, GB, ...), inferred from the address or phone country code when the card itself does not print a country.
-- Several people on one card (partners, a team): the first person printed (top, or the most prominent) goes in the main fields, and each other person goes in more_people with their own first_name, last_name, job_title, department, email, phone, other_phones and linkedin_url. Never mix one person's email or phone into another's. The company, website, address and other_text are shared and stay in the main fields only. A card with one person has an empty more_people list.
+- Several people on one card (partners, a team): the first person printed (top, or the most prominent) goes in the main fields, and each other person goes in more_people with their own first_name, last_name, job_title, department, email, phone, phone_label, other_phones and linkedin_url. Never mix one person's email or phone into another's. The company, website, address and other_text are shared and stay in the main fields only. A card with one person has an empty more_people list.
 - other_text: anything else on the card worth keeping (certifications, clearances, a second language side, a handwritten note), one item per line.
 - card_corners: the four corners of the card itself in the photo, as fractions of the photo's width (x) and height (y) measured from the photo's top-left corner (0 to 1). Name them as the card reads upright: top_left is the card's own top-left corner even if the photo is rotated. Place them on the card's edges, not on the text. If the card fills the whole photo, use 0 and 1.
 - If the photo is not a business card, or is too blurry to read, set is_business_card to false, leave the rest empty, and give card_corners as the whole photo (0 and 1).`;
@@ -510,7 +513,7 @@ export function phoneLabel(label: string): string | undefined {
   if (!l) return undefined;
   const k = l.toLowerCase();
   if (/^(mobile|mob|cell|cellular|m|c)$/.test(k)) return 'cell';
-  if (/^(office|work|direct|direct line|business|o|w|d|t|tel|telephone|phone|main)$/.test(k)) return 'work';
+  if (/^(office|work|direct|direct line|business|o|w|d|p|t|tel|telephone|phone|main)$/.test(k)) return 'work';
   if (/^(landline|home|h)$/.test(k)) return k === 'landline' ? 'landline' : 'Home';
   return l;
 }

@@ -82,10 +82,10 @@
 .prop-tools, .prop-lock { flex: none; margin-left: auto; color: var(--muted-text); }
 .prop-tools + .prop-lock { margin-left: 0; }
 /* edit, history and copy, top right of a property on hover */
-.prop-tools { display: inline-flex; align-items: center; gap: 2px; margin-block: -4px; opacity: 0; transition: opacity 80ms; }
+.prop-tools { display: inline-flex; align-items: center; gap: 0; margin-block: -4px; opacity: 0; transition: opacity 80ms; }
 .prop-row:hover .prop-tools, .prop-tools:focus-within { opacity: 1; }
 .prop-tool {
-  display: inline-grid; place-items: center; width: 22px; height: 22px; padding: 0;
+  display: inline-grid; place-items: center; width: 20px; height: 22px; padding: 0;
   border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--muted-text); cursor: pointer;
 }
 .prop-tool:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
@@ -106,6 +106,8 @@
 @keyframes prop-edit-in { from { box-shadow: 0 0 0 1px transparent, 0 0 0 4px transparent; } }
 :is(.record-page, .list-props) .prop-edit { font-size: 14px; line-height: 1.45; }
 :is(.record-page, .list-props) .prop-edit > :is(input:not([type='checkbox']):not([type='radio']):not([type='color']), textarea, .select-face) { padding-block: 0; margin-block: -1px; }
+/* the same for a date, whose box sits inside the picker's wrapper (it kept its 7px padding and the row grew) */
+:is(.record-page, .list-props) .prop-edit .date-picker input:not([type='hidden']) { padding-block: 0; margin-block: -1px; }
 :is(.record-page, .list-props) .prop-edit .btn.small { align-self: flex-start; }
 /* email and phone lists: the frame already marks the field, so the rows,
    "Add" and Cancel/Save sit close together */
@@ -181,7 +183,7 @@
 @media (max-width: 767px) {
   .stage-bar-wrap { margin-bottom: 12px; }
   .stage-step { flex: 0 0 auto; }
-  .stage-step > button { min-height: 44px; }
+  .stage-step > button { min-height: 32px; padding-block: 4px; }
 }
 
 /* ---- centre: tabs and note composer --------------------------------------------- */
@@ -892,10 +894,10 @@ button.le-tile:hover { border-color: var(--primary); }
      copy icons (negative block margins keep the label line's height), the header's Record actions, the
      association cards' icon buttons, the quick actions, the tabs, and the composer Save and Cancel (an inline property edit's Save is a compact 32px) */
   .prop-tools { gap: 0; opacity: 0.7; }
-  .prop-tool { width: 34px; height: 44px; margin-block: -11px; }
-  /* an email or phone list being edited: the star and trash sit close (34px wide, still 44px tall) and the
+  .prop-tool { width: 26px; height: 44px; margin-block: -11px; }
+  /* an email or phone list being edited: the star and trash sit close (28px wide, still 44px tall) and the
      label dropdown, which has no box here, keeps only a little left padding so it reads next to its value */
-  :is(.record-page, .list-props) .mv-table.editing .mv-actions .icon-btn { min-width: 34px; width: 34px; padding-inline: 0; }
+  :is(.record-page, .list-props) .mv-table.editing .mv-actions .icon-btn { min-width: 28px; width: 28px; padding-inline: 0; }
   :is(.record-page, .list-props) .prop-row.editing .mv-table.editing .mv-label .select-face { padding-left: 4px; }
   :is(.record-page, .list-props) .prop-row.editing .mv-table.editing .mv-value { padding-right: 2px; }
   .record-page .icon-btn { min-width: 44px; min-height: 44px; }

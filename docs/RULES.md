@@ -40,7 +40,7 @@ Every call is logged in `meta.schema_changes` with the actor (`crm.actor`) and t
 
 ## 4. Records
 
-- Archive (`record_status = 'archived'`) is the recycle bin. Archived rows never appear in `reporting.*`.
+- Archive (`record_status = 'archived'`) is how records are removed (soft delete). Archived rows never appear in `reporting.*`.
 - Permanent delete (`meta.delete_record`) wipes every value and the record's history; only the id remains. It cannot be undone. Only admin keys may call it.
 - Merge (`meta.merge_records(object, winner, loser)`): the winner keeps its values, fills empty ones from the loser, gains the loser's associations; the loser becomes `merged` and points to the winner. Looking up a merged id returns the winner.
 - Every insert/update is recorded per property in `meta.record_history` (old value, new value, actor, source).

@@ -67,8 +67,8 @@ export function friendlyPgMessage(message: string): string | null {
   if (m) return `This property already has an option "${m[2]}". Give each option its own name and value.`;
   m = /^record (\w+)\/(\w+) (does not exist|is not active)$/.exec(message);
   // keeps "not found" in the text: pages look for it to show their not-found state
-  if (m) return `This ${singularWord(m[1])} was not found. It may have been moved to the recycle bin or deleted.`;
+  if (m) return `This ${singularWord(m[1])} was not found. It may have been archived or deleted.`;
   m = /^record (\w+) does not exist$/.exec(message);
-  if (m) return 'This record was not found. It may have been moved to the recycle bin or deleted.';
+  if (m) return 'This record was not found. It may have been archived or deleted.';
   return null;
 }

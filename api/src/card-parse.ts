@@ -85,7 +85,7 @@ const fold = (s: string) => s.normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerC
 
 function emptyFields(): CardFields {
   return {
-    is_business_card: false, first_name: '', last_name: '', job_title: '', department: '', company: '', email: '', phone: '', other_phones: [],
+    is_business_card: false, first_name: '', last_name: '', job_title: '', department: '', company: '', email: '', phone: '', phone_label: '', other_phones: [],
     website: '', linkedin_url: '', address_street_1: '', address_street_2: '', address_city: '', address_province: '', address_postalcode: '',
     address_country: '', other_text: ''
   };
@@ -132,6 +132,7 @@ export function parseCard(input: (OcrLine | string)[], defaultRegion?: string): 
   if (main) {
     const check = checkPhone(main.number, defaultRegion);
     out.phone = check.valid ? (check.display ?? main.number) : main.number;
+    out.phone_label = main.label ? main.label[0].toUpperCase() + main.label.slice(1) : '';
   }
 
   // address: "City, ST postal", with the street before it on the line or on the line above

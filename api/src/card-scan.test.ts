@@ -35,7 +35,7 @@ test('a card with two people gives the second one the shared company details', (
   const withExtra = cardSchema([{ property: 'rank', label: 'Rank', hint: '' }]) as { properties: Record<string, { items?: { required: string[] } }> };
   assert.ok(withExtra.properties.more_people.items?.required.includes('extra'));
 
-  const blank = { first_name: '', last_name: '', job_title: '', department: '', email: '', phone: '', other_phones: [], linkedin_url: '' };
+  const blank = { first_name: '', last_name: '', job_title: '', department: '', email: '', phone: '', phone_label: '', other_phones: [], linkedin_url: '' };
   const card = {
     is_business_card: true, ...blank,
     first_name: 'Keith', last_name: 'Chaney', email: 'keith@sgc-solutions.com', phone: '(727) 281-5893',

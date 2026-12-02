@@ -45,7 +45,7 @@ export function recordVisit(path: string, label: string): void {
   listeners.forEach((fn) => fn());
 }
 
-// Drops one record (it was moved to the recycle bin, or no longer opens)
+// Drops one record (it was archived, or no longer opens)
 export function forgetVisit(path: string): void {
   try {
     localStorage.setItem(STORE_KEY, JSON.stringify(recentVisits().filter((v) => v.path !== path)));

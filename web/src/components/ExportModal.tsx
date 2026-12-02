@@ -8,7 +8,7 @@ import '../import.css';
 
 // Export a table's records as CSV or Excel (POST /v1/objects/{object}/exports,
 // logged in the export history). Records: the view's (its search, sorts and
-// the recycle bin), only the picked rows, or all. Columns: the view's
+// archived), only the picked rows, or all. Columns: the view's
 // properties in order, or every property. Labels as headings (and choice
 // labels for dropdowns) read well and import straight back; internal names
 // suit the API.
@@ -152,7 +152,7 @@ export function ExportModal({ object, view, onClose }: { object: ObjectDef; view
               options={[
                 ...(view.picked.length > 0 ? [{ value: 'picked', label: `The ${view.picked.length.toLocaleString()} picked ${view.picked.length === 1 ? 'row' : 'rows'}` }] : []),
                 { value: 'view', label: filtered ? `This view's records${view.total !== null ? ` (${view.total.toLocaleString()})` : ''}` : `All ${plural}${view.total !== null ? ` (${view.total.toLocaleString()})` : ''}` },
-                ...(filtered ? [{ value: 'all', label: view.status === 'archived' ? `All ${plural} in the recycle bin` : `All ${plural}, without the search` }] : [])
+                ...(filtered ? [{ value: 'all', label: view.status === 'archived' ? `All archived ${plural}` : `All ${plural}, without the search` }] : [])
               ]}
             />
           </label>

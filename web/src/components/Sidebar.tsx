@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type MouseEvent as ReactMouseEvent, type RefObject } from 'react';
 import type { LucideProps } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { Link, useLocation } from 'react-router-dom';
@@ -360,7 +360,9 @@ const COLOR_MODES: { value: ColorMode; label: string }[] = [
 // the page closes it.
 function UserMenu({ userName, expanded, drawer }: { userName: string; expanded: boolean; drawer: boolean }) {
   const { me, colorMode, setColorMode, signOut } = useApp();
-  const [at, setAt] = useState<{ left: number; bottom: number } | null>(null);
+  // width is set in the drawer so the menu lines up with the drawer's rows;
+  // byKey is true when Enter or Space opened it, the only time focus moves in.
+  const [at, setAt] = useState<{ left: number; bottom: number; width?: number; byKey: boolean } | null>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const location = useLocation();
@@ -369,7 +371,7 @@ function UserMenu({ userName, expanded, drawer }: { userName: string; expanded: 
   useEffect(() => close(), [location.key]);
   useEffect(() => {
     if (!at) return;
-    menuRef.current?.querySelector<HTMLElement>('a, button')?.focus();
+    if (at.byKey) menuRef.current?.querySelector<HTMLElement>('a, button')?.focus();
     const onDown = (e: MouseEvent) => {
       if (!menuRef.current?.contains(e.target as Node) && !btnRef.current?.contains(e.target as Node)) close();
     };
@@ -388,14 +390,18 @@ function UserMenu({ userName, expanded, drawer }: { userName: string; expanded: 
     };
   }, [at]);
 
-  function toggle() {
+  function toggle(e: ReactMouseEvent) {
     if (at) return close();
     const r = btnRef.current?.getBoundingClientRect();
     if (!r) return;
+    const byKey = e.detail === 0;
+    if (drawer) {
+      const width = Math.min(r.width, window.innerWidth - 16);
+      setAt({ left: Math.max(8, r.left), bottom: window.innerHeight - r.top + 8, width, byKey });
+      return;
+    }
     const width = 260;
-    setAt(drawer
-      ? { left: Math.max(8, Math.min(r.left, window.innerWidth - width - 8)), bottom: window.innerHeight - r.top + 8 }
-      : { left: Math.min(r.right + 8, window.innerWidth - width - 8), bottom: Math.max(8, window.innerHeight - r.bottom) });
+    setAt({ left: Math.min(r.right + 8, window.innerWidth - width - 8), bottom: Math.max(8, window.innerHeight - r.bottom), byKey });
   }
 
   return (
@@ -406,7 +412,7 @@ function UserMenu({ userName, expanded, drawer }: { userName: string; expanded: 
         {expanded && <span className="avatar-name">{userName}</span>}
       </button>
       {at && createPortal(
-        <div ref={menuRef} className="menu user-menu" style={{ left: at.left, bottom: at.bottom }} aria-label="Account menu">
+        <div ref={menuRef} className="menu user-menu" style={{ left: at.left, bottom: at.bottom, width: at.width }} aria-label="Account menu">
           <div className="user-menu-head">
             <strong>{userName}</strong>
             {me.user?.email && <span className="muted">{me.user.email}</span>}

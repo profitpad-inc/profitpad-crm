@@ -512,7 +512,7 @@ export function RecordPage() {
   }
 
   async function archive() {
-    if (!(await confirmDialog('You can restore it from the recycle bin later.', { title: 'Move this record to the recycle bin?', confirmLabel: 'Move to recycle bin', danger: true }))) return;
+    if (!(await confirmDialog('You can restore it from the archived records later.', { title: 'Archive this record?', confirmLabel: 'Archive', danger: true }))) return;
     // a line's deal, quote, ... is offered its new total once the line is gone
     const parents = object === 'lines' ? await parentsOfLines([id]).catch(() => []) : [];
     await api('DELETE', `/v1/objects/${object}/${id}`);
@@ -521,7 +521,7 @@ export function RecordPage() {
     await offerAmountUpdates(parents, labelOf).catch(() => 0);
     navigate(`/objects/${object}`);
     // Undo restores it and opens it again (the amount offer above is not undone)
-    toast('Moved to the recycle bin', {
+    toast('Archived', {
       action: {
         label: 'Undo',
         run: () => {
@@ -920,7 +920,7 @@ export function RecordPage() {
                       {personalData && <button className="danger" onClick={() => { close(); setErasing(true); }}>Erase this person</button>}
                       {archiveLocked
                         ? <button disabled title="Only a Super Admin can archive an accepted or signed quote">Archive (Super Admin only)</button>
-                        : <button className="danger" onClick={() => { close(); archive(); }}>Move to recycle bin</button>}
+                        : <button className="danger" onClick={() => { close(); archive(); }}>Archive</button>}
                     </>
                   )
               )}
@@ -929,7 +929,7 @@ export function RecordPage() {
           {record.record_status === 'archived' && (
             <div className="record-archived" role="status">
               <Archive size={15} strokeWidth={1.75} aria-hidden />
-              <span>This record is archived (in the recycle bin).</span>
+              <span>This record is archived.</span>
               {schema.permissions.delete && (
                 <div className="record-archived-actions">
                   <button className="btn small" onClick={restore}>Restore</button>

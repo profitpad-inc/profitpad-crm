@@ -246,7 +246,7 @@ export default function BantCalculator() {
                 <Select value={params.deal || ''} placeholder="Pick an open opportunity" style={{ minWidth: 'min(320px, 100%)' }}
                   options={deals.data.map((d) => ({ value: d.id, label: d.company ? `${d.name} (${d.company})` : d.name }))}
                   onChange={(id) => setParams({ deal: id })} />
-                {deal && <Button small onClick={() => navigate(`/view/#defense-pipeline?mode=workspace&deal=${deal.id}`)}>Open in pipeline</Button>}
+                {deal && <Button style={{ alignSelf: 'stretch' }} onClick={() => navigate(`/view/#defense-pipeline?mode=workspace&deal=${deal.id}`)}>Open in pipeline</Button>}
                 {deal && deal.pwin != null && <span className="small muted">Current PWIN {formatNumber(deal.pwin)}%</span>}
               </Row>
             )}
