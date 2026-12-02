@@ -9,14 +9,27 @@
   position: fixed; top: var(--create-panel-gap); right: var(--create-panel-gap); bottom: var(--create-panel-gap); z-index: 44;
   width: min(var(--create-panel-width), calc(100vw - 2 * var(--create-panel-gap)));
   display: flex; flex-direction: column; overflow: hidden;
-  background: var(--page-background); border: 1px solid var(--border); border-radius: var(--radius-lg);
+  /* --raised, like dialogs and menus, so the panel lifts off the page in dark mode too */
+  background: var(--raised); border: 1px solid var(--border); border-radius: var(--radius-lg);
   box-shadow: var(--shadow-pop); animation: create-panel-in 0.18s ease;
 }
 @keyframes create-panel-in { from { transform: translateX(24px); opacity: 0; } }
-/* wide screens: the page makes room instead of being covered */
+/* wide screens: a table makes room instead of being covered */
 @media (min-width: 900px) {
-  .app:has(.create-panel) .main-col { margin-right: calc(var(--create-panel-width) + var(--create-panel-gap)); transition: margin-right 0.18s ease; }
+  .app:has(.create-panel:not(.overlays)) .main-col { margin-right: calc(var(--create-panel-width) + var(--create-panel-gap)); transition: margin-right 0.18s ease; }
 }
+/* a record page is covered instead (.overlays): its middle column is too
+   narrow to give up 450px, so a light scrim dims the page behind; a click on
+   it closes the panel (asking first when something was typed) */
+.create-panel-scrim {
+  position: fixed; inset: 0; z-index: 43;
+  /* the dialogs' own dim (.overlay in styles.css), lighter; darker in dark mode, where the
+     light one would barely show on a dark page */
+  background: rgba(27, 36, 48, 0.22);
+  animation: create-scrim-in 0.18s ease;
+}
+:root[data-mode='dark'] .create-panel-scrim { background: rgb(0 0 0 / 0.45); }
+@keyframes create-scrim-in { from { opacity: 0; } }
 
 .create-panel-head {
   display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
@@ -25,7 +38,7 @@
 .create-panel-title { min-width: 0; }
 .create-panel-title h2 { margin: 0; font-size: 18px; }
 .create-panel-title p { margin: 4px 0 0; font-size: 13px; color: var(--muted-text); }
-.create-panel-head > .btn { flex: none; }
+.create-panel-head > :is(.btn, .icon-btn) { flex: none; }
 .create-panel-body { flex: 1; overflow-y: auto; overscroll-behavior: contain; padding: 14px 20px 24px; }
 .create-panel-foot {
   display: flex; align-items: center; justify-content: flex-end; gap: 8px; padding: 12px 20px;
@@ -44,7 +57,7 @@
 
 /* the field being typed in, framed like a property being edited */
 .create-panel .prop-row:focus-within, .create-panel .prop-row.has-error {
-  background: var(--page-background);
+  background: var(--raised);
   box-shadow: 0 0 0 1px var(--primary-line), 0 0 0 4px var(--primary-soft);
 }
 .create-panel .prop-row.has-error:not(:focus-within) { box-shadow: 0 0 0 1px var(--danger); }
@@ -81,6 +94,6 @@
   .create-panel-foot { padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .create-panel { animation: none; }
+  .create-panel, .create-panel-scrim { animation: none; }
   .app:has(.create-panel) .main-col { transition: none; }
 }

@@ -457,6 +457,19 @@ function usesSearchText(obj: ObjectDef, searched: PropertyDef[]): boolean {
   return searched.every((p) => built.includes(p.api_name));
 }
 
+// Searches shorter than this match exactly only: short typos match too much.
+const FUZZY_MIN_LENGTH = 5;
+
+// "  Becher   Christopher " -> "Becher Christopher"
+export function normalizeQuery(q: string): string {
+  return q.replace(/\s+/g, ' ').trim();
+}
+
+// The distinct words of a query, at most 6 (each adds a condition).
+export function searchWords(q: string): string[] {
+  return [...new Set(normalizeQuery(q).split(' ').filter(Boolean))].slice(0, 6);
+}
+
 export function compileSearch(
   obj: ObjectDef, req: SearchRequest, params: unknown[], isHidden: (p: PropertyDef) => boolean, assoc?: AssociationFilterContext
 ): CompiledSearch {
@@ -465,14 +478,17 @@ export function compileSearch(
   clauses.push(`t.record_status = $${params.length}`);
   if (req.status && !['active', 'archived'].includes(req.status)) throw badRequest('status must be active or archived');
 
-  if (req.query) {
+  // repeated and outer spaces never change what a search finds
+  const query = req.query ? normalizeQuery(req.query) : '';
+  if (query) {
     // the object's search properties, plus "first last" when both exist
-    params.push('%' + escapeLike(req.query) + '%');
-    const n = params.length;
+    const searched = obj.search_properties
+      .map((name) => getProperty(obj, name))
+      .filter((p): p is PropertyDef => !!p && p.record_status === 'active' && !isHidden(p));
     // phone search properties also match the query's digits ("555 0100")
     let digitsAt = 0;
     const digitsParam = () => {
-      const d = phoneDigits(req.query!);
+      const d = phoneDigits(query);
       if (!d) return undefined;
       if (!digitsAt) {
         params.push('%' + d + '%');
@@ -480,22 +496,35 @@ export function compileSearch(
       }
       return `$${digitsAt}`;
     };
-    const searched = obj.search_properties
-      .map((name) => getProperty(obj, name))
-      .filter((p): p is PropertyDef => !!p && p.record_status === 'active' && !isHidden(p));
-    if (usesSearchText(obj, searched)) {
-      // one trigram-indexed column holding all of them (migration 0144)
-      const d = searched.some((p) => p.type === 'phone') ? digitsParam() : undefined;
-      clauses.push(d ? `(t.row_search_text ilike $${n} or t.row_search_text like ${d})` : `t.row_search_text ilike $${n}`);
-    } else {
+    // one pattern matched against every searched property
+    const matchOne = (text: string, withDigits: boolean): string => {
+      params.push('%' + escapeLike(text) + '%');
+      const n = params.length;
+      if (usesSearchText(obj, searched)) {
+        // one trigram-indexed column holding all of them (migration 0144)
+        const d = withDigits && searched.some((p) => p.type === 'phone') ? digitsParam() : undefined;
+        return d ? `(t.row_search_text ilike $${n} or t.row_search_text like ${d})` : `t.row_search_text ilike $${n}`;
+      }
       const cols = searched.map((p) => isMultiType(p)
-        ? multiMatch(`t.${quoteIdent(p.api_name)}`, 'like', `$${n}`, p.type === 'phone' ? digitsParam() : undefined)
+        ? multiMatch(`t.${quoteIdent(p.api_name)}`, 'like', `$${n}`, withDigits && p.type === 'phone' ? digitsParam() : undefined)
         : `t.${quoteIdent(p.api_name)} ilike $${n}`);
       if (getProperty(obj, 'first_name') && getProperty(obj, 'last_name') && obj.search_properties.includes('first_name')) {
         cols.push(`concat_ws(' ', t."first_name", t."last_name") ilike $${n}`);
       }
-      clauses.push('(' + (cols.length ? cols.join(' or ') : `t.name ilike $${n}`) + ')');
+      return '(' + (cols.length ? cols.join(' or ') : `t.name ilike $${n}`) + ')';
+    };
+    const options = [matchOne(query, true)];
+    // several words match in any order ("Becher Christopher"): each word
+    // somewhere in the searched properties
+    const words = searchWords(query);
+    if (words.length > 1) options.push('(' + words.map((w) => matchOne(w, false)).join(' and ') + ')');
+    // a one-letter slip in a longer name ("Cristopher") still finds it, through
+    // pg_trgm word similarity on the name (trigram-indexed on every object)
+    if (query.length >= FUZZY_MIN_LENGTH && /\p{L}/u.test(query)) {
+      params.push(query);
+      options.push(`$${params.length} operator(public.<%) t.name`);
     }
+    clauses.push(options.length === 1 ? options[0] : '(' + options.join(' or ') + ')');
   }
   const groups = compileFilterGroups(obj, req.filter_groups ?? [], params, isHidden, 't', assoc);
   if (groups) clauses.push(groups);

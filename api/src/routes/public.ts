@@ -1,16 +1,18 @@
 import { randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import type pg from 'pg';
 import { pool, withTx } from '../db.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
-import { browserOrigins, requireScope, type Principal } from '../auth.js';
+import { browserOrigins, propertyAccess, requireScope, type Principal } from '../auth.js';
 import { getObject } from '../registry.js';
-import { cleanSlug, onWrite, SLUG_RE, updateRecord } from '../records.js';
+import { cleanSlug, onWrite, SLUG_RE, updateRecord, type CreateContext } from '../records.js';
 import { checkPhone } from '../phone.js';
 import { applySubmission, cleanAnswers, publicDefinition, readDefinition, type FormDefinition } from '../forms.js';
 import { renderPdf, renderTemplate, templateFor, type TemplateRow } from '../templates.js';
 import { invoicePayable, publicPayment, quotePayable, type PublicPayment } from '../payments/state.js';
 import { GMAIL_TYPO_MESSAGE, isGmailTypo } from '../email-typo.js';
 import { readVisitorId } from '../page-views.js';
+import { nextInvoiceNumber, splitInvoiceNumber } from '../invoice-number.js';
 
 // Public pages: customers open quotes (/p/quote/#key) and fill in forms
 // (/p/form/#key, or the embed snippet on an allowed website) without signing
@@ -167,28 +169,74 @@ export function readSigningFields(raw: unknown): SigningField[] {
     try {
       parsed = JSON.parse(raw);
     } catch {
-      throw badRequest('signing_fields must be valid JSON', { property: 'signing_fields' });
+      throw badRequest('The signing fields are not a valid field list. Check the brackets, commas and quotes.', { property: 'signing_fields' });
     }
   }
   const fail = (msg: string) => badRequest(msg, { property: 'signing_fields' });
-  if (!Array.isArray(parsed)) throw fail('signing_fields must be a JSON array');
-  if (parsed.length > 20) throw fail('signing_fields may have at most 20 fields');
+  if (!Array.isArray(parsed)) throw fail('The signing fields must be a list in square brackets, like [ { "key": "po_number", ... } ].');
+  if (parsed.length > 20) throw fail('A quote can ask for at most 20 signing fields. Remove some and save again.');
   const seen = new Set<string>();
   return parsed.map((f, i) => {
-    const at = `signing field ${i + 1}`;
-    if (!f || typeof f !== 'object' || Array.isArray(f)) throw fail(`${at} must be an object`);
+    if (!f || typeof f !== 'object' || Array.isArray(f)) throw fail(`Signing field ${i + 1} must be written in curly braces, like { "key": "po_number", "label": "PO number", "type": "text", "required": true }.`);
     const { key, label, type, required } = f as Record<string, unknown>;
-    if (typeof key !== 'string' || !/^[a-z0-9_]{1,64}$/.test(key)) throw fail(`${at}: key must be 1 to 64 lowercase letters, digits or underscores`);
-    if (seen.has(key)) throw fail(`${at}: key "${key}" is used twice`);
+    if (typeof key !== 'string' || !/^[a-z0-9_]{1,64}$/.test(key)) throw fail(`Signing field ${i + 1} needs a key of up to 64 lowercase letters, digits or underscores, like "po_number".`);
+    if (seen.has(key)) throw fail(`Two signing fields use the key "${key}". Give each field its own key.`);
     seen.add(key);
-    if (typeof label !== 'string' || !label.trim() || label.length > 200) throw fail(`${at}: label must be 1 to 200 characters`);
-    if (typeof type !== 'string' || !SIGNING_FIELD_TYPES.includes(type)) throw fail(`${at}: type must be text, email or date`);
-    if (typeof required !== 'boolean') throw fail(`${at}: required must be true or false`);
+    if (typeof label !== 'string' || !label.trim() || label.length > 200) throw fail(`Signing field ${i + 1} needs a label of 1 to 200 characters, like "PO number".`);
+    if (typeof type !== 'string' || !SIGNING_FIELD_TYPES.includes(type)) throw fail(`Signing field ${i + 1} needs a type of text, email or date.`);
+    if (typeof required !== 'boolean') throw fail(`Signing field ${i + 1} needs required set to true or false.`);
     return { key, label: label.trim(), type: type as SigningField['type'], required };
   });
 }
 
-onWrite('invoices', async (_client, properties) => cleanSlug(properties));
+// New quotes and invoices with no currency get the workspace's base currency,
+// when the record's currency dropdown offers it (Settings > Currencies keeps the
+// choices in step, so it normally does).
+async function withBaseCurrency(client: pg.PoolClient, objectKey: string, properties: Record<string, unknown>, create: CreateContext | undefined): Promise<Record<string, unknown>> {
+  const given = properties.currency;
+  const empty = given === undefined || given === null || given === '' || (Array.isArray(given) && given.length === 0);
+  if (!empty || !create) return properties;
+  const prop = (await getObject(objectKey)).byName.get('currency');
+  // only where the creator may write it (a read-only one would refuse the create)
+  if (!prop || prop.type !== 'dropdown' || prop.record_status !== 'active' || propertyAccess(create.principal, prop) !== 'full') return properties;
+  const { rows } = await client.query<{ code: string }>('select code from meta.pc_0007 where is_base');
+  const base = rows[0]?.code;
+  if (!base || !prop.dropdown_options.some((o) => o.api_value === base && o.record_status === 'active')) return properties;
+  return { ...properties, currency: base };
+}
+
+// New invoices get the next invoice number unless one is given. It follows the
+// newest numbered invoice (sample data uses INV-<run>-0001, a fresh workspace
+// starts at INV-0001). A transaction lock keeps two creates from taking the
+// same number; the unique index on invoice_number is the backstop.
+async function withInvoiceNumber(client: pg.PoolClient, properties: Record<string, unknown>, create: CreateContext | undefined): Promise<Record<string, unknown>> {
+  const given = properties.invoice_number;
+  if (typeof given === 'string' ? given.trim() !== '' : given !== undefined && given !== null) return properties;
+  const prop = (await getObject('invoices')).byName.get('invoice_number');
+  if (!create || !prop || prop.record_status !== 'active' || propertyAccess(create.principal, prop) !== 'full') return properties;
+  await client.query(`select pg_advisory_xact_lock(hashtext('profitpad:invoice_number'))`);
+  const { rows: latest } = await client.query<{ n: string }>(
+    `select invoice_number as n from crm.pc_0023 where invoice_number ~ '[0-9]$'
+     order by created_at desc, pc_0023_id desc limit 1`
+  );
+  const parts = latest[0] ? splitInvoiceNumber(latest[0].n) : null;
+  let highest: string | null = null;
+  if (parts) {
+    const { rows } = await client.query<{ n: string | null }>(
+      `select max(substring(invoice_number from length($1) + 1)::numeric)::text as n from crm.pc_0023
+       where left(invoice_number, length($1)) = $1 and substring(invoice_number from length($1) + 1) ~ '^[0-9]+$'`,
+      [parts.prefix]
+    );
+    highest = rows[0]?.n ?? null;
+  }
+  return { ...properties, invoice_number: nextInvoiceNumber(latest[0]?.n ?? null, highest) };
+}
+
+onWrite('invoices', async (client, input, existing, create) => {
+  let properties = cleanSlug(input);
+  if (!existing) properties = await withInvoiceNumber(client, await withBaseCurrency(client, 'invoices', properties, create), create);
+  return properties;
+});
 
 // The earliest date it is anywhere on Earth right now (UTC-12). The UI blocks
 // days before the user's own today; the API refuses only days that are past
@@ -219,8 +267,9 @@ function checkQuoteDates(properties: Record<string, unknown>, existing: Record<s
   }
 }
 
-onWrite('quotes', async (_client, input, existing) => {
-  const properties = cleanSlug(input);
+onWrite('quotes', async (client, input, existing, create) => {
+  let properties = cleanSlug(input);
+  if (!existing) properties = await withBaseCurrency(client, 'quotes', properties, create);
   checkQuoteDates(properties, existing);
   const raw = properties.signing_fields;
   if (raw === undefined || raw === null || raw === '') return properties;

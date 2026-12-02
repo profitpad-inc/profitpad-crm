@@ -125,3 +125,13 @@ test('email and phone lists: what toDb stores', () => {
   assert.deepEqual(stored(phone, '+1 888 234 5678', [{ value: '+18882345678', label: 'work' }]), [{ value: '+18882345678', label: 'work' }]);
   assert.throws(() => toDb(phone, '504222032'), /not a valid phone number/);
 });
+
+test('a date property refuses days that do not exist and unreadable text, with a plain message', () => {
+  const dateProp = { ...fileProp({}), api_name: 'due_date', label: 'Due date', type: 'date' } as PropertyDef;
+  assert.equal(toDb(dateProp, '2026-12-31').value, '2026-12-31');
+  assert.equal(toDb(dateProp, '2028-02-29').value, '2028-02-29');
+  assert.equal(toDb(dateProp, '2026-12-31T00:00:00.000Z').value, '2026-12-31');
+  assert.throws(() => toDb(dateProp, '2026-13-45'), /^Error: Due date: 2026-13-45 is not a real date\. Enter a date like 2026-12-31\.$/);
+  assert.throws(() => toDb(dateProp, '2026-02-30'), /not a real date/);
+  assert.throws(() => toDb(dateProp, '12/31/2026'), /Due date: enter a date like 2026-12-31\./);
+});

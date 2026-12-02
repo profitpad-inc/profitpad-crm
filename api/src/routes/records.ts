@@ -11,6 +11,7 @@ import { applyBulk } from '../bulk-jobs.js';
 import { listActivities } from '../activities.js';
 import { decodeOffset, encodeOffset, ASSOCIATED_DEFAULT, ASSOCIATED_MAX, associatedPage, associatedSummary, pageLimit } from '../associated.js';
 import { logRecordRead } from '../access-log.js';
+import { actorLabel } from '../actor-label.js';
 
 type ObjParams = { object: string };
 type RecParams = { object: string; id: string };
@@ -386,7 +387,14 @@ export async function recordRoutes(app: FastifyInstance) {
         params
       )
     ]);
-    return { results: rows, facets: facets.rows[0] };
+    // changed_by_label: a readable name for every actor, system ones included
+    // (changed_by stays the raw actor)
+    const results = rows.map((r) => ({
+      ...r, changed_by_label: actorLabel(r.changed_by, { user: r.changed_by_name, apiKey: r.api_key_name, automation: r.automation_name })
+    }));
+    const f = facets.rows[0];
+    const changedBy = (f.changed_by as { changed_by: string; name: string | null }[]).map((c) => ({ ...c, label: actorLabel(c.changed_by, { user: c.name }) }));
+    return { results, facets: { ...f, changed_by: changedBy } };
   });
 
   // Every association of the record (one row per label), oldest first, up to 1000 a page.

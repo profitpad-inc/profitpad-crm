@@ -1,12 +1,13 @@
 import { useCrumbLabel, useTrailBack } from '../lib/trail';
+import { friendlyDate } from '../lib/date-format';
 import { Fragment, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Archive, ArrowDownLeft, ArrowRight, ArrowUpRight, AtSign, BellOff, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, EllipsisVertical, ExternalLink, File as FileIcon, History, Inbox, KeyRound, Link2, Lock, MapPin, MessageSquare, Mails, Paperclip, Pencil, Plus, Table2, Tag, Unlink, X } from 'lucide-react';
 import { fileInfo, formatBytes, uploadFile } from '../lib/files';
 import { api, ApiError, can, getAssociationLabels, getSchema, type AssociationLabel, type CrmRecord, type ObjectDef, type Property, type SearchResult } from '../lib/api';
 import { useApp } from '../lib/app-context';
-import { displayName, displayValue, formatValue, initials, isButton, nameProperties, objectIcon, PhiValue, plainDisplayValue, recordName, isUrlDisplay } from '../lib/display';
-import { Menu, Modal, PropertyInput, fromInput, isEditable, toInput } from '../components/ui';
+import { displayName, displayPhone, displayValue, formatValue, initials, isButton, mailtoHref, nameProperties, objectIcon, PhiValue, plainDisplayValue, recordName, isUrlDisplay, shortDate, telHref } from '../lib/display';
+import { Menu, Modal, PropertyInput, fromInput, inputProblem, isEditable, toInput } from '../components/ui';
 import { GROUP_ORDER, addressText, useAddressGroups, withAddressesTogether, type AddressGroup } from '../components/AddressInput';
 import { PublicLinkCard } from '../components/PublicLinkCard';
 import { QuoteTemplateCard } from '../components/QuoteTemplateCard';
@@ -30,7 +31,7 @@ import { ViewIconAvatar } from '../components/IconPicker';
 import { FileField } from '../components/FileField';
 import { MultiValueTable } from '../components/MultiValueField';
 import { confirmPrimaryChange } from '../components/confirm-primary';
-import { entriesOf, isMultiType, primaryValue } from '../lib/multi-values';
+import { entriesOf, isMultiType, labelText, primaryValue } from '../lib/multi-values';
 import { HtmlEditorModal, HtmlValue } from '../components/HtmlEditor';
 import { AMOUNT_PARENTS, DISCOUNT_PARENTS, money, offerAmountUpdates, parentTotals, parentsOfLines, setParentAmount, type ParentTotals } from '../lib/lines';
 import { LineItemsEditor, type LineTarget } from '../components/LineItemsEditor';
@@ -46,7 +47,7 @@ import { SnippetRecordProvider, TextArea } from '../lib/snippets';
 import { filterParam } from '../lib/filters';
 import { MentionText } from '../components/MentionText';
 import { MENTION_TOKEN, encodeMentions, mentionsAsText, type MentionUser } from '../lib/text-complete';
-import { EmptyState, StatusPill, TableSkeleton, type Tone } from '../components/settings';
+import { EmptyState, EmptyValue, StatusPill, TableSkeleton, type Tone } from '../components/settings';
 import { Select } from '../components/Select';
 import { ShowMore } from '../components/ShowMore';
 import '../record.css';
@@ -57,6 +58,7 @@ import { useIsMobile, useMediaQuery } from '../lib/use-mobile';
 import { useHoldTapsOutside, usePinWhileEditing } from '../lib/pin-editor';
 import { Loading, Spinner } from '../components/Loading';
 import { HIDDEN_PROPS } from '../lib/hidden-props';
+import { forgetVisit } from '../lib/recent';
 import { RecordAccessLog } from '../components/RecordAccessLog';
 import { PhiRevealButton } from '../components/PhiRevealButton';
 import { PHI_HOVER } from '../lib/phi-reveal';
@@ -94,6 +96,8 @@ function activityCards(object: string): string[] {
   if (object === 'email_campaigns') return ['emails'];
   return [];
 }
+// objects that are not people or conversations: no Call or Email quick action
+const NO_CALL_OR_EMAIL = ['products', 'files', 'lines', 'document_templates', 'email_templates', 'landing_pages', 'lists', 'views'];
 const DEFAULT_CARDS = ['contacts', 'companies', 'deals', 'tickets'];
 // objects whose pages show other cards by default
 const DEFAULT_CARDS_FOR: Record<string, string[]> = {
@@ -300,6 +304,19 @@ function CloneAssociationPicker({ groups, kept }: { groups: CloneAssociationGrou
   );
 }
 
+// A record page's title: its name (display.tsx), except that a call with no
+// name of its own says who it was with, "Call with Rita Tester, Dec 2" (its
+// first associated contact, else company).
+function pageTitle(object: string, record: CrmRecord, associated: Associated[]): string {
+  const name = recordName(record);
+  if (object !== 'calls' || (typeof record.properties.name === 'string' && record.properties.name.trim())) return name;
+  const other = ['contacts', 'companies'].map((o) => associated.find((a) => a.object === o)?.records[0]?.record).find(Boolean);
+  if (!other) return name;
+  const at = typeof record.properties.started_at === 'string' ? record.properties.started_at : typeof record.properties.created_at === 'string' ? record.properties.created_at : '';
+  const day = at ? shortDate(at) : '';
+  return `Call with ${recordName(other)}${day ? `, ${day}` : ''}`;
+}
+
 // Where the back link goes when the record was opened from somewhere other
 // than its object's table: the page before it on the trail (lib/trail.tsx),
 // a view with its open panel, another record, or a table with its filters.
@@ -315,10 +332,12 @@ export function RecordPage() {
   const { objectByName, toast, me } = useApp();
   const [schema, setSchema] = useState<ObjectDef | null>(null);
   const [record, setRecord] = useState<CrmRecord | null>(null);
-  // the record's name on the trail and in the tab title
-  useCrumbLabel(record && record.id === id ? recordName(record) : null);
   const [associated, setAssociated] = useState<Associated[]>([]);
+  // the record's name on the trail and in the tab title (a call without a name: who it was with)
+  useCrumbLabel(record && record.id === id ? pageTitle(object, record, associated) : null);
   const [error, setError] = useState<string | null>(null);
+  // the failed load's HTTP status, so a missing record is told apart by status, not wording
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
   // set when the user may not open this record but was @mentioned on it: the
   // activities they were tagged in (or this record, when it is one of them)
   const [mentioned, setMentioned] = useState<{ object: string; id: string }[] | null>(null);
@@ -389,6 +408,7 @@ export function RecordPage() {
     let cancelled = false;
     setRecord(null);
     setError(null);
+    setErrorStatus(null);
     setMentioned(null);
     setVersions(new Map());
     setFlash(null);
@@ -411,6 +431,7 @@ export function RecordPage() {
           if (cancelled) return;
           if (m && m.results.length > 0) { setMentioned(m.results); return; }
         }
+        setErrorStatus(err instanceof ApiError ? err.status : null);
         setError((err as Error).message);
       });
     // users have no association cards or activity stream
@@ -495,8 +516,21 @@ export function RecordPage() {
     // a line's deal, quote, ... is offered its new total once the line is gone
     const parents = object === 'lines' ? await parentsOfLines([id]).catch(() => []) : [];
     await api('DELETE', `/v1/objects/${object}/${id}`);
+    // it leaves Recently viewed (Home, search) until it is opened again
+    forgetVisit(`/objects/${object}/${id}`);
     await offerAmountUpdates(parents, labelOf).catch(() => 0);
     navigate(`/objects/${object}`);
+    // Undo restores it and opens it again (the amount offer above is not undone)
+    toast('Moved to the recycle bin', {
+      action: {
+        label: 'Undo',
+        run: () => {
+          api('POST', `/v1/objects/${object}/${id}/restore`)
+            .then(() => { toast('Restored'); navigate(`/objects/${object}/${id}`); })
+            .catch((err) => alertDialog((err as Error).message, { title: 'Could not restore this record' }));
+        }
+      }
+    });
   }
 
   async function restore() {
@@ -601,10 +635,29 @@ export function RecordPage() {
   const narrow = useMediaQuery('(max-width: 1100px)');
 
   if (mentioned) return <MentionedOnly object={object} id={id} items={mentioned} back={back} />;
-  if (error) return <div className="page"><div className="error">{error}</div></div>;
+  if (error) {
+    // a record that is gone, or a mistyped address: say so plainly, with a way back
+    // a 404, or (when the status is unknown) an error that says "not found"
+    if (errorStatus === 404 || (errorStatus === null && /not found/i.test(error))) {
+      const plural = objectByName.get(object)?.label_plural;
+      return (
+        <div className="page">
+          <EmptyState icon={<Inbox size={18} />} title="This record is not here"
+            action={<Link className="btn" to={plural ? `/objects/${object}` : '/'}>{plural ? `Go to ${plural}` : 'Go to Home'}</Link>}>
+            It may have been deleted for good, or the address may be mistyped.
+          </EmptyState>
+        </div>
+      );
+    }
+    return <div className="page"><div className="error">{error}</div></div>;
+  }
   if (!schema || !record) return <RecordSkeleton />;
-  const name = recordName(record);
+  const name = pageTitle(object, record, associated);
   const subtitle = ['email', 'domain', 'job_title'].map((k) => (k === 'email' ? primaryValue(record.properties[k]) : record.properties[k])).find((v) => typeof v === 'string' && v) as string | undefined;
+  // the header's email (when it is the subtitle) writes and its primary phone dials
+  const headerEmail = subtitle && subtitle === primaryValue(record.properties.email) ? mailtoHref(subtitle) : null;
+  const headerPhoneValue = schema.properties.some((p) => p.api_name === 'phone' && p.type === 'phone') ? primaryValue(record.properties.phone) : null;
+  const headerPhone = headerPhoneValue ? { text: displayPhone(headerPhoneValue), href: telHref(headerPhoneValue) } : null;
   const associatesWith = objectByName.get(object)?.associates_with ?? [];
   // every object that can hold line items (custom ones too) shows the card
   const lineCard = object !== 'products' && object !== 'lines' && associatesWith.includes('lines') ? ['lines'] : [];
@@ -654,8 +707,10 @@ export function RecordPage() {
   const noRight = isUser || object === 'views' || object === 'document_templates' || object === 'landing_pages' || object === 'automations';
   // the pages with an activity stream get the name card's Call, Email, Note and Task buttons
   const hasStream = !isUser && !['forms', 'booking_pages', 'form_submissions', 'automations'].includes(object);
+  // nobody calls or emails a product or a file: those keep Note and Task only
   const composable = hasStream && record.record_status !== 'archived'
-    ? COMPOSE_OBJECTS.filter((o) => objectByName.has(o) && associatesWith.includes(o)) : [];
+    ? COMPOSE_OBJECTS.filter((o) => objectByName.has(o) && associatesWith.includes(o)
+      && !(NO_CALL_OR_EMAIL.includes(object) && (o === 'calls' || o === 'emails'))) : [];
   // opens the box on that activity's tab; a draft of another kind is only thrown away once confirmed
   async function startCompose(o: ComposeObject, mode?: 'send') {
     if (compose && (compose.object !== o || compose.mode !== mode) && composeDirty.current) {
@@ -688,10 +743,14 @@ export function RecordPage() {
         : <DocumentTemplateEditor record={record} onChanged={setRecord} />)
     : object === 'email_templates'
       ? <EmailTemplateCard record={record} canEdit={schema.permissions.edit && record.can_edit !== false && record.record_status !== 'archived'} onChanged={setRecord} />
-    : object === 'quotes' ? <QuotePreview record={record} />
+    : object === 'quotes' ? <QuotePreview record={record} onChanged={setRecord} />
     : object === 'automations' ? <AutomationCard record={record} onChanged={setRecord} /> : undefined;
   const streamProps = { preview, object, id, record, associated, onChanged: loadAssociations, onLoaded: onStreamLoaded, schema, compose, onComposeDirty, canSend, onCompose: (o: ComposeObject | null, mode?: 'send') => { if (o) void startCompose(o, mode); else { composeDirty.current = false; setCompose(null); } } };
   const propertyList = <PropertyList schema={schema} record={record} lock={recordLock(object, record, associated)} onSaved={saved} flash={flash} changedBy={changedBy} />;
+  // deals and tickets (and any object whose stage follows a pipeline): the stage bar over the middle column
+  const stageProp = schema.properties.find((p) => p.api_name === 'stage' && p.type === 'dropdown');
+  const stageBar = stageProp && (object === 'deals' || object === 'tickets' || typeof stageProp.options.parent_property === 'string')
+    ? <StageBar schema={schema} record={record} lock={recordLock(object, record, associated)} onSaved={saved} /> : null;
   // the right column: this object's own cards (public link, signing, file, ...), then the associated records
   const ownCards = (
     <>
@@ -825,9 +884,14 @@ export function RecordPage() {
       <aside className="record-left">
         <div className="record-head">
           <div className="record-head-bar">
-            <Link to={back?.to ?? `/objects/${object}`} className="back">
-              <ChevronLeft size={16} /> {back?.label ?? schema.label_plural}
-            </Link>
+            {/* desktop: the crumb bar above already reads Object > Record, so the
+                back link only shows on phones, where that bar hides on records;
+                the empty span keeps the actions menu on the right */}
+            {mobile ? (
+              <Link to={back?.to ?? `/objects/${object}`} className="back">
+                <ChevronLeft size={16} /> {back?.label ?? schema.label_plural}
+              </Link>
+            ) : <span aria-hidden />}
             <Menu
               align="right"
               trigger={(toggle) => (
@@ -855,7 +919,7 @@ export function RecordPage() {
                       {personalData && <button className="danger" onClick={() => { close(); setErasing(true); }}>Erase this person</button>}
                       {archiveLocked
                         ? <button disabled title="Only a Super Admin can archive an accepted or signed quote">Archive (Super Admin only)</button>
-                        : <button className="danger" onClick={() => { close(); archive(); }}>Archive</button>}
+                        : <button className="danger" onClick={() => { close(); archive(); }}>Move to recycle bin</button>}
                     </>
                   )
               )}
@@ -882,8 +946,15 @@ export function RecordPage() {
           <div className="record-identity">
             {object === 'views' ? <ViewIconAvatar record={record} onChanged={setRecord} /> : <span className="record-avatar">{initials(name)}</span>}
             <div className="record-title">
-              <h1>{name}</h1>
-              {subtitle && subtitle !== name && <div className="record-subtitle">{subtitle}</div>}
+              {/* a very long name stops at three lines (record.css), the whole of it on hover */}
+              <h1 title={name.length > 60 ? name : undefined}>{name}</h1>
+              {((subtitle && subtitle !== name) || headerPhone?.href) && (
+                <div className="record-subtitle">
+                  {subtitle && subtitle !== name && (headerEmail ? <a className="contact-link" href={headerEmail} title={`Email ${subtitle}`}>{subtitle}</a> : subtitle)}
+                  {subtitle && subtitle !== name && headerPhone?.href && <span aria-hidden> · </span>}
+                  {headerPhone?.href && <a className="contact-link" href={headerPhone.href} title={`Call ${headerPhone.text}`}>{headerPhone.text}</a>}
+                </div>
+              )}
             </div>
           </div>
           {composable.length > 0 && (
@@ -894,6 +965,24 @@ export function RecordPage() {
                 // with a mailbox, Email writes one to send (logging stays on the Emails tab)
                 const send = o === 'emails' && canSend;
                 const verb = send ? 'Write' : COMPOSE_VERB[o];
+                // phones, a record with a number: Call offers to dial it as well as to log a call
+                if (o === 'calls' && mobile && headerPhone?.href) {
+                  return (
+                    <Menu key={o} trigger={(toggle) => (
+                      <button onClick={toggle} aria-label={`Call or log a ${label.toLowerCase()}`} title={`Call or log a ${label.toLowerCase()}`}>
+                        <span className="quick-icon"><Icon size={16} strokeWidth={1.75} /></span>
+                        {label}
+                      </button>
+                    )}>
+                      {(close) => (
+                        <>
+                          <a className="menu-link" href={headerPhone.href!} onClick={() => close()}>Call {headerPhone.text}</a>
+                          <button onClick={() => { close(); void startCompose(o); }}>{verb} {label.toLowerCase()}</button>
+                        </>
+                      )}
+                    </Menu>
+                  );
+                }
                 return (
                   <button key={o} onClick={() => void startCompose(o, send ? 'send' : undefined)} aria-label={`${verb} ${label.toLowerCase()}`} title={`${verb} ${label.toLowerCase()}`}>
                     <span className="quick-icon"><Icon size={16} strokeWidth={1.75} /></span>
@@ -911,6 +1000,7 @@ export function RecordPage() {
 
       {phoneTabbed || editorTabbed ? (
         <section className="record-middle">
+          {stageBar}
           <ActivityStream {...streamProps} panels={phoneTabbed ? phonePanels : editorPanels} bare={!hasStream} />
         </section>
       ) : isUser ? (
@@ -937,6 +1027,7 @@ export function RecordPage() {
               <ActivityStream {...streamProps} panels={viewPanels} bare />
             ) : (
               <>
+                {stageBar}
                 <ActivityStream {...streamProps} panels={panels} />
               </>
             )}
@@ -974,11 +1065,122 @@ function linkOtherRecord(message: string, object: string): ReactNode {
   );
 }
 
-function propValue(p: Property, value: unknown): ReactNode {
+// row: the record's values, so money reads in the record's own currency (display.tsx)
+function propValue(p: Property, value: unknown, row?: Record<string, unknown>): ReactNode {
   if (isCode(p) && typeof value === 'string' && value) return <ShowMore as="pre" className="prop-code">{value}</ShowMore>;
-  const shown = displayValue(p, value);
-  if (!shown) return <span className="muted empty-value">--</span>;
+  const shown = displayValue(p, value, row);
+  if (!shown) return <EmptyValue />;
   return <ShowMore as="div">{shown}</ShowMore>;
+}
+
+// The stage bar across the top of a deal or ticket (or any object whose stage
+// follows a pipeline): every stage of the record's pipeline as a step, the
+// current one marked, a click moves the record there. Stages and their won and
+// closed flags are the stage property's own options (Settings > Properties); the
+// save is the same PATCH the property row makes. Closed stages read as won (green)
+// or lost (red); a pipeline without a won stage (tickets) shows its closed
+// stages as done, not lost.
+const firstValue = (v: unknown) => (Array.isArray(v) ? v[0] : v);
+
+function StageBar({ schema, record, lock, onSaved }: { schema: ObjectDef; record: CrmRecord; lock: RecordLock | null; onSaved: (r: CrmRecord) => void }) {
+  const { toast } = useApp();
+  const [saving, setSaving] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const stageProp = schema.properties.find((p) => p.api_name === 'stage' && p.type === 'dropdown' && p.record_status === 'active');
+  if (!stageProp) return null;
+  const parentName = typeof stageProp.options.parent_property === 'string' ? stageProp.options.parent_property : null;
+  const pipelineProp = parentName ? schema.properties.find((p) => p.api_name === parentName && p.record_status === 'active') : undefined;
+  const pipelines = (pipelineProp?.dropdown_options ?? []).filter((o) => o.record_status === 'active');
+  const current = firstValue(record.properties.stage);
+  let pipeline = pipelineProp ? firstValue(record.properties[pipelineProp.api_name]) as string | undefined : undefined;
+  // no pipeline yet: the only one there is (and it is set along with the stage)
+  const setsPipeline = !!pipelineProp && !pipeline && pipelines.length === 1;
+  if (setsPipeline) pipeline = pipelines[0].api_value;
+  const all = (stageProp.dropdown_options ?? []).filter((o) => o.record_status === 'active');
+  // several pipelines and none picked: which stages apply is not known, so no bar
+  if (pipelineProp && !pipeline && all.some((o) => o.parent_values?.length)) return null;
+  const stages = all
+    .filter((o) => !pipeline || !o.parent_values?.length || o.parent_values.includes(pipeline) || o.api_value === current)
+    .sort((a, b) => a.display_order - b.display_order);
+  if (stages.length < 2) return null;
+  const hasWon = stages.some((o) => o.is_won);
+  const at = stages.findIndex((o) => o.api_value === current);
+  const canEdit = schema.permissions.edit && record.can_edit !== false && record.record_status !== 'archived'
+    && isEditable(stageProp) && !(lock && (lock.props === 'all' || lock.props.includes('stage')));
+
+  async function move(value: string) {
+    if (!stageProp || value === current || saving) return;
+    setSaving(value);
+    setError(null);
+    try {
+      const properties: Record<string, unknown> = { stage: fromInput(stageProp, value) };
+      if (setsPipeline && pipelineProp && pipeline) properties[pipelineProp.api_name] = fromInput(pipelineProp, pipeline);
+      onSaved(await api<CrmRecord>('PATCH', `/v1/objects/${schema.api_name}/${record.id}`, { properties }));
+      toast('Saved');
+    } catch (err) {
+      const raw = (err as Error).message;
+      setError(raw.startsWith(`${stageProp.label}: `) ? raw.slice(stageProp.label.length + 2) : raw);
+    } finally {
+      setSaving(null);
+    }
+  }
+
+  return (
+    <div className="stage-bar-wrap">
+      <ol className="stage-bar" aria-label={stageProp.label}>
+        {stages.map((o, i) => {
+          const outcome = o.is_won ? 'won' : o.is_closed ? (hasWon ? 'lost' : 'won') : null;
+          const state = i === at ? 'current' : at >= 0 && i < at && !o.is_closed ? 'done' : '';
+          return (
+            <li key={o.api_value} className={`stage-step ${state}${outcome ? ` ${outcome}` : ''}`}>
+              <button
+                type="button"
+                disabled={!canEdit || !!saving}
+                aria-current={i === at ? 'step' : undefined}
+                title={i === at ? `${stageProp.label}: ${o.label}` : canEdit ? `Move to ${o.label}` : o.label}
+                onClick={() => void move(o.api_value)}
+              >
+                {state === 'done' && <Check size={13} aria-hidden />}
+                <span className="stage-step-label">{o.label}</span>
+                {saving === o.api_value && <Spinner />}
+              </button>
+            </li>
+          );
+        })}
+      </ol>
+      {error && <div className="error stage-bar-error" role="alert">{error}</div>}
+    </div>
+  );
+}
+
+// An email or phone property at rest: MultiValueTable's rows (value, Primary,
+// label), with each address a mailto: link and each number a tel: link, so a
+// tap on a phone writes or dials. The row's pencil, and a click anywhere else on
+// the row, still open the editor (the row's press handler skips links).
+function ContactValues({ type, value }: { type: 'email' | 'phone'; value: unknown }) {
+  const list = entriesOf(value);
+  if (list.length === 0) return <MultiValueTable type={type} value={value} />;
+  return (
+    <table className="mv-table">
+      <tbody>
+        {list.map((e, i) => {
+          const text = type === 'phone' ? displayPhone(e.value) : e.value;
+          const href = type === 'phone' ? telHref(e.value) : mailtoHref(e.value);
+          return (
+            <tr key={e.value}>
+              <td className="mv-value">
+                {href
+                  ? <a className="contact-link" href={href} onClick={(ev) => ev.stopPropagation()} title={type === 'phone' ? `Call ${text}` : `Email ${text}`}>{text}</a>
+                  : <span>{text}</span>}
+                {i === 0 && list.length > 1 && <span className="mv-primary">Primary</span>}
+              </td>
+              <td className="mv-label">{labelText(e.label)}</td>
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
 }
 
 const HTML_HINTS: Record<string, string> = {
@@ -996,6 +1198,9 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
   // the value when editing started: if it changes underneath (someone else
   // saved it), the box keeps what is being typed and says so
   const startValue = useRef('null');
+  // the property whose edit Escape (or Cancel) just ended: a blur from its
+  // closing box must not save what was typed
+  const cancelled = useRef<string | null>(null);
   // false when the editor reopens after a refused save: it shows the text
   // without taking focus back from wherever the user went
   const [focusEditor, setFocusEditor] = useState(true);
@@ -1019,7 +1224,7 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
     // everything else as it reads on the page
     const text = isMultiType(p)
       ? primaryValue(value) ?? ''
-      : typeof value === 'string' && (isHtml(p) || isCode(p)) ? value : formatValue(p, value);
+      : typeof value === 'string' && (isHtml(p) || isCode(p)) ? value : formatValue(p, value, record.properties);
     try {
       await navigator.clipboard.writeText(text);
       toast(`${p.label} copied`);
@@ -1055,6 +1260,8 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
   // reply has no can_edit, which counts as editable
   const canEdit = schema.permissions.edit && record.can_edit !== false;
   const locked = (p: Property) => !!lock && (lock.props === 'all' || lock.props.includes(p.api_name));
+  // activity bodies written in the composer (plain text with @mention tokens)
+  const richBody = (p: Property) => p.api_name === 'body' && p.type === 'text' && !isHtml(p) && !isCode(p) && ['notes', 'calls', 'tasks', 'comments'].includes(schema.api_name);
   const editable = (p: Property) => canEdit && isEditable(p) && !locked(p);
 
   function start(p: Property) {
@@ -1063,6 +1270,7 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
       setHtmlEditing(p);
       return;
     }
+    cancelled.current = null;
     setEditing(p.api_name);
     setFocusEditor(true);
     startValue.current = JSON.stringify(record.properties[p.api_name] ?? null);
@@ -1074,8 +1282,15 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
   // A refused value stays in the box with the reason under it; it is not
   // saved, and leaving it unchanged does not try again.
   async function commit(p: Property, final?: string) {
-    if (editing !== p.api_name) return;
+    if (editing !== p.api_name || cancelled.current === p.api_name) return;
     const text = final ?? draft;
+    // a value the box itself refuses ("12abc" in a number) is never sent, by
+    // any path (Save, a phone's Save, leaving the box): the editor stays open
+    // and the box's own "Enter a number." shows under it (NumberInput, on blur)
+    if (inputProblem(p, text)) {
+      setDraft(text);
+      return;
+    }
     const value = fromInput(p, text);
     const before = JSON.stringify(record.properties[p.api_name] ?? null);
     setEditing(null);
@@ -1112,7 +1327,10 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
       setError({ property: p.api_name, message, failed: text });
       setDraft(text);
       setEditing(p.api_name);
-      setFocusEditor(false);
+      // email and phone lists save only from their button, so focus can go
+      // back into the box to fix the number; other boxes save on blur, and
+      // focusing them again would only invite the same refused save
+      setFocusEditor(isMultiType(p));
     }
   }
 
@@ -1162,16 +1380,29 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
   };
   const cancel = (p: Property) => {
     if (editing !== p.api_name) return;
+    // the box may still report a blur as it goes away: that is not a save
+    cancelled.current = p.api_name;
     setEditing(null);
     setError(null);
   };
 
-  // A property left as it was closes on Escape; an email or phone list (saved
-  // with a button, not on leaving the box) also closes on a click outside its
-  // box. With changes it stays open (Save or Cancel for lists, leaving the box
-  // saves the rest), so nothing typed is lost by a stray key or click.
+  // Escape always cancels: the editor closes and the old value stays, even when
+  // something was typed (the box's own Escape, closing a list or a suggestion
+  // menu, is left to it). Leaving the box still saves. An email or phone list
+  // (saved with a button, not on leaving the box) also closes on a click
+  // outside its box while unchanged; with changes it stays open for Save or
+  // Cancel, so nothing typed is lost by a stray click.
   const editingProp = editing ? schema.properties.find((x) => x.api_name === editing) : undefined;
   const unchanged = !!editingProp && JSON.stringify(fromInput(editingProp, draft)) === startValue.current;
+  useEffect(() => {
+    if (!editingProp) return;
+    const close = () => cancel(editingProp);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) close();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  });
   useEffect(() => {
     if (!editingProp || !unchanged) return;
     const close = () => cancel(editingProp);
@@ -1182,15 +1413,8 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
       if (t.closest?.('.prop-row.editing, .select-menu, .modal, [role="dialog"]')) return;
       close();
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !e.defaultPrevented) close();
-    };
     document.addEventListener('mousedown', onDown);
-    document.addEventListener('keydown', onKey);
-    return () => {
-      document.removeEventListener('mousedown', onDown);
-      document.removeEventListener('keydown', onKey);
-    };
+    return () => document.removeEventListener('mousedown', onDown);
   });
 
   // A row opens for the row the mouse went down on, not the one it comes up
@@ -1275,7 +1499,15 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
       </div>
       {editing === p.api_name ? (
         <div className="prop-edit" onClick={(e) => e.stopPropagation()}>
-          <PropertyInput property={p} object={schema.api_name} value={draft} onChange={setDraft} autoFocus={focusEditor} onCommit={onInputCommit(p)} onFill={(values) => fill(p, values)} />
+          <PropertyInput property={p} object={schema.api_name} value={draft} autoFocus={focusEditor} onCommit={onInputCommit(p)} onFill={(values) => fill(p, values)}
+            onChange={(v) => {
+              setDraft(v);
+              // a refused save's message goes once the value is changed (it was about the old one)
+              if (error?.property === p.api_name && v !== error.failed) setError(null);
+              // a single-choice dropdown is saved the moment a choice is picked, as in the table
+              // (it used to wait for the box to lose focus, so a reload lost the pick); phones save with the button
+              if (!isMobile && p.type === 'dropdown' && p.options.single_value === true) void commit(p, v);
+            }} />
           {!isMobile && savesWithButton(p) && editActions(p)}
         </div>
       ) : p.type === 'file' ? (
@@ -1288,10 +1520,16 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
         </div>
       ) : isMultiType(p) ? (
         <div className="prop-value">
-          <MultiValueTable type={p.type} value={record.properties[p.api_name]} />
+          <ContactValues type={p.type} value={record.properties[p.api_name]} />
         </div>
+      ) : richBody(p) && typeof record.properties[p.api_name] === 'string' && record.properties[p.api_name] ? (
+        // a note's (call's, task's) body reads as in the activity stream: @mentions and simple Markdown
+        <div className="prop-value"><ShowMore as="div"><MentionText text={record.properties[p.api_name] as string} /></ShowMore></div>
+      ) : schema.api_name === 'lists' && p.api_name === 'list_object' && typeof record.properties[p.api_name] === 'string' ? (
+        // a list's object is stored by its api name ("contacts"): show its label ("Contacts")
+        <div className="prop-value">{objectByName.get(record.properties[p.api_name] as string)?.label_plural ?? (record.properties[p.api_name] as string)}</div>
       ) : (
-        <div className="prop-value">{propValue(p, record.properties[p.api_name])}</div>
+        <div className="prop-value">{propValue(p, record.properties[p.api_name], record.properties)}</div>
       )}
       {editing === p.api_name && JSON.stringify(record.properties[p.api_name] ?? null) !== startValue.current && (
         <div className="prop-conflict" role="status">
@@ -1356,11 +1594,14 @@ interface HistoryRow {
   automation_id?: string | null;
   automation_run_id?: string | null;
   automation_name?: string | null;
+  // the API's readable name for any actor, system ones included (absent from older APIs)
+  changed_by_label?: string | null;
 }
 
 interface HistoryFacets {
   properties: string[];
-  changed_by: { changed_by: string; name: string | null }[];
+  // label: the API's readable name for the actor (absent from older APIs)
+  changed_by: { changed_by: string; name: string | null; label?: string | null }[];
   via: HistoryVia[];
 }
 
@@ -1474,19 +1715,22 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   // file records lead with a Preview tab holding the file itself, landing pages
   // and quotes with theirs (preview)
   const previewFirst = object === 'files' || !!preview;
+  // phones (a Properties panel is passed in): Properties stays first and is where the page
+  // opens, the preview (a quote as the customer sees it, a file) comes right after it
+  const propsLead = panels.some((p) => p.key === 'properties');
   // which automations changed this record or have it enrolled (left of Changes)
   const showAutomations = object !== 'automations';
   const [automationCount, setAutomationCount] = useState(0);
   const tabs: Tab[] = bare
     ? [...panels.map((p) => p.key), ...(showAutomations ? ['automations' as const] : []), 'changes']
     // automations have no activity (their runs are on the Automation tab)
-    : [...(previewFirst ? ['preview' as const] : []), ...panels.map((p) => p.key), ...(object === 'automations' ? [] : ['activity' as const]), ...ACTIVITY_OBJECTS.filter((o) => objectByName.has(o) && associatesWith.includes(o)), ...(object === 'contacts' ? ['page_views' as const] : []), ...(showAutomations ? ['automations' as const] : []), 'changes'];
+    : [...(previewFirst && !propsLead ? ['preview' as const] : []), ...panels.flatMap((p) => (propsLead && previewFirst && p.key === 'properties' ? [p.key, 'preview' as const] : [p.key])), ...(object === 'automations' ? [] : ['activity' as const]), ...ACTIVITY_OBJECTS.filter((o) => objectByName.has(o) && associatesWith.includes(o)), ...(object === 'contacts' ? ['page_views' as const] : []), ...(showAutomations ? ['automations' as const] : []), 'changes'];
   const codeOf = (o: string) => objectByName.get(o)?.object_type_id ?? '';
   const codes = ACTIVITY_OBJECTS.map(codeOf).filter(Boolean);
   const opened = ACTIVITY_OBJECTS.map((o) => ({ object: o, id: codeOf(o) ? params.get(codeOf(o)) : null })).find((x) => x.id) as { object: string; id: string } | undefined;
   const tabParam = params.get('tab') as Tab | null;
   // a bare stream has no preview tab (its preview is one of the panels): it opens on its first panel
-  const lead: Tab | null = previewFirst && !bare ? 'preview' : panels[0]?.key ?? null;
+  const lead: Tab | null = previewFirst && !bare && !propsLead ? 'preview' : panels[0]?.key ?? null;
   // a link to an automation run (?run=, from a record's Automations tab) opens on the Automation tab on phones
   const runLink: Tab | null = object === 'automations' && params.has('run') && tabs.includes('editor') ? 'editor' : null;
   const tab: Tab = tabParam && tabs.includes(tabParam) ? tabParam : runLink ?? (lead && (!opened || bare) ? lead : 'activity');
@@ -1844,6 +2088,64 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
     if (a.left < b.left) bar.scrollBy({ left: a.left - b.left - 16 });
     else if (a.right > b.right) bar.scrollBy({ left: a.right - b.right + 16 });
   }, [tab]);
+  // tabs cut off at either end: that side fades, and a chevron on it scrolls
+  // the strip, so tabs past the edge (Changes, last) are seen to be there
+  const [cut, setCut] = useState<{ left: boolean; right: boolean }>({ left: false, right: false });
+  const measureTabs = useCallback(() => {
+    const bar = tabsRef.current;
+    if (!bar) return;
+    const left = bar.scrollLeft > 1;
+    const right = bar.scrollLeft + bar.clientWidth < bar.scrollWidth - 1;
+    setCut((c) => (c.left === left && c.right === right ? c : { left, right }));
+  }, []);
+  // after every render too: tabs come and go and their counts change their width
+  useEffect(() => { measureTabs(); });
+  useEffect(() => {
+    const bar = tabsRef.current;
+    if (!bar) return;
+    const measure = measureTabs;
+    bar.addEventListener('scroll', measure, { passive: true });
+    const ro = typeof ResizeObserver === 'function' ? new ResizeObserver(measure) : null;
+    ro?.observe(bar);
+    return () => {
+      bar.removeEventListener('scroll', measure);
+      ro?.disconnect();
+    };
+  }, [measureTabs]);
+  const scrollTabs = (dir: 1 | -1) => {
+    const bar = tabsRef.current;
+    if (bar) bar.scrollBy({ left: dir * Math.max(120, bar.clientWidth * 0.6), behavior: 'smooth' });
+  };
+
+  // One click completes a task in the stream (or, ticked already, opens it
+  // again as Not started): the same PATCH its Status property makes. The
+  // toast's Undo puts back the status it had before (In progress stays so).
+  const [completing, setCompleting] = useState<string | null>(null);
+  async function completeTask(taskId: string, complete: boolean, previous?: unknown) {
+    setCompleting(taskId);
+    try {
+      const s = await getSchema('tasks');
+      const status = s.properties.find((x) => x.api_name === 'status');
+      const value = complete ? 'completed' : 'not_started';
+      const url = `/v1/objects/tasks/${encodeURIComponent(taskId)}`;
+      await api('PATCH', url, { properties: { status: status ? fromInput(status, value) : value } });
+      const undo = async () => {
+        try {
+          await api('PATCH', url, { properties: { status: previous ?? null } });
+          toast('Undone');
+          await changed();
+        } catch (err) {
+          await alertDialog((err as Error).message, { title: 'Could not change the task' });
+        }
+      };
+      toast(complete ? 'Task completed' : 'Task opened again', { action: { label: 'Undo', run: () => void undo() } });
+      await changed();
+    } catch (err) {
+      await alertDialog((err as Error).message, { title: 'Could not change the task' });
+    } finally {
+      setCompleting(null);
+    }
+  }
 
   // a copied link opens the activity in its own tab, whichever tab it was copied from
   async function copyLink(o: string, rid: string) {
@@ -1914,6 +2216,17 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
         <span className="activity-icon"><Icon size={15} strokeWidth={1.75} /></span>
         <div className="activity-body">
           <div className="activity-head">
+            {o === 'tasks' && record.record_status !== 'archived' && (() => {
+              const done = p.status === 'completed' || (Array.isArray(p.status) && p.status[0] === 'completed');
+              return (
+                <button type="button" className={`task-check${done ? ' done' : ''}`} aria-pressed={done}
+                  aria-label={done ? `Mark ${title} not done` : `Complete ${title}`} title={done ? 'Mark not done' : 'Complete'}
+                  disabled={completing === r.id}
+                  onClick={(e) => { e.stopPropagation(); void completeTask(r.id, !done, p.status); }}>
+                  <Check size={12} strokeWidth={2.5} aria-hidden />
+                </button>
+              );
+            })()}
             <button className="activity-toggle" aria-expanded={open} onClick={(e) => { e.stopPropagation(); toggle(); }}>
               <ChevronRight size={14} className="activity-chevron" aria-hidden="true" />
               <strong>{title}</strong>
@@ -1964,15 +2277,20 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
 
   return (
     <div className="activity">
-      <div className="tabs" ref={tabsRef}>
-        {tabs.map((t) => (
-          <div key={t} className={`tab${tab === t ? ' active' : ''}`}>
-            <button onClick={() => { if (t !== tab) navigate({ search: searchFor(t, opened?.object ?? null, opened?.id) }); }}>
-              {panels.find((p) => p.key === t)?.label ?? (t === 'preview' ? (object === 'automations' ? 'Automation' : 'Preview') : t === 'activity' ? 'Activity' : t === 'page_views' ? 'Page views' : t === 'automations' ? 'Automations' : t === 'changes' ? 'Changes' : objectByName.get(t)?.label_plural)}
-              {tabCount(t) > 0 && <span className="tab-count">{tabCount(t)}</span>}
-            </button>
-          </div>
-        ))}
+      <div className={`tabs-scroll${cut.left ? ' cut-left' : ''}${cut.right ? ' cut-right' : ''}`}>
+        <div className="tabs" ref={tabsRef}>
+          {tabs.map((t) => (
+            <div key={t} className={`tab${tab === t ? ' active' : ''}`}>
+              <button onClick={() => { if (t !== tab) navigate({ search: searchFor(t, opened?.object ?? null, opened?.id) }); }}>
+                {panels.find((p) => p.key === t)?.label ?? (t === 'preview' ? (object === 'automations' ? 'Automation' : 'Preview') : t === 'activity' ? 'Activity' : t === 'page_views' ? 'Page views' : t === 'automations' ? 'Automations' : t === 'changes' ? 'Changes' : objectByName.get(t)?.label_plural)}
+                {tabCount(t) > 0 && <span className="tab-count">{tabCount(t)}</span>}
+              </button>
+            </div>
+          ))}
+        </div>
+        {/* mouse users' way to the hidden tabs; the keyboard reaches them with Tab, touch by swiping */}
+        {cut.left && <button type="button" className="tabs-more left" tabIndex={-1} aria-hidden onClick={() => scrollTabs(-1)}><ChevronLeft size={16} /></button>}
+        {cut.right && <button type="button" className="tabs-more right" tabIndex={-1} aria-hidden onClick={() => scrollTabs(1)}><ChevronRight size={16} /></button>}
       </div>
       {/* kept (hidden) on the other tabs, so a draft survives a look around */}
       {compose && record.record_status !== 'archived' && (compose.mode === 'send' ? (
@@ -2458,7 +2776,7 @@ function ActivityExpanded({ object, id, initial, page, onPageAssociationChanged,
           {fields.map((f) => (
             <div key={f.api_name}>
               <dt>{f.label}</dt>
-              <dd>{empty(p[f.api_name]) ? <span className="muted">--</span> : displayValue(f, p[f.api_name])}</dd>
+              <dd>{empty(p[f.api_name]) ? <EmptyValue /> : displayValue(f, p[f.api_name])}</dd>
             </div>
           ))}
         </dl>
@@ -2906,11 +3224,13 @@ function historyValue(p: Property | undefined, value: unknown): ReactNode {
 
 function historyValueShown(p: Property | undefined, value: unknown): ReactNode {
   if (p) {
-    // date and datetime history shows the stored value (timestamptz), the pretty one on hover
+    // date and datetime history reads as the page shows dates ("Dec 2, 2026, 1:29 AM"),
+    // the stored value (timestamptz) on hover
     const dateLike = (t: string | undefined) => t === 'date' || t === 'datetime';
     if (typeof value === 'string' && (dateLike(p.type) || (p.type === 'calculation' && dateLike(p.calc_output_type)))) {
       const pretty = plainDisplayValue(p, value);
-      return <span title={typeof pretty === 'string' && pretty !== value ? pretty : undefined}>{value}</span>;
+      const text = typeof pretty === 'string' && pretty ? pretty : value;
+      return <span title={text !== value ? value : undefined}>{text}</span>;
     }
     // a button or link property's history shows the address as plain text, not a link
     // email and phone lists: every entry
@@ -2926,6 +3246,11 @@ function historyValueShown(p: Property | undefined, value: unknown): ReactNode {
 function actorName(h: HistoryRow): { name: string; key: boolean } {
   if (h.changed_by_name) return { name: h.changed_by_name, key: false };
   if (h.api_key_name) return { name: h.api_key_name, key: true };
+  // the API names every other actor (automations, the public page, removed users)
+  if (h.changed_by_label) return { name: h.changed_by_label, key: false };
+  // older APIs: the CRM's own work ("system:calculation") reads as words
+  const system = /^system:(.+)$/.exec(h.changed_by ?? '');
+  if (system) return { name: `Automatic (${system[1].replace(/[-_]/g, ' ')})`, key: false };
   return { name: h.changed_by ?? 'Unknown', key: false };
 }
 
@@ -3024,7 +3349,7 @@ export function ChangeHistory({ object, id, schema, fixedProperty, renderValue, 
           )}
           <Select value={changedBy} onChange={(v) => setChangedBy(v)} aria-label="Changed by">
             <option value="">Anyone</option>
-            {facets.changed_by.map((c) => <option key={c.changed_by} value={c.changed_by}>{c.name ? `${c.name} (${c.changed_by})` : c.changed_by}</option>)}
+            {facets.changed_by.map((c) => <option key={c.changed_by} value={c.changed_by}>{c.name ? `${c.name} (${c.changed_by})` : c.label || c.changed_by}</option>)}
           </Select>
           <Select value={via} onChange={(v) => setVia(v)} aria-label="Made through">
             <option value="">Any way</option>
@@ -3079,7 +3404,8 @@ export function ChangeHistory({ object, id, schema, fixedProperty, renderValue, 
                       </span>
                     )}
                   </div>
-                  <time className="ledger-time" dateTime={h.changed_at}>{isoLocal(h.changed_at)}</time>
+                  {/* the app's date and time, the exact stored time (with its offset) on hover */}
+                  <time className="ledger-time" dateTime={h.changed_at} title={isoLocal(h.changed_at)}>{friendlyDate(h.changed_at, true)}</time>
                 </div>
                 <div className="change-batch-items">
                   {batch.map((e, i) => {
@@ -4044,7 +4370,7 @@ function LineFigures({ record, schema, onQty }: { record: CrmRecord; schema: Obj
   const amountText = amount === null || amount === undefined || amount === ''
     ? ''
     : amountProp
-      ? formatValue(amountProp, amount)
+      ? formatValue(amountProp, amount, record.properties)
       : Number(amount).toLocaleString(undefined, { style: 'currency', currency: 'USD' });
   return (
     <div className="line-figures">

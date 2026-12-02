@@ -11,8 +11,9 @@ import { CodeBlock } from './CodeBlock';
 import { useFillColumn } from '../lib/use-fill-column';
 
 // The Template card on a document template's record page (api/src/templates.ts),
-// laid out like a landing page's: Draft / Published, then Preview (drawn for a
-// real record, as the customer's page or as a PDF), HTML and Data sources. Code
+// laid out like a landing page's: Draft / Published, then Rendered (drawn for a
+// real record, as the customer's page or as a PDF; not called Preview, which is
+// already the record page's own tab), HTML and Data sources. Code
 // shows read-only first (line numbers, VS Code style folding, copy), running to
 // the bottom of the record's column; admins press Edit on the draft to type in
 // it, and saving returns to the read-only view.
@@ -226,7 +227,7 @@ export function DocumentTemplateEditor({ record, onChanged }: { record: CrmRecor
           {tab !== 'preview' && !readOnly && !typing && (
             <button className="btn small template-edit" onClick={() => setEditing(true)}><Pencil size={13} /> Edit</button>
           )}
-          <div className={`tab${tab === 'preview' ? ' active' : ''}`}><button onClick={() => setTab('preview')}>Preview</button></div>
+          <div className={`tab${tab === 'preview' ? ' active' : ''}`}><button onClick={() => setTab('preview')}>Rendered</button></div>
           <div className={`tab${tab === 'code' ? ' active' : ''}`}><button onClick={() => setTab('code')}>HTML</button></div>
           <div className={`tab${tab === 'queries' ? ' active' : ''}`}><button onClick={() => setTab('queries')}>Data sources</button></div>
         </div>

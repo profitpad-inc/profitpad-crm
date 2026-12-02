@@ -6,6 +6,7 @@ import { confirmDialog } from '../components/confirm';
 import { DatePicker, localToday } from '../components/DatePicker';
 import { Select } from '../components/Select';
 import { SaveBar, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
+import '../settings-access.css';
 
 // Settings > Automations (api/src/automations/settings.ts): the switch that
 // stops every automation, how long execution history keeps what (full
@@ -72,7 +73,7 @@ export function AutomationSettings() {
     }
   }
 
-  const description = <>Automations are written by AI through the CRM's MCP connection and listed under <Link to="/objects/automations">Automations</Link>.</>;
+  const description = <>Rules for every automation at once: whether they run, how much run history is kept, and which AI key they use. The automations themselves are written by an AI connected to the CRM and listed under <Link to="/objects/automations">Automations</Link>.</>;
   if (!state || !draft) return <SettingsPage title="Automations" description={description}>{error ? <div className="error">{error}</div> : <TableSkeleton rows={4} />}</SettingsPage>;
   const dirty = KEYS.some((k) => draft[k] !== state[k]);
   const num = (k: keyof Draft, v: string, nullable = false) => setDraft({ ...draft, [k]: v === '' && nullable ? null : Number(v) });

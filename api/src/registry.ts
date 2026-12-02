@@ -156,7 +156,7 @@ export function cachedObject(key: string): ObjectDef | null {
 export async function getObject(key: string): Promise<ObjectDef> {
   const reg = await getRegistry();
   const obj = reg.byKey.get(key);
-  if (!obj) throw notFound(`unknown object "${key}"`);
+  if (!obj) throw notFound(`The object "${key}" was not found. Check the name in the address.`);
   return obj;
 }
 

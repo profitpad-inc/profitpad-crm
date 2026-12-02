@@ -110,7 +110,7 @@ export function FileCard({ record }: { record: CrmRecord }) {
             <>
               <div className="muted small">Only people who can see this file in the CRM can open it.</div>
               <div className="public-link-actions">
-                <button className="btn small" disabled={busy} onClick={() => setPublic(true)}>Make public link</button>
+                <button className="btn small" disabled={busy} onClick={() => setPublic(true)}>Create public link</button>
               </div>
             </>
           )}

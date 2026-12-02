@@ -5,6 +5,8 @@ import { api, API_BASE } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { CopyField, EmptyState, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
 import { confirmDialog } from '../components/confirm';
+import { friendlyDate } from '../lib/date-format';
+import '../settings-access.css';
 
 // Apps connected through OAuth (api/src/oauth.ts), such as AI assistants
 // using the MCP server. Everyone sees and disconnects their own; admins also
@@ -37,7 +39,8 @@ interface OAuthApp {
   connections: number;
 }
 
-const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '');
+// "Dec 2, 2026, 1:29 AM", the app's one date and time format
+const when = (iso: string | null) => (iso ? friendlyDate(iso, true) : '');
 const access = (scopes: string[]) =>
   (scopes.includes('write') ? 'Read and write' : 'Read only') + (scopes.includes('schema') ? ', views and properties' : '');
 
@@ -132,7 +135,7 @@ export function ConnectedApps() {
       {me.is_admin && everyone && (
         <SettingsSection title="Everyone's connections">
           {everyone.length === 0
-            ? <EmptyState compact icon={<Plug size={14} />} title="No connections">Nobody in this portal has connected an app yet.</EmptyState>
+            ? <EmptyState compact icon={<Plug size={14} />} title="No connections">Nobody in this workspace has connected an app yet.</EmptyState>
             : table(['User', 'App', 'Access', 'Last used', ''], everyone.map((c) => (
               <tr key={c.id}>
                 <td><Link to={`/objects/users/${c.user_id}`}>{c.user_name || c.user_email || c.user_id}</Link></td>

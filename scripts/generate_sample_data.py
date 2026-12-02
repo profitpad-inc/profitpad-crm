@@ -539,10 +539,19 @@ class Generator:
 
         self.email_marketing(contact_ids, contact_row, contact_email)
 
+        # a form's fields are objects (api/src/forms.ts FormField): a contact
+        # property field names its property and is keyed "contact_<property>";
+        # a form with contact properties must ask the email, required
+        def contact_field(prop, label, required=False):
+            return {"name": "contact_%s" % prop, "label": label, "type": "text", "required": required,
+                    "property": {"object": "contacts", "name": prop}}
+        form_fields = [contact_field("first_name", "First name"), contact_field("last_name", "Last name"),
+                       contact_field("email", "Email", True)]
         forms = []
         for name in ["Contact us", "Request a demo", "Newsletter signup", "Event registration"][:COUNTS["forms"]]:
             forms.append({"name": name, "description": "%s form" % name, "status": "published",
-                          "definition": json.dumps({"fields": ["first_name", "last_name", "email"]})})
+                          "definition": json.dumps({"fields": form_fields, "submit_label": "Submit",
+                                                    "success_message": "Thanks, we will be in touch."})})
         self.create("forms", forms)
 
         # a submission carries the name and email of the contact it is associated with
@@ -552,8 +561,9 @@ class Generator:
             row = contact_row[cid]
             subs.append({"name": "Submission %d" % i, "form_id": random.choice(self.ids["forms"]),
                          "submitted_at": iso(past(90)), "page_url": "https://example.com/contact",
-                         "submission_values": json.dumps({"first_name": row["first_name"], "last_name": row["last_name"],
-                                                          "email": contact_email[cid]})})
+                         # keyed by the form's field keys, as a real submission is
+                         "submission_values": json.dumps({"contact_first_name": row["first_name"], "contact_last_name": row["last_name"],
+                                                          "contact_email": contact_email[cid]})})
         self.create("form_submissions", subs)
         # only the system associates submissions with their forms (on a real submission),
         # so these keep just their form_id

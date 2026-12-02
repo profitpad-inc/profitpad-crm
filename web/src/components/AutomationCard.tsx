@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ChevronDown, ChevronRight, Pencil, Play, Power, UserPlus, Workflow } from 'lucide-react';
 import { EnrollDialog, PublishDialog, type EnrollTrigger } from './AutomationEnroll';
 import { CodeTextarea } from './CodeTextarea';
@@ -21,6 +21,8 @@ import { StatusPill, type Tone } from './settings';
 
 import { AutomationFlow, AutomationFlowModal, type FlowNode } from './AutomationFlow';
 import { useMediaQuery } from '../lib/use-mobile';
+import { friendlyDate } from '../lib/date-format';
+import './automation-card.css';
 
 interface AutomationOut {
   id: string;
@@ -84,9 +86,17 @@ type Tab = 'flow' | 'handoff' | 'code' | 'settings' | 'runs' | 'versions';
 
 export const RUN_TONE: Record<string, Tone> = { succeeded: 'on', failed: 'failed', waiting: 'pending', running: 'info', queued: 'off', canceled: 'off', dry_run: 'info' };
 
+// "dry_run" → "Dry run": status pills are capitalized like the rest of the app
+const pillText = (status: string) => {
+  const t = status.replace(/_/g, ' ');
+  return t.charAt(0).toUpperCase() + t.slice(1);
+};
+
 export function RunStatus({ status }: { status: string }) {
-  return <StatusPill tone={RUN_TONE[status] ?? 'off'}>{status.replace('_', ' ')}</StatusPill>;
+  return <StatusPill tone={RUN_TONE[status] ?? 'off'}>{pillText(status)}</StatusPill>;
 }
+
+const TABS: Tab[] = ['flow', 'handoff', 'code', 'settings', 'runs', 'versions'];
 
 export function AutomationCard({ record, onChanged }: { record: CrmRecord; onChanged: (r: CrmRecord) => void }) {
   const { toast } = useApp();
@@ -100,12 +110,27 @@ export function AutomationCard({ record, onChanged }: { record: CrmRecord; onCha
   // ?tab=editor, so the page stays on the Automation tab)
   const openRun = (id: string | null) => {
     const next = new URLSearchParams(params);
-    if (id) next.set('run', id);
-    else next.delete('run');
+    // a run shows on the Runs tab, so ?panel= says runs too (closing the run
+    // then leaves the runs list, not the tab the dry run was started from)
+    if (id) {
+      next.set('run', id);
+      next.set('panel', 'runs');
+    } else next.delete('run');
     const q = next.toString();
     navigate({ search: q ? `?${q}` : '' });
   };
-  const [tab, setTab] = useState<Tab>(runParam ? 'runs' : 'flow');
+  // the inner tab is kept in ?panel= (How it works, the default, has none),
+  // so a link can open the code or the versions and a reload stays there
+  const panelParam = params.get('panel') as Tab | null;
+  const tab: Tab = runParam ? 'runs' : panelParam && TABS.includes(panelParam) ? panelParam : 'flow';
+  const setTab = (t: Tab) => {
+    const next = new URLSearchParams(params);
+    if (t === 'flow') next.delete('panel');
+    else next.set('panel', t);
+    if (t !== 'runs') next.delete('run');
+    const q = next.toString();
+    navigate({ search: q ? `?${q}` : '' }, { replace: true });
+  };
   const [which, setWhich] = useState<'draft' | 'published'>('published');
   // the line of the step last clicked on the flowchart, marked in Code
   const [picked, setPicked] = useState<[number, number] | null>(null);
@@ -134,9 +159,6 @@ export function AutomationCard({ record, onChanged }: { record: CrmRecord; onCha
     };
   }, [record.id, record.properties.updated_at]);
 
-  useEffect(() => {
-    if (runParam) setTab('runs');
-  }, [runParam]);
   // on phones the tab strip scrolls sideways: keep the open tab in view (a
   // dry run opens Runs, which starts off the right edge)
   const tabsRef = useRef<HTMLDivElement>(null);
@@ -223,6 +245,8 @@ export function AutomationCard({ record, onChanged }: { record: CrmRecord; onCha
       const r = await api<{ run_id: string; status: string; error: string | null }>('POST', `/v1/automations/${record.id}/test`, { dry_run: true });
       // a failed run is an error, not a toast with a tick; its details open below either way
       if (r.status === 'succeeded') toast('Test run finished (dry run)');
+      // a dry run has no record unless the code makes one up: say so instead of the raw null error
+      else if (r.error && /Cannot read properties of (null|undefined)/.test(r.error)) setError(`Test run ${r.status}: the dry run had no record to work on, so the code met an empty value (${r.error}).`);
       else setError(`Test run ${r.status}${r.error ? `: ${r.error}` : ''}`);
       openRun(r.run_id);
     } catch (e) {
@@ -267,7 +291,7 @@ export function AutomationCard({ record, onChanged }: { record: CrmRecord; onCha
           <button className="btn small" disabled={busy} onClick={() => setEnrollOpen(true)}><UserPlus size={12} /> Enroll records</button>
         )}
         {a.state !== 'off' && (
-          <button className="btn small" disabled={busy} onClick={() => void act('off', 'Turned off', {
+          <button className="btn small automation-off" disabled={busy} onClick={() => void act('off', 'Turned off', {
             title: 'Turn this automation off?', label: 'Turn off', danger: true,
             body: 'Its triggers stop starting runs. Runs waiting on a delay stay until it is on again.'
           })}><Power size={12} /> Turn off</button>
@@ -298,7 +322,7 @@ export function AutomationCard({ record, onChanged }: { record: CrmRecord; onCha
       {a.state === 'paused' && a.paused_reason && <div className="error">Paused: {a.paused_reason}</div>}
       {error && <div className="error">{error}</div>}
       <div className="tabs" ref={tabsRef}>
-        {(['flow', 'handoff', 'code', 'settings', 'runs', 'versions'] as const).map((t) => (
+        {TABS.map((t) => (
           <div key={t} className={`tab${tab === t ? ' active' : ''}`}>
             <button onClick={() => setTab(t)}>{{ flow: 'How it works', handoff: 'Handoff', code: 'Code', settings: 'Settings', runs: 'Runs', versions: 'Versions' }[t]}</button>
           </div>
@@ -373,9 +397,13 @@ export function AutomationCard({ record, onChanged }: { record: CrmRecord; onCha
           </>
         );
       })()}
-      {tab === 'settings' && <SettingsTab config={draft ? a.config : a.published_config} />}
+      {tab === 'settings' && <SettingsTab config={draft ? a.config : a.published_config} triggers={draft ? a.draft_triggers : a.published_triggers} />}
       {tab === 'runs' && <RunList key={runsKey} automation={a.id} objects={triggerObjects(a)} openRun={runParam} onOpen={openRun} />}
-      {tab === 'versions' && <Versions automation={a.id} />}
+      {tab === 'versions' && <Versions automation={a.id} onRestored={async (out) => {
+        setA(out);
+        setWhich('draft');
+        onChanged(await api<CrmRecord>('GET', `/v1/objects/automations/${record.id}`));
+      }} />}
     </div>
   );
 }
@@ -397,17 +425,41 @@ function CodeTab({ source, queries, highlight }: { source: string | null; querie
   );
 }
 
-function SettingsTab({ config }: { config: Record<string, unknown> | null }) {
+// Settings as plain rows (when it runs, who can call it, retries), with the
+// JSON one click away for those who want it.
+function SettingsTab({ config, triggers }: { config: Record<string, unknown> | null; triggers: string[] }) {
   if (!config) return <p className="muted">Not published yet.</p>;
-  const scopes = (config.scopes as string[] | undefined) ?? [];
   return (
     <div className="automation-settings">
-      <div className="automation-scopes">
-        <span className="muted small">Scopes</span>
-        {scopes.length ? scopes.map((s) => <code key={s} className="scope-pill">{s}</code>) : <span className="muted small">None</span>}
-      </div>
-      <CodeBlock text={JSON.stringify(config, null, 2)} wrap lang="js" />
+      <SettingsSummary config={config} triggers={triggers} />
+      <details className="automation-json">
+        <summary>Show JSON</summary>
+        <CodeBlock text={JSON.stringify(config, null, 2)} wrap lang="js" />
+      </details>
     </div>
+  );
+}
+
+function SettingsSummary({ config, triggers }: { config: Record<string, unknown>; triggers: string[] }) {
+  const scopes = (config.scopes as string[] | undefined) ?? [];
+  const callable = (config.callable ?? null) as { from_views?: boolean; audience?: string } | null;
+  const num = (v: unknown) => (typeof v === 'number' ? v : null);
+  const retries = num(config.retries);
+  const timeout = num(config.timeout_seconds);
+  const concurrency = num(config.concurrency);
+  const audience = callable?.audience === 'admins' ? 'admins only' : callable?.audience ? String(callable.audience) : null;
+  return (
+    <dl className="automation-summary">
+      <dt>When it runs</dt>
+      <dd>{triggers.length ? (triggers.length === 1 ? triggers[0] : <ul>{triggers.map((t) => <li key={t}>{t}</li>)}</ul>) : 'Only when called (no triggers)'}</dd>
+      <dt>Called from views</dt>
+      <dd>{callable?.from_views ? `Yes${audience ? `, ${audience}` : ''}` : 'No'}</dd>
+      <dt>Permissions</dt>
+      <dd>{scopes.length ? scopes.map((sc) => <code key={sc} className="scope-pill">{sc}</code>) : 'None'}</dd>
+      {retries !== null && <><dt>Retries</dt><dd>{retries === 0 ? 'None' : `${retries} ${retries === 1 ? 'time' : 'times'} after a failure`}</dd></>}
+      {timeout !== null && <><dt>Time limit</dt><dd>{timeout >= 60 && timeout % 60 === 0 ? `${timeout / 60} min` : `${timeout} s`} per run</dd></>}
+      {concurrency !== null && <><dt>At once</dt><dd>Up to {concurrency} runs at the same time</dd></>}
+    </dl>
   );
 }
 
@@ -505,10 +557,11 @@ function RunList({ automation, objects, openRun, onOpen }: { automation: string;
             <RunStatus status={r.status} />
             <span>Run {r.id}</span>
             <span className="muted small">{r.trigger}{r.draft ? ', draft' : ''}{r.dry_run ? ', dry run' : ''}</span>
+            {r.object_type_id && r.record_id && <RecordLink objectTypeId={r.object_type_id} id={r.record_id} />}
             {r.ms !== null && r.ms !== undefined && <span className="muted small">{r.ms} ms</span>}
             {r.ai_cost_usd > 0 && <span className="muted small">AI ${r.ai_cost_usd.toFixed(4)}</span>}
             <span className="run-head-gap" />
-            <time className="muted small" dateTime={r.created_at}>{new Date(r.created_at).toLocaleString()}</time>
+            <time className="muted small" dateTime={r.created_at} title={r.created_at}>{friendlyDate(r.created_at, true)}</time>
           </button>
           {r.error && openRun !== r.id && <div className="error small">{r.error}</div>}
           {openRun === r.id && <RunDetail id={r.id} />}
@@ -535,7 +588,8 @@ export function RunDetail({ id }: { id: string }) {
     <div className="run-detail">
       {run.details_hidden && <p className="muted small">{run.details_hidden}</p>}
       {run.error && <div className="error">{run.error}</div>}
-      {run.status === 'waiting' && <p className="muted small">Waiting until {new Date(run.run_at).toLocaleString()}.</p>}
+      <RunRecords run={run} steps={run.steps} output={run.output?.value} />
+      {run.status === 'waiting' && <p className="muted small">Waiting until {friendlyDate(run.run_at, true)}.</p>}
       <ol className="run-steps">
         {top.map((s) => (
           <li key={s.seq} className={`run-step status-${s.status}`}>
@@ -545,7 +599,7 @@ export function RunDetail({ id }: { id: string }) {
               <RunStatus status={s.status === 'ok' ? 'succeeded' : s.status} />
               {s.ms !== null && <span className="muted small">{s.ms} ms</span>}
               {'taken' in s.summary && <span className="muted small">took {String(s.summary.taken)}</span>}
-              {'until' in s.summary && <span className="muted small">until {new Date(String(s.summary.until)).toLocaleString()}</span>}
+              {'until' in s.summary && <span className="muted small">until {friendlyDate(String(s.summary.until), true)}</span>}
             </button>
             {s.error && <div className="error small">{s.error}</div>}
             {open === s.seq && (
@@ -578,31 +632,174 @@ export function RunDetail({ id }: { id: string }) {
 
 // ---- versions ------------------------------------------------------------------------
 
-function Versions({ automation }: { automation: string }) {
-  const [rows, setRows] = useState<{ id: string; kind: string; created_by_name: string | null; created_at: string; runs: number }[] | null>(null);
+interface VersionRow { id: string; kind: string; created_by_name: string | null; created_at: string; runs: number }
+interface VersionOut { version: string; kind: string; created_at: string; source: string | null; queries: Record<string, { sql: string }> | null; config: Record<string, unknown> | null; handoff: string | null }
+
+// Every saved version; a click opens it below the table, read-only (code,
+// settings and handoff), with "Restore as draft" (the API saves it as the
+// draft; the published version keeps running until it is published).
+function Versions({ automation, onRestored }: { automation: string; onRestored: (a: AutomationOut) => Promise<void> }) {
+  const { toast } = useApp();
+  const [rows, setRows] = useState<VersionRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [version, setVersion] = useState<VersionOut | null>(null);
+  const [part, setPart] = useState<'code' | 'settings' | 'handoff'>('code');
+  const [busy, setBusy] = useState(false);
+  // bumped after a restore, which saves a new draft version: the list reloads
+  const [reload, setReload] = useState(0);
   useEffect(() => {
-    api<{ versions: NonNullable<typeof rows> }>('GET', `/v1/automations/${automation}/versions`).then((r) => setRows(r.versions)).catch((e: Error) => setError(e.message));
-  }, [automation]);
-  if (error) return <div className="error">{error}</div>;
+    api<{ versions: VersionRow[] }>('GET', `/v1/automations/${automation}/versions`).then((r) => setRows(r.versions)).catch((e: Error) => setError(e.message));
+  }, [automation, reload]);
+  useEffect(() => {
+    if (!openId) { setVersion(null); return; }
+    let live = true;
+    setVersion(null);
+    api<VersionOut>('GET', `/v1/automations/${automation}/versions/${openId}`)
+      .then((v) => live && setVersion(v))
+      .catch((e: Error) => live && setError(e.message));
+    return () => { live = false; };
+  }, [automation, openId]);
+
+  async function restore(id: string) {
+    // a never published automation has no published version to keep running
+    const message = rows?.some((r) => r.kind === 'published')
+      ? 'The draft is replaced with this version. The published version keeps running until you publish.'
+      : 'The draft is replaced with this version. Nothing runs until you publish.';
+    if (!(await confirmDialog(message, { title: `Restore version ${id} as the draft?`, confirmLabel: 'Restore' }))) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const out = await api<AutomationOut>('POST', `/v1/automations/${automation}/versions/${id}/restore`);
+      await onRestored(out);
+      toast(`Version ${id} restored as the draft`);
+      setReload((n) => n + 1);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (error && !rows) return <div className="error">{error}</div>;
   if (!rows) return <Loading />;
   if (!rows.length) return <p className="muted">No versions yet.</p>;
+  const toggle = (id: string) => setOpenId(openId === id ? null : id);
+  // the current draft is the newest draft version: restoring it would change nothing
+  const currentDraft = rows.filter((r) => r.kind === 'draft').reduce<string | null>((top, r) => (top === null || Number(r.id) > Number(top) ? r.id : top), null);
   return (
     <div className="automation-table-wrap">
+      {error && <div className="error">{error}</div>}
       <table className="automation-table">
         <thead><tr><th>Version</th><th>Kind</th><th>By</th><th>When</th><th>Runs</th></tr></thead>
         <tbody>
           {rows.map((v) => (
-            <tr key={v.id}>
+            <tr key={v.id} className={`version-row${openId === v.id ? ' open' : ''}`} tabIndex={0} aria-expanded={openId === v.id}
+              title="Open this version"
+              onClick={() => toggle(v.id)}
+              onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(v.id); } }}>
               <td>{v.id}</td>
-              <td>{v.kind === 'published' ? <StatusPill tone="on">published</StatusPill> : 'draft'}</td>
-              <td>{v.created_by_name ?? 'Unknown'}</td>
-              <td>{new Date(v.created_at).toLocaleString()}</td>
+              <td>{v.kind === 'published' ? <StatusPill tone="on">Published</StatusPill> : <StatusPill tone="off">Draft</StatusPill>}</td>
+              <td>{v.created_by_name ?? 'System'}</td>
+              <td title={v.created_at}>{friendlyDate(v.created_at, true)}</td>
               <td>{v.runs}</td>
             </tr>
           ))}
         </tbody>
       </table>
+      {openId && (
+        <div className="automation-version">
+          <div className="automation-version-head">
+            <h4>Version {openId}</h4>
+            {version && <span className="muted small">{version.kind === 'published' ? 'Published' : 'Draft'}, {friendlyDate(version.created_at, true)}</span>}
+            <span style={{ flex: 1 }} />
+            <span className="segmented small">
+              <button aria-pressed={part === 'code'} onClick={() => setPart('code')}>Code</button>
+              <button aria-pressed={part === 'settings'} onClick={() => setPart('settings')}>Settings</button>
+              <button aria-pressed={part === 'handoff'} onClick={() => setPart('handoff')}>Handoff</button>
+            </span>
+            {openId === currentDraft
+              ? <span className="muted small">This is the current draft</span>
+              : <button className="btn small" disabled={busy || !version} onClick={() => void restore(openId)}>{busy ? 'Restoring…' : 'Restore as draft'}</button>}
+            <button className="btn small ghost" onClick={() => setOpenId(null)}>Close</button>
+          </div>
+          {!version ? <Loading /> : part === 'code'
+            ? <CodeTab source={version.source} queries={version.queries ?? {}} highlight={null} />
+            : part === 'settings'
+              ? version.config
+                ? <div className="automation-settings">
+                    <details className="automation-json" open>
+                      <summary>Settings (JSON)</summary>
+                      <CodeBlock text={JSON.stringify(version.config, null, 2)} wrap lang="js" />
+                    </details>
+                  </div>
+                : <p className="muted">No settings in this version.</p>
+              : version.handoff
+                ? <div className="automation-handoff"><Markdown>{version.handoff}</Markdown></div>
+                : <p className="muted">No handoff in this version.</p>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---- records a run names ------------------------------------------------------------
+
+// A link to a record a run worked on: "Deal" on the run row; in an opened run
+// (RunRecords, lookup) the record's name is read, "Acme renewal", falling back
+// to the object's singular label when it has none or cannot be read.
+function RecordLink({ objectTypeId, id, name, lookup }: { objectTypeId: string; id: string; name?: string | null; lookup?: boolean }) {
+  const { objects } = useApp();
+  const o = objects.find((x) => x.object_type_id === objectTypeId);
+  const [read, setRead] = useState<string | null>(null);
+  useEffect(() => {
+    if (!lookup || name || !o) return;
+    let live = true;
+    api<CrmRecord>('GET', `/v1/objects/${o.api_name}/${id}`)
+      .then((r) => {
+        const n = recordName(r);
+        // recordName falls back to the id: that reads worse than "Deal"
+        if (live && n && n !== `#${r.id}`) setRead(n);
+      })
+      .catch(() => { /* the label stays */ });
+    return () => { live = false; };
+  }, [lookup, name, o?.api_name, id]);
+  if (!o) return null;
+  return (
+    <Link className="small" to={`/objects/${o.api_name}/${id}`} onClick={(e) => e.stopPropagation()}>
+      {name || read || o.label_singular}
+    </Link>
+  );
+}
+
+// Records named in a run's step results and output (anything with an id and
+// an object_type_id, such as the task a step created), as links above the raw JSON.
+function recordsIn(value: unknown, out = new Map<string, { objectTypeId: string; id: string; name: string | null }>(), depth = 0) {
+  if (!value || typeof value !== 'object' || depth > 6 || out.size >= 20) return out;
+  if (Array.isArray(value)) {
+    for (const v of value) recordsIn(v, out, depth + 1);
+    return out;
+  }
+  const o = value as Record<string, unknown>;
+  if (typeof o.id === 'string' && /^[0-9a-f]{10}$/.test(o.id) && typeof o.object_type_id === 'string') {
+    const props = (o.properties ?? {}) as Record<string, unknown>;
+    const name = typeof o.name === 'string' ? o.name : typeof props.name === 'string' ? props.name : null;
+    out.set(`${o.object_type_id}:${o.id}`, { objectTypeId: o.object_type_id, id: o.id, name });
+  }
+  for (const v of Object.values(o)) recordsIn(v, out, depth + 1);
+  return out;
+}
+
+function RunRecords({ run, steps, output }: { run: RunRow; steps: StepRow[]; output: unknown }) {
+  const found = new Map<string, { objectTypeId: string; id: string; name: string | null }>();
+  if (run.object_type_id && run.record_id) found.set(`${run.object_type_id}:${run.record_id}`, { objectTypeId: run.object_type_id, id: run.record_id, name: null });
+  for (const s of steps) { recordsIn(s.detail, found); recordsIn(s.kept, found); }
+  recordsIn(output, found);
+  if (!found.size) return null;
+  return (
+    <div className="run-records">
+      <span className="muted">Records in this run:</span>
+      {[...found.values()].map((r) => <RecordLink key={`${r.objectTypeId}:${r.id}`} objectTypeId={r.objectTypeId} id={r.id} name={r.name} lookup />)}
     </div>
   );
 }

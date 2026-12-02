@@ -64,6 +64,8 @@ export function SaveAsListModal({ object, plural, search, onClose }: {
 
   return (
     <Modal title="Save as list" onClose={onClose}
+      // a name typed or a choice changed: Escape, the X and a click outside ask first
+      dirty={!busy && (!!name.trim() || type !== 'dynamic' || schedule !== 'hourly')}
       footer={<>
         <button className="btn" onClick={onClose}>Cancel</button>
         <button className="btn primary" onClick={save} disabled={busy || !name.trim()}>{busy ? 'Saving…' : 'Save list'}</button>
@@ -96,15 +98,24 @@ export function SaveAsListModal({ object, plural, search, onClose }: {
   );
 }
 
+// "Create a new list" sits at the foot of the picker (and is the only way
+// when there are none yet): a static list of that name is made, then the
+// records go into it, in one step.
+const NEW_LIST = '__new__';
+
 export function AddToListModal({ object, plural, target, onClose, onDone }: {
   object: string; plural: string; target: { ids: string[] } | { search: Record<string, unknown>; count: number }; onClose: () => void; onDone?: () => void;
 }) {
   const { toast } = useApp();
   const [lists, setLists] = useState<{ value: string; label: string }[] | null>(null);
   const [listId, setListId] = useState('');
+  const [newName, setNewName] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const count = 'ids' in target ? target.ids.length : target.count;
+  // no static lists yet: making one is the only choice, so it starts picked
+  const creating = listId === NEW_LIST || lists?.length === 0;
+  const ready = creating ? !!newName.trim() : !!listId;
 
   useEffect(() => {
     api<SearchResult>('QUERY', '/v1/objects/lists/search', {
@@ -119,11 +130,22 @@ export function AddToListModal({ object, plural, target, onClose, onDone }: {
   }, [object]);
 
   async function add() {
+    if (!ready || busy) return;
     setBusy(true);
     setError(null);
     try {
-      const r = await api<{ added: number }>('POST', `/v1/lists/${listId}/members`, 'ids' in target ? { ids: target.ids } : { search: target.search });
-      toast(r.added === count ? `Added ${r.added.toLocaleString()} to the list.` : `Added ${r.added.toLocaleString()}; the rest were already in it or out of reach.`);
+      let id = listId;
+      const name = newName.trim();
+      if (creating) {
+        const list = await api<CrmRecord>('POST', '/v1/objects/lists', { properties: { name, list_object: object, list_type: 'static' } });
+        id = list.id;
+        // if adding fails below, the new (empty) list is picked, so trying again uses it
+        setLists((cur) => [...(cur ?? []), { value: list.id, label: `${name} (0)` }]);
+        setListId(list.id);
+      }
+      const r = await api<{ added: number }>('POST', `/v1/lists/${id}/members`, 'ids' in target ? { ids: target.ids } : { search: target.search });
+      const where = creating ? `the new list "${name}"` : 'the list';
+      toast(r.added === count ? `Added ${r.added.toLocaleString()} to ${where}.` : `Added ${r.added.toLocaleString()} to ${where}; the rest were already in it or out of reach.`);
       onDone?.();
       onClose();
     } catch (err) {
@@ -134,18 +156,30 @@ export function AddToListModal({ object, plural, target, onClose, onDone }: {
 
   return (
     <Modal title={`Add ${count.toLocaleString()} ${count === 1 ? 'record' : plural.toLowerCase()} to a list`} onClose={onClose}
+      dirty={!busy && (!!listId || !!newName.trim())}
       footer={<>
         <button className="btn" onClick={onClose}>Cancel</button>
-        <button className="btn primary" onClick={add} disabled={busy || !listId}>{busy ? 'Adding…' : 'Add'}</button>
+        <button className="btn primary" onClick={add} disabled={busy || !ready}>
+          {busy ? 'Adding…' : creating ? 'Create list and add' : 'Add'}
+        </button>
       </>}>
       {lists === null ? <Loading /> : (
         <div className="form">
           {lists.length === 0 ? (
-            <p className="muted" style={{ margin: 0 }}>There are no static lists of {plural.toLowerCase()} yet. Make one under Marketing → Lists, then come back.</p>
+            <p className="muted" style={{ margin: 0 }}>There are no static lists of {plural.toLowerCase()} yet. Name a new one and they go straight into it.</p>
           ) : (
             <label className="field">
               <span>Static list</span>
-              <Select value={listId} onChange={setListId} aria-label="List" search options={[{ value: '', label: 'Pick a list' }, ...lists]} />
+              {/* the placeholder is the closed button's face, not a ticked choice in the list */}
+              <Select value={listId} onChange={setListId} aria-label="List" search face={listId ? undefined : 'Pick a list'}
+                options={[...lists, { value: NEW_LIST, label: '+ Create a new list' }]} />
+            </label>
+          )}
+          {creating && (
+            <label className="field">
+              <span>New list name</span>
+              <input value={newName} autoFocus onChange={(e) => setNewName(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') add(); }} />
             </label>
           )}
           {error && <div className="error">{error}</div>}

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { History, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../lib/app-context';
@@ -9,6 +10,7 @@ import { SaveHint } from '../components/SaveHint';
 import { useDirty } from '../lib/use-dirty';
 import { confirmDialog } from '../components/confirm';
 import { Loading } from '../components/Loading';
+import { ServerNotes } from '../components/ServerNotes';
 
 // Settings → Mailboxes (admins): the organization service accounts that let
 // users send email from the CRM as themselves (api/src/mailbox/*), and the
@@ -109,13 +111,17 @@ export function MailboxSettings() {
   const [state, setState] = useState<State | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<SharedMailbox | 'new' | null>(null);
-  const [tab, setTab] = useState<Provider | null>(null);
+  // the provider tab lives in the URL (?provider=), so a reload or a copied link keeps it
+  const [params, setParams] = useSearchParams();
+  const tabParam = params.get('provider');
+  const tab: Provider | null = tabParam === 'google' || tabParam === 'microsoft' ? tabParam : null;
+  const setTab = (p: Provider) => setParams((prev) => { const n = new URLSearchParams(prev); n.set('provider', p); return n; }, { replace: true });
 
   useEffect(() => {
     api<State>('GET', '/v1/mailboxes/settings').then(setState).catch((err) => setError((err as Error).message));
   }, []);
 
-  const description = 'Let everyone send email from contact, company, deal and ticket pages as themselves, through your Google Workspace or Microsoft 365, and log the email they exchange with contacts automatically. An admin sets it up once here; users do not link their own inboxes.';
+  const description = 'Lets everyone send email from contact, company, deal and ticket pages as themselves, and logs the email they exchange with contacts. It works through your Google Workspace or Microsoft 365: it is set up once here, and users never link their own inboxes.';
   if (!state) {
     return <SettingsPage title="Mailboxes" description={description}>{error ? <div className="error">{error}</div> : <TableSkeleton rows={3} />}</SettingsPage>;
   }
@@ -142,7 +148,12 @@ export function MailboxSettings() {
 
   return (
     <SettingsPage title="Mailboxes" description={description}>
-      {!state.secrets_ready && <div className="callout warn">This server can't store secrets yet (MASTER_ENCRYPTION_KEY is not set).</div>}
+      {!state.secrets_ready && (
+        <div className="callout warn">
+          This server can't store keys and secrets yet, so this page can't be set up. Ask whoever runs your server to fix it.
+          <ServerNotes><p>Set <code>MASTER_ENCRYPTION_KEY</code> in the install settings (<code>.env</code>) and restart the CRM.</p></ServerNotes>
+        </div>
+      )}
       <div className="tabs" role="tablist" aria-label="Provider">
         {state.providers.map((p) => (
           <div key={p.provider} className={`tab${activeTab === p.provider ? ' active' : ''}`}>
@@ -165,7 +176,13 @@ export function MailboxSettings() {
       >
         {error && <div className="error">{error}</div>}
         {state.shared_mailboxes.length === 0 ? (
-          <EmptyState compact title="No shared mailboxes">{ready ? 'Users send from their own address only.' : 'Set up Google or Microsoft first.'}</EmptyState>
+          <EmptyState
+            compact
+            title="No shared mailboxes"
+            action={ready ? <button className="btn" onClick={() => setEditing('new')}>Add shared mailbox</button> : undefined}
+          >
+            {ready ? 'Mailboxes such as sales@ that several people send from will appear here. Until then users send from their own address only.' : 'Set up Google or Microsoft above first.'}
+          </EmptyState>
         ) : (
           <div className="access-table">
           <table className="grid">
@@ -180,7 +197,7 @@ export function MailboxSettings() {
                   <td className="row-actions">
                     <span className="row-actions-inner">
                       <button className="btn ghost icon" title="Edit" aria-label={`Edit ${m.address}`} onClick={() => setEditing(m)}><Pencil size={16} /></button>
-                      <button className="btn ghost icon" title="Remove" aria-label={`Remove ${m.address}`} onClick={() => removeShared(m)}><Trash2 size={16} /></button>
+                      <button className="btn ghost icon danger-text" title="Remove" aria-label={`Remove ${m.address}`} onClick={() => removeShared(m)}><Trash2 size={16} /></button>
                     </span>
                   </td>
                 </tr>
@@ -264,9 +281,15 @@ function ProviderCard({ p, canStore, onSaved }: { p: ProviderState; canStore: bo
       title={PROVIDER_LABEL[p.provider]}
       actions={statusPill(p)}
       description={p.provider === 'google'
-        ? <>A Google Cloud service account with domain-wide delegation sends as each user. In Google Cloud, create a service account and a JSON key. Then in Google Admin, go to Security, API controls, <GoogleDelegationLink />, and add the service account's client ID with the scopes below.</>
-        : 'An app registration in Microsoft Entra sends as each user. Give it the application permissions below (Microsoft Graph, Application permissions, not Delegated), grant admin consent, and create a client secret. Microsoft recommends limiting such an app to the mailboxes that need it (Exchange application access policy or RBAC for Applications).'}
+        ? 'Sends email as each person whose address is in your Google Workspace domains.'
+        : 'Sends email as each person whose address is in your Microsoft 365 domains.'}
     >
+      {/* the console steps an admin follows once, kept out of the way of the page's plain summary */}
+      <ServerNotes summary="Setup steps">
+        {p.provider === 'google'
+          ? <p>A Google Cloud service account with domain-wide delegation sends as each user. In Google Cloud, create a service account and a JSON key. Then in Google Admin, go to Security &gt; API controls &gt; <GoogleDelegationLink />, and add the service account's client ID with the scopes below.</p>
+          : <p>An app registration in Microsoft Entra sends as each user. Give it the application permissions below (Microsoft Graph, Application permissions, not Delegated), grant admin consent, and create a client secret. Microsoft recommends limiting such an app to the mailboxes that need it (Exchange application access policy or RBAC for Applications).</p>}
+      </ServerNotes>
       {error && <div className="error">{error}</div>}
       {p.last_error && p.status === 'error' && !test && <div className="callout warn">Last test: {p.last_error}</div>}
 
@@ -348,10 +371,10 @@ function ProviderCard({ p, canStore, onSaved }: { p: ProviderState; canStore: bo
       )}
 
       {hasCredentials && (
-        <SettingRow label="Test" htmlFor={`${p.provider}-test`} hint="Signs in as a mailbox and reads the addresses it can send as. Nothing is sent. Leave empty to use your own address.">
+        <SettingRow label="Check connection" htmlFor={`${p.provider}-test`} hint="Signs in as a mailbox and reads the addresses it can send as. Nothing is sent. Leave empty to use your own address.">
           <div className="key-row">
             <input id={`${p.provider}-test`} type="text" inputMode="email" autoCapitalize="none" value={testAddress} placeholder={me.user?.email ?? 'someone@example.com'} onChange={(e) => setTestAddress(e.target.value)} />
-            <button className="btn" disabled={busy} onClick={runTest}>{busy ? 'Testing…' : 'Test'}</button>
+            <button className="btn" disabled={busy} onClick={runTest}>{busy ? 'Checking…' : 'Check connection'}</button>
           </div>
           {test && (test.ok ? (
             <div className="callout success">
@@ -588,6 +611,7 @@ function SharedMailboxModal({ mailbox, providers, users, onClose, onSaved }: {
       title={mailbox ? `Edit ${mailbox.address}` : 'Add shared mailbox'}
       className="mailbox-modal"
       onClose={onClose}
+      dirty={!busy && (dirty || (!mailbox && address.trim() !== ''))}
       footer={
         <>
           {!mailbox && <SaveHint missing={[!address.trim() && 'an address']} />}

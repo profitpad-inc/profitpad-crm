@@ -131,7 +131,7 @@ export async function assignRecord(
   const obj = await getObject(objectKey);
   const rotation = await loadRotation(client, rid, true);
   const rec = await ownerAndName(client, obj, recordId);
-  if (!rec) throw notFound(`${obj.label_singular.toLowerCase()} ${recordId} not found`);
+  if (!rec) throw notFound(`This ${obj.label_singular.toLowerCase()} was not found. It may have been deleted.`);
   const pick = pickMember(rotation, rotation.members, { now: new Date(), currentOwner: rec.owner });
   const base = { source, objectTypeId: obj.object_type_id, recordId, recordName: rec.name, previousOwner: rec.owner, skipped: pick.skipped, boosted: pick.boosted };
   const nameOf = (u: string | null) => rotation.members.find((m) => m.userId === u)?.name ?? null;

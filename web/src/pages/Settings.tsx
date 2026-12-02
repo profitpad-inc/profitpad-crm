@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
+import { useTabTitle } from '../lib/trail';
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Menu as MenuIcon, List, X, Search, Copy, ArrowDown, ArrowUp, Boxes, CalendarDays, Coins, CreditCard, Globe, GripVertical, IdCard, KeyRound, Palette, PanelLeft, Plug, Plus, ScrollText,
-  BellRing, Folder, Hash, Mail, MapPin, ShieldCheck, SlidersHorizontal, Trash2, Upload, User, Users, Webhook
+  AlertTriangle, BellRing, Folder, Hash, Mail, MapPin, ShieldCheck, SlidersHorizontal, Trash2, Upload, User, Users, Webhook
 } from 'lucide-react';
 import { BrandMark } from '../components/Logo';
 import { api, can, type CrmRecord, type NavItem, type RolePermission, type SearchResult, type View } from '../lib/api';
@@ -13,6 +14,7 @@ import { SaveHint } from '../components/SaveHint';
 import { CodeBlock } from '../components/CodeBlock';
 import { TrackingConsent } from '../components/TrackingConsent';
 import { useDirty } from '../lib/use-dirty';
+import { friendlyDate } from '../lib/date-format';
 import { DEFAULT_DARK_THEME, DEFAULT_THEME, THEME_FIELDS, defaultDropdownColors, dropdownColorName, type ColorMode, type Mode, type Theme, type ThemeKey } from '../lib/theme';
 import { MORE_OFF, displayName, moreGroups, objectIcon } from '../lib/display';
 import { UserAvatar, refreshUserPhotos } from '../components/UserAvatar';
@@ -50,6 +52,7 @@ import { Modal } from '../components/ui';
 import { IconPicker } from '../components/IconPicker';
 import { HtmlEditorModal, HtmlValue } from '../components/HtmlEditor';
 import '../settings.css';
+import '../settings-workspace.css';
 import { confirmDialog } from '../components/confirm';
 
 // who sees a page: everyone, signed-in users (not bare API keys), Super
@@ -67,7 +70,7 @@ const GROUPS: { label: string; links: SettingsLink[] }[] = [
   ] },
   { label: 'Workspace', links: [
     { path: 'navigation', label: 'Navigation menus', icon: <PanelLeft size={16} />, gate: 'nav', element: <NavSettings /> },
-    { path: 'theme', label: 'Theme', icon: <Palette size={16} />, gate: 'admin', element: <ThemeSettings /> },
+    { path: 'theme', label: 'Branding', icon: <Palette size={16} />, gate: 'admin', element: <ThemeSettings /> },
     { path: 'knowledge', label: 'Knowledge base', icon: <BookOpen size={16} />, gate: 'knowledge', element: <KnowledgeSettings /> },
     { path: 'objects', label: 'Objects', icon: <Boxes size={16} />, gate: 'admin', element: <ObjectSettings /> },
     { path: 'properties', label: 'Properties', icon: <SlidersHorizontal size={16} />, gate: ['properties'], element: <PropertySettings /> },
@@ -85,7 +88,7 @@ const GROUPS: { label: string; links: SettingsLink[] }[] = [
   ] },
   { label: 'Integrations', links: [
     { path: 'connections', label: 'Connections', icon: <PlugZap size={16} />, gate: ['integrations'], element: <ConnectionSettings /> },
-    { path: 'email', label: 'Postmark Email', icon: <Send size={16} />, gate: ['integrations'], element: <EmailSettings /> },
+    { path: 'email', label: 'Sending email', icon: <Send size={16} />, gate: ['integrations'], element: <EmailSettings /> },
     { path: 'notification-emails', label: 'Notification emails', icon: <BellRing size={16} />, gate: ['integrations'], element: <NotificationEmailSettings /> },
     { path: 'mailboxes', label: 'Mailboxes', icon: <Mail size={16} />, gate: ['integrations'], element: <MailboxSettings /> },
     { path: 'meetings', label: 'Meetings', icon: <Video size={16} />, gate: ['integrations'], element: <MeetingSettings /> },
@@ -114,21 +117,32 @@ export function Settings() {
   const location = useLocation();
   useEffect(() => setListOpen(false), [location.pathname]);
   // a page picked from the list: scroll the tab strip so its tab is the first one beside the list button
+  // the same on the first load (a link or a reload straight to a page far along the strip)
   const pickedFromList = useRef(false);
+  const firstLoad = useRef(true);
   const railRef = useRef<HTMLElement>(null);
   useEffect(() => {
-    if (!pickedFromList.current) return;
+    const first = firstLoad.current;
+    firstLoad.current = false;
+    if (!pickedFromList.current && !first) return;
     pickedFromList.current = false;
     // after the new page has drawn its active tab
     window.setTimeout(() => {
       const rail = railRef.current;
       const active = rail?.querySelector<HTMLElement>('a.active');
       const toggle = rail?.querySelector<HTMLElement>('.settings-rail-toggle');
-      if (!rail || !active) return;
-      rail.scrollTo({ left: active.offsetLeft - (toggle?.offsetWidth ?? 0) - 4, behavior: 'smooth' });
+      // only as a strip (phones and tablets); the computer rail is a column and needs nothing
+      if (!rail || !active || rail.scrollWidth <= rail.clientWidth + 1) return;
+      rail.scrollTo({ left: active.offsetLeft - (toggle?.offsetWidth ?? 0) - 4, behavior: first ? 'auto' : 'smooth' });
     }, 0);
   }, [location.pathname]);
   const groups = GROUPS.map((g) => ({ ...g, links: g.links.filter((l) => allowed(l.gate)) })).filter((g) => g.links.length > 0);
+  // The browser tab names the settings page ("Properties · Settings · ProfitPad CRM")
+  // through the trail (lib/trail.tsx), which otherwise titles every settings address
+  // "Settings". Leaving Settings drops the name, so the next page is titled as usual.
+  const page = location.pathname.replace(/^\/settings\/?/, '').split('/')[0];
+  const pageLabel = GROUPS.flatMap((g) => g.links).find((l) => l.path === page)?.label;
+  useTabTitle(pageLabel ? `${pageLabel} · Settings` : null);
   return (
     <div className="page settings">
       <div className="settings-layout">
@@ -239,9 +253,25 @@ function Account() {
     if (file) void savePhoto(async () => api<PhotoState>('PUT', '/v1/me/photo', { image: await photoFromFile(file) }), 'Photo saved');
   };
   const removePhoto = () => void savePhoto(() => api<PhotoState>('DELETE', '/v1/me/photo'), 'Photo removed');
+  // Email logging shows only when your address is on a connected mailbox provider
+  const [hasLogging, setHasLogging] = useState(false);
+  // in-page links to the sections of this long page; each section is found by its class
+  const jumps: { key: string; label: string }[] = [
+    { key: 'profile', label: 'Profile' },
+    { key: 'appearance', label: 'Appearance' },
+    ...(me.user ? [{ key: 'notifications', label: 'Notifications' }] : []),
+    ...(me.user && hasLogging ? [{ key: 'email-logging', label: 'Email logging' }] : []),
+    ...(me.user ? [{ key: 'email-signature', label: 'Email signature' }] : [])
+  ];
+  const jump = (key: string) => document.querySelector(`.account-${key}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   return (
-    <SettingsPage title="Account" description="Who you are signed in as and what you can do in this portal.">
-      <div className="profile">
+    <SettingsPage title="Account" description="Who you are signed in as and what you can do in this workspace.">
+      <nav className="account-jumps" aria-label="Sections on this page">
+        {jumps.map((j) => (
+          <a key={j.key} href={`#${j.key}`} onClick={(e) => { e.preventDefault(); jump(j.key); }}>{j.label}</a>
+        ))}
+      </nav>
+      <div className="profile account-profile">
         <UserAvatar userId={me.user?.id} name={name} className="person-avatar large" src={me.user ? photo.photo_url ?? null : undefined} />
         <div>
           <h2>{name}</h2>
@@ -262,7 +292,7 @@ function Account() {
           {photoError && <div className="error">{photoError}</div>}
         </div>
       </div>
-      <div className="setting-rows">
+      <div className="setting-rows account-appearance" id="appearance">
         <SettingRow label="Access" hint={me.is_admin ? 'Admins can change every setting here.' : 'What this sign-in is allowed to do.'}>
           {me.is_admin ? <StatusPill tone="info">Admin</StatusPill> : <span>{me.scopes.join(', ')}</span>}
         </SettingRow>
@@ -278,7 +308,7 @@ function Account() {
         </SettingRow>
       </div>
       {me.user && <NotificationPrefs />}
-      {me.user && <EmailLoggingPrefs />}
+      {me.user && <EmailLoggingPrefs onShown={setHasLogging} />}
       {me.user && <EmailSignature userId={me.user.id} initial={me.user.email_signature ?? null} canWrite={me.is_admin || me.scopes.includes('write') || me.scopes.includes('admin')} />}
     </SettingsPage>
   );
@@ -293,7 +323,7 @@ interface EmailLogging {
 }
 const MODE_LABEL: Record<string, string> = { all: 'All emails with contacts', replies: 'Only replies to logged threads', off: 'Off' };
 
-function EmailLoggingPrefs() {
+function EmailLoggingPrefs({ onShown }: { onShown: (shown: boolean) => void }) {
   const { toast } = useApp();
   const [state, setState] = useState<EmailLogging | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -302,6 +332,9 @@ function EmailLoggingPrefs() {
   useEffect(() => {
     api<EmailLogging>('GET', '/v1/me/email-logging').then(setState).catch((e) => setError((e as Error).message));
   }, []);
+  // tells the page whether to offer the "Email logging" link at the top
+  const shown = !!state?.mailboxes.length;
+  useEffect(() => { onShown(shown); }, [shown]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!state || !state.mailboxes.length) return error ? <div className="error">{error}</div> : null;
   const orgOn = state.mailboxes.some((m) => m.org_enabled);
@@ -321,7 +354,7 @@ function EmailLoggingPrefs() {
   }
 
   return (
-    <SettingsSection title="Email logging" description="Email you exchange with contacts can be logged to the CRM from your mailbox automatically, on those contacts and their companies. Email among colleagues only is never logged.">
+    <SettingsSection className="account-email-logging" title="Email logging" description="Email you exchange with contacts can be logged to the CRM from your mailbox automatically, on those contacts and their companies. Email among colleagues only is never logged.">
       {error && <div className="error">{error}</div>}
       {!orgOn && <div className="callout">An admin has not turned on automatic logging yet, so nothing is logged for now.</div>}
       <div className="setting-rows">
@@ -340,7 +373,7 @@ function EmailLoggingPrefs() {
           />
         </SettingRow>
         {state.mailboxes.map((m) => (
-          <SettingRow key={m.mailbox} label={m.mailbox} hint={m.last_error ? m.last_error : m.last_ok_at ? `Last checked ${new Date(m.last_ok_at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}, ${m.logged_count} logged so far.` : undefined}>
+          <SettingRow key={m.mailbox} label={m.mailbox} hint={m.last_error ? m.last_error : m.last_ok_at ? `Last checked ${friendlyDate(m.last_ok_at, true)}, ${m.logged_count} logged so far.` : undefined}>
             <span>{MODE_LABEL[m.mode] ?? m.mode}</span>
           </SettingRow>
         ))}
@@ -382,7 +415,7 @@ function NotificationPrefs() {
   }
 
   return (
-    <SettingsSection title="Notifications" description="Which emails the CRM sends you. Admins can change these for you on your user record.">
+    <SettingsSection id="notifications" className="account-notifications" title="Notifications" description="Which emails the CRM sends you. Admins can change these for you on your user record.">
       {error && <div className="error">{error}</div>}
       {prefs && !prefs.sender_on && <div className="callout">Notification emails are not turned on for this CRM yet, so none are sent for now.</div>}
       {prefs && (
@@ -405,14 +438,15 @@ function EmailSignature({ userId, initial, canWrite }: { userId: string; initial
   const [html, setHtml] = useState(initial);
   const [editing, setEditing] = useState(false);
   return (
-    <SettingsSection title="Email signature" description="Added to the end of emails you send from the CRM. Images must be public links: a CRM file (its public link is turned on) or a public web address."
+    <SettingsSection id="email-signature" className="account-email-signature" title="Email signature" description="Added to the end of emails you send from the CRM. Check it in Light and Dark: the reader's email app may be in either. Images must be public links: a CRM file (its public link is turned on) or a public web address."
       actions={canWrite && !html ? <button className="btn" onClick={() => setEditing(true)}>Add signature</button> : undefined}>
       {html
-        ? <HtmlValue html={html} title="Email signature" onEdit={canWrite ? () => setEditing(true) : undefined} />
+        ? <HtmlValue html={html} title="Email signature" schemeToggle onEdit={canWrite ? () => setEditing(true) : undefined} />
         : <p className="muted">No signature yet.</p>}
       {editing && (
         <HtmlEditorModal
           title="Email signature"
+          schemeToggle
           value={html ?? ''}
           hint="Write HTML or paste a signature's HTML. Scripts and forms are removed on save."
           onClose={() => setEditing(false)}
@@ -426,6 +460,40 @@ function EmailSignature({ userId, initial, canWrite }: { userId: string; initial
       )}
     </SettingsSection>
   );
+}
+
+// Text drawn on or against each brand color, to warn when a pick would be
+// hard to read: WCAG's 4.5 to 1 for normal text. Primary is the fill of
+// buttons, whose text is white; the others are text on their background.
+const CONTRAST_CHECKS: Partial<Record<ThemeKey, { on: (t: Theme) => string; what: string }>> = {
+  primary: { on: () => '#ffffff', what: 'White button text on it' },
+  sidebar_text: { on: (t) => t.sidebar_background, what: 'This text on the sidebar background' },
+  text: { on: (t) => t.page_background, what: 'Text on the page background' },
+  muted_text: { on: (t) => t.page_background, what: 'Secondary text on the page background' }
+};
+
+// relative luminance of #rrggbb, per WCAG 2
+function luminance(hex: string): number {
+  const n = parseInt(hex.replace('#', ''), 16);
+  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => {
+    const v = c / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+export function contrastRatio(a: string, b: string): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+// the warning under a color row, or null when it reads well enough
+function contrastWarning(key: ThemeKey, theme: Theme): string | null {
+  const check = CONTRAST_CHECKS[key];
+  if (!check || !/^#[0-9a-f]{6}$/i.test(theme[key]) || !/^#[0-9a-f]{6}$/i.test(check.on(theme))) return null;
+  const ratio = contrastRatio(theme[key], check.on(theme));
+  if (ratio >= 4.5) return null;
+  return `${check.what} is hard to read (${ratio.toFixed(1)} to 1, needs 4.5 to 1). Pick a ${key === 'primary' ? 'darker' : 'stronger'} color.`;
 }
 
 const THEME_GROUPS: { label: string; keys: ThemeKey[] }[] = [
@@ -475,15 +543,22 @@ function ThemeSettings() {
   const [draft, setDraft] = useState<Themes>(themes);
   const [colors, setColors] = useState<string[]>(dropdownColors);
   const [logoDraft, setLogoDraft] = useState<string | null>(logo);
-  // what is saved, to tell whether the draft has unsaved changes (the live preview changes `theme` itself)
-  const [saved, setSaved] = useState(() => JSON.stringify({ themes, colors: dropdownColors, logo }));
+  // through useDirty, like every other settings form: Save stays disabled until something
+  // changes, the save bar sticks while it differs, and leaving the page asks first (UnsavedGuard)
+  const { dirty, markSaved } = useDirty({ themes: draft, colors, logo: logoDraft });
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const dirty = JSON.stringify({ themes: draft, colors, logo: logoDraft }) !== saved;
   const palette = draft[editing];
 
+  // what is saved: the live preview changes the whole CRM's colors and logo, so
+  // leaving without saving puts these back instead of keeping an unsaved look
+  const savedLook = useRef({ themes, logo });
   useEffect(() => { setPreviewMode(editing); }, [editing, setPreviewMode]);
-  useEffect(() => () => setPreviewMode(null), [setPreviewMode]);
+  useEffect(() => () => {
+    setPreviewMode(null);
+    setThemes(savedLook.current.themes);
+    setLogo(savedLook.current.logo);
+  }, [setPreviewMode]); // eslint-disable-line react-hooks/exhaustive-deps
 
   function updateAll(next: Themes) {
     setDraft(next);
@@ -522,8 +597,9 @@ function ThemeSettings() {
       await api('PUT', '/v1/ui/settings/dropdown_colors', { colors });
       await api('PUT', '/v1/ui/settings/logo', { image: logoDraft });
       setDropdownColors(colors);
-      setSaved(JSON.stringify({ themes: draft, colors, logo: logoDraft }));
-      setMessage('Theme saved for everyone.');
+      savedLook.current = { themes: draft, logo: logoDraft };
+      markSaved();
+      setMessage('Branding saved for everyone.');
     } catch (err) {
       setError((err as Error).message);
     }
@@ -532,7 +608,10 @@ function ThemeSettings() {
   const label = (k: ThemeKey) => THEME_FIELDS.find((f) => f.key === k)!.label;
 
   return (
-    <SettingsPage className="wide" title="Theme" description="The logo and colours apply to everyone in this portal. Changes show straight away; save to keep them.">
+    <SettingsPage className="wide" title="Branding" description={<>
+      Your logo and colors, for everyone in this workspace. Changes show straight away; save to keep them.
+      Each person picks Light, Dark or Match device for themselves in <NavLink to="/settings" end>Settings &gt; Account</NavLink>.
+    </>}>
       <div className="theme-layout">
         <div className="theme-controls">
           <SettingsSection title="Logo" description="Shown in the sidebar, the browser tab, the phone header and the login page. A square image with a transparent background works best.">
@@ -548,7 +627,7 @@ function ThemeSettings() {
               </div>
             </div>
           </SettingsSection>
-          <SettingsSection title="Portal colours" description="Each person picks light or dark in Settings > Account. The CRM shows the palette you are editing while this page is open.">
+          <SettingsSection title="Colors" description="One palette for people using Light, one for Dark (Match device follows each person's computer or phone). The CRM shows the palette you are editing while this page is open. A warning appears under a color whose text would be hard to read.">
             <div className="segmented palette-tabs" role="group" aria-label="Palette">
               <button type="button" aria-pressed={editing === 'light'} onClick={() => setEditing('light')}>Light mode</button>
               <button type="button" aria-pressed={editing === 'dark'} onClick={() => setEditing('dark')}>Dark mode</button>
@@ -556,17 +635,21 @@ function ThemeSettings() {
             {THEME_GROUPS.map((g) => (
               <div key={g.label} className="color-rows">
                 <div className="color-rows-head">{g.label}</div>
-                {g.keys.map((k) => (
-                  <label key={k} className="color-field">
-                    <ColorInput value={palette[k]} onChange={(hex) => update({ ...palette, [k]: hex })} label={label(k)} />
-                    <span>{label(k)}</span>
-                    <HexInput value={palette[k]} onChange={(hex) => update({ ...palette, [k]: hex })} />
-                  </label>
-                ))}
+                {g.keys.map((k) => {
+                  const warn = contrastWarning(k, palette);
+                  return (
+                    <label key={k} className={`color-field${warn ? ' has-warning' : ''}`}>
+                      <ColorInput value={palette[k]} onChange={(hex) => update({ ...palette, [k]: hex })} label={label(k)} />
+                      <span>{label(k)}</span>
+                      <HexInput value={palette[k]} onChange={(hex) => update({ ...palette, [k]: hex })} />
+                      {warn && <span className="contrast-warning" role="status"><AlertTriangle size={13} aria-hidden /> {warn}</span>}
+                    </label>
+                  );
+                })}
               </div>
             ))}
           </SettingsSection>
-          <SettingsSection title="Default dropdown colours" description="The 16 colours offered when giving a dropdown choice a colour. Choices that already have a colour keep it.">
+          <SettingsSection title="Default dropdown colors" description="The 16 colors offered when giving a dropdown choice a color. Choices that already have a color keep it.">
             <div className="swatch-grid">
               {colors.map((c, i) => (
                 <label key={i} className="swatch-tile">
@@ -585,7 +668,7 @@ function ThemeSettings() {
       </div>
       <SaveBar dirty={dirty} message={message} error={error}>
         <button className="btn" onClick={() => { updateAll({ light: DEFAULT_THEME, dark: DEFAULT_DARK_THEME }); setColors(defaultDropdownColors()); updateLogo(null); }}>Reset to defaults</button>
-        <button className="btn primary" onClick={save} disabled={!dirty}>Save theme</button>
+        <button className="btn primary" onClick={save} disabled={!dirty}>Save branding</button>
       </SaveBar>
     </SettingsPage>
   );
@@ -673,6 +756,8 @@ function EmbedDomains() {
   const [saved, setSaved] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const review = useReview();
+  // the empty state's button puts the cursor in the address box above it
+  const addInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     api<{ forms?: { allowed_origins?: string[]; pending_origins?: PendingOrigin[] } }>('GET', '/v1/ui/settings')
@@ -743,14 +828,15 @@ function EmbedDomains() {
         description="This stops other websites from using your forms and booking pages. Spam is handled by rate limits and hidden bot checks."
       >
         <form className="origin-add" onSubmit={(e) => { e.preventDefault(); add(); }}>
-          <input placeholder="https://www.example.com" value={draft} onChange={(e) => setDraft(e.target.value)} aria-label="Website address" />
+          <input ref={addInput} placeholder="https://www.example.com" value={draft} onChange={(e) => setDraft(e.target.value)} aria-label="Website address" />
           <button className="btn primary" type="submit" disabled={!draft.trim() || !origins}>
             <Plus size={14} /> Add website
           </button>
         </form>
         {!origins && !error && <TableSkeleton rows={2} />}
         {origins && origins.length === 0 && (
-          <EmptyState icon={<Globe size={18} />} title="No websites yet">
+          <EmptyState icon={<Globe size={18} />} title="No websites yet"
+            action={<button type="button" className="btn" onClick={() => addInput.current?.focus()}><Plus size={14} /> Add a website</button>}>
             Forms and booking pages only work on their hosted page until you add a website here.
           </EmptyState>
         )}
@@ -1849,7 +1935,7 @@ function NavGroups({ groups, users, myId, everyoneCan, menuSources, onChanged, o
     <SettingsSection
       title="Menu groups"
       description="Members of a group see the group's menu. Each person can be in one group. Super Admins may always change their own menu, even in a group that does not allow it."
-      actions={<button className="btn small" onClick={() => setCreating(true)}><Plus size={14} /> New group</button>}
+      actions={<button className="btn small" onClick={() => setCreating(true)}><Plus size={14} /> Create group</button>}
     >
       {error && <div className="error">{error}</div>}
       <div className="access-table nav-groups">

@@ -284,8 +284,8 @@ function CompareEditor({ fields, field, filter, cls, onChange }: {
   const targets = fields.filter((x) => x.key !== filterKey(filter) && compareKind(x) === kind
     && (!x.association || !ownObject || x.association.object === ownObject));
   const key = to.property ? compareKey(to) : '';
+  // no "Pick a property" row: it is the closed button's face, not a choice
   const options = [
-    { value: '', label: 'Pick a property' },
     ...targets.map((x) => ({ value: x.key, label: x.group ? `${x.group}: ${x.label}` : x.label })),
     ...(key && !targets.some((x) => x.key === key) ? [{ value: key, label: `${to.property} (not available)` }] : [])
   ];
@@ -293,7 +293,7 @@ function CompareEditor({ fields, field, filter, cls, onChange }: {
   const associatedGroup = associated ? (fields.find((x) => x.association?.object === associated)?.group ?? associated).toLowerCase() : '';
   return (
     <>
-      <Select className={cls.select} value={key} aria-label="Compared with" search
+      <Select className={cls.select} value={key} aria-label="Compared with" search face={key ? undefined : 'Pick a property'}
         onChange={(v) => {
           const t = fields.find((x) => x.key === v);
           if (!t) return;
@@ -312,16 +312,35 @@ function CompareEditor({ fields, field, filter, cls, onChange }: {
   );
 }
 
-// A typed value applies when the box loses focus or on Enter, not on every
-// keystroke, so the table doesn't search again for each letter.
+// A typed value applies a moment after typing stops (like the search box and
+// the dropdown filters), when the box loses focus, or at once on Enter; not on
+// every keystroke, so the table doesn't search again for each letter.
+const TYPING_PAUSE_MS = 400;
 function DraftInput({ value, onCommit, ...rest }: Omit<InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange'> & {
   value: string; onCommit: (v: string) => void;
 }) {
   const [draft, setDraft] = useState(value);
-  useEffect(() => setDraft(value), [value]);
-  const commit = () => { if (draft !== value) onCommit(draft); };
+  const box = useRef<HTMLInputElement>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  // a change from outside (Clear all, another tab) shows here; not while
+  // typing, where it is only this box's own value coming back
+  useEffect(() => {
+    if (document.activeElement !== box.current) setDraft(value);
+  }, [value]);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const commit = (text = draft) => {
+    clearTimeout(timer.current);
+    if (text !== value) onCommit(text);
+  };
   return (
-    <input {...rest} value={draft} onChange={(e) => setDraft(e.target.value)} onBlur={commit}
+    <input {...rest} ref={box} value={draft}
+      onChange={(e) => {
+        const text = e.target.value;
+        setDraft(text);
+        clearTimeout(timer.current);
+        timer.current = setTimeout(() => commit(text), TYPING_PAUSE_MS);
+      }}
+      onBlur={() => commit()}
       onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); commit(); } }} />
   );
 }
@@ -384,8 +403,9 @@ function ValueEditor({ field, filter, input, cls, onChange }: {
             </span>
           ))}
           {remaining.length > 0 && (
+            // the placeholder is the closed button's face, never a ticked choice in the list
             <Select className={cls.select} value="" aria-label="Add a value" search onChange={(v) => v && onChange({ ...filter, values: [...values, v] })}
-              options={[{ value: '', label: values.length ? 'Add another value' : 'Pick values' }, ...remaining]} />
+              face={<span className="muted v-muted select-placeholder">{values.length ? 'Add another value' : 'Pick values'}</span>} options={remaining} />
           )}
         </div>
       );
@@ -626,8 +646,8 @@ function PropertyPicker({ anchor, button, fields: allFields, placeholder: basePl
         <div className="af-picker-type">
           <SlidersHorizontal size={14} aria-hidden />
           <Select className="af-picker-type-select" value={type} aria-label="Field type" onChange={setType}
-            face={type === ALL ? 'All field types' : FIELD_TYPE_LABELS[type as FilterFieldType]}
-            options={[{ value: ALL, label: 'All field types' }, ...types.map((t) => ({ value: t, label: FIELD_TYPE_LABELS[t] }))]} />
+            face={type === ALL ? 'All property types' : FIELD_TYPE_LABELS[type as FilterFieldType]}
+            options={[{ value: ALL, label: 'All property types' }, ...types.map((t) => ({ value: t, label: FIELD_TYPE_LABELS[t] }))]} />
         </div>
       )}
       <div ref={listRef} className="af-picker-list" role="listbox" aria-label="Properties">

@@ -203,6 +203,17 @@ test('the defense quote template parses, its query reads only part names and qua
     'Notes and special terms', 'ITAR terms apply.', 'Discount (10%)']) {
     assert.ok(html.includes(want), `missing "${want}"`);
   }
+  assert.ok(html.includes('-$1,000.00'), 'the discount row is the subtotal less the total');
+  // a total that is not the subtotal less the discount (the amount was kept when
+  // "Update amounts?" was cancelled) hides the rows instead of printing a discount
+  // the total does not reflect
+  const kept = await renderLiquid(source, {
+    quote: { ...quote, amount: 10000, _text: { ...text(quote), amount: '10000' } },
+    lines: [{ ...line, _text: { ...text(line) } }],
+    associated: {}, company: null, contact: null, deal: null,
+    queries: { kit_parts: [] }, org: { logo: null, theme: {} }, today: '2026-11-28', now: '2026-11-28T12:00:00Z'
+  });
+  assert.ok(!kept.includes('Discount (10%)'), 'a discount the total does not reflect is not printed');
   // nothing defense-specific shows when the fields are empty
   const bare = await renderLiquid(source, {
     quote: { id: '1', name: 'Plain', status: 'draft', currency: 'USD', amount: 0, _text: {} }, lines: [], associated: {}, company: null, contact: null, deal: null,

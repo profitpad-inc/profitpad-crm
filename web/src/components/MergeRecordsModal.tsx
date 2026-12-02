@@ -1,9 +1,11 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { ArrowRight, ChevronDown, ChevronRight, ExternalLink, Search } from 'lucide-react';
+import { EmptyValue } from './settings';
 import { api, type CrmRecord, type ObjectDef, type Property, type SearchResult } from '../lib/api';
 import { displayName, displayValue, formatValue, initials, nameProperties, recordName } from '../lib/display';
 import { isMultiType, primaryValue } from '../lib/multi-values';
 import { Modal, isEditable } from './ui';
+import { confirmDialog } from './confirm';
 import { Loading } from './Loading';
 
 // Merge two records, laid out like HubSpot's "Merge duplicate records": the
@@ -99,6 +101,12 @@ export function MergeRecordsModal({ object, schema, record, onClose, onMerged }:
 
   async function merge() {
     if (!winner || !loser) return;
+    // a merge can't be undone: one last question naming both records
+    const ok = await confirmDialog(
+      `"${recordName(loser)}" will be merged into "${recordName(winner)}", which stays as the primary record. A merge can't be undone.`,
+      { title: 'Merge these two records?', confirmLabel: 'Merge', danger: true }
+    );
+    if (!ok) return;
     const overrides: Record<string, unknown> = {};
     for (const p of props) {
       const side = choice[p.api_name];
@@ -147,12 +155,14 @@ export function MergeRecordsModal({ object, schema, record, onClose, onMerged }:
       locked={busy}
       className="merge-modal"
       footer={
+        // Cancel then the primary button on the right, like every other dialog;
+        // the explainer link on the left
         <>
-          <button className="btn primary" disabled={!other || busy} onClick={() => void merge()}>{busy ? 'Merging…' : 'Merge'}</button>
-          <button className="btn" onClick={onClose} disabled={busy}>Cancel</button>
-          <button type="button" className="link-btn merge-explain-toggle" onClick={() => setExplain((v) => !v)}>
+          <button type="button" className="link-btn merge-explain-toggle" style={{ marginRight: 'auto' }} onClick={() => setExplain((v) => !v)} aria-expanded={explain}>
             What happens when I merge {plural}?
           </button>
+          <button className="btn" onClick={onClose} disabled={busy}>Cancel</button>
+          <button className="btn primary" disabled={!other || busy} onClick={() => void merge()}>{busy ? 'Merging…' : 'Merge'}</button>
         </>
       }
     >
@@ -242,7 +252,7 @@ export function MergeRecordsModal({ object, schema, record, onClose, onMerged }:
                 {createdProp && (
                   <div className="merge-preview-field">
                     <div className="merge-prop-label">{createdProp.label}</div>
-                    <div>{formatValue(createdProp, winner.properties.created_at) || '--'}</div>
+                    <div>{formatValue(createdProp, winner.properties.created_at) || <EmptyValue />}</div>
                   </div>
                 )}
                 <div className="merge-preview-title">Properties</div>
@@ -289,7 +299,7 @@ function RecordCard({ record, createdProp, object, primary, onPrimary }: {
         {createdProp && (
           <div className="merge-card-created">
             <div className="merge-prop-label">{createdProp.label}</div>
-            <div>{formatValue(createdProp, record.properties.created_at) || '--'}</div>
+            <div>{formatValue(createdProp, record.properties.created_at) || <EmptyValue />}</div>
           </div>
         )}
         {primary && <span className="merge-primary-tag">Primary</span>}
@@ -305,8 +315,11 @@ function RecordPicker({ object, schema, exclude, picked, onPick }: {
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState('');
   const [results, setResults] = useState<CrmRecord[] | null>(null);
+  // the highlighted result, moved with the arrow keys and picked with Enter
+  const [active, setActive] = useState(0);
   const boxRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
+  const triggerRef = useRef<HTMLButtonElement>(null);
   const props = useMemo(() => [...new Set([...nameProperties(schema.properties), ...SUBTITLE_PROPS.filter((k) => schema.properties.some((p) => p.api_name === k))])], [schema]);
 
   useEffect(() => {
@@ -315,7 +328,7 @@ function RecordPicker({ object, schema, exclude, picked, onPick }: {
     setResults(null);
     const t = window.setTimeout(() => {
       api<SearchResult>('QUERY', `/v1/objects/${object}/search`, { query: q.trim() || undefined, limit: 11, properties: props })
-        .then((res) => { if (!cancelled) setResults(res.results.filter((r) => r.id !== exclude).slice(0, 10)); })
+        .then((res) => { if (!cancelled) { setResults(res.results.filter((r) => r.id !== exclude).slice(0, 10)); setActive(0); } })
         .catch(() => { if (!cancelled) setResults([]); });
     }, 200);
     return () => { cancelled = true; window.clearTimeout(t); };
@@ -331,9 +344,24 @@ function RecordPicker({ object, schema, exclude, picked, onPick }: {
     return () => { document.removeEventListener('mousedown', onDown); document.removeEventListener('keydown', onKey, true); };
   }, [open]);
 
+  const choose = (r: CrmRecord) => {
+    setOpen(false);
+    onPick(r.id);
+    triggerRef.current?.focus();
+  };
+  const listId = useId();
+  const plural = schema.label_plural.toLowerCase();
   return (
     <div className="merge-picker" ref={boxRef}>
-      <button type="button" className="merge-picker-trigger" onClick={() => setOpen((v) => !v)} aria-expanded={open}>
+      {/* focused when the dialog opens (nothing picked yet), so typing a
+          name starts the search straight away */}
+      <button type="button" ref={triggerRef} className="merge-picker-trigger" onClick={() => setOpen((v) => !v)} aria-expanded={open} aria-haspopup="listbox"
+        autoFocus={!picked}
+        onKeyDown={(e) => {
+          if (open) return;
+          if (e.key === 'ArrowDown') { e.preventDefault(); setOpen(true); }
+          else if (e.key.length === 1 && e.key !== ' ' && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); setQ(e.key); setOpen(true); }
+        }}>
         <span className={picked ? '' : 'muted'}>{picked ? recordName(picked) : 'Select a record'}</span>
         <ChevronDown size={16} />
       </button>
@@ -341,17 +369,27 @@ function RecordPicker({ object, schema, exclude, picked, onPick }: {
         <div className="merge-picker-pop">
           <div className="merge-picker-search">
             <Search size={14} />
-            <input ref={inputRef} value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Search ${schema.label_plural.toLowerCase()}`} />
+            <input ref={inputRef} value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Search ${plural}`}
+              aria-label={`Search ${plural}`} aria-controls={listId} role="combobox" aria-expanded aria-autocomplete="list"
+              aria-activedescendant={results?.[active] ? `${listId}-${active}` : undefined}
+              onKeyDown={(e) => {
+                const n = results?.length ?? 0;
+                if (e.key === 'ArrowDown' && n) { e.preventDefault(); setActive((i) => (i + 1) % n); }
+                else if (e.key === 'ArrowUp' && n) { e.preventDefault(); setActive((i) => (i - 1 + n) % n); }
+                else if (e.key === 'Enter' && results?.[active]) { e.preventDefault(); choose(results[active]); }
+              }} />
           </div>
-          <div className="merge-picker-list">
+          <div className="merge-picker-list" role="listbox" id={listId} aria-label={schema.label_plural}>
             {results === null
               ? <Loading />
               : results.length === 0
                 ? <div className="muted merge-picker-none">No matches</div>
-                : results.map((r) => {
+                : results.map((r, i) => {
                   const sub = subtitleOf(r);
                   return (
-                    <button type="button" key={r.id} className="merge-picker-item" onClick={() => { setOpen(false); onPick(r.id); }}>
+                    <button type="button" key={r.id} id={`${listId}-${i}`} role="option" aria-selected={i === active}
+                      // the hover look marks the highlighted row (record.css has no .active rule)
+                      className={`merge-picker-item${i === active ? ' active' : ''}`} style={i === active ? { background: 'var(--surface)' } : undefined} onMouseEnter={() => setActive(i)} onClick={() => choose(r)}>
                       <span className="merge-picker-name">{recordName(r)}</span>
                       {sub && <span className="muted merge-picker-sub">{sub}</span>}
                     </button>

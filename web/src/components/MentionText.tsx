@@ -1,8 +1,13 @@
 import { Link } from 'react-router-dom';
 import { MENTION_TOKEN } from '../lib/text-complete';
+import { inline } from './Markdown';
 
-// Text with @[Name](<user id>) tokens (notes): each token shows as a
-// highlighted @Name linking to the user, the rest as plain text.
+// Text with @[Name](<user id>) tokens (notes, comments): each token shows as a
+// highlighted @Name linking to the user. The rest keeps its line breaks (the
+// caller's white-space) and reads its simple inline Markdown as Markdown.tsx
+// does: **bold**, *italic*, `code`, ~~strike~~, [links](url) and bare web
+// addresses (never raw HTML). A click on a link opens it without also opening
+// or editing the item around it.
 export function MentionText({ text }: { text: string }) {
   const parts: (string | { name: string; id: string })[] = [];
   let last = 0;
@@ -15,7 +20,11 @@ export function MentionText({ text }: { text: string }) {
   return (
     <>
       {parts.map((p, i) => typeof p === 'string'
-        ? p
+        ? (
+          <span key={i} onClick={(e) => { if ((e.target as HTMLElement).closest('a')) e.stopPropagation(); }}>
+            {inline(p, `m${i}`)}
+          </span>
+        )
         : <Link key={i} to={`/objects/users/${p.id}`} className="mention" onClick={(e) => e.stopPropagation()}>@{p.name}</Link>)}
     </>
   );

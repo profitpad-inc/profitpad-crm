@@ -3,6 +3,7 @@ import '@fontsource/inter/500.css';
 import '@fontsource/inter/600.css';
 import '@fontsource/montserrat/700.css';
 import './public.css';
+import './doc-pages.css';
 import { applyTheme } from '../lib/theme';
 import { el, keyFromHash, publicApi, type PublicInvoice } from './public-api';
 import { attention, day, linesTable, parties, totalRow } from './document';
@@ -16,7 +17,8 @@ const api = publicApi(API_BASE);
 const root = document.getElementById('root')!;
 const key = keyFromHash();
 
-const STATUS: Record<PublicInvoice['status'], string> = { open: 'Open', paid: 'Paid' };
+// as the customer reads it ("Open" is the CRM's word)
+const STATUS: Record<PublicInvoice['status'], string> = { open: 'Awaiting payment', paid: 'Paid' };
 
 function message(text: string): void {
   root.replaceChildren(el('main', { class: 'pp-page' }, el('div', { class: 'pp-card pp-center' }, el('p', {}, text))));
@@ -62,7 +64,8 @@ async function load(): Promise<void> {
     await afterCheckout(reload, () => api.checkPayment('invoices', key));
   } catch (err) {
     const status = (err as { status?: number }).status;
-    message(status === 404 ? 'This invoice link is not valid or has been withdrawn.' : (err as Error).message);
+    // nothing about the sender comes back with a 404, so the page can only point back to whoever sent the link
+    message(status === 404 ? 'This invoice link is not valid or has been withdrawn. Ask the person who sent it to you for a new link.' : (err as Error).message);
   }
 }
 

@@ -1,8 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../lib/api';
 import { useApp } from '../lib/app-context';
-import { SaveBar, SettingRow, SettingsPage, SettingsSection, TableSkeleton } from '../components/settings';
+import { EmptyValue, SaveBar, SettingRow, SettingsPage, SettingsSection, TableSkeleton } from '../components/settings';
+import { friendlyDateTime } from '../lib/date-format';
 import { Select, type SelectOption } from '../components/Select';
+import { useDirty } from '../lib/use-dirty';
 
 // Settings > Calculations (Properties permission): when every calculation is
 // recomputed each night, and how much calculation work is waiting
@@ -23,7 +25,7 @@ interface CalcSettings {
 
 const browserZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
 const zones = (): string[] => (Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf?.('timeZone') ?? [browserZone()];
-const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '--');
+const when = (iso: string | null) => (iso ? friendlyDateTime(iso) : <EmptyValue />);
 const hourLabel = (h: number) => new Date(2000, 0, 1, h).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
 const count = (n: number) => n.toLocaleString();
 
@@ -49,13 +51,16 @@ export function CalculationSettings() {
     return [...extra, ...list].map((z) => ({ value: z, label: z.replace(/_/g, ' ') }));
   }, [settings?.nightly_time_zone]);
   const hourOptions = useMemo<SelectOption[]>(() => Array.from({ length: 24 }, (_, h) => ({ value: String(h), label: hourLabel(h) })), []);
+  // through useDirty so leaving with an unsaved time asks first (UnsavedGuard); a save starts a new snapshot
+  const { dirty } = useDirty(draft, settings ? `saved:${settings.updated_at}` : null);
 
   const description = 'Calculation properties update as soon as what they read changes. Every calculation is also recomputed once a night, to catch changes more than three associations away.';
   if (!settings || !draft) {
     return <SettingsPage className="calc-settings" title="Calculations" description={description}>{error ? <div className="error">{error}</div> : <TableSkeleton rows={3} />}</SettingsPage>;
   }
 
-  const dirty = draft.nightly_hour !== settings.nightly_hour || draft.nightly_time_zone !== settings.nightly_time_zone;
+  // one plain status line first; the queue's parts are under Details
+  const waiting = settings.waiting_now + settings.waiting_later + settings.chains_waiting;
 
   async function save() {
     setBusy(true);
@@ -72,6 +77,26 @@ export function CalculationSettings() {
 
   return (
     <SettingsPage className="calc-settings" title="Calculations" description={description}>
+      <SettingsSection title="Status">
+        <p className="calc-status" role="status">
+          {waiting === 0
+            ? 'All calculations are up to date.'
+            : `${count(waiting)} ${waiting === 1 ? 'record is' : 'records are'} waiting to be recalculated. This happens in the background; nothing needs doing.`}
+        </p>
+        <details className="calc-details">
+          <summary>Details</summary>
+          <p className="muted small">
+            Records that changed, and the records directly associated with them, are recalculated first. Records further away along associations, and the
+            nightly run, follow once nothing else is waiting.
+          </p>
+          <div className="setting-rows">
+            <SettingRow label="Changed records and their direct associations">{count(settings.waiting_now)}</SettingRow>
+            <SettingRow label="Records two or three associations away, and the nightly run">{count(settings.waiting_later)}</SettingRow>
+            <SettingRow label="Changes still to be followed through associations" hint="Every 30 seconds, the records two and three associations away from each change join the queue.">{count(settings.chains_waiting)}</SettingRow>
+          </div>
+        </details>
+      </SettingsSection>
+
       <SettingsSection title="Nightly recompute">
         <SettingRow
           label="Time"
@@ -94,15 +119,9 @@ export function CalculationSettings() {
             ? <span>{when(settings.last_run_at)}<span className="muted small"> · {count(settings.last_run_count ?? 0)} records queued</span></span>
             : <span className="muted">Not yet</span>}
         </SettingRow>
-        <SettingRow label="Next run" hint="In your own time.">
+        <SettingRow label="Next run" hint="Shown in your time zone.">
           {when(settings.next_run_at)}
         </SettingRow>
-      </SettingsSection>
-
-      <SettingsSection title="Waiting" description="Records whose calculations are queued. Changed records and the records one association away go first; records two and three associations away, and the nightly run, follow once nothing else waits.">
-        <SettingRow label="Changed records and records one association away">{count(settings.waiting_now)}</SettingRow>
-        <SettingRow label="Records two or three associations away, and the nightly run">{count(settings.waiting_later)}</SettingRow>
-        <SettingRow label="Changes not yet followed through associations" hint="Every 30 seconds, the records two and three associations away from each change are queued.">{count(settings.chains_waiting)}</SettingRow>
       </SettingsSection>
 
       <SaveBar dirty={dirty} error={error}>

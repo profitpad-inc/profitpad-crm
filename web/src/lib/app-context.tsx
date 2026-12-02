@@ -54,7 +54,13 @@ interface AppState {
   logo: string | null;
   setLogo: (logo: string | null) => void;
   signOut: () => void;
-  toast: (message?: string) => void;
+  // a short note at the bottom of the screen; an action adds a button (Undo)
+  // and keeps the note up a little longer so there is time to press it
+  toast: (message?: string, opts?: ToastOptions) => void;
+}
+
+export interface ToastOptions {
+  action?: { label: string; run: () => void };
 }
 
 export interface NavPreview {
@@ -96,14 +102,22 @@ export function AppProvider({ me, onSignOut, children }: { me: Me; onSignOut: ()
   const [logo, setLogo] = useState<string | null>(null);
   const [ready, setReady] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [toastAction, setToastAction] = useState<ToastOptions['action'] | null>(null);
   const timerRef = useRef<number | null>(null);
 
-  const toast = useCallback((msg = 'Saved') => {
+  const toast = useCallback((msg = 'Saved', opts?: ToastOptions) => {
     if (timerRef.current) window.clearTimeout(timerRef.current);
     setToastMessage(msg);
+    setToastAction(opts?.action ?? null);
     timerRef.current = window.setTimeout(() => {
       setToastMessage(null);
-    }, 2200);
+      setToastAction(null);
+    }, opts?.action ? 6000 : 2200);
+  }, []);
+  const closeToast = useCallback(() => {
+    if (timerRef.current) window.clearTimeout(timerRef.current);
+    setToastMessage(null);
+    setToastAction(null);
   }, []);
 
   useEffect(() => {
@@ -181,9 +195,24 @@ export function AppProvider({ me, onSignOut, children }: { me: Me; onSignOut: ()
       {children}
       {toastMessage &&
         createPortal(
-          <div className="toast" role="status" aria-live="polite" onClick={() => setToastMessage(null)}>
+          <div className="toast" role="status" aria-live="polite" onClick={closeToast}>
             <Check size={16} className="toast-icon" />
             <span>{toastMessage}</span>
+            {toastAction && (
+              <button
+                type="button"
+                className="toast-action"
+                onClick={(e) => {
+                  // the toast closes on any click; run the action first, then close it
+                  e.stopPropagation();
+                  const run = toastAction.run;
+                  closeToast();
+                  run();
+                }}
+              >
+                {toastAction.label}
+              </button>
+            )}
           </div>,
           document.body
         )}

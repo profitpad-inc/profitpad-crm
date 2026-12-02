@@ -19,7 +19,8 @@ function link(k: string, url: string, label: ReactNode, onLink: OnLink): ReactNo
   return <a key={k} href={url} target="_blank" rel="noopener noreferrer">{label}</a>;
 }
 
-function inline(text: string, key = 'i', onLink?: OnLink): ReactNode[] {
+// Exported for one line of text with no blocks (MentionText: notes and comments).
+export function inline(text: string, key = 'i', onLink?: OnLink): ReactNode[] {
   const out: ReactNode[] = [];
   const re = /(`[^`]+`)|(\*\*[^*]+?\*\*|__[^_]+?__)|(~~[^~]+?~~)|(\[[^\]]+\]\([^)\s]+\))|(\*[^*\s][^*]*?\*|\b_[^_\s][^_]*?_\b)|(https?:\/\/[^\s<>()]+[^\s<>().,;:!?'"])/g;
   let last = 0;

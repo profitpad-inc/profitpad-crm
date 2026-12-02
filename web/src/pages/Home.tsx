@@ -1,18 +1,391 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronRight } from 'lucide-react';
-import { api, type SearchResult } from '../lib/api';
+import { AtSign, Briefcase, Check, CheckSquare, Clock, X } from 'lucide-react';
+import { api, can, getSchema, type CrmRecord, type ObjectDef, type Property, type SearchResult } from '../lib/api';
 import { useApp } from '../lib/app-context';
-import { objectIcon } from '../lib/display';
+import { formatValue, objectIcon, recordName } from '../lib/display';
 import { useIsMobile } from '../lib/use-mobile';
+import { onRecentChange, recentVisits, type RecentVisit } from '../lib/recent';
+import { scrollToSection } from '../lib/nav';
+import { Loading } from '../components/Loading';
+import { EmptyState } from '../components/settings';
+import '../home.css';
 
-// Placeholder home: record counts for the objects in the user's menu.
+// Home: a place to start the day. The greeting, then cards across the full
+// width: your open tasks (due first, with one-click complete), your open deals
+// by stage, the records you looked at last (kept in this browser, lib/recent.ts)
+// and unread mentions. The objects in the menu sit in one slim row of counts
+// at the bottom. On a first visit a short "get started" card offers three
+// links, until it is dismissed (remembered in this browser).
+
+const WELCOME_KEY = 'pcrm.home.welcomeDismissed';
+const TASK_LIMIT = 8;
+const DEAL_LIMIT = 100;
+const DEALS_PER_STAGE = 3;
+
+const first = (v: unknown): string | null => {
+  const x = Array.isArray(v) ? v[0] : v;
+  return x === null || x === undefined || x === '' ? null : String(x);
+};
+
 export function Home() {
   const { me, nav, objectByName } = useApp();
   const objects = [...new Set(nav.flatMap((i) => (i.type === 'section' ? i.items : [i])).filter((i) => i.type === 'object').map((i) => (i as { object: string }).object))]
     .filter((o) => objectByName.has(o));
-  const [counts, setCounts] = useState<Record<string, number>>({});
+  const userId = me.user?.id ?? null;
 
+  const firstName = me.user?.first_name || me.user?.name?.split(' ')[0];
+  const mobile = useIsMobile();
+  const today = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
+  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+  return (
+    <div className="page home">
+      <header className="home-head">
+        <div className="home-date">{today}</div>
+        <h1 className="page-title">{firstName ? `Welcome back, ${firstName}` : 'Welcome'}</h1>
+        {!mobile && <p className="muted">Press <kbd>{mac ? '⌘' : 'Ctrl'}</kbd> <kbd>K</kbd> to search records, pages and actions, or <kbd>?</kbd> for every shortcut.</p>}
+      </header>
+      {!me.is_admin && me.readable_objects.length === 0 && (
+        <div className="callout">You don’t have access to anything yet. Ask an admin to give you a role.</div>
+      )}
+      {me.user && <WelcomeCard />}
+      <div className="home-grid">
+        {userId && objectByName.has('tasks') && <TasksCard userId={userId} />}
+        {userId && objectByName.has('deals') && <DealsCard userId={userId} />}
+        <RecentCard />
+        {me.user && <MentionsCard />}
+      </div>
+      {objects.length > 0 && <ObjectCounts objects={objects} />}
+    </div>
+  );
+}
+
+// A Home card: a title with an optional link on the right, then its content
+function Card({ title, icon, link, children }: { title: string; icon: ReactNode; link?: { to: string; label: string }; children: ReactNode }) {
+  return (
+    <section className="home-card">
+      <div className="home-card-head">
+        <h2>{icon}{title}</h2>
+        {link && <Link to={link.to} className="home-card-link">{link.label}</Link>}
+      </div>
+      <div className="home-card-body">{children}</div>
+    </section>
+  );
+}
+
+// First day: three things worth doing, dismissible for good (in this browser)
+function WelcomeCard() {
+  const { me, objectByName } = useApp();
+  const [dismissed, setDismissed] = useState(() => {
+    try { return localStorage.getItem(WELCOME_KEY) === '1'; } catch { return false; }
+  });
+  if (dismissed) return null;
+  function dismiss() {
+    setDismissed(true);
+    try { localStorage.setItem(WELCOME_KEY, '1'); } catch { /* shows again next time */ }
+  }
+  const canImport = objectByName.has('contacts') && can(me, 'import');
+  return (
+    <section className="home-welcome" aria-label="Get started">
+      <div className="home-welcome-text">
+        <h2>Get started</h2>
+        <p className="muted">Three things that make the CRM useful from day one.</p>
+      </div>
+      <ol className="home-welcome-steps">
+        {canImport && <li><Link to="/objects/contacts?import=1">Import your contacts</Link></li>}
+        <li><Link to="/settings/calendars">Connect your calendar</Link></li>
+        <li><Link to="/settings#email-signature" onClick={() => scrollToSection('email-signature', 'Email signature')}>Set your email signature</Link></li>
+      </ol>
+      <button type="button" className="icon-btn home-welcome-close" onClick={dismiss} aria-label="Dismiss get started" title="Dismiss">
+        <X size={16} />
+      </button>
+    </section>
+  );
+}
+
+// "See all": the table with the card's own filters, so its count matches
+function seeAll(object: string, filters: Record<string, unknown>[]): string {
+  return `/objects/${object}?filters=${encodeURIComponent(JSON.stringify([filters]))}`;
+}
+
+// Open tasks assigned to me, the soonest due first; the round button completes one
+function TasksCard({ userId }: { userId: string }) {
+  const { toast } = useApp();
+  const [data, setData] = useState<{ schema: ObjectDef; done: string | null; rows: CrmRecord[]; total: number; filters: Record<string, unknown>[] } | null>(null);
+  const [error, setError] = useState(false);
+
+  const load = useCallback(async () => {
+    try {
+      const schema = await getSchema('tasks');
+      const status = schema.properties.find((p) => p.api_name === 'status');
+      // the "completed" choice, by its value or its label
+      const done = status?.dropdown_options?.find((o) => o.api_value === 'completed' || /^complete/i.test(o.label))?.api_value ?? null;
+      const has = (n: string) => schema.properties.some((p) => p.api_name === n);
+      const filters: Record<string, unknown>[] = [{ property: 'owner', operator: 'in', values: [userId] }];
+      if (done) filters.push({ property: 'status', operator: 'not_in', values: [done] });
+      const res = await api<SearchResult>('QUERY', '/v1/objects/tasks/search', {
+        filter_groups: [{ filters }],
+        sorts: has('due_at') ? [{ property: 'due_at', direction: 'asc' }] : undefined,
+        limit: TASK_LIMIT,
+        properties: ['name', 'subject', 'due_at', 'status', 'priority'].filter(has)
+      });
+      setData({ schema, done, rows: res.results, total: res.total, filters });
+    } catch {
+      setError(true);
+    }
+  }, [userId]);
+  useEffect(() => { void load(); }, [load]);
+
+  async function complete(task: CrmRecord) {
+    if (!data?.done) return;
+    // gone from the list at once; put back if the save fails
+    setData((d) => d && { ...d, rows: d.rows.filter((r) => r.id !== task.id), total: d.total - 1 });
+    try {
+      await api('PATCH', `/v1/objects/tasks/${task.id}`, { properties: { status: data.done } });
+      toast('Task completed');
+    } catch {
+      toast('Could not complete the task. Try again.');
+      void load();
+    }
+  }
+
+  const dueProp = data?.schema.properties.find((p) => p.api_name === 'due_at');
+  const now = Date.now();
+  return (
+    <Card title="Your tasks" icon={<CheckSquare size={16} strokeWidth={1.75} />} link={data && data.total > 0 ? { to: seeAll('tasks', data.filters), label: `See all ${data.total.toLocaleString()}` } : undefined}>
+      {error ? <p className="muted">Your tasks could not be loaded. Reload the page to try again.</p>
+        : !data ? <Loading />
+          : data.rows.length === 0 ? (
+            <EmptyState compact title="No open tasks" action={<Link to="/objects/tasks?create=1" className="btn small">Create task</Link>}>
+              Tasks assigned to you show here, the soonest due first.
+            </EmptyState>
+          ) : (
+            <ul className="home-list">
+              {data.rows.map((t) => {
+                const due = first(t.properties.due_at);
+                const overdue = !!due && new Date(due).getTime() < now;
+                return (
+                  <li key={t.id} className="home-task">
+                    {data.done && data.schema.permissions.edit && (
+                      <button type="button" className="home-task-check" onClick={() => void complete(t)} aria-label={`Complete ${recordName(t)}`} title="Mark as completed">
+                        <Check size={14} strokeWidth={2.25} />
+                      </button>
+                    )}
+                    <Link to={`/objects/tasks/${t.id}`} className="home-list-main">
+                      <span className="home-list-label">{recordName(t)}</span>
+                      {due && dueProp && <span className={`home-list-detail${overdue ? ' overdue' : ''}`}>{overdue ? 'Overdue, ' : 'Due '}{formatValue(dueProp, due)}</span>}
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+    </Card>
+  );
+}
+
+// An amount in a currency, or plain when the currency is unknown
+function money(amount: number, currency: string | null, amountProp: Property | undefined): string {
+  if (currency && /^[A-Z]{3}$/.test(currency)) {
+    try {
+      return amount.toLocaleString(undefined, { style: 'currency', currency, maximumFractionDigits: 2 });
+    } catch {
+      // an unknown code: shown plain below
+    }
+  }
+  return amountProp ? formatValue(amountProp, amount) : amount.toLocaleString();
+}
+
+// My open deals (closed stages left out), grouped by stage in pipeline order, with totals
+function DealsCard({ userId }: { userId: string }) {
+  const [data, setData] = useState<{ schema: ObjectDef; rows: CrmRecord[]; total: number; filters: Record<string, unknown>[] } | null>(null);
+  const [error, setError] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void (async () => {
+      try {
+        const schema = await getSchema('deals');
+        const has = (n: string) => schema.properties.some((p) => p.api_name === n);
+        const stage = schema.properties.find((p) => p.api_name === 'stage');
+        const closed = (stage?.dropdown_options ?? []).filter((o) => o.is_closed).map((o) => o.api_value);
+        const filters: Record<string, unknown>[] = [{ property: 'owner', operator: 'in', values: [userId] }];
+        if (closed.length) filters.push({ property: 'stage', operator: 'not_in', values: closed });
+        const res = await api<SearchResult>('QUERY', '/v1/objects/deals/search', {
+          filter_groups: [{ filters }],
+          sorts: has('close_date') ? [{ property: 'close_date', direction: 'asc' }] : undefined,
+          limit: DEAL_LIMIT,
+          properties: ['name', 'amount', 'stage', 'currency', 'close_date'].filter(has)
+        });
+        if (!cancelled) setData({ schema, rows: res.results, total: res.total, filters });
+      } catch {
+        if (!cancelled) setError(true);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [userId]);
+
+  const stageProp = data?.schema.properties.find((p) => p.api_name === 'stage');
+  const amountProp = data?.schema.properties.find((p) => p.api_name === 'amount');
+  // stages in pipeline order (by display order), unknown or empty stages last
+  const order = new Map((stageProp?.dropdown_options ?? []).map((o) => [o.api_value, o.display_order]));
+  const groups = new Map<string, CrmRecord[]>();
+  for (const d of data?.rows ?? []) {
+    const s = first(d.properties.stage) ?? '';
+    groups.set(s, [...(groups.get(s) ?? []), d]);
+  }
+  const stages = [...groups.keys()].sort((a, b) => (order.get(a) ?? 1e9) - (order.get(b) ?? 1e9));
+  // a stage's total, one figure per currency
+  const totals = (deals: CrmRecord[]) => {
+    const sums = new Map<string, number>();
+    for (const d of deals) {
+      const n = Number(first(d.properties.amount));
+      if (!Number.isFinite(n) || first(d.properties.amount) === null) continue;
+      const c = first(d.properties.currency) ?? '';
+      sums.set(c, (sums.get(c) ?? 0) + n);
+    }
+    return [...sums].map(([c, n]) => money(n, c || null, amountProp)).join(' + ');
+  };
+
+  return (
+    <Card title="Your open deals" icon={<Briefcase size={16} strokeWidth={1.75} />} link={data && data.total > 0 ? { to: seeAll('deals', data.filters), label: `See all ${data.total.toLocaleString()}` } : undefined}>
+      {error ? <p className="muted">Your deals could not be loaded. Reload the page to try again.</p>
+        : !data ? <Loading />
+          : data.rows.length === 0 ? (
+            <EmptyState compact title="No open deals" action={<Link to="/objects/deals?create=1" className="btn small">Create deal</Link>}>
+              Deals you own that are not yet won or lost show here, by stage.
+            </EmptyState>
+          ) : (
+            <div className="home-stages">
+              {stages.map((s) => {
+                const deals = groups.get(s) ?? [];
+                const sum = totals(deals);
+                return (
+                  <div key={s} className="home-stage">
+                    <div className="home-stage-head">
+                      <span>{s && stageProp ? formatValue(stageProp, s) : 'No stage'} <span className="muted">{deals.length}</span></span>
+                      {sum && <span className="home-stage-sum">{sum}</span>}
+                    </div>
+                    <ul className="home-list">
+                      {deals.slice(0, DEALS_PER_STAGE).map((d) => {
+                        const amount = first(d.properties.amount);
+                        return (
+                          <li key={d.id}>
+                            <Link to={`/objects/deals/${d.id}`} className="home-list-main row">
+                              <span className="home-list-label">{recordName(d)}</span>
+                              {amount !== null && <span className="home-list-amount">{money(Number(amount), first(d.properties.currency), amountProp)}</span>}
+                            </Link>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    {deals.length > DEALS_PER_STAGE && <div className="muted home-more">and {deals.length - DEALS_PER_STAGE} more</div>}
+                  </div>
+                );
+              })}
+              {data.total > data.rows.length && <div className="muted home-more">Showing the {data.rows.length} closing soonest.</div>}
+            </div>
+          )}
+    </Card>
+  );
+}
+
+// The records opened last in this browser
+function RecentCard() {
+  const { objectByName } = useApp();
+  const [visits, setVisits] = useState<RecentVisit[]>(recentVisits);
+  useEffect(() => onRecentChange(() => setVisits(recentVisits())), []);
+  const shown = visits.filter((v) => objectByName.has(v.object) || v.object === 'lists').slice(0, 8);
+  return (
+    <Card title="Recently viewed" icon={<Clock size={16} strokeWidth={1.75} />}>
+      {shown.length === 0 ? (
+        <EmptyState compact title="Nothing yet">Records you open show here, so you can get back to them in one click.</EmptyState>
+      ) : (
+        <ul className="home-list">
+          {shown.map((v) => {
+            const Icon = objectIcon(v.object);
+            return (
+              <li key={v.path}>
+                <Link to={v.path} className="home-list-main row">
+                  <Icon size={16} strokeWidth={1.75} className="home-list-icon" />
+                  <span className="home-list-label">{v.label}</span>
+                  <span className="home-list-detail">{objectByName.get(v.object)?.label_singular ?? 'List'}</span>
+                </Link>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
+interface Mention {
+  kind: 'note' | 'comment';
+  note_id?: string;
+  comment_id?: string;
+  activity: { object: string; object_type_id: string; id: string };
+  created_at: string;
+  mentioned_by: { id: string; name: string | null } | null;
+  excerpt: string;
+  record: { object: string; label: string; id: string; name: string | null } | null;
+}
+
+// objects listed in a record's activity stream (the same list as MentionsMenu)
+const STREAM_OBJECTS = ['calls', 'emails', 'notes', 'tasks', 'form_submissions'];
+// where a mention opens: the same place as in the sidebar's Mentions list
+function mentionLink(m: Mention): string {
+  const a = m.activity;
+  const comment = m.kind === 'comment' ? `comment=${m.comment_id}` : '';
+  if (m.record && STREAM_OBJECTS.includes(a.object)) return `/objects/${m.record.object}/${m.record.id}?${a.object_type_id}=${a.id}${comment ? `&${comment}` : ''}`;
+  return `/objects/${a.object}/${a.id}${comment ? `?${comment}` : ''}`;
+}
+
+const ago = (iso: string) => {
+  const s = (Date.now() - new Date(iso).getTime()) / 1000;
+  if (s < 60) return 'just now';
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+};
+
+// Unread mentions (notes and comments someone tagged me in)
+function MentionsCard() {
+  const [list, setList] = useState<Mention[] | null>(null);
+  const [error, setError] = useState(false);
+  useEffect(() => {
+    api<{ results: Mention[] }>('GET', '/v1/me/mentions?unread=1')
+      .then((r) => setList(r.results))
+      .catch(() => setError(true));
+  }, []);
+  // a bare API key has no mentions: no card
+  if (error) return null;
+  return (
+    <Card title="Mentions" icon={<AtSign size={16} strokeWidth={1.75} />}>
+      {!list ? <Loading />
+        : list.length === 0 ? (
+          <EmptyState compact title="No unread mentions">When someone tags you with @ in a note or a comment, it shows here.</EmptyState>
+        ) : (
+          <ul className="home-list">
+            {list.slice(0, 5).map((m) => (
+              <li key={m.comment_id ?? m.note_id}>
+                <Link to={mentionLink(m)} className="home-list-main">
+                  <span className="home-list-label">{m.mentioned_by?.name ?? 'Someone'} on {m.record?.name ?? m.record?.label ?? 'a record'}</span>
+                  <span className="home-list-detail">{m.excerpt} · {ago(m.created_at)}</span>
+                </Link>
+              </li>
+            ))}
+            {list.length > 5 && <li className="muted home-more">and {list.length - 5} more in Mentions, at the bottom of the menu</li>}
+          </ul>
+        )}
+    </Card>
+  );
+}
+
+// The objects in the menu with their record counts, in one slim row
+function ObjectCounts({ objects }: { objects: string[] }) {
+  const { objectByName } = useApp();
+  const [counts, setCounts] = useState<Record<string, number>>({});
   useEffect(() => {
     objects.forEach((o) =>
       api<SearchResult>('QUERY', `/v1/objects/${o}/search`, { limit: 1, properties: ['name'] })
@@ -20,41 +393,18 @@ export function Home() {
         .catch(() => undefined)
     );
   }, [objects.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const first = me.user?.first_name || me.user?.name?.split(' ')[0];
-  const mobile = useIsMobile();
-  const today = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
-  const mac = /Mac|iPhone|iPad/.test(navigator.platform);
   return (
-    <>
-      <div className="page home">
-        <header className="home-head">
-          <div className="home-date">{today}</div>
-          <h1 className="page-title">{first ? `Welcome back, ${first}` : 'Welcome'}</h1>
-          {!mobile && <p className="muted">Press <kbd>{mac ? '⌘' : 'Ctrl'}</kbd> <kbd>K</kbd> to search every record.</p>}
-        </header>
-        {!me.is_admin && me.readable_objects.length === 0 && (
-          <div className="callout">You don’t have access to anything yet. Ask an admin to give you a role.</div>
-        )}
-        {objects.length > 0 && (
-          <section className="home-section">
-            <h2>Your objects</h2>
-            <div className="object-list">
-              {objects.map((o) => {
-                const Icon = objectIcon(o);
-                return (
-                  <Link key={o} to={`/objects/${o}`} className="object-row">
-                    <span className="object-row-icon"><Icon size={18} strokeWidth={1.75} /></span>
-                    <span className="object-row-label">{objectByName.get(o)?.label_plural}</span>
-                    <span className="object-row-count">{counts[o]?.toLocaleString() ?? ''}</span>
-                    <ChevronRight size={16} className="object-row-go" />
-                  </Link>
-                );
-              })}
-            </div>
-          </section>
-        )}
-      </div>
-    </>
+    <section className="home-objects" aria-label="Your objects">
+      {objects.map((o) => {
+        const Icon = objectIcon(o);
+        return (
+          <Link key={o} to={`/objects/${o}`} className="home-object">
+            <Icon size={16} strokeWidth={1.75} />
+            <span>{objectByName.get(o)?.label_plural}</span>
+            <span className="home-object-count">{counts[o]?.toLocaleString() ?? ''}</span>
+          </Link>
+        );
+      })}
+    </section>
   );
 }

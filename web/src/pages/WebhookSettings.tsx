@@ -13,6 +13,8 @@ import { confirmDialog } from '../components/confirm';
 import { SaveHint } from '../components/SaveHint';
 import { CodeBlock } from '../components/CodeBlock';
 import { useDirty } from '../lib/use-dirty';
+import { friendlyDate } from '../lib/date-format';
+import '../settings-access.css';
 
 // Settings → Webhooks (admins, migration 0038): endpoints that receive record
 // events as signed JSON POSTs, their subscriptions (object, event, optional
@@ -93,7 +95,8 @@ const PROPERTY_EVENTS: EventName[] = ['property_changed', 'property_cleared'];
 const MAX_SEND_PROPERTIES = 3;
 const ASSOCIATION_EVENTS: EventName[] = ['association_added', 'association_removed'];
 
-const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '');
+// "Dec 2, 2026, 1:29 AM", the app's one date and time format
+const when = (iso: string | null) => (iso ? friendlyDate(iso, true) : '');
 
 interface EndpointDraft {
   editing: number | null;
@@ -172,7 +175,7 @@ export function WebhookSettings() {
         setSecret({ endpoint: out.id, value: out.signing_secret, fresh: true });
       }
       setEndpointDraft(null);
-    }, d.editing ? 'Endpoint saved' : 'Endpoint added');
+    }, d.editing ? 'Endpoint saved' : 'Endpoint created');
   }
 
   async function sendTest(e: Endpoint) {
@@ -216,7 +219,7 @@ export function WebhookSettings() {
         subscriptions: an object, an event, optional WHERE conditions on the record and up to 3 property values to send. An admin's AI can
         add and change webhooks through the MCP server.
       </>}
-      actions={!d && <button className="btn primary" onClick={newEndpoint}><Plus size={14} /> New endpoint</button>}
+      actions={!d && <button className="btn primary" onClick={newEndpoint}><Plus size={14} /> Create endpoint</button>}
     >
       {error && <div className="error">{error}</div>}
 
@@ -236,7 +239,7 @@ export function WebhookSettings() {
           footer={<>
             <SaveHint missing={[!d.name.trim() && 'a name', !d.url.trim() && 'a URL', secretMissing && 'the secret value', !batchOk && 'a batch size from 1 to 1000']} />
             <button className="btn" type="button" onClick={() => setEndpointDraft(null)}>Cancel</button>
-            <button className="btn primary" type="submit" disabled={(!!d.editing && !endpointDirty) || !d.name.trim() || !d.url.trim() || secretMissing || !batchOk}>{d.editing ? 'Save' : 'Add endpoint'}</button>
+            <button className="btn primary" type="submit" disabled={(!!d.editing && !endpointDirty) || !d.name.trim() || !d.url.trim() || secretMissing || !batchOk}>{d.editing ? 'Save' : 'Create endpoint'}</button>
           </>}
         >
           <div className="field-row">
@@ -270,7 +273,7 @@ export function WebhookSettings() {
 
       {!list && !error && <TableSkeleton rows={3} />}
       {list && list.length === 0 && !d && (
-        <EmptyState icon={<Webhook size={18} />} title="No webhook endpoints yet" action={<button className="btn primary" onClick={newEndpoint}>New endpoint</button>}>
+        <EmptyState icon={<Webhook size={18} />} title="No webhook endpoints yet" action={<button className="btn primary" onClick={newEndpoint}>Create endpoint</button>}>
           Add the address of a service, such as an n8n webhook, then subscribe it to the record events it should receive.
         </EmptyState>
       )}

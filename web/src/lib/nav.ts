@@ -1,6 +1,6 @@
 import type { Location } from 'react-router-dom';
 import { IdCard, type LucideIcon } from 'lucide-react';
-import type { CustomViewSummary, NavItem, ObjectSummary } from './api';
+import { can, type CustomViewSummary, type Me, type NavItem, type ObjectSummary, type RolePermission } from './api';
 import { HomeIcon, objectIcon, type ObjectIconComponent } from './display';
 import { DEFAULT_VIEW_ICON } from './lucide-icons';
 
@@ -48,4 +48,98 @@ export function isNavActive(item: NavItem, location: Location): boolean {
 export function navHolds(item: NavItem, location: Location): boolean {
   if (item.type === 'section') return item.items.some((child) => navHolds(child, location));
   return isNavActive(item, location);
+}
+
+// Every menu link, sections opened up (dividers and links this user cannot open left out)
+export function flatNavLinks(items: NavItem[], objectByName: Map<string, ObjectSummary>, customViews: CustomViewSummary[]): NavLinkTarget[] {
+  const out: NavLinkTarget[] = [];
+  for (const item of items) {
+    if (item.type === 'section') out.push(...flatNavLinks(item.items, objectByName, customViews));
+    else {
+      const link = navLink(item, objectByName, customViews);
+      if (link) out.push(link);
+    }
+  }
+  return out;
+}
+
+// Every Settings page by name, for the search palette's "Go to" group. Mirrors GROUPS in
+// pages/Settings.tsx (keep the two in step); gate says who sees the page there.
+// keywords: other words people type when looking for it.
+export type SettingsGate = 'all' | 'user' | 'admin' | 'nav' | 'knowledge' | 'automations' | RolePermission[];
+export interface SettingsPageLink { path: string; label: string; gate: SettingsGate; keywords?: string }
+export const SETTINGS_PAGES: SettingsPageLink[] = [
+  { path: '', label: 'Account', gate: 'all', keywords: 'profile name photo notifications sign out' },
+  { path: 'connected-apps', label: 'Connected apps', gate: 'all', keywords: 'claude mcp oauth' },
+  { path: 'calendars', label: 'Calendars', gate: 'user', keywords: 'google outlook connect calendar' },
+  { path: 'snippets', label: 'Snippets', gate: 'all', keywords: 'canned text' },
+  { path: 'navigation', label: 'Navigation menus', gate: 'nav', keywords: 'sidebar hotbar menu' },
+  { path: 'theme', label: 'Branding', gate: 'admin', keywords: 'theme logo colors colours' },
+  { path: 'knowledge', label: 'Knowledge base', gate: 'knowledge', keywords: 'articles help' },
+  { path: 'objects', label: 'Objects', gate: 'admin', keywords: 'custom objects' },
+  { path: 'properties', label: 'Properties', gate: ['properties'], keywords: 'fields columns' },
+  { path: 'option-lists', label: 'Option lists', gate: ['properties'], keywords: 'dropdown choices' },
+  { path: 'association-labels', label: 'Association labels', gate: ['properties'], keywords: 'associations' },
+  { path: 'calculations', label: 'Calculations', gate: ['properties'], keywords: 'formula' },
+  { path: 'currencies', label: 'Currencies', gate: 'admin', keywords: 'exchange rates money' },
+  { path: 'imports', label: 'Imports and exports', gate: 'all', keywords: 'import export csv history' },
+  { path: 'automations', label: 'Automation settings', gate: 'automations', keywords: 'workflows' },
+  { path: 'users', label: 'Users', gate: ['users', 'roles'], keywords: 'people team invite' },
+  { path: 'roles', label: 'Roles', gate: ['roles'], keywords: 'permissions access' },
+  { path: 'owner-rotations', label: 'Owner rotations', gate: ['owner_rotations'], keywords: 'round robin assign' },
+  { path: 'connections', label: 'Connections', gate: ['integrations'], keywords: 'integrations' },
+  { path: 'email', label: 'Sending email', gate: ['integrations'], keywords: 'postmark smtp' },
+  { path: 'notification-emails', label: 'Notification emails', gate: ['integrations'] },
+  { path: 'mailboxes', label: 'Mailboxes', gate: ['integrations'], keywords: 'inbox email logging' },
+  { path: 'meetings', label: 'Meetings', gate: ['integrations'], keywords: 'zoom video' },
+  { path: 'payments', label: 'Payments', gate: ['integrations'], keywords: 'stripe' },
+  { path: 'embed-domains', label: 'Embed domains', gate: ['integrations'] },
+  { path: 'webhooks', label: 'Webhooks', gate: ['integrations'] },
+  { path: 'inbound-webhooks', label: 'Inbound webhooks', gate: ['integrations'] },
+  { path: 'card-scanner', label: 'Card scanner settings', gate: ['integrations'], keywords: 'business card' },
+  { path: 'address-autocomplete', label: 'Address autocomplete', gate: ['integrations'] },
+  { path: 'security', label: 'Security', gate: ['security_log'], keywords: 'strict mode backups' },
+  { path: 'api-keys', label: 'API keys', gate: ['api_keys'], keywords: 'tokens' },
+  { path: 'security-log', label: 'Security log', gate: ['security_log'], keywords: 'audit' }
+];
+
+// Whether this user sees a Settings page (the same test as pages/Settings.tsx)
+export function settingsAllowed(gate: SettingsGate, me: Me, navCanEdit: boolean, objects: ObjectSummary[]): boolean {
+  if (gate === 'all') return true;
+  if (Array.isArray(gate)) return gate.some((x) => can(me, x));
+  if (gate === 'automations') return objects.some((o) => o.api_name === 'automations');
+  if (gate === 'user') return !!me.user;
+  if (gate === 'nav') return me.is_admin || navCanEdit;
+  if (gate === 'knowledge') return me.is_admin || (me.knowledge_access ?? 'read') !== 'none';
+  return me.is_admin;
+}
+
+// Sections inside Settings > Account that people look for by name. The page is
+// opened and then scrolled to the section: by its id when the page gives it one,
+// else by its heading's text.
+export const ACCOUNT_SECTIONS = [
+  { id: 'appearance', label: 'Appearance', heading: 'Appearance', keywords: 'dark mode light mode theme' },
+  { id: 'email-signature', label: 'Email signature', heading: 'Email signature', keywords: 'signature sign-off' },
+  { id: 'notifications', label: 'Notifications', heading: 'Notifications', keywords: 'alerts' }
+] as const;
+
+// Scrolls to a section of the page once it has drawn (tries for about two seconds)
+export function scrollToSection(id: string, heading: string): void {
+  let tries = 0;
+  const find = (): HTMLElement | null => {
+    const byId = document.getElementById(id);
+    if (byId) return byId;
+    const headings = document.querySelectorAll<HTMLElement>('.main h1, .main h2, .main h3, .main label');
+    for (const h of headings) if (h.textContent?.trim().toLowerCase() === heading.toLowerCase()) return h;
+    return null;
+  };
+  const tick = () => {
+    const el = find();
+    if (el) {
+      el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+      return;
+    }
+    if (++tries < 20) window.setTimeout(tick, 100);
+  };
+  window.setTimeout(tick, 50);
 }

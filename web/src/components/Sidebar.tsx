@@ -1,11 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type RefObject } from 'react';
 import type { LucideProps } from 'lucide-react';
-import { Link } from 'react-router-dom';
-import { ChevronDown, ChevronRight, Ellipsis, Eye, Folder, PanelLeftClose, PanelLeftOpen, Search } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import { Link, useLocation } from 'react-router-dom';
+import { ChevronDown, ChevronRight, Ellipsis, Eye, Folder, Keyboard, LogOut, PanelLeftClose, PanelLeftOpen, Search, Settings as SettingsIcon } from 'lucide-react';
 import { useApp } from '../lib/app-context';
 import type { NavItem } from '../lib/api';
 import { MORE_OFF, moreGroups, objectIcon } from '../lib/display';
-import { isNavActive, navHolds, navLink } from '../lib/nav';
+import { flatNavLinks, isNavActive, navHolds, navLink } from '../lib/nav';
+import type { ColorMode } from '../lib/theme';
 import { FRESH_TRAIL, useNavPlace } from '../lib/trail';
 import { DEFAULT_VIEW_ICON, ViewIcon } from '../lib/lucide-icons';
 import { onFrameFocus } from '../lib/frame-focus';
@@ -13,6 +15,8 @@ import { SearchPalette } from './SearchPalette';
 import { BrandMark } from './Logo';
 import { MentionsButton } from './MentionsMenu';
 import { UserAvatar } from './UserAvatar';
+import { ShortcutsHost, openShortcuts } from './ShortcutsSheet';
+import '../nav.css';
 
 const EXPANDED_KEY = 'pcrm.sidebarExpanded';
 
@@ -54,6 +58,8 @@ export function Sidebar({ variant = 'rail' }: { variant?: 'rail' | 'drawer' }) {
   const closeFlyout = () => setFlyout(null);
   // where the menu shows you: this page, or the menu page you came from
   const location = useNavPlace(nav);
+  const navRef = useRef<HTMLElement>(null);
+  useTruncatedTitles(navRef, expanded, [nav, customViews, objects]);
 
   useEffect(() => {
     try {
@@ -75,6 +81,10 @@ export function Sidebar({ variant = 'rail' }: { variant?: 'rail' | 'drawer' }) {
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [drawer]);
+
+  // a page reached through More (an object that is in no menu item): More shows as the place you are
+  const pageObject = /^\/objects\/([^/]+)/.exec(location.pathname)?.[1];
+  const inMore = !!pageObject && moreObjects.includes(pageObject) && !nav.some((item) => navHolds(item, location));
 
   const userName = me.user?.name || [me.user?.first_name, me.user?.last_name].filter(Boolean).join(' ') || me.key_name;
   function renderItem(item: NavItem, key: string) {
@@ -117,7 +127,7 @@ export function Sidebar({ variant = 'rail' }: { variant?: 'rail' | 'drawer' }) {
 
   return (
     <>
-      <nav className={`sidebar${expanded ? ' expanded' : ''}${drawer ? ' drawer-menu' : ''}`}>
+      <nav ref={navRef} className={`sidebar${expanded ? ' expanded' : ''}${drawer ? ' drawer-menu' : ''}`}>
         <div className="sidebar-top">
           <Link to={startTo} state={FRESH_TRAIL} className="logo" title="ProfitPad CRM" aria-label="ProfitPad CRM"><BrandMark src={logo} size={28} /></Link>
           <button className="nav-item" onClick={() => setSearchOpen(true)} title={expanded ? undefined : 'Search (⌘K)'}>
@@ -133,7 +143,7 @@ export function Sidebar({ variant = 'rail' }: { variant?: 'rail' | 'drawer' }) {
         )}
         <div className="sidebar-items">
           {nav.map((item, i) => renderItem(item, String(i)))}
-          {!moreOff && <button className={`nav-item${moreOpen ? ' active' : ''}`} onClick={(e) => toggleFlyout('more', e.currentTarget)} onMouseEnter={hoverFlyout('more')} aria-label={expanded ? undefined : 'More'} aria-expanded={moreOpen} data-flyout-toggle>
+          {!moreOff && <button className={`nav-item${moreOpen || inMore ? ' active' : ''}`} onClick={(e) => toggleFlyout('more', e.currentTarget)} onMouseEnter={hoverFlyout('more')} aria-label={expanded ? undefined : 'More'} aria-expanded={moreOpen} data-flyout-toggle>
             <Ellipsis size={20} strokeWidth={1.75} />
             {expanded && (
               <>
@@ -142,7 +152,7 @@ export function Sidebar({ variant = 'rail' }: { variant?: 'rail' | 'drawer' }) {
               </>
             )}
           </button>}
-          {!moreOff && drawer && moreOpen && <InlineMore objects={moreObjects} />}
+          {!moreOff && drawer && moreOpen && <InlineMore objects={moreObjects} pinned={flatNavLinks(nav, objectByName, customViews).map((l) => l.to)} />}
         </div>
         <div className="sidebar-bottom">
           {me.user && <MentionsButton expanded={expanded} sheet={drawer} />}
@@ -152,12 +162,10 @@ export function Sidebar({ variant = 'rail' }: { variant?: 'rail' | 'drawer' }) {
               {expanded && <span>Collapse</span>}
             </button>
           )}
-          <Link to="/settings" state={FRESH_TRAIL} className="avatar-btn" title={`${userName} · Settings`}>
-            <UserAvatar userId={me.user?.id} name={userName} className="avatar" />
-            {expanded && <span className="avatar-name">{userName}</span>}
-          </Link>
+          <UserMenu userName={userName} expanded={expanded} drawer={drawer} />
         </div>
       </nav>
+      {!drawer && <ShortcutsHost />}
       {!drawer && flyout && (flyout.key === 'more'
         ? !moreOff && <MoreMenu objects={moreObjects} anchorTop={flyout.top} onClose={closeFlyout} />
         : <SectionMenu section={nav[Number(flyout.key)]} anchorTop={flyout.top} onClose={closeFlyout} />)}
@@ -196,9 +204,14 @@ function useMoreLinkGroups(objects: string[]): MoreLinkGroup[] {
   return groups;
 }
 
-// Drawer version of More: every group listed in place, no flyout.
-function InlineMore({ objects }: { objects: string[] }) {
-  const groups = useMoreLinkGroups(objects);
+// Drawer version of More: every group listed in place, no flyout. Links already
+// in the menu above (pinned: their addresses) are left out, so the long list
+// holds only what is not one tap away already.
+function InlineMore({ objects, pinned }: { objects: string[]; pinned: string[] }) {
+  const groups = useMoreLinkGroups(objects)
+    .map((g) => ({ ...g, links: g.links.filter((l) => !pinned.includes(l.to)) }))
+    .filter((g) => g.links.length > 0);
+  if (groups.length === 0) return <div className="nav-section-head">Everything is in the menu already</div>;
   return (
     <div className="nav-section">
       {groups.map((g) => (
@@ -304,5 +317,122 @@ function SectionMenu({ section, anchorTop, onClose }: { section: NavItem | undef
       })}
       {section.items.length === 0 && <div className="section-menu-empty">Nothing in this section yet</div>}
     </div>
+  );
+}
+
+// Expanded sidebar: a label cut off with an ellipsis gets a tooltip with its
+// full name (collapsed, every item already has one). Measured after each draw
+// and on resize; only titles set here are removed again.
+function useTruncatedTitles(ref: RefObject<HTMLElement | null>, expanded: boolean, deps: unknown[]) {
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el || !expanded) return;
+    const measure = () => {
+      el.querySelectorAll<HTMLElement>('.nav-item, .avatar-btn').forEach((item) => {
+        // the label, not the avatar's initials
+        const span = item.querySelector<HTMLElement>(':scope > span:not(.avatar)');
+        if (!span) return;
+        if (span.scrollWidth > span.clientWidth + 1) {
+          item.setAttribute('title', span.textContent ?? '');
+          item.dataset.truncTitle = '1';
+        } else if (item.dataset.truncTitle) {
+          item.removeAttribute('title');
+          delete item.dataset.truncTitle;
+        }
+      });
+    };
+    measure();
+    window.addEventListener('resize', measure);
+    return () => window.removeEventListener('resize', measure);
+  }, [expanded, ...deps]); // eslint-disable-line react-hooks/exhaustive-deps
+}
+
+const COLOR_MODES: { value: ColorMode; label: string }[] = [
+  { value: 'light', label: 'Light' },
+  { value: 'dark', label: 'Dark' },
+  { value: 'system', label: 'Match device' }
+];
+
+// The avatar at the bottom of the sidebar: a small menu with Settings,
+// Appearance (light, dark or match device, for this browser), Keyboard
+// shortcuts and Sign out. On the rail it opens beside the sidebar; in the
+// phone drawer, above the avatar. A click outside, Escape, a link or leaving
+// the page closes it.
+function UserMenu({ userName, expanded, drawer }: { userName: string; expanded: boolean; drawer: boolean }) {
+  const { me, colorMode, setColorMode, signOut } = useApp();
+  const [at, setAt] = useState<{ left: number; bottom: number } | null>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const location = useLocation();
+  const close = () => setAt(null);
+
+  useEffect(() => close(), [location.key]);
+  useEffect(() => {
+    if (!at) return;
+    menuRef.current?.querySelector<HTMLElement>('a, button')?.focus();
+    const onDown = (e: MouseEvent) => {
+      if (!menuRef.current?.contains(e.target as Node) && !btnRef.current?.contains(e.target as Node)) close();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      close();
+      btnRef.current?.focus();
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    const offFrame = onFrameFocus(close);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+      offFrame();
+    };
+  }, [at]);
+
+  function toggle() {
+    if (at) return close();
+    const r = btnRef.current?.getBoundingClientRect();
+    if (!r) return;
+    const width = 260;
+    setAt(drawer
+      ? { left: Math.max(8, Math.min(r.left, window.innerWidth - width - 8)), bottom: window.innerHeight - r.top + 8 }
+      : { left: Math.min(r.right + 8, window.innerWidth - width - 8), bottom: Math.max(8, window.innerHeight - r.bottom) });
+  }
+
+  return (
+    <>
+      <button ref={btnRef} type="button" className="avatar-btn" onClick={toggle} aria-haspopup="true" aria-expanded={!!at}
+        aria-label={`${userName}, account menu`} title={expanded ? undefined : userName}>
+        <UserAvatar userId={me.user?.id} name={userName} className="avatar" />
+        {expanded && <span className="avatar-name">{userName}</span>}
+      </button>
+      {at && createPortal(
+        <div ref={menuRef} className="menu user-menu" style={{ left: at.left, bottom: at.bottom }} aria-label="Account menu">
+          <div className="user-menu-head">
+            <strong>{userName}</strong>
+            {me.user?.email && <span className="muted">{me.user.email}</span>}
+          </div>
+          <div className="menu-sep" />
+          <Link to="/settings" state={FRESH_TRAIL} className="user-menu-item" onClick={close}>
+            <SettingsIcon size={16} strokeWidth={1.75} /> Settings
+          </Link>
+          <div className="menu-label" id="user-menu-appearance">Appearance</div>
+          <div className="segmented user-menu-modes" role="group" aria-labelledby="user-menu-appearance">
+            {COLOR_MODES.map((m) => (
+              <button key={m.value} type="button" aria-pressed={colorMode === m.value} onClick={() => setColorMode(m.value)}>{m.label}</button>
+            ))}
+          </div>
+          {!drawer && (
+            <button type="button" className="user-menu-item" onClick={() => { close(); openShortcuts(); }}>
+              <Keyboard size={16} strokeWidth={1.75} /> Keyboard shortcuts <kbd className="push-right">?</kbd>
+            </button>
+          )}
+          <div className="menu-sep" />
+          <button type="button" className="user-menu-item" onClick={signOut}>
+            <LogOut size={16} strokeWidth={1.75} /> Sign out
+          </button>
+        </div>,
+        document.body
+      )}
+    </>
   );
 }

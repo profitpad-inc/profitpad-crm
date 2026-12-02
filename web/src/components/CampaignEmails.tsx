@@ -7,6 +7,7 @@ import { Select } from './Select';
 import { StatusPill, type Tone } from './settings';
 import { confirmDialog } from './confirm';
 import { Loading } from './Loading';
+import { friendlyDate } from '../lib/date-format';
 
 // The emails inside a campaign (api/src/email/steps.ts), on its Campaign tab.
 // Email 1 goes out when the campaign is sent or scheduled; each later email at
@@ -230,10 +231,10 @@ function StepPanel({ step, steps, campaignId, campaignStatus, defaults, template
   });
 
   // when it goes out, in words
-  const when = step.sent_at ? `Sent ${new Date(step.sent_at).toLocaleString()}`
-    : step.started_at ? `Started ${new Date(step.started_at).toLocaleString()}`
+  const when = step.sent_at ? `Sent ${friendlyDate(step.sent_at, true)}`
+    : step.started_at ? `Started ${friendlyDate(step.started_at, true)}`
     : step.position === 1 ? 'Goes out when the campaign is sent or scheduled'
-    : step.scheduled_at ? `Goes out ${new Date(step.scheduled_at).toLocaleString()}` : 'No send time yet';
+    : step.scheduled_at ? `Goes out ${friendlyDate(step.scheduled_at, true)}` : 'No send time yet';
 
   const earlier = steps.filter((x) => x.position < step.position);
   const audienceOptions = [
@@ -299,18 +300,18 @@ function StepPanel({ step, steps, campaignId, campaignStatus, defaults, template
                 <input value={v.subject} placeholder={defaults.subject || 'The template\'s subject'} onChange={(e) => setVariant({ subject: e.target.value })} />
               </label>
               <label className="field grow">
-                <span>Preheader</span>
+                <span>Preview text</span>
                 <input value={v.preheader} placeholder={defaults.preheader || 'None'} onChange={(e) => setVariant({ preheader: e.target.value })} />
               </label>
             </div>
             <div className="field-row">
               <label className="field grow">
                 <span>From name</span>
-                <input value={v.from_name} placeholder={defaults.from_name || 'Settings > Postmark Email sender'} onChange={(e) => setVariant({ from_name: e.target.value })} />
+                <input value={v.from_name} placeholder={defaults.from_name || 'Workspace default sender'} onChange={(e) => setVariant({ from_name: e.target.value })} />
               </label>
               <label className="field grow">
                 <span>From address</span>
-                <input type="email" value={v.from_address} placeholder={defaults.from_address || 'Settings > Postmark Email sender'} onChange={(e) => setVariant({ from_address: e.target.value })} />
+                <input type="email" value={v.from_address} placeholder={defaults.from_address || 'Workspace default sender'} onChange={(e) => setVariant({ from_address: e.target.value })} />
               </label>
             </div>
             <p className="small muted">Empty fields use the campaign's own (shown greyed out). Subjects can use Liquid, like the template.</p>
@@ -367,7 +368,7 @@ function StepResults({ step, canSend, busy, onPick }: {
         <p className="small muted">
           A/B test: {ab.test_percent}% split across {step.variants.length} variants, winner by {ab.win_metric === 'clicks' ? 'click' : 'open'} rate
           {testing
-            ? ab.winner_due_at ? `, picked ${new Date(ab.winner_due_at).toLocaleString()}.` : ', picked after the test slice is out and ' + waitLabel(ab.test_wait_minutes) + ' have passed.'
+            ? ab.winner_due_at ? `, picked ${friendlyDate(ab.winner_due_at, true)}.` : ', picked after the test slice is out and ' + waitLabel(ab.test_wait_minutes) + ' have passed.'
             : ab.winner_picked_by ? (ab.winner_picked_by === 'auto' ? ', picked automatically.' : ', picked by hand.') : '.'}
           {testing && step.held > 0 ? ` ${step.held.toLocaleString()} contacts are waiting for the winner.` : ''}
         </p>

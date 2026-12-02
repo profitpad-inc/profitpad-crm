@@ -6,6 +6,8 @@ import { useApp } from '../lib/app-context';
 import { confirmDialog } from '../components/confirm';
 import { Select } from '../components/Select';
 import { CopyField, EmptyState, SavedSecret, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
+import { friendlyDate } from '../lib/date-format';
+import '../settings-access.css';
 
 // Settings > Inbound webhooks (api/src/automations/webhook-sources.ts): outside
 // services allowed to start automations, like embed domains. Each has its own
@@ -64,7 +66,7 @@ function SourceCard({ s, focus, onChanged, onDeleted }: { s: Source; focus: bool
     await run(async () => {
       await api('DELETE', `/v1/inbound-webhooks/${s.key}`);
       onDeleted();
-    }, 'Source deleted');
+    }, 'Inbound webhook deleted');
   }
 
   return (
@@ -97,7 +99,7 @@ function SourceCard({ s, focus, onChanged, onDeleted }: { s: Source; focus: bool
       <SettingRow label="Calls">
         <StatusPill tone="off">{s.received_count} accepted</StatusPill>{' '}
         {s.rejected_count > 0 && <StatusPill tone="failed">{s.rejected_count} rejected</StatusPill>}{' '}
-        <span className="muted small">{s.last_received_at ? `last ${new Date(s.last_received_at).toLocaleString()}` : 'none yet'}, at most {s.rate_per_minute} a minute</span>
+        <span className="muted small">{s.last_received_at ? `last ${friendlyDate(s.last_received_at, true)}` : 'none yet'}, at most {s.rate_per_minute} a minute</span>
       </SettingRow>
     </SettingsSection>
   );
@@ -123,7 +125,7 @@ export function InboundWebhookSettings() {
     try {
       await api('POST', '/v1/inbound-webhooks', { ...form, key: form.key.trim(), name: form.name.trim() });
       setAdding(false);
-      toast('Source added. Set its secret, then turn it on.');
+      toast('Inbound webhook created. Set its secret, then turn it on.');
       await load();
     } catch (e) {
       setError((e as Error).message);
@@ -135,12 +137,12 @@ export function InboundWebhookSettings() {
   const valid = /^[a-z0-9][a-z0-9_-]{0,62}$/.test(form.key.trim()) && form.name.trim() && /^[A-Za-z0-9-]{1,64}$/.test(form.header_name);
   return (
     <SettingsPage title="Inbound webhooks" description="Outside services allowed to start automations (a form tool, a payment provider, your website). Each gets its own address and is checked with a secret before any automation runs. Turning one off stops every automation using it."
-      actions={!adding && <button className="btn primary" onClick={() => setAdding(true)}><Plus size={14} /> Add source</button>}>
+      actions={!adding && <button className="btn primary" onClick={() => setAdding(true)}><Plus size={14} /> Create inbound webhook</button>}>
       {error && <div className="error">{error}</div>}
       {adding && (
-        <SettingsSection title="New source">
+        <SettingsSection title="New inbound webhook">
           <SettingRow label="Name" htmlFor="src-name"><input id="src-name" autoFocus value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Typeform" /></SettingRow>
-          <SettingRow label="Key" htmlFor="src-key" hint="Lowercase letters, digits, - and _; triggers name it."><input id="src-key" value={form.key} onChange={(e) => setForm({ ...form, key: e.target.value })} placeholder="typeform" /></SettingRow>
+          <SettingRow label="Key" htmlFor="src-key" hint={form.key.trim() && !/^[a-z0-9][a-z0-9_-]{0,62}$/.test(form.key.trim()) ? 'Use lowercase letters, digits, - and _, starting with a letter or digit.' : 'Automations refer to this webhook by its key. Lowercase letters, digits, - and _.'}><input id="src-key" value={form.key} onChange={(e) => setForm({ ...form, key: e.target.value })} placeholder="typeform" /></SettingRow>
           <SettingRow label="Check">
             <Select value={form.verification} onChange={(v) => setForm({ ...form, verification: v, header_name: v === 'hmac' ? 'X-Signature' : 'X-Webhook-Secret' })}
               options={[{ value: 'header', label: 'A secret in a header' }, { value: 'hmac', label: 'A signature of the body (HMAC)' }]} />
@@ -152,14 +154,18 @@ export function InboundWebhookSettings() {
               <SettingRow label="Text before the signature" htmlFor="src-prefix" hint='Such as "sha256=" (GitHub). Blank when there is none.'><input id="src-prefix" value={form.signature_prefix} onChange={(e) => setForm({ ...form, signature_prefix: e.target.value })} /></SettingRow>
             </>
           )}
-          <div className="key-row">
-            <button className="btn primary" disabled={busy || !valid} onClick={() => void add()}>Add</button>
-            <button className="btn ghost" disabled={busy} onClick={() => setAdding(false)}>Cancel</button>
+          {/* a hint for what is missing, then Cancel and the main action, as in the other create forms in Settings */}
+          <div className="key-row create-foot">
+            {!valid && <span className="muted small">Needs a name, a key and a header name.</span>}
+            <button className="btn" disabled={busy} onClick={() => setAdding(false)}>Cancel</button>
+            <button className="btn primary" disabled={busy || !valid} onClick={() => void add()}>Create inbound webhook</button>
           </div>
         </SettingsSection>
       )}
       {!list ? <TableSkeleton rows={3} /> : list.length === 0 && !adding ? (
-        <EmptyState icon={<Webhook size={18} />} title="No inbound webhooks yet">Add a source here, or ask your AI to request one for an automation.</EmptyState>
+        <EmptyState icon={<Webhook size={18} />} title="No inbound webhooks yet" action={<button className="btn primary" onClick={() => setAdding(true)}>Create inbound webhook</button>}>
+          Outside services that may start your automations will appear here. Create one, or ask your AI to request one for an automation.
+        </EmptyState>
       ) : list.map((s) => (
         <SourceCard key={s.key} s={s} focus={focus === s.key}
           onChanged={(n) => setList((cur) => cur?.map((x) => (x.key === n.key ? n : x)) ?? null)}

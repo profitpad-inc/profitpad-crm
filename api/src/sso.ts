@@ -133,7 +133,7 @@ async function startSession(req: FastifyRequest, provider: 'google' | 'microsoft
 
 export async function ssoRoutes(app: FastifyInstance) {
   // public: which sign-in buttons the UI shows
-  // public: the login page also shows the portal's logo (Settings, Theme)
+  // public: the login page also shows the workspace's logo (Settings > Branding)
   app.get('/v1/auth/config', async () => {
     const { rows } = await pool.query("select value->>'image' as image from ui.settings where key = 'logo'");
     return {

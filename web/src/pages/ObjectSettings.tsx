@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Boxes, MoreHorizontal, Plus } from 'lucide-react';
 import { api, clearSchemaCache, type NavItem, type ObjectSummary } from '../lib/api';
 import { useApp } from '../lib/app-context';
@@ -39,7 +39,15 @@ export function ObjectSettings() {
   const navigate = useNavigate();
   const [query, setQuery] = useUrlSearch();
   const [editing, setEditing] = useState<ObjectSummary | 'new' | null>(null);
-  const [sourceFilter, setSourceFilter] = useState<'' | ObjectSummary['kind']>('');
+  // the source filter is kept in the address (?source=custom), like the search
+  const [params, setParams] = useSearchParams();
+  const askedSource = params.get('source');
+  const sourceFilter: '' | ObjectSummary['kind'] = askedSource === 'native' || askedSource === 'custom' || askedSource === 'system' ? askedSource : '';
+  const setSourceFilter = (v: '' | ObjectSummary['kind']) => setParams((prev) => {
+    const next = new URLSearchParams(prev);
+    if (v) next.set('source', v); else next.delete('source');
+    return next;
+  }, { replace: true });
 
   const q = query.trim().toLowerCase();
   const shown = useMemo(
@@ -91,7 +99,10 @@ export function ObjectSettings() {
                 return (
                 <tr key={o.object_type_id}>
                   <td className="primary-cell">
-                    <Link to={`/objects/${o.api_name}`} className="object-name-link"><Icon size={16} strokeWidth={1.75} /> {o.label_plural}</Link>
+                    {/* a settings list opens the thing's settings (its properties); its records are in the row menu */}
+                    <Link to={`/settings/properties?object=${encodeURIComponent(o.api_name)}`} className="object-name-link" title={`Properties of ${o.label_plural.toLowerCase()}`}>
+                      <Icon size={16} strokeWidth={1.75} /> {o.label_plural}
+                    </Link>
                   </td>
                   <td>{o.label_singular}</td>
                   <td><code className="muted">{o.api_name}</code></td>
@@ -100,8 +111,9 @@ export function ObjectSettings() {
                     <Menu align="right" trigger={(open) => <button className="icon-btn" onClick={open} aria-label={`Actions for ${o.label_plural}`}><MoreHorizontal size={16} /></button>}>
                       {(close) => (
                         <>
-                          <button onClick={() => { close(); navigate(`/objects/${o.api_name}`); }}>Open records</button>
                           <button onClick={() => { close(); navigate(`/settings/properties?object=${encodeURIComponent(o.api_name)}`); }}>Edit properties</button>
+                          <button onClick={() => { close(); navigate(`/settings/association-labels?object=${encodeURIComponent(o.api_name)}`); }}>Association labels</button>
+                          <button onClick={() => { close(); navigate(`/objects/${o.api_name}`); }}>Open records</button>
                           {o.kind === 'custom' && <button onClick={() => { close(); setEditing(o); }}>Edit name and icon</button>}
                         </>
                       )}

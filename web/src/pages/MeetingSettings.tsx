@@ -4,6 +4,8 @@ import { useApp } from '../lib/app-context';
 import { CopyField, EmptyState, GoogleDelegationLink, SavedSecret, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
 import { Select } from '../components/Select';
 import { confirmDialog } from '../components/confirm';
+import { ServerNotes } from '../components/ServerNotes';
+import '../settings-access.css';
 
 // Settings → Meetings (admins): calendars connected for everyone through the
 // mailbox service accounts, meetings with contacts marked from calendars,
@@ -91,7 +93,7 @@ export function MeetingSettings() {
     }
   }
 
-  const description = 'Connect everyone\'s calendar through your Google Workspace or Microsoft 365, mark meetings with contacts on those contacts, and connect Zoom, Google Meet and Microsoft Teams for meeting links, recordings and transcripts.';
+  const description = 'Shows meetings with contacts on their records, keeps booking pages in step with everyone\'s calendar, and adds meeting links, recordings and transcripts from Zoom, Google Meet and Microsoft Teams. Calendars connect through your Google Workspace or Microsoft 365, set up once here.';
   if (!state) {
     return <SettingsPage title="Meetings" description={description}>{error ? <div className="error">{error}</div> : <TableSkeleton rows={3} />}</SettingsPage>;
   }
@@ -113,12 +115,15 @@ export function MeetingSettings() {
               <label><input type="checkbox" role="switch" checked={p.calendar_enabled} disabled={busy || (!p.calendar_enabled && !p.ready)}
                 onChange={(e) => put(`providers/${p.provider}`, { calendar_enabled: e.target.checked }, e.target.checked ? 'Calendars connect automatically.' : 'Organization calendars turned off.')} /> {p.calendar_enabled ? 'On' : 'Off'}</label>
             </SettingRow>
+            {/* scope strings are for the one-time setup in Google Admin or Microsoft Entra, so they sit closed */}
+            <ServerNotes summary={`Setup steps for ${LABEL[p.provider]}`}>
             <SettingRow
               label={p.provider === 'google' ? 'Extra scopes for Google Admin' : 'Extra application permission'}
               hint={p.provider === 'google' ? <>Add them to {p.client_id ? <>client ID <code>{p.client_id}</code></> : 'the same client ID'} under <GoogleDelegationLink />, next to the mail scopes.</> : 'Microsoft Graph, Application type, with admin consent. Limit the app to the mailboxes that need it.'}
             >
               <CopyField value={p.calendar_scopes.join(',')} label={p.provider === 'google' ? 'OAuth scopes' : 'Permission'} />
             </SettingRow>
+            </ServerNotes>
           </div>
         ))}
       </SettingsSection>
@@ -142,6 +147,8 @@ export function MeetingSettings() {
         <SettingRow label="Fetch recordings and transcripts">
           <label><input type="checkbox" role="switch" checked={m.recordings_enabled} disabled={busy} onChange={(e) => put('meetings', { recordings_enabled: e.target.checked }, e.target.checked ? 'Recordings and transcripts will be fetched.' : 'Turned off.')} /> {m.recordings_enabled ? 'On' : 'Off'}</label>
         </SettingRow>
+        {(google || microsoft) && (
+          <ServerNotes summary="Setup steps for Google Meet and Microsoft Teams">
         {google && (
           <SettingRow label="Google Meet" hint={google.ready ? <>Add this scope to {google.client_id ? <>client ID <code>{google.client_id}</code></> : 'the Google client ID'} under <GoogleDelegationLink />. Recordings are linked from Drive; transcripts are copied.</> : 'Set up Google in Settings > Mailboxes first.'}>
             <CopyField value={google.meeting_scopes.join(',')} label="OAuth scope" />
@@ -151,6 +158,8 @@ export function MeetingSettings() {
           <SettingRow label="Microsoft Teams" hint={microsoft.ready ? 'Application permissions with admin consent. Teams also needs an application access policy (New-CsApplicationAccessPolicy) granted to the meeting organizers. Transcripts are copied; recordings stay in Teams.' : 'Set up Microsoft in Settings > Mailboxes first.'}>
             <CopyField value={microsoft.meeting_scopes.join(', ')} label="Permissions" />
           </SettingRow>
+        )}
+          </ServerNotes>
         )}
       </SettingsSection>
 
@@ -258,7 +267,7 @@ function ZoomSection({ state, busy, setBusy, setState, setError }: {
       </SettingRow>
       <SettingRow label="Client secret" htmlFor="zoom-secret" hint={m.has_zoom_secret ? (replacing ? 'Saved when you save the app.' : 'Stored encrypted. It is never shown again, only its last four characters.') : 'Stored encrypted.'}>
         {!state.secrets_ready
-          ? <div className="callout warn">This server can't store secrets yet (MASTER_ENCRYPTION_KEY is not set).</div>
+          ? <div className="callout warn">This server can't store secrets yet. Ask whoever runs your server to fix it.<ServerNotes><p>Set <code>MASTER_ENCRYPTION_KEY</code> in the install settings (<code>.env</code>) and restart the CRM.</p></ServerNotes></div>
           : m.has_zoom_secret && !replacing
             ? <SavedSecret noun="Secret" last={m.zoom_secret_hint} busy={busy} onReplace={() => setReplacing(true)} onRemove={async () => {
                 if (await confirmDialog('Remove the Zoom client secret? Booking pages set to Zoom stop taking bookings until one is saved again.', { confirmLabel: 'Remove', danger: true })) save({ zoom_client_secret: null, zoom_enabled: false }, 'Zoom secret removed.');
@@ -277,7 +286,7 @@ function ZoomSection({ state, busy, setBusy, setState, setError }: {
         <button className="btn primary" disabled={busy || !dirty} onClick={() => save({
           zoom_account_id: account.trim(), zoom_client_id: client.trim(), ...(secret.trim() ? { zoom_client_secret: secret.trim() } : {})
         }, 'Zoom app saved.')}>Save app</button>
-        {complete && <button className="btn" disabled={busy} onClick={runTest}>{busy ? 'Testing…' : 'Test'}</button>}
+        {complete && <button className="btn" disabled={busy} onClick={runTest}>{busy ? 'Checking…' : 'Check connection'}</button>}
       </div>
       {test && (test.ok ? <div className="callout success">Zoom answered: {test.users} active user{test.users === 1 ? '' : 's'} in the account.</div> : <div className="callout warn">{test.error}</div>)}
     </SettingsSection>

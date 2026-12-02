@@ -1,0 +1,27 @@
+/* The automation card's own additions (record.css holds the rest). */
+
+/* "Turn off" stops a live automation: drawn in the danger color and set
+   apart from the routine Test and Enroll buttons, so it is not hit by mistake */
+.automation-card .btn.automation-off { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); margin-left: 12px; }
+.automation-card .btn.automation-off:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 8%, transparent); border-color: var(--danger); }
+@media (pointer: coarse), (max-width: 600px) {
+  .automation-card .card-head .btn.small { min-height: 44px; }
+}
+
+/* Settings as plain rows, the JSON behind a disclosure */
+.automation-summary { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0 0 12px; font-size: 13px; }
+.automation-summary dt { color: var(--muted-text); }
+.automation-summary dd { margin: 0; }
+.automation-summary ul { margin: 0; padding-left: 18px; }
+.automation-json > summary { cursor: pointer; color: var(--muted-text); font-size: 13px; margin: 4px 0 8px; }
+
+/* Versions: rows open the version below the table */
+.automation-table tr.version-row { cursor: pointer; }
+.automation-table tr.version-row:hover td { background: var(--surface); }
+.automation-table tr.version-row.open td { background: var(--primary-soft); }
+.automation-version { margin-top: 12px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); }
+.automation-version-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
+.automation-version-head h4 { margin: 0; }
+
+/* records a run names, as links above its raw output */
+.run-records { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: 8px 0 4px; font-size: 13px; }

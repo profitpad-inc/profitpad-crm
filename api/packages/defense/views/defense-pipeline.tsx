@@ -672,7 +672,7 @@ export default function DefensePipeline() {
       <Tabs tabs={[{ key: 'board', label: 'Board' }, { key: 'workspace', label: 'Workspace' }]} value={mode} onChange={(k) => setParams({ mode: k === 'board' ? '' : k })} />
       {moveError && <ErrorBox error={moveError} />}
       {err ? <ErrorBox error={err} /> : loading ? <Loading /> : !stages.data.length ? (
-        <Empty>The defense pipeline has no stages. Install the defense package, or add stages to the Defense BD pipeline in Settings, Properties.</Empty>
+        <Empty>The defense pipeline has no stages. Install the defense package, or add stages to the Defense BD pipeline in Settings &gt; Properties.</Empty>
       ) : (
         <div className={panelOpen ? 'sp-layout open' : 'sp-layout'}>
           <div className="sp-main">

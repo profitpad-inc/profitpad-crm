@@ -13,7 +13,10 @@ import { EditPanel, EmptyState, SettingsPage, TableSkeleton } from '../component
 // Settings → Option lists: dropdowns on any objects that share one set of
 // choices (api/src/option-lists.ts, migration 0097). The database keeps the
 // linked dropdowns' choices the same; choices are edited on any linked
-// dropdown in Settings → Properties.
+// dropdown in Settings → Properties. A list has no choices of its own (the
+// API takes none when creating one): it starts with its first dropdown's, so
+// the page says so and its "Edit choices" links open that dropdown's editor
+// (Properties reads ?edit=<property>).
 
 interface Dropdown { object: string; property: string }
 
@@ -23,6 +26,10 @@ type Draft =
   | { kind: 'link'; list: OptionList; dropdown: Dropdown };
 
 const MAX_CHOICES_SHOWN = 10;
+
+// where a list's choices are edited: the first linked dropdown's editor
+const choicesLink = (m: { object: string; property: string }) =>
+  `/settings/properties?object=${encodeURIComponent(m.object)}&edit=${encodeURIComponent(m.property)}`;
 
 // dropdowns that can join a list: not user pickers, not some money property's currency
 function linkable(props: Property[]): Property[] {
@@ -119,7 +126,9 @@ export function OptionListSettings() {
 
   async function remove(l: OptionList) {
     const ok = await confirmDialog(
-      `Its ${l.members.length === 1 ? 'dropdown keeps' : `${l.members.length} dropdowns keep`} the choices they have now, but stop sharing them.`,
+      l.members.length === 0 ? 'No dropdowns use this list, so nothing else changes.'
+        : l.members.length === 1 ? 'Its dropdown keeps the choices it has now.'
+        : `Its ${l.members.length} dropdowns keep the choices they have now, but stop sharing them.`,
       { title: `Delete ${l.label}?`, confirmLabel: 'Delete', danger: true });
     if (!ok) return;
     await act(() => api('DELETE', `/v1/option-lists/${l.id}`), `${l.label} deleted`);
@@ -139,22 +148,23 @@ export function OptionListSettings() {
       title="Option lists"
       description={<>
         An option list gives dropdowns on different objects the same choices, like one list of product categories for deals, products and partnerships.
-        Adding, renaming, recolouring, reordering, archiving or removing a choice on any linked dropdown (under Properties) does the same on all of them.
+        A list gets its choices from the dropdowns linked to it, so to add or change choices, use <strong>Edit choices</strong> in a list's menu: it opens a
+        linked dropdown in <Link to="/settings/properties">Settings &gt; Properties</Link>, and every change there reaches all the dropdowns on the list.
         Stage details (chance of winning, which pipeline a stage belongs to) stay with each dropdown.
       </>}
-      actions={!d && <button className="btn primary" onClick={() => setDraft(newDraft())}><Plus size={14} /> New option list</button>}
+      actions={!d && <button className="btn primary" onClick={() => setDraft(newDraft())}><Plus size={14} /> Create option list</button>}
     >
       {error && <div className="error">{error}</div>}
       {d && (
         <EditPanel
-          title={d.kind === 'new' ? 'New option list' : d.kind === 'edit' ? `Edit ${d.list.label}` : `Link a dropdown to ${d.list.label}`}
+          title={d.kind === 'new' ? 'Create option list' : d.kind === 'edit' ? `Edit ${d.list.label}` : `Link a dropdown to ${d.list.label}`}
           onSubmit={() => save(d)}
           footer={<>
             <SaveHint missing={d.kind === 'link' ? [!d.dropdown.property && 'a dropdown'] : [!d.label.trim() && 'a name']} />
             <button className="btn" type="button" onClick={() => { setDraft(null); setError(null); }}>Cancel</button>
             <button className="btn primary" type="submit"
               disabled={busy || (d.kind === 'link' ? !d.dropdown.property : !d.label.trim()) || (d.kind === 'edit' && !dirty)}>
-              {d.kind === 'new' ? 'Create list' : d.kind === 'edit' ? 'Save' : 'Link dropdown'}
+              {d.kind === 'new' ? 'Create option list' : d.kind === 'edit' ? 'Save' : 'Link dropdown'}
             </button>
           </>}
         >
@@ -187,8 +197,9 @@ export function OptionListSettings() {
                 </button>
               </div>
               <p className="muted small">
-                The first dropdown's choices start the list. Each one after it keeps its choices too: choices with the same internal value become one,
-                the list's label, order and colour win, and the rest are added to every dropdown on the list. A label used for two different values is refused.
+                Choices are not typed here: the list starts with the first dropdown's choices, and you edit them later on any dropdown on the list.
+                A list with no dropdown has no choices until you link one. The first dropdown's choices start the list. Each one after it keeps its choices too: choices with the same internal value become one,
+                the list's label, order and color win, and the rest are added to every dropdown on the list. A label used for two different values is refused.
               </p>
             </>
           )}
@@ -196,7 +207,7 @@ export function OptionListSettings() {
             <>
               <DropdownPicker value={d.dropdown} label="Dropdown" taken={new Set()} onChange={(v) => setDraft({ ...d, dropdown: v })} />
               <p className="muted small">
-                Choices with the same internal value become one and take the list's label, order and colour. The dropdown's other choices are added to every
+                Choices with the same internal value become one and take the list's label, order and color. The dropdown's other choices are added to every
                 dropdown on the list. A label used for two different values is refused.
               </p>
             </>
@@ -205,7 +216,7 @@ export function OptionListSettings() {
       )}
       {!lists && !error && <TableSkeleton rows={3} />}
       {lists && lists.length === 0 && !d && (
-        <EmptyState icon={<ListChecks size={18} />} title="No option lists yet" action={<button className="btn primary" onClick={() => setDraft(newDraft())}>New option list</button>}>
+        <EmptyState icon={<ListChecks size={18} />} title="No option lists yet" action={<button className="btn primary" onClick={() => setDraft(newDraft())}>Create option list</button>}>
           Create one to keep dropdowns on different objects in step.
         </EmptyState>
       )}
@@ -238,7 +249,9 @@ export function OptionListSettings() {
                       </span>
                     </td>
                     <td className="wrap">
-                      {active.length === 0 && <span className="muted small">{first ? 'No choices yet' : '--'}</span>}
+                      {active.length === 0 && (first
+                        ? <Link className="small" to={choicesLink(first)}>No choices yet. Add them on {first.object_label} · {first.property_label}</Link>
+                        : <button type="button" className="link-btn small" onClick={() => setDraft({ kind: 'link', list: l, dropdown: { object: '', property: '' } })}>Link a dropdown to give it choices</button>)}
                       <span className="pill-list">
                         {active.slice(0, MAX_CHOICES_SHOWN).map((c) => (
                           <span key={c.api_value} className="color-pill" style={{ ['--pill' as string]: c.color ?? 'var(--muted-text)' }}>{c.label}</span>
@@ -252,7 +265,7 @@ export function OptionListSettings() {
                           <>
                             <button onClick={() => { close(); setDraft({ kind: 'link', list: l, dropdown: { object: '', property: '' } }); }}>Link a dropdown</button>
                             {first && (
-                              <button onClick={() => { close(); navigate(`/settings/properties?object=${encodeURIComponent(first.object)}`); }}>Edit choices</button>
+                              <button onClick={() => { close(); navigate(choicesLink(first)); }}>Edit choices</button>
                             )}
                             <button onClick={() => { close(); setDraft({ kind: 'edit', list: l, label: l.label, description: l.description ?? '' }); }}>Rename</button>
                             <button className="danger" onClick={() => { close(); void remove(l); }}>Delete list</button>

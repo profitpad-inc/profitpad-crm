@@ -9,6 +9,7 @@ import { Select } from '../components/Select';
 import { DatePicker } from '../components/DatePicker';
 import { Loading } from '../components/Loading';
 import { confirmDialog } from '../components/confirm';
+import '../settings-access.css';
 
 // Settings -> Owner rotations: round robins that give records an owner in turn
 // (api/src/rotations/). Several rotations; each has people in order, time
@@ -195,7 +196,7 @@ export function OwnerRotationSettings() {
         ? <button className="btn" onClick={() => setParams({}, { replace: true })}><ArrowLeft size={14} /> Back to rotations</button>
         : <>
           {archived && archived.length > 0 && <button className="btn" onClick={() => setParams({ view: 'archived' }, { replace: true })}><Archive size={14} /> Archived ({archived.length})</button>}
-          {creating === null && <button className="btn primary" onClick={() => setCreating('')}><Plus size={14} /> New rotation</button>}
+          {creating === null && <button className="btn primary" onClick={() => setCreating('')}><Plus size={14} /> Create rotation</button>}
         </>}
     >
       {error && <div className="error">{error}</div>}
@@ -217,7 +218,7 @@ export function OwnerRotationSettings() {
 
       {!showArchived && !list && !error && <TableSkeleton rows={3} />}
       {!showArchived && list && list.length === 0 && creating === null && (
-        <EmptyState icon={<Repeat size={18} />} title="No owner rotations yet" action={<button className="btn primary" onClick={() => setCreating('')}>New rotation</button>}>
+        <EmptyState icon={<Repeat size={18} />} title="No owner rotations yet" action={<button className="btn primary" onClick={() => setCreating('')}>Create rotation</button>}>
           Add the people who take new records, in order. Each new record goes to the next person who is on and not on time off.
         </EmptyState>
       )}

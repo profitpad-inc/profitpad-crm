@@ -13,6 +13,12 @@ export function userDisplayName(me: ReturnType<typeof useApp>['me']): string {
   return me.user?.name || [me.user?.first_name, me.user?.last_name].filter(Boolean).join(' ') || me.key_name;
 }
 
+// A hotbar section's name as shown. "Other" (a name a workspace's menu was set
+// up with) says nothing about what is inside, so it reads "More", the word the
+// sidebar uses for the same idea. Admins can rename the section for real in
+// Settings > Navigation menus > Mobile hotbar.
+const hotbarLabel = (label: string) => (label.trim().toLowerCase() === 'other' ? 'More' : label);
+
 // The mobile hotbar: the menu's items in order (links this user cannot open are skipped), then Search,
 // which is always last. The first item is Menu or Home: Menu opens the full menu as a drawer, and Home turns
 // into Menu while the home page is open, so Settings and Mentions are always one or two taps away.
@@ -49,7 +55,7 @@ export function BottomBar() {
                 aria-expanded={sectionOpen === i}
               >
                 <ViewIcon icon={item.icon} fallback={Folder} size={22} strokeWidth={1.75} />
-                <span>{item.label}</span>
+                <span>{hotbarLabel(item.label)}</span>
               </button>
             );
           }
@@ -105,8 +111,8 @@ function SectionSheet({ section, onClose }: { section: Extract<NavItem, { type: 
   });
   return (
     <div className="hotbar-sheet-backdrop" onClick={onClose}>
-      <div className="hotbar-sheet" role="dialog" aria-label={section.label} onClick={(e) => e.stopPropagation()}>
-        <h3>{section.label}</h3>
+      <div className="hotbar-sheet" role="dialog" aria-label={hotbarLabel(section.label)} onClick={(e) => e.stopPropagation()}>
+        <h3>{hotbarLabel(section.label)}</h3>
         {links.some(Boolean) ? links : <div className="hotbar-sheet-empty">Nothing in this section yet</div>}
       </div>
     </div>

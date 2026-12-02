@@ -7,7 +7,9 @@ import { useApp } from '../lib/app-context';
 import { Modal } from './ui';
 import { Loading } from './Loading';
 import { SaveHint } from './SaveHint';
+import { confirmDialog } from './confirm';
 import { useDirty } from '../lib/use-dirty';
+import '../editors.css';
 
 // The Line items card's +: every line of a parent (deal, quote, invoice, ...)
 // in one grid, edited together and saved at once. A product line is picked by
@@ -71,6 +73,30 @@ const priceTooLow = (r: { cost: string; price: string }) => {
 };
 const snapshot = (r: Row) => JSON.stringify([lineProps(r), r.product?.id ?? null]);
 
+// How many decimals a currency's amounts have (2 for USD, 0 for JPY, 3 for KWD).
+function currencyDecimals(currency: string): number {
+  try {
+    return new Intl.NumberFormat(undefined, { style: 'currency', currency }).resolvedOptions().maximumFractionDigits ?? 2;
+  } catch {
+    return 2;
+  }
+}
+// A price as it is typed, cut to the currency's decimals ("99.999" -> "99.99"),
+// so the stored price is never rounded without the user seeing it.
+function limitDecimals(text: string, decimals: number): string {
+  const dot = text.indexOf('.');
+  if (dot < 0 || text.length - dot - 1 <= decimals) return text;
+  return text.slice(0, decimals > 0 ? dot + 1 + decimals : dot);
+}
+// A price box away from focus: "1234.5" as "1,234.50" (the box shows the raw
+// number again while it is being typed in, so it always reads back as a number).
+function priceText(text: string, decimals: number): string {
+  const n = num(text);
+  return n === null ? text : n.toLocaleString(undefined, { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+}
+// What a picked product shows as: its SKU, else its name (never the raw record id)
+const productLabel = (p: Picked) => p.sku || p.name || 'Unnamed product';
+
 export type LineTarget = { lineId: string; field: 'product' | 'qty' };
 
 export function LineItemsEditor({ parent, target, onClose, onSaved }: {
@@ -95,6 +121,15 @@ export function LineItemsEditor({ parent, target, onClose, onSaved }: {
   // phones: the line being edited shows in full, the others compact (CSS
   // .le-compact): the last line focused or tapped, or the one the editor was opened from
   const [sel, setSel] = useState<number | null>(null);
+  // the price box being typed in shows the raw number; the others are formatted
+  const [typingPrice, setTypingPrice] = useState<number | null>(null);
+  // rows whose quantity below zero was confirmed as a credit, so it is asked once
+  const [credits, setCredits] = useState<Set<number>>(() => new Set());
+  // a question dialog is open over the editor (Escape and Cmd+Enter belong to it)
+  const [asking, setAsking] = useState(false);
+  // the parent's own currency (null: none set) and whether its customer link is
+  // live, so saving changes the page the customer sees (quotes and invoices)
+  const [parentInfo, setParentInfo] = useState<{ currency: string | null; live: boolean } | null>(null);
   const gridRef = useRef<HTMLDivElement>(null);
   const parentLabel = (objectByName.get(parent.object)?.label_singular ?? parent.object).toLowerCase();
   const withAmount = AMOUNT_PARENTS.includes(parent.object);
@@ -102,6 +137,12 @@ export function LineItemsEditor({ parent, target, onClose, onSaved }: {
   useEffect(() => {
     (async () => {
       const p = await api<CrmRecord>('GET', `/v1/objects/${parent.object}/${parent.id}?associations=lines`);
+      const one = (v: unknown) => str(Array.isArray(v) ? v[0] : v);
+      const status = one(p.properties.status);
+      const hasLink = !!one(p.properties.public_key) || !!one(p.properties.slug);
+      // as the Customer link card (PublicLinkCard) calls it Live
+      const live = hasLink && (parent.object === 'quotes' ? status !== '' && status !== 'draft' : parent.object === 'invoices' ? status === 'open' || status === 'paid' : false);
+      setParentInfo({ currency: one(p.properties.currency) || null, live });
       const ids = (p.associations?.lines ?? []).map((l) => l.id);
       const loaded: Row[] = [];
       for (let i = 0; i < ids.length; i += 100) {
@@ -151,6 +192,7 @@ export function LineItemsEditor({ parent, target, onClose, onSaved }: {
   const total = Math.round((subtotal - off) * 100) / 100;
   const cost = Math.round(real.reduce((s, r) => s + (num(r.qty) ?? 0) * (num(r.cost) ?? 0), 0) * 100) / 100;
   const currency = totals?.currency ?? 'USD';
+  const decimals = currencyDecimals(currency);
   const dirty = removed.length > 0 || real.some((r) => !r.id || snapshot(r) !== r.saved);
   const amountChanges = withAmount && totals && totals.amount !== total;
 
@@ -238,7 +280,7 @@ export function LineItemsEditor({ parent, target, onClose, onSaved }: {
   // Cmd+Enter (Ctrl+Enter on Windows) saves, unless a dialog is open on top
   const saveRef = useRef(save);
   saveRef.current = save;
-  const keysLive = !custom && !confirmClose;
+  const keysLive = !custom && !confirmClose && !asking;
   useEffect(() => {
     if (!keysLive) return;
     const onKey = (e: KeyboardEvent) => {
@@ -305,6 +347,21 @@ export function LineItemsEditor({ parent, target, onClose, onSaved }: {
     }
   }
 
+  // Leaving a quantity below zero: a credit (it comes off the total) is fine,
+  // but a stray minus is easy to type, so it asks once per line.
+  async function checkCredit(row: Row) {
+    const q = num(row.qty);
+    if (q === null || q >= 0 || credits.has(row.key)) return;
+    setAsking(true);
+    const credit = await confirmDialog(
+      `A quantity of ${q} takes ${money(Math.abs(ext(row)), currency)} off the total. Keep it as a credit, or make the quantity ${Math.abs(q)}?`,
+      { title: 'Is this a credit?', confirmLabel: 'Yes, a credit', cancelLabel: `Make it ${Math.abs(q)}` }
+    );
+    setAsking(false);
+    if (credit) setCredits((s) => new Set(s).add(row.key));
+    else patch(row.key, { qty: String(Math.abs(q)) });
+  }
+
   function onKey(e: ReactKeyboardEvent) {
     if (e.key === 'Insert' && !custom) {
       e.preventDefault();
@@ -318,9 +375,12 @@ export function LineItemsEditor({ parent, target, onClose, onSaved }: {
         title="Line items"
         className="line-editor"
         onClose={close}
-        locked={!!custom || busy || confirmClose}
+        locked={!!custom || busy || confirmClose || asking}
         footer={
           <>
+            {parentInfo?.live && dirty && (
+              <span className="le-live-note small" role="status">This {parentLabel} is live. The customer sees these changes as soon as you save.</span>
+            )}
             {amountChanges && (
               <label className="le-amount">
                 <input type="checkbox" checked={updateAmount} onChange={(e) => setUpdateAmount(e.target.checked)} />
@@ -344,7 +404,7 @@ export function LineItemsEditor({ parent, target, onClose, onSaved }: {
                   <div className="le-r">Qty</div>
                   <div className="le-r">Unit price</div>
                   <div className="le-r">Unit cost</div>
-                  <div className="le-r">Ext.</div>
+                  <div className="le-r">Line total</div>
                   <div />
                 </div>
                 {rows.map((row, r) => {
@@ -404,6 +464,7 @@ export function LineItemsEditor({ parent, target, onClose, onSaved }: {
                               aria-label={`Quantity, line ${r + 1}`}
                               style={row.uom ? { paddingRight: `${row.uom.length + 2}ch` } : undefined}
                               onChange={(e) => patch(row.key, { qty: e.target.value })}
+                              onBlur={() => checkCredit(row)}
                               onKeyDown={(e) => e.key === 'Enter' && !e.metaKey && !e.ctrlKey && nextLine(r)}
                             />
                             {row.uom && <span className="le-uom">{row.uom}</span>}
@@ -421,13 +482,20 @@ export function LineItemsEditor({ parent, target, onClose, onSaved }: {
                             data-c={2}
                             title={minPrice(row) === null ? undefined : `At least ${money(minPrice(row), currency)}`}
                             inputMode="decimal"
-                            value={row.price}
+                            value={typingPrice === row.key ? row.price : priceText(row.price, decimals)}
                             aria-label={`Unit price, line ${r + 1}`}
+                            onFocus={(e) => {
+                              setTypingPrice(row.key);
+                              // the raw number replaces the formatted one; keep it all selected
+                              const box = e.currentTarget;
+                              requestAnimationFrame(() => box.select());
+                            }}
                             onChange={(e) => {
-                              patch(row.key, { price: e.target.value });
+                              patch(row.key, { price: limitDecimals(e.target.value, decimals) });
                               setRaised(({ [row.key]: _, ...rest }) => rest);
                             }}
                             onBlur={() => {
+                              setTypingPrice(null);
                               if (isBlank(row) || !priceTooLow(row)) return;
                               const min = money(minPrice(row), currency);
                               patch(row.key, { price: minPrice(row)!.toFixed(2) });
@@ -443,7 +511,7 @@ export function LineItemsEditor({ parent, target, onClose, onSaved }: {
                       <span className="le-ml">{row.custom ? 'Est. unit cost' : 'Unit cost'}</span>
                       {num(row.cost) === null ? '' : money(num(row.cost), currency)}
                     </div>
-                    <div className="le-r le-text le-money le-c-ext" role="cell"><span className="le-ml">Ext.</span>{isBlank(row) ? '' : money(ext(row), currency)}</div>
+                    <div className="le-r le-text le-money le-c-ext" role="cell"><span className="le-ml">Line total</span>{isBlank(row) ? '' : money(ext(row), currency)}</div>
                     <div className="le-c-del" role="cell">
                       <button className="icon-btn faint-btn" tabIndex={-1} onClick={() => removeLine(r)} aria-label={`Remove line ${r + 1}`}>
                         <X size={14} />
@@ -467,7 +535,11 @@ export function LineItemsEditor({ parent, target, onClose, onSaved }: {
                     {`Subtotal ${money(subtotal, currency)} · Discount${totals?.discount.type === 'percent' ? ` ${totals.discount.value}%` : ''} −${money(off, currency)}`}
                   </span>
                 )}
-                <span className="le-sum-label">Total</span>
+                {/* the code says which currency the figures are in ("$" alone can be any dollar);
+                    with no currency on the record they are shown in USD, and it says so */}
+                <span className="le-sum-label" title={parentInfo && !parentInfo.currency ? `No currency is set on this ${parentLabel}, so amounts are shown in ${currency}` : undefined}>
+                  Total ({currency}{parentInfo && !parentInfo.currency ? ', no currency set' : ''})
+                </span>
                 <span className="le-sum-figs">
                   <strong>{money(total, currency)}</strong>
                   <span className="small">Cost {money(cost, currency)}</span>
@@ -585,13 +657,13 @@ function ProductSearch({ product, onPick, cell, onEnter, invalid, id, autoFocus 
 
   if (product && !editing) {
     return cell ? (
-      <button className="le-tile" {...cellAttrs} onClick={edit} onFocus={edit} title={`Change product: ${product.name}`}>
-        {product.sku || product.id}
+      <button className={`le-tile${product.sku ? '' : ' le-tile-name'}`} {...cellAttrs} onClick={edit} onFocus={edit} title={`Change product: ${product.name}`}>
+        {productLabel(product)}
       </button>
     ) : (
       <button className="le-picked" id={id} onClick={edit} title={`Change product: ${product.name}`}>
-        <span className="le-tile">{product.sku || product.id}</span>
-        <span className="le-picked-name">{product.name}</span>
+        {product.sku && <span className="le-tile">{product.sku}</span>}
+        <span className="le-picked-name">{product.name || productLabel(product)}</span>
       </button>
     );
   }
@@ -626,8 +698,8 @@ function ProductSearch({ product, onPick, cell, onEnter, invalid, id, autoFocus 
               onMouseDown={(e) => { e.preventDefault(); pick(p); }}
               onMouseEnter={() => setHi(i)}
             >
-              <span className="le-tile">{p.sku || p.id}</span>
-              <span className="le-ac-name">{p.name}</span>
+              {p.sku && <span className="le-tile">{p.sku}</span>}
+              <span className="le-ac-name">{p.name || productLabel(p)}</span>
             </button>
           ))}
         </div>,
@@ -727,7 +799,7 @@ function CustomLineModal({ row, currency, onClose, onSave }: {
           </div>
         )}
         <label className="field cl-wide">
-          <span>Suggested name</span>
+          <span>Name</span>
           <input value={name} maxLength={200} autoFocus={!variation} onChange={(e) => setName(e.target.value)} />
           {err('name')}
         </label>
@@ -742,7 +814,7 @@ function CustomLineModal({ row, currency, onClose, onSave }: {
             inputMode="decimal"
             placeholder="0.00"
             value={price}
-            onChange={(e) => { setPrice(e.target.value); setRaised(''); }}
+            onChange={(e) => { setPrice(limitDecimals(e.target.value, currencyDecimals(currency))); setRaised(''); }}
             onBlur={() => {
               // only a typed price is raised; an empty one is caught on save
               if (!price.trim() || num(price) === null || !priceTooLow({ cost, price })) return;
@@ -756,12 +828,12 @@ function CustomLineModal({ row, currency, onClose, onSave }: {
         </label>
         <label className="field">
           <span>Unit cost (estimate)</span>
-          <input inputMode="decimal" placeholder="0.00" value={cost} onChange={(e) => setCost(e.target.value)} />
+          <input inputMode="decimal" placeholder="0.00" value={cost} onChange={(e) => setCost(limitDecimals(e.target.value, currencyDecimals(currency)))} />
           {hint(product?.cost ?? null)}
           {err('cost')}
         </label>
         <label className="field cl-wide">
-          <span>Customizations <span className="muted cl-note">(one per line, e.g. 3" rear fill)</span></span>
+          <span>Options <span className="muted cl-note">(one per line, e.g. 3" rear fill)</span></span>
           <textarea rows={3} value={customizations} onChange={(e) => setCustomizations(e.target.value)} />
         </label>
       </div>

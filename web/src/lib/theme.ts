@@ -1,4 +1,4 @@
-// Theme colors are portal settings (ui.settings 'theme'), applied as CSS
+// Theme colors are workspace settings (ui.settings 'theme'), applied as CSS
 // variables so every component picks them up.
 
 export const THEME_FIELDS = [
@@ -28,7 +28,7 @@ export const DEFAULT_THEME: Theme = {
   border: '#cfd6df'
 };
 
-// The dark palette (ui.settings 'theme_dark'), editable in Settings, Theme like the light one.
+// The dark palette (ui.settings 'theme_dark'), editable in Settings > Branding like the light one.
 export const DEFAULT_DARK_THEME: Theme = {
   primary: '#3b76ef',
   sidebar_background: '#0a0f1a',
@@ -84,11 +84,96 @@ export function applyTheme(partial: Partial<Theme> | undefined, target: HTMLElem
   const theme = { ...defaults, ...(partial ?? {}) };
   const root = target;
   for (const [k, v] of Object.entries(theme)) root.style.setProperty(`--${k.replace(/_/g, '-')}`, v);
+  for (const [k, v] of Object.entries(derivedTokens(theme))) root.style.setProperty(k, v);
   return theme;
 }
 
+// ---- contrast ----------------------------------------------------------------------
+// WCAG contrast between two #rrggbb colours (1 to 21). Text needs 4.5, the
+// edge of a control (an input's border, an off switch) needs 3.
+
+function rgb(hex: string): [number, number, number] | null {
+  const m = /^#?([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return null;
+  const h = m[1].length === 3 ? m[1].replace(/./g, (c) => c + c) : m[1];
+  return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16)) as [number, number, number];
+}
+
+function toHex(c: number[]): string {
+  return `#${c.map((x) => Math.max(0, Math.min(255, Math.round(x))).toString(16).padStart(2, '0')).join('')}`;
+}
+
+function luminance(hex: string): number {
+  const c = rgb(hex);
+  if (!c) return 0;
+  const [r, g, b] = c.map((v) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+export function contrastRatio(a: string, b: string): number {
+  const [hi, lo] = [luminance(a), luminance(b)].sort((x, y) => y - x);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+// t parts of b mixed into a, like color-mix(in srgb, a, b t)
+export function mixHex(a: string, b: string, t: number): string {
+  const x = rgb(a);
+  const y = rgb(b);
+  if (!x || !y) return a;
+  return toHex(x.map((v, i) => v * (1 - t) + y[i] * t));
+}
+
+// The colour moved toward `toward` in small steps until it reaches `target`
+// against every background (the colour itself when it already does)
+export function readableOn(color: string, backgrounds: string[], target: number, toward: string): string {
+  if (!rgb(color)) return color;
+  for (let i = 0; i <= 50; i++) {
+    const c = mixHex(color, toward, i / 50);
+    if (backgrounds.every((bg) => contrastRatio(c, bg) >= target)) return c;
+  }
+  return toward;
+}
+
+// Colours worked out from a palette so text and controls stay readable
+// whatever an admin picks (Settings > Branding). A dark palette is one whose
+// page is darker than its text. web/src/styles.css has the same tokens as
+// fallbacks for before the theme loads.
+//   --primary: the brand colour as text and links (lightened on a dark page,
+//     darkened on a light one, only as far as 4.5 to 1 needs; a passing
+//     colour is left as it is, so the light defaults do not change)
+//   --primary-fill: the brand colour behind white text (buttons, avatars)
+//   --raised: menus, popovers and dialogs, one step lighter than a dark page
+//   --control-edge: input borders and off switches, 3 to 1 on a dark page
+export function derivedTokens(theme: Theme): Record<string, string> {
+  const page = theme.page_background;
+  const dark = luminance(page) < luminance(theme.text);
+  const raised = dark ? mixHex(page, '#ffffff', 0.06) : page;
+  // as text it sits on the page, on raised surfaces and on its own soft tint (badges)
+  let text = theme.primary;
+  if (rgb(theme.primary)) {
+    const toward = dark ? '#ffffff' : '#000000';
+    for (let i = 0; i <= 50; i++) {
+      const c = mixHex(theme.primary, toward, i / 50);
+      if ([page, raised, mixHex(page, c, 0.14)].every((bg) => contrastRatio(c, bg) >= 4.6)) {
+        text = c;
+        break;
+      }
+      text = toward;
+    }
+  }
+  return {
+    '--primary': text,
+    '--primary-fill': readableOn(theme.primary, ['#ffffff'], 4.6, '#000000'),
+    '--raised': raised,
+    '--control-edge': dark ? readableOn(theme.border, [page, raised], 3, theme.text) : theme.border
+  };
+}
+
 // The 16 colours offered for dropdown choices until an admin changes them in
-// Settings, Theme (ui.settings 'dropdown_colors'). Names are shown while a
+// Settings > Branding (ui.settings 'dropdown_colors'). Names are shown while a
 // colour is still its default.
 export const DEFAULT_DROPDOWN_COLORS: { value: string; name: string }[] = [
   { value: '#ef4444', name: 'Red' },

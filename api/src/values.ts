@@ -8,6 +8,14 @@ const HEX_ID = /^[0-9a-f]{10}$/;
 const NUMERIC = /^-?\d+(\.\d+)?([eE][-+]?\d+)?$/;
 const DATE = /^(\d{4}-\d{2}-\d{2})(T00:00:00(\.0+)?Z)?$/;
 
+// "2026-02-30" -> false: the day must exist in that month (Date rolls it over)
+export function realDay(ymd: string): boolean {
+  const [y, mo, d] = ymd.split('-').map(Number);
+  if (mo < 1 || mo > 12 || d < 1) return false;
+  const date = new Date(Date.UTC(y, mo - 1, d));
+  return date.getUTCFullYear() === y && date.getUTCMonth() === mo - 1 && date.getUTCDate() === d;
+}
+
 export interface Coerced {
   value: unknown;
   // dropdown values not yet in the option list (allowed only with allow_user_add)
@@ -55,8 +63,11 @@ export function toDb(prop: PropertyDef, input: unknown, existing?: unknown): Coe
     throw fail('expected a number');
   }
   if (type === 'date') {
-    const m = typeof input === 'string' ? DATE.exec(input) : null;
-    if (!m || Number.isNaN(Date.parse(m[1] + 'T00:00:00Z'))) throw fail('expected a date like 2000-01-31');
+    const m = typeof input === 'string' ? DATE.exec(input.trim()) : null;
+    if (!m) throw badRequest(`${prop.label}: enter a date like 2026-12-31.`, { property: prop.api_name });
+    // a day that does not exist (month 13, day 45, February 30) is refused
+    // instead of rolling over into another month
+    if (!realDay(m[1])) throw badRequest(`${prop.label}: ${m[1]} is not a real date. Enter a date like 2026-12-31.`, { property: prop.api_name });
     return { value: m[1], newOptions: [] };
   }
   if (type === 'datetime') {

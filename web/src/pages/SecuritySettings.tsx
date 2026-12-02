@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { KeyRound, Plus, ScrollText } from 'lucide-react';
 import { api, type SearchResult } from '../lib/api';
 import { useApp } from '../lib/app-context';
@@ -8,6 +8,8 @@ import { CopyField, EditPanel, EmptyState, SettingsPage, StatusPill, TableSkelet
 import { Select } from '../components/Select';
 import { confirmDialog, alertDialog } from '../components/confirm';
 import { SaveHint } from '../components/SaveHint';
+import { friendlyDate } from '../lib/date-format';
+import '../settings-access.css';
 
 // Admin pages for API keys and the security log (migration 0019).
 
@@ -34,15 +36,23 @@ interface NewKey {
 }
 
 const SCOPES = ['read', 'write', 'schema', 'admin'] as const;
+// what each scope lets a key do, in the words shown in the New API key form (the API's names stay as the values)
+const SCOPE_TEXT: Record<(typeof SCOPES)[number], { label: string; hint: string }> = {
+  read: { label: 'Read records', hint: 'See the records and settings the key\'s user can see.' },
+  write: { label: 'Create and change records', hint: 'Create, change and delete what the key\'s user may change.' },
+  schema: { label: 'Change objects and properties', hint: 'Change objects, properties, views and landing pages.' },
+  admin: { label: 'Admin settings', hint: 'Everything, including users, roles and workspace settings. Only a Super Admin\'s key can have it; give it only when an integration truly needs it.' }
+};
 const EXPIRY_DAYS = [90, 180, 365] as const;
 
-const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : '');
+// "Dec 2, 2026, 1:29 AM", the app's one date and time format
+const when = (iso: string | null) => (iso ? friendlyDate(iso, true) : '');
 
 function keyStatus(k: ApiKey): string {
   if (k.revoked_at) return 'Revoked';
   if (k.expires_at && new Date(k.expires_at).getTime() <= Date.now()) return 'Expired';
   if (k.replaced_by) return `Rotated, ends ${when(k.expires_at)}`;
-  return k.expires_at ? `Expires ${new Date(k.expires_at).toLocaleDateString()}` : 'Never expires';
+  return k.expires_at ? `Expires ${friendlyDate(k.expires_at)}` : 'Never expires';
 }
 
 function keyTone(k: ApiKey): Tone {
@@ -95,11 +105,11 @@ export function ApiKeySettings() {
     <SettingsPage
       title="API keys"
       description={<>
-        Keys let scripts and integrations use the API. Each key acts as its user and can never do more than that user; only users with an admin
-        role can hold the admin scope. Keys expire after 90, 180 or 365 days. Rotating a key gives a replacement and keeps the old one working for
+        Keys let scripts and integrations use the API. Each key acts as its user and can never do more than that user; only Super Admins
+        can hold the admin scope. Keys expire after 90, 180 or 365 days. Rotating a key gives a replacement and keeps the old one working for
         24 hours so integrations can switch over.
       </>}
-      actions={!draft && <button className="btn primary" onClick={newKey}><Plus size={14} /> New key</button>}
+      actions={!draft && <button className="btn primary" onClick={newKey}><Plus size={14} /> Create API key</button>}
     >
       {error && <div className="error">{error}</div>}
       {created && (
@@ -139,18 +149,22 @@ export function ApiKeySettings() {
               </Select>
             </label>
           </div>
-          <div className="scope-boxes" role="group" aria-label="Scopes">
+          <fieldset className="scope-list">
+            <legend>What this key can do</legend>
             {SCOPES.map((s) => (
-              <label key={s} className="check">
+              <label key={s} className={`check${s === 'admin' ? ' scope-admin' : ''}`}>
                 <input
                   type="checkbox"
                   checked={draft.scopes.includes(s)}
                   onChange={(e) => setDraft({ ...draft, scopes: e.target.checked ? [...draft.scopes, s] : draft.scopes.filter((x) => x !== s) })}
                 />
-                {s}
+                <span className="scope-text">
+                  <span className="scope-name">{SCOPE_TEXT[s].label}</span>
+                  <span className="muted">{SCOPE_TEXT[s].hint}</span>
+                </span>
               </label>
             ))}
-          </div>
+          </fieldset>
         </EditPanel>
       )}
       <div className="settings-toolbar">
@@ -161,7 +175,7 @@ export function ApiKeySettings() {
       </div>
       {!keys && !error && <TableSkeleton rows={3} />}
       {keys && keys.length === 0 && (
-        <EmptyState icon={<KeyRound size={18} />} title={status === 'active' ? 'No active keys' : 'No keys yet'} action={!draft && <button className="btn primary" onClick={newKey}>New key</button>}>
+        <EmptyState icon={<KeyRound size={18} />} title={status === 'active' ? 'No active keys' : 'No keys yet'} action={!draft && <button className="btn primary" onClick={newKey}>Create API key</button>}>
           Create a key to let a script or integration use the API as one of your users.
         </EmptyState>
       )}
@@ -178,13 +192,13 @@ export function ApiKeySettings() {
                   <tr key={k.id}>
                     <td className="primary-cell">{k.name}<span className="sub">pcrm_{k.key_prefix}_…</span></td>
                     <td>{k.user_id ? <Link to={`/objects/users/${k.user_id}`}>{userName(k.user_id)}</Link> : <span className="muted">No user</span>}</td>
-                    <td>{k.scopes.join(', ')}</td>
+                    <td title={k.scopes.join(', ')}>{k.scopes.map((x) => SCOPE_TEXT[x as (typeof SCOPES)[number]]?.label ?? x).join(', ')}</td>
                     <td>{k.last_used_at ? <>{when(k.last_used_at)}{k.last_used_ip && <span className="sub">{k.last_used_ip}</span>}</> : <span className="muted">Never</span>}</td>
                     <td><StatusPill tone={keyTone(k)}>{keyStatus(k)}</StatusPill></td>
                     <td className="row-actions">
                       {live && (
                         <span className="row-actions-inner">
-                          <button className="btn small ghost" onClick={() => {
+                          <button className="btn small ghost" title="Gives a replacement key; this one keeps working for 24 hours" onClick={() => {
                             if (!k.user_id) {
                               void alertDialog('This key has no user, and every key now needs one. Create a new key for the right user, switch your integration to it, then revoke this one.', { title: 'This key cannot be rotated' });
                               return;
@@ -261,8 +275,73 @@ const EVENT_LABELS: Record<string, string> = {
   'webhook.subscription_created': 'Webhook subscription added',
   'webhook.subscription_updated': 'Webhook subscription changed',
   'webhook.subscription_deleted': 'Webhook subscription deleted',
+  'webhook.endpoint_approved': 'Webhook endpoint approved',
+  'webhook.subscription_approved': 'Webhook subscription approved',
+  'webhook_source.created': 'Inbound webhook created',
+  'webhook_source.updated': 'Inbound webhook changed',
+  'webhook_source.deleted': 'Inbound webhook deleted',
+  'api_key.failed': 'API key refused',
+  'automation.published': 'Automation published',
+  'automation.state_changed': 'Automation turned on or off',
+  'automation.settings_changed': 'Automation settings changed',
+  'automation.records_enrolled': 'Records enrolled in an automation',
+  'automation.history_exported': 'Automation history exported',
+  'break_glass.issued': 'Emergency sign-in link made',
+  'break_glass.used': 'Emergency sign-in used',
+  'sign_in_as.started': 'Signed in as someone else',
+  'sign_in_as.ended': 'Back to own account',
+  'calendar.service_changed': 'Organization calendar access changed',
+  'connection.created': 'Connection created',
+  'connection.updated': 'Connection changed',
+  'connection.deleted': 'Connection deleted',
+  'connection.secret_set': 'Connection secret saved',
+  'contact.erased': 'Contact erased',
+  'contact.exported': 'Contact data exported',
+  'file.phi_changed': 'File PHI marking changed',
+  'mailbox.autolog_changed': 'Email logging changed',
+  'mailbox.linked': 'Mailbox connected for a user',
+  'mailbox.unlinked': 'Mailbox disconnected for a user',
+  'mailbox.settings_changed': 'Mailbox settings changed',
+  'mailbox.shared_changed': 'Shared mailbox changed',
+  'meetings.settings_changed': 'Meeting settings changed',
+  'notification_email.settings_changed': 'Notification email settings changed',
+  'outbound_domain.added': 'Allowed domain added',
+  'outbound_domain.removed': 'Allowed domain removed',
+  'vendor_agreement.confirmed': 'Agreement with a service confirmed',
+  'vendor_agreement.withdrawn': 'Agreement with a service withdrawn',
+  'zoom.settings_changed': 'Zoom settings changed',
   export: 'Records exported'
 };
+
+// An event code the list above does not know yet still reads as words: "automation.state_changed" becomes
+// "Automation state changed" (the code itself stays on hover)
+function eventLabel(code: string): string {
+  if (EVENT_LABELS[code]) return EVENT_LABELS[code];
+  const words = code.replace(/[._]+/g, ' ').trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+}
+
+// A detail key as words ("invite_new_users" reads "Invite new users")
+const keyLabel = (k: string) => { const w = k.replace(/_+/g, ' ').trim(); return w.charAt(0).toUpperCase() + w.slice(1); };
+
+// One detail value as short text: yes or no, lists joined, small objects as their own "key: value" pairs
+function detailValue(v: unknown): string {
+  if (v === null || v === undefined || v === '') return 'none';
+  if (typeof v === 'boolean') return v ? 'yes' : 'no';
+  if (Array.isArray(v)) return v.length ? v.map(detailValue).join(', ') : 'none';
+  if (typeof v === 'object') {
+    const entries = Object.entries(v as Record<string, unknown>);
+    // permission maps such as {"read":true,"edit":false}: name what is on
+    if (entries.length && entries.every(([, x]) => typeof x === 'boolean')) {
+      const on = entries.filter(([, x]) => x).map(([k]) => keyLabel(k).toLowerCase());
+      return on.length ? on.join(', ') : 'nothing';
+    }
+    return entries.map(([k, x]) => `${keyLabel(k).toLowerCase()} ${detailValue(x)}`).join('; ');
+  }
+  // timestamps such as expires_at read as dates in the app's format
+  if (typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v)) return when(v);
+  return String(v);
+}
 
 const EVENT_FILTERS: { value: string; label: string }[] = [
   { value: '', label: 'All events' },
@@ -275,13 +354,30 @@ const EVENT_FILTERS: { value: string; label: string }[] = [
   { value: 'settings', label: 'Settings' },
   { value: 'oauth', label: 'Connected apps' },
   { value: 'calendar', label: 'Calendars' },
+  { value: 'automation', label: 'Automations' },
+  { value: 'webhook', label: 'Webhooks' },
+  { value: 'webhook_source', label: 'Inbound webhooks' },
+  { value: 'connection', label: 'Connections' },
+  { value: 'mailbox', label: 'Mailboxes' },
+  { value: 'sign_in_as', label: 'Signing in as someone else' },
+  { value: 'vendor_agreement', label: 'Outside service agreements' },
+  { value: 'outbound_domain', label: 'Allowed domains' },
+  { value: 'contact', label: 'Contact erasure and data exports' },
   { value: 'export', label: 'Exports' }
 ];
 
 export function SecurityLog() {
   const [events, setEvents] = useState<SecurityEvent[]>([]);
   const [next, setNext] = useState<string | null>(null);
-  const [filter, setFilter] = useState('');
+  // the picked kind of event lives in the URL (?event=), so a reload or a copied link keeps it
+  const [params, setParams] = useSearchParams();
+  const filter = params.get('event') ?? '';
+  const setFilter = (v: string) => setParams((prev) => {
+    const next = new URLSearchParams(prev);
+    if (v) next.set('event', v);
+    else next.delete('event');
+    return next;
+  }, { replace: true });
   const [error, setError] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
 
@@ -299,11 +395,37 @@ export function SecurityLog() {
     load().catch((e) => setError((e as Error).message));
   }, [load]);
 
-  const who = (e: SecurityEvent) => (e.actor.startsWith('user:') ? e.actor_name ?? e.actor : e.actor);
+  // role ids in the log read as role names when the viewer may list roles (otherwise "Role 3")
+  const [roleNames, setRoleNames] = useState<Map<string, string>>(new Map());
+  useEffect(() => {
+    api<{ results: { id: string; name: string }[] }>('GET', '/v1/roles')
+      .then((r) => setRoleNames(new Map(r.results.map((x) => [String(x.id), x.name]))))
+      .catch(() => undefined);
+  }, []);
+
+  // who did it: a person by name; the system, an API key or an app by a plain word, the raw actor on hover
+  const who = (e: SecurityEvent) => {
+    if (e.actor.startsWith('user:')) return e.actor_name ?? e.actor;
+    if (e.actor === 'system' || e.actor.startsWith('system:')) return 'The CRM';
+    if (e.actor.startsWith('key:') || e.actor.startsWith('api:')) return 'An API key';
+    if (e.actor === 'public') return 'Someone not signed in';
+    if (e.actor === 'cli') return 'The server command line';
+    if (e.actor.startsWith('cli:')) return `${e.actor.slice(4)}, on the server`;
+    return e.actor;
+  };
+
+  // what it was done to, as words: "Role: Standard", "User: Pat Lee"
+  const target = (e: SecurityEvent): string | null => {
+    if (!e.target_type) return null;
+    const type = keyLabel(e.target_type);
+    if (e.target_type === 'role' && e.target_id) return `${type}: ${roleNames.get(e.target_id) ?? e.target_id}`;
+    if (e.target_type === 'user' && e.target_id && e.target_id === e.user_id && e.user_name) return `${type}: ${e.user_name}`;
+    return e.target_id ? `${type}: ${e.target_id}` : type;
+  };
 
   return (
     <SettingsPage
-      className="wide"
+      className="wide security-log"
       title="Security log"
       description="Sign-ins, ended sessions, API keys, role and sharing changes, settings and exports. Entries cannot be edited or removed."
     >
@@ -315,28 +437,48 @@ export function SecurityLog() {
       {error && <div className="error">{error}</div>}
       {!loaded && !error && <TableSkeleton rows={6} />}
       {loaded && events.length === 0 && (
-        <EmptyState icon={<ScrollText size={18} />} title="No events">{filter ? 'Nothing matches this filter.' : 'Sign-ins and admin changes show up here as they happen.'}</EmptyState>
+        <EmptyState
+          icon={<ScrollText size={18} />}
+          title="No events"
+          action={filter ? <button className="btn" onClick={() => setFilter('')}>Show all events</button> : undefined}
+        >
+          {filter ? 'None of this kind yet. They will appear here as they happen.' : 'Sign-ins and admin changes show up here as they happen.'}
+        </EmptyState>
       )}
       {events.length > 0 && (
         <div className="access-table">
           <table className="grid">
             <thead>
-              <tr><th>When</th><th>Event</th><th>By</th><th>User</th><th>IP</th><th>Details</th></tr>
+              <tr><th>When</th><th>Event</th><th>Done by</th><th>Affected user</th><th>Details</th><th>IP</th></tr>
             </thead>
             <tbody>
-              {events.map((e) => (
-                <tr key={e.id}>
-                  <td>{when(e.occurred_at)}</td>
-                  <td>{EVENT_LABELS[e.event] ?? e.event}</td>
-                  <td>{who(e)}</td>
-                  <td>{e.user_id ? <Link to={`/objects/users/${e.user_id}`}>{e.user_name ?? e.user_id}</Link> : ''}</td>
-                  <td className="mono">{e.ip ?? ''}</td>
-                  <td className="event-details">
-                    {e.target_type ? `${e.target_type} ${e.target_id} ` : ''}
-                    {Object.keys(e.details).length ? JSON.stringify(e.details) : ''}
-                  </td>
-                </tr>
-              ))}
+              {events.map((e) => {
+                const t = target(e);
+                const details = Object.entries(e.details ?? {});
+                return (
+                  <tr key={e.id}>
+                    <td className="when-cell" title={e.occurred_at}>{when(e.occurred_at)}</td>
+                    <td className="event-cell" title={e.event}>{eventLabel(e.event)}</td>
+                    <td title={e.actor}>{who(e)}</td>
+                    <td>{e.user_id ? <Link to={`/objects/users/${e.user_id}`}>{e.user_name ?? e.user_id}</Link> : ''}</td>
+                    <td className="details-cell">
+                      {(t || details.length > 0) && (
+                        <ul className="detail-lines">
+                          {t && <li>{t}</li>}
+                          {details.map(([k, v]) => <li key={k}><span className="detail-key">{keyLabel(k)}:</span> {detailValue(v)}</li>)}
+                        </ul>
+                      )}
+                      {details.length > 0 && (
+                        <details className="raw-details">
+                          <summary>Raw data</summary>
+                          <pre>{JSON.stringify({ event: e.event, actor: e.actor, target_type: e.target_type, target_id: e.target_id, details: e.details }, null, 2)}</pre>
+                        </details>
+                      )}
+                    </td>
+                    <td className="mono">{e.ip ?? ''}</td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>

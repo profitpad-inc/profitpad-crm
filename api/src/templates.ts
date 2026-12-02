@@ -426,7 +426,7 @@ export async function templateData(t: TemplateRow, recordId: string, draft: bool
   const obj = reg.byKey.get(t.object);
   if (!obj) throw badRequest(`unknown object "${t.object}"`);
   const { rows } = await pool.query(`select * from crm.${obj.object_type_id} where ${obj.id_column} = $1 and record_status in ('active', 'archived')`, [recordId]);
-  if (!rows[0]) throw notFound(`${obj.label_singular.toLowerCase()} ${recordId} not found`);
+  if (!rows[0]) throw notFound(`This ${obj.label_singular.toLowerCase()} was not found. It may have been deleted.`);
   const currency = currencyOf(rows[0]);
   const reader = await readerFor(viewer, rows[0]);
   const record = withoutHidden(reader, obj, recordOut(obj, rows[0], currency));

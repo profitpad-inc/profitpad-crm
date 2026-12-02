@@ -1,0 +1,68 @@
+/* Home (pages/Home.tsx): the greeting, a dismissible "get started" card, a
+   grid of cards across the full width, and one slim row of object counts.
+   The older .home rules in styles.css capped the width at 960px; the page now
+   uses the whole main column. */
+
+.page.home { max-width: none; }
+.home .home-head { margin-bottom: 20px; padding-bottom: 20px; }
+
+/* get started */
+.home-welcome { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 12px 32px; padding: 16px 48px 16px 20px; margin-bottom: 20px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--primary-soft); }
+.home-welcome h2 { font-size: 16px; margin: 0 0 2px; }
+.home-welcome p { margin: 0; font-size: 13px; }
+.home-welcome-steps { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0; padding-left: 20px; font-weight: 500; }
+.home-welcome-close { position: absolute; top: 10px; right: 10px; }
+
+/* the cards */
+.home-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 20px; align-items: start; }
+.home-card { border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--page-background); min-width: 0; }
+.home-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px 10px; border-bottom: 1px solid var(--hairline); }
+.home-card-head h2 { display: flex; align-items: center; gap: 8px; font-size: 15px; margin: 0; }
+.home-card-head h2 svg { color: var(--muted-text); }
+.home-card-link { font-size: 13px; white-space: nowrap; }
+.home-card-body { padding: 6px 8px 10px; }
+.home-card-body > .app-loading { padding: 20px 0; }
+.home-card-body > .empty-state, .home-card-body > p { margin: 8px; }
+
+/* rows inside a card */
+.home-list { list-style: none; margin: 0; padding: 0; }
+.home-list > li { display: flex; align-items: center; gap: 4px; }
+.home-list-main { display: flex; flex-direction: column; gap: 1px; flex: 1; min-width: 0; padding: 7px 8px; border-radius: var(--radius-sm); color: var(--text); }
+.home-list-main.row { flex-direction: row; align-items: center; gap: 10px; }
+.home-list-main:hover { text-decoration: none; }
+@media (hover: hover) { .home-list-main:hover { background: var(--surface); } }
+.home-list-label { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.home-list-main.row .home-list-label { flex: 1; }
+.home-list-detail { font-size: 12px; color: var(--muted-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.home-list-detail.overdue { color: var(--danger); }
+.home-list-icon { color: var(--muted-text); flex: none; }
+.home-list-amount { font-variant-numeric: tabular-nums; color: var(--text); white-space: nowrap; }
+.home-more { font-size: 12px; padding: 2px 8px 6px; }
+
+/* one-click complete: a round check that fills on hover */
+.home-task-check { flex: none; display: grid; place-items: center; width: 22px; height: 22px; margin-left: 6px; padding: 0; border: 1.5px solid var(--border); border-radius: 50%; background: none; color: transparent; cursor: pointer; }
+.home-task-check:focus-visible { color: var(--primary); border-color: var(--primary); }
+@media (hover: hover) { .home-task-check:hover { color: var(--primary); border-color: var(--primary); } }
+
+/* deals by stage */
+.home-stage + .home-stage { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--hairline); }
+.home-stage-head { display: flex; justify-content: space-between; gap: 12px; padding: 4px 8px; font-size: 13px; font-weight: 500; }
+.home-stage-sum { font-variant-numeric: tabular-nums; white-space: nowrap; }
+
+/* object counts, one slim row */
+.home-objects { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--border); }
+.home-object { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border: 1px solid var(--border); border-radius: 999px; color: var(--text); font-size: 13px; font-weight: 500; }
+.home-object svg { color: var(--primary); }
+.home-object:hover { text-decoration: none; }
+@media (hover: hover) { .home-object:hover { background: var(--surface); } }
+.home-object-count { color: var(--muted-text); font-weight: 400; font-variant-numeric: tabular-nums; }
+
+@media (max-width: 767px) {
+  .home-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .home-welcome { padding: 14px 44px 14px 16px; }
+  .home-welcome-steps { flex-direction: column; }
+  /* touch targets */
+  .home-list-main { min-height: 44px; justify-content: center; }
+  .home-task-check { width: 28px; height: 28px; color: var(--muted-text); }
+  .home-object { min-height: 40px; }
+}

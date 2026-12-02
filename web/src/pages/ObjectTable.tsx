@@ -9,7 +9,7 @@ import {
 } from '../lib/api';
 import { AdvancedFilters } from '../components/AdvancedFilters';
 import { AddToListModal, SaveAsListModal } from '../components/ListDialogs';
-import { AUTOMATION_MEMBERSHIP, CAMPAIGN_ACTIVITY, automationMembershipField, campaignActivityFields, completeGroups, countFilters, fieldsFromSchema, filterParam, listMembershipField, parseFilterParam, toSearchGroups, type Filter, type FilterField } from '../lib/filters';
+import { AUTOMATION_MEMBERSHIP, CAMPAIGN_ACTIVITY, automationMembershipField, campaignActivityFields, completeGroups, countFilters, fieldsFromSchema, filterParam, listMembershipField, parseDefinitionText, parseFilterParam, toSearchGroups, type Filter, type FilterField } from '../lib/filters';
 import { useAutomationChoicesLoading, useCampaignChoicesLoading, useListChoices } from '../lib/lists';
 import { useApp } from '../lib/app-context';
 import { norm } from '../lib/use-dirty';
@@ -23,8 +23,8 @@ import { AddLineModal } from '../components/AddLineModal';
 import { AMOUNT_FIELDS, offerAmountUpdates, parentsOfLines } from '../lib/lines';
 import { FileUploadButton } from '../components/FileUploadButton';
 import { ColumnPicker, associationColumnLabel, moveTo } from '../components/ColumnPicker';
-import { Menu, Modal, PropertyInput, fromInput, isEditable, toInput } from '../components/ui';
-import { EmptyState, TableSkeleton } from '../components/settings';
+import { Menu, Modal, PropertyInput, fromInput, inputProblem, isEditable, toInput } from '../components/ui';
+import { EmptyState, EmptyValue, TableSkeleton } from '../components/settings';
 import { Select } from '../components/Select';
 import '../table.css';
 import { confirmDialog } from '../components/confirm';
@@ -49,6 +49,9 @@ const CARD_FIELDS = 5;
 // already in the card's title
 const NAME_PARTS = new Set(['name', 'first_name', 'last_name']);
 const LONG_PRESS_MS = 450;
+// the order a new table view starts with (api/src/routes/ui.ts), and the one
+// "Clear sort" and "Reset view" go back to
+const DEFAULT_SORTS: Sort[] = [{ property: 'created_at', direction: 'desc' }];
 // Quick filters: a dropdown next to the search for each of these properties
 // (single-choice user or option pickers), kept in the URL (?host=<id>).
 // the filter picker's associated objects start with these, then the rest
@@ -160,6 +163,20 @@ function ObjectTableFor({ object }: { object: string }) {
   const [showImport, setShowImport] = useState(false);
   const [showExport, setShowExport] = useState(false);
   const isMobile = useIsMobile();
+  // ?import=1 opens the import dialog (Home's "Import your contacts" and the
+  // search palette link here). It waits for the schema, opens only where the
+  // Import button itself would show, and the param is dropped once read.
+  const wantsImport = useRef(searchParams.get('import') === '1');
+  useEffect(() => {
+    if (!wantsImport.current || !schema) return;
+    wantsImport.current = false;
+    if (!isMobile && schema.permissions.create && can(me, 'import') && !NO_IMPORT.includes(object)) setShowImport(true);
+    setSearchParams((prev) => {
+      const next = new URLSearchParams(prev);
+      next.delete('import');
+      return next;
+    }, { replace: true });
+  }, [schema]); // eslint-disable-line react-hooks/exhaustive-deps
   const [showColumns, setShowColumns] = useState(false);
   const [viewDialog, setViewDialog] = useState<null | { mode: 'create' | 'rename'; name: string }>(null);
   const [editing, setEditing] = useState<null | { record: CrmRecord; property: Property; rect: DOMRect }>(null);
@@ -813,7 +830,42 @@ function ObjectTableFor({ object }: { object: string }) {
       const text = formatValue(prop, r.properties[prop.api_name]);
       return text && forCopy ? `'${text}` : text;
     }
+    // copies keep raw values (a byte count, a list's stored filters) so they paste back
+    const readable = forCopy ? null : readableValue(prop, r.properties[prop.api_name]);
+    if (readable !== null) return readable;
     return formatValue(prop, r.properties[prop.api_name]) || (col === 0 ? recordName(r) : '');
+  }
+
+  // Values that the generic formatting shows as raw data: a file's size in
+  // bytes ("302 KB" instead of "302,041"), and a list's object, filters and
+  // member columns (words, not lowercase names or JSON). null: show as usual.
+  function readableValue(prop: Property, value: unknown): string | null {
+    // a list with no saved member columns shows the standard ones
+    if (object === 'lists' && prop.api_name === 'member_columns' && (value === null || value === undefined || value === '')) {
+      return 'Standard columns';
+    }
+    if (value === null || value === undefined || value === '') return null;
+    if (object === 'files' && prop.api_name === 'size_bytes') return formatBytes(Number(value));
+    if (object !== 'lists') return null;
+    if (prop.api_name === 'list_object') return objectByName.get(String(value))?.label_plural ?? String(value);
+    if (prop.api_name === 'definition') {
+      const def = parseDefinitionText(typeof value === 'string' ? value : JSON.stringify(value));
+      const n = def.groups.reduce((sum, g) => sum + g.conditions.length, 0);
+      if (n === 0) return 'No filters';
+      const groups = def.groups.length > 1 ? ` in ${def.groups.length} groups` : '';
+      return `${n} ${n === 1 ? 'filter' : 'filters'}${groups}`;
+    }
+    if (prop.api_name === 'member_columns') {
+      try {
+        const cols = JSON.parse(typeof value === 'string' ? value : JSON.stringify(value));
+        if (!Array.isArray(cols) || cols.length === 0) return 'Standard columns';
+        // Name always shows first, so it counts on top of the saved ones
+        return `Name and ${cols.length} more ${cols.length === 1 ? 'column' : 'columns'}`;
+      } catch {
+        return 'Standard columns';
+      }
+    }
+    return null;
   }
 
   useEffect(() => {
@@ -905,9 +957,47 @@ function ObjectTableFor({ object }: { object: string }) {
   function clickHeader(property: string) {
     const prop = schema?.properties.find((p) => p.api_name === property);
     if (!prop || (prop.type === 'dropdown' && prop.options.single_value !== true) || prop.type === 'file') return;
+    // clicks cycle: the property's usual direction, the other one, then no sort
+    // (the table's own order, newest first), so a sort can always be taken off
     const current = sorts[0]?.property === property ? sorts[0].direction : null;
-    const direction = current ? (current === 'asc' ? 'desc' : 'asc') : defaultSortDirection(prop);
-    changeView({ sorts: [{ property, direction }] });
+    const first = defaultSortDirection(prop);
+    if (!current) changeView({ sorts: [{ property, direction: first }] });
+    else if (current === first) changeView({ sorts: [{ property, direction: current === 'asc' ? 'desc' : 'asc' }] });
+    else clearSort();
+  }
+
+  // no sort of the person's own: back to newest first, the order every table
+  // starts with (an empty sort would mean oldest first on the server)
+  function clearSort() {
+    changeView({ sorts: DEFAULT_SORTS });
+  }
+
+  // The default tab (the first shared view, "All contacts") is meant to show
+  // every record. Filters, a sort and column widths save into it silently, so
+  // whenever it no longer matches its built-in state (no filters, newest first,
+  // standard widths) the toolbar offers "Reset view". A shared view this user
+  // can't change (dirty) resets to how it was saved.
+  const defaultViewId = views.filter((v) => v.owner === null).reduce<number | undefined>((min, v) => (min === undefined || v.id < min ? v.id : min), undefined);
+  const onDefaultTab = !!activeView && activeView.id === defaultViewId;
+  const plainSort = sorts.length === 0 || (sorts.length === 1 && sorts[0].property === DEFAULT_SORTS[0].property && sorts[0].direction === DEFAULT_SORTS[0].direction);
+  const canReset = onDefaultTab
+    ? filterGroups.length > 0 || !plainSort || columns.some((c) => c.width !== undefined)
+    : dirty;
+  function resetView() {
+    if (!activeView) return;
+    if (!onDefaultTab) {
+      setColumns(activeView.columns);
+      setSorts(activeView.sorts);
+      setFilterGroups(activeView.filter_groups ?? []);
+      setDirty(false);
+      return;
+    }
+    setFilterGroups([]);
+    changeView({
+      filter_groups: [],
+      sorts: DEFAULT_SORTS,
+      columns: columns.map(({ width: _width, ...c }) => c as Column)
+    });
   }
 
   async function saveViewDialog() {
@@ -924,11 +1014,49 @@ function ObjectTableFor({ object }: { object: string }) {
   }
 
   async function deleteView(view: View) {
-    if (!(await confirmDialog(`The view "${view.name}" is deleted.`, { title: 'Delete this view?', confirmLabel: 'Delete', danger: true }))) return;
+    if (!(await confirmDialog(`The view "${view.name}" will be deleted. The records in it are not affected.`, { title: 'Delete this view?', confirmLabel: 'Delete', danger: true }))) return;
     await api('DELETE', `/v1/ui/views/${view.id}`);
     const rest = views.filter((v) => v.id !== view.id);
     setViews(rest);
     showView(rest[0]?.id);
+    toast('View deleted');
+  }
+
+  // View tabs reorder by dragging a tab (or Move left / Move right in its
+  // menu), saved as each view's position. Only views this user may change
+  // move: when every view is theirs to change the whole strip is renumbered;
+  // otherwise shared views they can't change keep their places and their own
+  // views swap among the remaining places.
+  const [tabDrag, setTabDrag] = useState<{ from: number; over: number | null } | null>(null);
+  async function moveView(from: number, to: number) {
+    if (from === to || !views[from]?.editable || to < 0 || to >= views.length) return;
+    let next: View[];
+    if (views.every((v) => v.editable)) {
+      const order = [...views];
+      const [moved] = order.splice(from, 1);
+      order.splice(to, 0, moved);
+      next = order.map((v, i) => ({ ...v, position: i + 1 }));
+    } else {
+      const slots = views.map((v, i) => (v.editable ? i : -1)).filter((i) => i >= 0);
+      const own = slots.map((i) => views[i]);
+      const fromK = slots.indexOf(from);
+      // the place of theirs nearest where the tab was dropped
+      const toK = slots.reduce((best, i, k) => (Math.abs(i - to) < Math.abs(slots[best] - to) ? k : best), 0);
+      if (fromK === toK) return;
+      const [moved] = own.splice(fromK, 1);
+      own.splice(toK, 0, moved);
+      const positions = slots.map((i) => views[i].position);
+      next = [...views];
+      slots.forEach((i, k) => { next[i] = { ...own[k], position: positions[k] }; });
+    }
+    const changed = next.filter((v) => views.find((o) => o.id === v.id)?.position !== v.position);
+    setViews(next);
+    try {
+      await Promise.all(changed.map((v) => api<View>('PATCH', `/v1/ui/views/${v.id}`, { position: v.position })));
+    } catch (err) {
+      toast((err as Error).message);
+      api<{ results: View[] }>('GET', `/v1/ui/views?object=${object}`).then((r) => setViews(r.results)).catch(() => undefined);
+    }
   }
 
   const summary = objectByName.get(object);
@@ -938,8 +1066,9 @@ function ObjectTableFor({ object }: { object: string }) {
   const plural = schema.label_plural.toLowerCase();
   const singular = schema.label_singular.toLowerCase();
 
-  // the table's 3-dot menu: switches between the active records and the recycle bin
-  const tableMenu = (
+  // the table's 3-dot menu: switches between the active records and the archived ones
+  // (?status=archived); the user prefers this to a labelled toggle
+  const binToggle = (
     <Menu
       align="right"
       trigger={(toggle) => (
@@ -955,6 +1084,14 @@ function ObjectTableFor({ object }: { object: string }) {
         </button>
       )}
     </Menu>
+  );
+  // the default tab no longer shows every record: put it back
+  const resetButton = canReset && (
+    <button type="button" className={`btn ghost table-reset${isMobile ? ' icon-only' : ''}`} onClick={resetView}
+      aria-label={isMobile ? 'Reset view' : undefined}
+      title={onDefaultTab ? `Back to every ${singular}: no filters, newest first, standard column widths` : 'Back to the view as it was saved'}>
+      <RotateCcw size={14} />{!isMobile && ' Reset view'}
+    </button>
   );
 
   // files are uploaded rather than created: a file record without bytes is no use
@@ -992,6 +1129,19 @@ function ObjectTableFor({ object }: { object: string }) {
     return p && !NAME_PARTS.has(p.api_name) && !(HIDDEN_PROPS[object]?.includes(p.api_name)) ? [{ column: c, index: Math.max(index, 1), label: p.label }] : [];
   }).slice(0, CARD_FIELDS);
   const searchedFields = schema.search_properties.map((n) => schema.properties.find((p) => p.api_name === n)?.label.toLowerCase() ?? n).join(', ');
+  // for the no-results message: the panel's filters plus the quick filters by the search
+  const allFilters = filterCount + quickFilters.length;
+  const filtersWord = allFilters === 1 ? 'the filter' : `the ${allFilters} filters`;
+  function clearAllFilters() {
+    if (filterGroups.length) changeFilters([]);
+    if (quickFilters.length) {
+      setSearchParams((prev) => {
+        const next = new URLSearchParams(prev);
+        for (const f of quickFilters) next.delete(f.property);
+        return next;
+      }, { replace: true });
+    }
+  }
 
   return (
     <div className="page table-page">
@@ -1015,8 +1165,27 @@ function ObjectTableFor({ object }: { object: string }) {
       {MCP_KINDS.includes(object as McpKind) && <McpNotice kind={object as McpKind} className="table-notice" />}
 
       <nav className="view-tabs" aria-label="Views">
-        {views.map((v) => (
-          <div key={v.id} className={`view-tab${v.id === activeView?.id ? ' active' : ''}`}>
+        {views.map((v, vi) => (
+          <div key={v.id}
+            className={`view-tab${v.id === activeView?.id ? ' active' : ''}${tabDrag?.from === vi ? ' dragging' : ''}${tabDrag && tabDrag.over === vi && tabDrag.from !== vi ? (tabDrag.from < vi ? ' drop-after' : ' drop-before') : ''}`}
+            draggable={v.editable && !isMobile}
+            title={v.editable && !isMobile ? 'Drag to reorder' : undefined}
+            onDragStart={(e) => {
+              e.dataTransfer.effectAllowed = 'move';
+              e.dataTransfer.setData('text/plain', String(v.id));
+              setTabDrag({ from: vi, over: null });
+            }}
+            onDragOver={(e) => {
+              if (!tabDrag) return;
+              e.preventDefault();
+              if (tabDrag.over !== vi) setTabDrag({ ...tabDrag, over: vi });
+            }}
+            onDrop={(e) => {
+              e.preventDefault();
+              if (tabDrag) void moveView(tabDrag.from, vi);
+              setTabDrag(null);
+            }}
+            onDragEnd={() => setTabDrag(null)}>
             <button className="view-tab-name" onClick={() => showView(v.id)} aria-current={v.id === activeView?.id ? 'page' : undefined}>{v.name}</button>
             {v.id === activeView?.id && (
               <Menu
@@ -1031,6 +1200,9 @@ function ObjectTableFor({ object }: { object: string }) {
                   <>
                     <button onClick={() => { close(); setViewDialog({ mode: 'create', name: `${v.name} copy` }); }}>Save as new view</button>
                     {v.editable && <button onClick={() => { close(); setViewDialog({ mode: 'rename', name: v.name }); }}>Rename</button>}
+                    {/* the keyboard's way to reorder (dragging is the mouse's) */}
+                    {v.editable && vi > 0 && <button onClick={() => { close(); void moveView(vi, vi - 1); }}>Move left</button>}
+                    {v.editable && vi < views.length - 1 && <button onClick={() => { close(); void moveView(vi, vi + 1); }}>Move right</button>}
                     {v.editable && views.length > 1 && <button className="danger" onClick={() => { close(); deleteView(v); }}>Delete</button>}
                   </>
                 )}
@@ -1082,7 +1254,7 @@ function ObjectTableFor({ object }: { object: string }) {
           )}
           {archived && schema?.permissions.delete && (
             <button className="btn small ghost" onClick={restorePicked} disabled={restoring || pickedTotal === 0}>
-              <RotateCcw size={14} /> {restoring ? 'Restoring…' : 'Restore all'}
+              <RotateCcw size={14} /> {restoring ? 'Restoring…' : 'Restore'}
             </button>
           )}
           {archived && me?.is_admin && (
@@ -1092,7 +1264,7 @@ function ObjectTableFor({ object }: { object: string }) {
           )}
           {!archived && schema?.permissions.edit && (
             <button className="btn small ghost" onClick={() => setBulk('edit')} disabled={pickedTotal === 0}>
-              <Pencil size={14} /> Edit all
+              <Pencil size={14} /> Edit {pickedTotal.toLocaleString()}
             </button>
           )}
           {!archived && canList && (
@@ -1102,7 +1274,7 @@ function ObjectTableFor({ object }: { object: string }) {
           )}
           {!archived && schema?.permissions.delete && (
             <button className="btn small ghost danger-text" onClick={() => setBulk('delete')} disabled={pickedTotal === 0}>
-              <Trash2 size={14} /> Delete all
+              <Trash2 size={14} /> Move to recycle bin
             </button>
           )}
           {isMobile && (
@@ -1175,6 +1347,7 @@ function ObjectTableFor({ object }: { object: string }) {
               <Archive size={13} /> Archived only <X size={13} />
             </button>
           )}
+          {resetButton}
           {/* health information columns: show them all for a minute */}
           {schema && columns.some((c) => c.type === 'property' && schema.properties.some((p) => p.api_name === c.property && p.options.phi === true)) && <PhiRevealButton />}
           {dirty && <span className="table-note">Changes aren't saved: this shared view is admin-managed. Use "Save as new view" to keep them.</span>}
@@ -1202,20 +1375,26 @@ function ObjectTableFor({ object }: { object: string }) {
                       );
                     })}
                     {sortable.length === 0 && <div className="menu-label">Add a column to sort by it.</div>}
+                    {!plainSort && (
+                      <>
+                        <div className="menu-sep" />
+                        <button onClick={() => { close(); clearSort(); }}><X size={14} /> Clear sort</button>
+                      </>
+                    )}
                   </>
                 )}
               </Menu>
               <button className="btn icon-only" onClick={() => setShowColumns(true)} aria-label="Edit columns">
                 <Columns3 size={16} />
               </button>
-              {tableMenu}
+              {binToggle}
             </div>
           ) : (
             <>
               <button className="btn table-columns" onClick={() => setShowColumns(true)}>
                 <Columns3 size={16} /> Edit columns
               </button>
-              {tableMenu}
+              {binToggle}
             </>
           )}
         </div>
@@ -1323,7 +1502,7 @@ function ObjectTableFor({ object }: { object: string }) {
                   const sorted = sorts[0]?.property === prop.api_name ? sorts[0].direction : null;
                   const hp = headerProps(i);
                   return (
-                    <th key={i} {...hp} className={`${hp.className}${sorted ? ' sorted' : ''}`} aria-sort={sorted === 'asc' ? 'ascending' : sorted === 'desc' ? 'descending' : undefined}>
+                    <th key={i} {...hp} className={`${hp.className}${sorted ? ' sorted' : ''}${i > 0 && isNumeric(prop) ? ' num' : ''}`} aria-sort={sorted === 'asc' ? 'ascending' : sorted === 'desc' ? 'descending' : undefined}>
                       {headerHandles(i)}
                       <div className="dg-head">
                         <button className="dg-sort" onClick={() => clickHeader(prop.api_name)}>
@@ -1331,7 +1510,9 @@ function ObjectTableFor({ object }: { object: string }) {
                           {sorted === 'asc' ? <ArrowUp size={13} /> : sorted === 'desc' ? <ArrowDown size={13} /> : <ArrowUpDown size={13} className="dg-sort-idle" />}
                         </button>
                         <ColumnMenu
+                          sorted={sorted}
                           onSort={(direction) => changeView({ sorts: [{ property: prop.api_name, direction }] })}
+                          onClearSort={plainSort ? undefined : clearSort}
                           onRemove={() => changeView({ columns: columns.filter((_, j) => j !== i) })}
                         />
                       </div>
@@ -1360,7 +1541,7 @@ function ObjectTableFor({ object }: { object: string }) {
                     const prop = schema.properties.find((p) => p.api_name === c.property);
                     if (!prop) return null;
                     const editable = !archived && schema.permissions.edit && isEditable(prop);
-                    const extra = [editable ? 'editable' : '', editing?.record.id === r.id && editing.property.api_name === prop.api_name ? 'editing' : ''].filter(Boolean);
+                    const extra = [editable ? 'editable' : '', editing?.record.id === r.id && editing.property.api_name === prop.api_name ? 'editing' : '', isNumeric(prop) ? 'num' : ''].filter(Boolean);
                     if (i === 0 || prop.api_name === 'name') {
                       return (
                         <td key={i} {...cellProps(ri, i, c, ['primary-cell', ...extra])}>
@@ -1371,7 +1552,7 @@ function ObjectTableFor({ object }: { object: string }) {
                     }
                     return (
                       <td key={i} {...cellProps(ri, i, c, extra)} {...(prop.options.phi === true ? PHI_HOVER : {})}>
-                        {displayValue(prop, r.properties[prop.api_name]) || <span className="muted empty-value">--</span>}
+                        {(readableValue(prop, r.properties[prop.api_name]) ?? displayValue(prop, r.properties[prop.api_name])) || <EmptyValue />}
                         {editable && editButton(r, prop)}
                       </td>
                     );
@@ -1386,29 +1567,33 @@ function ObjectTableFor({ object }: { object: string }) {
         {(!data || (loading && data.results.length === 0)) && !error && <TableSkeleton rows={8} />}
         {data && data.results.length === 0 && !loading && (
           <div className="table-empty">
-            {debounced ? (
+            {/* name the real cause: the search text, the filters, or both, each with its own way out */}
+            {debounced || allFilters > 0 ? (
               <EmptyState
-                icon={<Search size={18} />}
-                title={`No ${archived ? 'archived ' : ''}${plural} match "${debounced}"`}
-                action={<button className="btn" onClick={() => setQuery('')}>Clear search</button>}
+                icon={debounced ? <Search size={18} /> : <ListFilter size={18} />}
+                title={`No ${plural}${archived ? ' in the recycle bin' : ''} match ${
+                  debounced && allFilters > 0 ? `"${debounced}" and ${filtersWord}`
+                    : debounced ? `"${debounced}"` : filtersWord}`}
+                action={
+                  <>
+                    {debounced && <button className="btn" onClick={() => setQuery('')}>Clear search</button>}
+                    {allFilters > 0 && <button className="btn" onClick={clearAllFilters}>Clear filters</button>}
+                    {filterCount > 0 && <button className="btn ghost" onClick={() => setShowFilters(true)}>Edit filters</button>}
+                  </>
+                }
               >
-                The search looks at {searchedFields}.
-              </EmptyState>
-            ) : filterCount > 0 ? (
-              <EmptyState
-                icon={<ListFilter size={18} />}
-                title={`No ${archived ? 'archived ' : ''}${plural} match these filters`}
-                action={<button className="btn" onClick={() => setShowFilters(true)}>Edit filters</button>}
-              >
-                {filterCount === 1 ? 'One filter is' : `${filterCount} filters are`} on for this view.
+                {debounced && allFilters > 0
+                  ? `The search looks at ${searchedFields}, and only ${plural} that also pass the filters are shown.`
+                  : debounced ? `The search looks at ${searchedFields}.`
+                  : `${allFilters === 1 ? 'One filter is' : `${allFilters} filters are`} on for this view.`}
               </EmptyState>
             ) : archived ? (
               <EmptyState
-                icon={<Archive size={18} />}
-                title={`No archived ${plural}`}
-                action={<button className="btn" onClick={() => showArchived(false)}>Show active {plural}</button>}
+                icon={<Trash2 size={18} />}
+                title="The recycle bin is empty"
+                action={<button className="btn" onClick={() => showArchived(false)}>Back to {plural}</button>}
               >
-                Deleted {plural} are kept here, and can be restored from this list.
+                Deleted {plural} go to the recycle bin, where they can be restored.
               </EmptyState>
             ) : (
               <EmptyState icon={<Icon size={18} />} title={`No ${plural} yet`} action={createButton}>
@@ -1479,7 +1664,7 @@ function ObjectTableFor({ object }: { object: string }) {
           onClose={() => setBulk(null)}
           onDone={(ids) => {
             const n = ids.length;
-            bulkDone(`${n.toLocaleString()} ${n === 1 ? 'record' : 'records'} deleted`, true);
+            bulkDone(`${n.toLocaleString()} ${n === 1 ? 'record' : 'records'} moved to the recycle bin`, true);
             void offerForLines(ids);
           }}
         />
@@ -1573,7 +1758,7 @@ function ObjectTableFor({ object }: { object: string }) {
         >
           <label className="field">
             <span>View name</span>
-            <input autoFocus value={viewDialog.name} maxLength={63} onChange={(e) => setViewDialog({ ...viewDialog, name: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && saveViewDialog()} />
+            <input autoFocus value={viewDialog.name} maxLength={63} onFocus={(e) => { if (viewDialog.mode === 'rename') e.currentTarget.select(); }} onChange={(e) => setViewDialog({ ...viewDialog, name: e.target.value })} onKeyDown={(e) => e.key === 'Enter' && saveViewDialog()} />
           </label>
           {viewDialog.mode === 'create' && <p className="muted small">The new view starts with the current columns and sort, and only you can see it.</p>}
         </Modal>
@@ -1614,6 +1799,23 @@ function FiltersPanel({ title, note, onClose, onClear, extra, children }: {
       </footer>
     </aside>
   );
+}
+
+// money, counts and other numbers line up on the right, like a spreadsheet
+// (dropdowns and the like never count, even when their values look numeric)
+function isNumeric(p: Property): boolean {
+  return valueType(p) === 'number' && p.type !== 'dropdown';
+}
+
+// a byte count as people read it: "820 bytes", "302 KB", "1.4 MB"
+function formatBytes(n: number): string {
+  if (!Number.isFinite(n)) return '';
+  if (n < 1024) return `${n.toLocaleString()} ${n === 1 ? 'byte' : 'bytes'}`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let v = n / 1024;
+  let u = 0;
+  while (v >= 1024 && u < units.length - 1) { v /= 1024; u++; }
+  return `${v.toLocaleString(undefined, { maximumFractionDigits: v < 10 && u > 0 ? 1 : 0 })} ${units[u]}`;
 }
 
 function directionWords(p: Property, dir: 'asc' | 'desc'): string {
@@ -1669,6 +1871,15 @@ function CellEditor({ object, record, property, rect, onClose, onSaved }: {
     if (done.current) return;
     done.current = true;
     if (final !== undefined) draftRef.current = final;
+    // a typed value that can't be saved (letters in a number) keeps the
+    // editor open with the reason, whichever way the save was asked for
+    // (Enter, a click outside, scrolling)
+    const problem = inputProblem(property, draftRef.current);
+    if (problem) {
+      done.current = false;
+      setError(problem);
+      return;
+    }
     const value = fromInput(property, draftRef.current);
     if (JSON.stringify(value) === JSON.stringify(record.properties[property.api_name] ?? null)) {
       onClose();
@@ -1810,8 +2021,8 @@ export interface BulkJob {
   error: string | null;
 }
 const JOB_OPEN: BulkJob['status'][] = ['queued', 'collecting', 'running'];
-const JOB_VERB: Record<BulkAction, string> = { update: 'Updating', archive: 'Deleting', restore: 'Restoring', permanently_delete: 'Permanently deleting' };
-const JOB_DONE: Record<BulkAction, string> = { update: 'updated', archive: 'deleted', restore: 'restored', permanently_delete: 'permanently deleted' };
+const JOB_VERB: Record<BulkAction, string> = { update: 'Updating', archive: 'Moving', restore: 'Restoring', permanently_delete: 'Permanently deleting' };
+const JOB_DONE: Record<BulkAction, string> = { update: 'updated', archive: 'moved to the recycle bin', restore: 'restored', permanently_delete: 'permanently deleted' };
 const BULK_PATH: Record<BulkAction, string> = { update: 'update', archive: 'archive', restore: 'restore', permanently_delete: 'permanently-delete' };
 
 // Up to 500 ticked records change at once. More, or "Select all", start a
@@ -1865,9 +2076,38 @@ export function BulkEditModal({ object, schema, target, onClose, onDone, onStart
   const ready = !!property && !saving && (!multi || mode === 'replace' || value !== null);
   const count = targetCount(target);
   const noun = count === 1 ? 'record' : 'records';
+  // an empty value wipes the property on every record: a deliberate step,
+  // labelled as such and confirmed first
+  const clearing = !!property && value === null && (!multi || mode === 'replace');
+  // a property picked or a value typed: a stray click outside, the x or
+  // Escape asks before throwing it away (Cancel is a deliberate choice)
+  const changed = !!name || draft !== '';
+  const asking = useRef(false);
+  async function close() {
+    if (saving || asking.current) return;
+    if (changed) {
+      asking.current = true;
+      const ok = await confirmDialog('The property and value you picked here are not applied.', { title: 'Discard this change?', confirmLabel: 'Discard', cancelLabel: 'Keep editing' });
+      asking.current = false;
+      if (!ok) return;
+    }
+    onClose();
+  }
 
   async function save() {
     if (!property || !ready) return;
+    // letters in a number box: say so instead of sending it
+    const problem = inputProblem(property, draft);
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    if (clearing) {
+      const ok = await confirmDialog(
+        `Every selected record loses its ${property.label.toLowerCase()}. This can't be undone from here.`,
+        { title: `Clear ${property.label.toLowerCase()} on ${count.toLocaleString()} ${noun}?`, confirmLabel: 'Clear it', danger: true });
+      if (!ok) return;
+    }
     setSaving(true);
     setError(null);
     try {
@@ -1886,24 +2126,24 @@ export function BulkEditModal({ object, schema, target, onClose, onDone, onStart
   return (
     <Modal
       title={`Edit ${count.toLocaleString()} ${noun}`}
-      onClose={onClose}
+      onClose={close}
       footer={
         <>
           <SaveHint missing={[!property && 'a property']} />
           <button className="btn" onClick={onClose}>Cancel</button>
-          <button className="btn primary" onClick={save} disabled={!ready}>{saving ? 'Saving…' : `Update ${count.toLocaleString()} ${noun}`}</button>
+          <button className={`btn ${clearing ? 'danger' : 'primary'}`} onClick={save} disabled={!ready}>
+            {saving ? 'Saving…' : clearing ? `Clear on ${count.toLocaleString()} ${noun}` : `Update ${count.toLocaleString()} ${noun}`}
+          </button>
         </>
       }
     >
       <div className="bulk-edit">
         <label className="field">
           <span>Property</span>
-          <Select value={name} autoFocus onChange={(v) => { setName(v); setDraft(''); setMode('append'); setError(null); }}>
-            <option value="">Choose a property</option>
-            {properties.map((p) => (
-              <option key={p.api_name} value={p.api_name}>{p.label}</option>
-            ))}
-          </Select>
+          {/* the placeholder is the closed button's face, not a choice in the list */}
+          <Select value={name} autoFocus face={name ? undefined : 'Choose a property'} search
+            onChange={(v) => { setName(v); setDraft(''); setMode('append'); setError(null); }}
+            options={properties.map((p) => ({ value: p.api_name, label: p.label }))} />
         </label>
         {multi && (
           <label className="field">
@@ -1921,8 +2161,11 @@ export function BulkEditModal({ object, schema, target, onClose, onDone, onStart
             <PropertyInput key={property.api_name} property={property} object={object} value={draft} onChange={setDraft} />
           </div>
         )}
-        {property && value === null && (!multi || mode === 'replace') && (
-          <p className="muted small">Left empty, this clears {property.label.toLowerCase()} on every selected record.</p>
+        {/* always there once a property is picked, so the buttons below don't jump as it changes */}
+        {property && (
+          <p className="muted small bulk-edit-note">
+            {clearing ? `Left empty, this clears ${property.label.toLowerCase()} on every selected record.` : ' '}
+          </p>
         )}
         <p className="muted small">Unique properties can't be set on several records at once, so they aren't listed.</p>
         {error && <div className="error">{error}</div>}
@@ -1956,16 +2199,16 @@ export function BulkDeleteModal({ object, schema, target, onClose, onDone, onSta
 
   return (
     <Modal
-      title={`Delete ${count.toLocaleString()} ${label}?`}
+      title={`Move ${count.toLocaleString()} ${label} to the recycle bin?`}
       onClose={onClose}
       footer={
         <>
           <button className="btn" onClick={onClose}>Cancel</button>
-          <button className="btn danger" onClick={remove} disabled={saving}>{saving ? 'Deleting…' : `Delete ${count.toLocaleString()} ${label}`}</button>
+          <button className="btn danger" onClick={remove} disabled={saving}>{saving ? 'Moving…' : 'Move to recycle bin'}</button>
         </>
       }
     >
-      <p>The selected {label} are archived (moved to the recycle bin), not removed for good.</p>
+      <p>{count === 1 ? `The selected ${label} is` : `The selected ${label} are`} moved to the recycle bin, not removed for good. Turn on Recycle bin above the table to restore them.</p>
       {error && <div className="error">{error}</div>}
     </Modal>
   );
@@ -2011,7 +2254,11 @@ function BulkRemoveModal({ object, schema, target, onClose, onDone, onStarted }:
   );
 }
 
-function ColumnMenu({ onSort, onRemove }: { onSort?: (d: 'asc' | 'desc') => void; onRemove: () => void }) {
+// sorted: this column's current sort direction, ticked in the menu, with
+// "Clear sort" to go back to the table's own order
+function ColumnMenu({ sorted, onSort, onClearSort, onRemove }: {
+  sorted?: 'asc' | 'desc' | null; onSort?: (d: 'asc' | 'desc') => void; onClearSort?: () => void; onRemove: () => void;
+}) {
   return (
     <Menu
       align="right"
@@ -2025,8 +2272,15 @@ function ColumnMenu({ onSort, onRemove }: { onSort?: (d: 'asc' | 'desc') => void
         <>
           {onSort && (
             <>
-              <button onClick={() => { close(); onSort('asc'); }}><ArrowUp size={14} /> Sort ascending</button>
-              <button onClick={() => { close(); onSort('desc'); }}><ArrowDown size={14} /> Sort descending</button>
+              <button className={sorted === 'asc' ? 'sort-current' : undefined} aria-current={sorted === 'asc' ? 'true' : undefined}
+                onClick={() => { close(); onSort('asc'); }}>
+                <ArrowUp size={14} /> Sort ascending{sorted === 'asc' && <Check size={14} className="menu-tick" aria-hidden />}
+              </button>
+              <button className={sorted === 'desc' ? 'sort-current' : undefined} aria-current={sorted === 'desc' ? 'true' : undefined}
+                onClick={() => { close(); onSort('desc'); }}>
+                <ArrowDown size={14} /> Sort descending{sorted === 'desc' && <Check size={14} className="menu-tick" aria-hidden />}
+              </button>
+              {sorted && onClearSort && <button onClick={() => { close(); onClearSort(); }}><X size={14} /> Clear sort</button>}
               <div className="menu-sep" />
             </>
           )}
@@ -2044,7 +2298,7 @@ function AssociationCell({ record, column, pluralLabel }: { record: CrmRecord; c
   const [anchor, setAnchor] = useState<DOMRect | null>(null);
   const hideTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const items = associatedItems(record, column);
-  if (items.length === 0) return <span className="muted empty-value">--</span>;
+  if (items.length === 0) return <EmptyValue />;
   if (items.length === 1) {
     return <Link to={`/objects/${column.object}/${items[0].id}`}>{displayName(items[0].properties, items[0].id)}</Link>;
   }

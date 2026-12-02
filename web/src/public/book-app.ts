@@ -70,6 +70,21 @@ export function mountBooking(root: HTMLElement, opts: BookingMountOptions): void
   const fmt = (opts: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(undefined, { timeZone: tz, ...opts });
   const longDate = (d: Date) => fmt({ weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).format(d);
   const clock = (d: Date) => fmt({ hour: 'numeric', minute: '2-digit' }).format(d);
+  // A time zone as a place: "Toronto, Eastern Time" (the IANA name, such as
+  // America/Toronto, is kept as the value and shown on hover)
+  const zoneLabels = new Map<string, string>();
+  const zoneLabel = (z: string): string => {
+    const known = zoneLabels.get(z);
+    if (known) return known;
+    const city = (z.split('/').pop() ?? z).replace(/_/g, ' ');
+    let label = city;
+    try {
+      const generic = new Intl.DateTimeFormat(undefined, { timeZone: z, timeZoneName: 'longGeneric' }).formatToParts(new Date()).find((p) => p.type === 'timeZoneName')?.value;
+      if (generic && generic !== city) label = `${city}, ${generic}`;
+    } catch { /* an unknown zone keeps its city */ }
+    zoneLabels.set(z, label);
+    return label;
+  };
   const zones = (): string[] => (Intl as unknown as { supportedValuesOf?: (k: string) => string[] }).supportedValuesOf?.('timeZone') ?? [tz];
 
   // the page the visitor is on: the hosted page, or the website embedding it
@@ -289,7 +304,7 @@ export function mountBooking(root: HTMLElement, opts: BookingMountOptions): void
     timeList.addEventListener('scroll', fade);
     new ResizeObserver(fade).observe(timeList);
 
-    const zoneSelect = el('select', { 'aria-label': 'Time zone' }, ...[...new Set([tz, ...zones()])].map((z) => el('option', { value: z, selected: z === tz }, z.replace(/_/g, ' '))));
+    const zoneSelect = el('select', { 'aria-label': 'Time zone' }, ...[...new Set([tz, ...zones()])].map((z) => el('option', { value: z, selected: z === tz, title: z }, zoneLabel(z))));
     const zonePicker = enhanceSelect(zoneSelect);
     zoneSelect.addEventListener('change', async () => {
       tz = zoneSelect.value;
@@ -574,7 +589,7 @@ export function mountBooking(root: HTMLElement, opts: BookingMountOptions): void
       : details ?? (page.location_type ? LOCATION[page.location_type] : null);
     return el('dl', { class: 'pp-meta' },
       el('dt', {}, 'When'), el('dd', {}, when(start, end)),
-      el('dt', {}, 'Time zone'), el('dd', {}, tz.replace(/_/g, ' ')),
+      el('dt', {}, 'Time zone'), el('dd', {}, zoneLabel(tz)),
       ...(where ? [el('dt', {}, 'Where'), el('dd', {}, where)] : []));
   }
 
@@ -665,7 +680,7 @@ export function mountBooking(root: HTMLElement, opts: BookingMountOptions): void
       el('h2', {}, moved ? 'Your meeting was moved' : 'You are booked'),
       el('dl', { class: 'pp-meta' },
         el('dt', {}, 'When'), el('dd', {}, `${longDate(start)}, ${clock(start)} to ${clock(new Date(res.end))}`),
-        el('dt', {}, 'Time zone'), el('dd', {}, tz.replace(/_/g, ' ')),
+        el('dt', {}, 'Time zone'), el('dd', {}, zoneLabel(tz)),
         ...(where ? [el('dt', {}, 'Where'), el('dd', {}, where)] : [])),
       res.location_details && res.meeting_url ? el('p', { class: 'bk-message' }, res.location_details) : null,
       el('p', { class: 'pp-muted' }, moved ? 'An updated invite is on its way to your email.' : 'A calendar invite is on its way to your email.'),

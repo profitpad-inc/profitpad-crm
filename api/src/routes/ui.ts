@@ -64,7 +64,7 @@ export interface ThemeState {
   has_logo: boolean;
 }
 
-// the colours in use (saved settings over the defaults), as Settings, Theme shows them
+// the colours in use (saved settings over the defaults), as Settings > Branding shows them
 export async function loadTheme(): Promise<ThemeState> {
   const { rows } = await pool.query<{ key: string; value: any }>(
     "select key, value from ui.settings where key in ('theme', 'theme_dark', 'dropdown_colors', 'logo')"
@@ -116,7 +116,7 @@ function validateDropdownColors(value: unknown): { colors: string[] } {
 
 // ---- logo --------------------------------------------------------------------
 
-// The portal's logo (Settings, Theme), shown in the sidebar, the phone header
+// The workspace's logo (Settings > Branding), shown in the sidebar, the phone header
 // and the login page. Stored inline as a data URL: the page shrinks raster
 // images to 256px before sending, so they stay small. image null = the CRM mark.
 const LOGO_MAX = 300 * 1024;
@@ -569,15 +569,25 @@ function validateSorts(obj: ObjectDef, sorts: unknown): { property: string; dire
 }
 
 // Long values that make poor table columns: a custom view's code and queries
-// and a landing page's HTML (their record pages show them).
+// and a landing page's HTML (their record pages show them), a list's member
+// columns and filter definition, and an email campaign's old audience filter
+// (raw JSON kept only as a record; campaigns now go to associated lists).
 const NOT_DEFAULT_COLUMNS: Record<string, string[]> = {
+  pc_0052: ['html'],
   pc_0055: ['draft_source', 'draft_queries', 'source', 'queries'],
-  pc_0059: ['draft_html', 'html']
+  pc_0058: ['audience'],
+  pc_0059: ['draft_html', 'html'],
+  pc_0064: ['member_columns', 'definition']
 };
+// Internal keys and tokens mean nothing in a table on any object (forms,
+// quotes and booking pages have a public key, files a storage key).
+const NEVER_DEFAULT_COLUMNS = ['public_key', 'public_token', 'storage_key', 'checksum'];
 
 // Default view: name plus the first few native properties, newest first.
 // objects whose default view names its columns instead of taking the first few
 const DEFAULT_COLUMNS: Record<string, string[]> = {
+  // files: name, type, size, uploaded by and date
+  pc_0050: ['name', 'mime_type', 'size_bytes', 'created_by', 'created_at'],
   pc_0065: ['name', 'folder', 'status', 'state', 'last_run_at', 'first_run_at']
 };
 
@@ -586,7 +596,7 @@ function defaultColumns(obj: ObjectDef): Column[] {
   if (named) return named.filter((n) => obj.byName.has(n)).map((property) => ({ type: 'property', property }));
   const skip = NOT_DEFAULT_COLUMNS[obj.object_type_id] ?? [];
   const native = obj.properties
-    .filter((p) => !p.is_base && p.record_status === 'active' && p.type !== 'file' && !/body|description|definition|values/.test(p.api_name) && !skip.includes(p.api_name))
+    .filter((p) => !p.is_base && p.record_status === 'active' && p.type !== 'file' && !/body|description|definition|values/.test(p.api_name) && !skip.includes(p.api_name) && !NEVER_DEFAULT_COLUMNS.includes(p.api_name))
     .slice(0, 5);
   return [
     { type: 'property', property: 'name' },

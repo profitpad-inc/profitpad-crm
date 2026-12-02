@@ -34,7 +34,7 @@
         { "api_value": "fed_civ", "label": "Federal civilian" }, { "api_value": "state_local", "label": "State or local" }
       ] },
     { "object": "deals", "api_name": "product_category", "label": "Product category", "type": "dropdown", "options": { "single_value": true, "allow_user_add": true }, "dropdown_options": [{ "api_value": "sensor", "label": "Sensor" }, { "api_value": "uas", "label": "UAS" }, { "api_value": "cuas", "label": "CUAS" }, { "api_value": "contract_manufacturing", "label": "Contract manufacturing" }],
-      "description": "Your product lines. Add your own in Settings, Properties." },
+      "description": "Your product lines. Add your own in Settings > Properties." },
     { "object": "deals", "api_name": "contract_vehicle", "label": "Contract vehicle", "description": "How the buyer will purchase: an RFI, RFQ, sole source award, IDIQ, BPA, GSA Schedule or other contract vehicle.", "type": "dropdown", "options": { "single_value": true },
       "dropdown_options": [
         { "api_value": "rfi", "label": "RFI" }, { "api_value": "rfq", "label": "RFQ" },
@@ -97,7 +97,7 @@
     { "object": "companies", "api_name": "uei", "label": "UEI", "type": "text", "options": { "single_line": true }, "description": "Unique Entity ID from SAM.gov." },
 
     { "object": "products", "api_name": "product_category", "label": "Product category", "type": "dropdown", "options": { "single_value": true, "allow_user_add": true }, "dropdown_options": [{ "api_value": "sensor", "label": "Sensor" }, { "api_value": "uas", "label": "UAS" }, { "api_value": "cuas", "label": "CUAS" }, { "api_value": "contract_manufacturing", "label": "Contract manufacturing" }],
-      "description": "Your product lines. Add your own in Settings, Properties." },
+      "description": "Your product lines. Add your own in Settings > Properties." },
     { "object": "products", "api_name": "specifications", "label": "Specifications", "description": "Technical specifications of the product.", "type": "text", "options": { "display": "markdown" } },
     { "object": "products", "api_name": "key_features", "label": "Key features", "description": "Main features and selling points of the product, one per line.", "type": "text", "options": { "display": "markdown" } },
     { "object": "products", "api_name": "compliance_standards", "label": "Compliance standards", "description": "Standards and certifications the product meets.", "type": "text", "options": { "display": "markdown" } },

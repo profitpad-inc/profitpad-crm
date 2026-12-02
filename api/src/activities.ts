@@ -3,6 +3,8 @@ import { badRequest } from './errors.js';
 import { recordFilter, requireObjectPermission, type Principal } from './auth.js';
 import { getObject, type ObjectDef } from './registry.js';
 import { selectList, serialize, visibleProperties, type RecordOut } from './records.js';
+// calls and notes get a readable name on create (registers write hooks)
+import './activity-names.js';
 
 // A record's activity stream, a page at a time: the calls, emails, notes,
 // tasks and form submissions associated with it, merged newest first (the record

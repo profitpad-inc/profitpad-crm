@@ -9,7 +9,11 @@ const RECORD_PAGE = /^\/objects\/([^/]+)\/[^/]+$/;
 const crumbClass = (label: string) => (label.length <= 14 ? 'crumb short' : 'crumb');
 
 // The bar above every page that says where you are and how you got there:
-// the menu section, then each page on the trail (links back), then this page.
+// the menu section, then each page on the trail (links back), then this page
+// (Contacts > Jane Doe > Acme deal > Participation 37).
+// A page opened straight from a link has no trail yet, so there the bar falls
+// back to the page's place in the app: a record sits under its object's table
+// (Contacts > Jane Doe; see TrailValue.place in lib/trail.tsx).
 // Hidden when there is nothing to say (one page that is not inside a section).
 // On phones there is no room to repeat the page's own name above its title, so
 // the bar holds only the way back: the pages before this one, behind a back
@@ -17,10 +21,14 @@ const crumbClass = (label: string) => (label.length <= 14 ? 'crumb short' : 'cru
 // the bar shows only once the trail is longer than that. Records on it go by
 // their object's name (Pipeline > Deal > Contact), not their own long names.
 export function Crumbs({ mobile }: { mobile: boolean }) {
-  const { crumbs, section } = useTrail();
+  const { crumbs: trail, section: trailSection, place } = useTrail();
   const { objectByName } = useApp();
+  // the pages clicked through, when there are any; otherwise the page's place
+  const walked = trail.length > 1;
+  const crumbs = walked ? trail : place.crumbs;
+  const section = walked ? trailSection : place.section;
   const phoneLabel = (c: { key: string; label: string }) => {
-    const object = RECORD_PAGE.exec(c.key)?.[1];
+    const object = walked ? RECORD_PAGE.exec(c.key)?.[1] : undefined;
     return object ? objectByName.get(object)?.label_singular ?? c.label : c.label;
   };
   const current = crumbs[crumbs.length - 1];

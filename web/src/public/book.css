@@ -48,6 +48,12 @@ button.bk-step-pill:hover { border-color: var(--primary); color: var(--primary);
 /* time step: the card splits in two; the right column starts at the top and
    takes its height from the left one, so the times scroll instead of growing it */
 .bk-split { display: grid; grid-template-columns: minmax(0, 1fr) 272px; gap: 40px; }
+/* the times column takes its height from the calendar; on a tall enough
+   screen the card is at least this tall, so a day's times are not cut off
+   after a row or two (the fade below still marks any that scroll) */
+@media (min-width: 721px) {
+  .bk-split { min-height: clamp(420px, calc(100vh - 240px), 620px); }
+}
 .bk-main { min-width: 0; }
 .bk-side { position: relative; min-width: 0; display: flex; flex-direction: column; gap: 14px; padding-left: 20px; margin-left: -20px;
   border-left: 1px solid var(--border); }

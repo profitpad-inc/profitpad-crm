@@ -72,7 +72,7 @@ export function CampaignSendTest({ campaignId, contactId, step_id, variant_id, o
         </button>
       </>
     }>
-      <p className="muted">The email as drawn in the preview goes to the users picked, with [Test] before the subject. It never goes to the contact.</p>
+      <p className="muted">The email as shown in the preview goes to the users picked, with [Test] before the subject. It never goes to the contact.</p>
       {error && <div className="error">{error}</div>}
       {users === null ? <Loading /> : users.length === 0 ? <p className="muted">No active users with an email address.</p> : (
         <ul className="campaign-test-users">

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { ChevronLeft, Columns3, Plus, RefreshCw, RotateCcw, Search, Trash2, UserMinus, UserPlus, X } from 'lucide-react';
 import { api, getSchema, type AssociationLabel, type Column, type CrmRecord, type ObjectDef, type SearchResult, type View } from '../lib/api';
@@ -15,6 +15,8 @@ import { Loading } from '../components/Loading';
 import { Select } from '../components/Select';
 import { confirmDialog } from '../components/confirm';
 import { Modal } from '../components/ui';
+import { EmptyValue } from '../components/settings';
+import { friendlyDate } from '../lib/date-format';
 import { REFRESH_OPTIONS } from '../components/ListDialogs';
 import { ColumnPicker, associationColumnLabel } from '../components/ColumnPicker';
 import { AssociationCard, ChangeHistory, LedgerDay, PropertyList, byDay, isoLocal, loadAssociated, type Associated } from './RecordPage';
@@ -41,6 +43,10 @@ interface RuleState { sql: string | null; error: string | null; dirty: boolean; 
 interface Preview { count: number; sample: { id: string; name: string | null }[]; sql: string }
 interface Member extends CrmRecord { added_at: string }
 interface Change { id: number; record_id: string | null; record_count: number | null; name: string | null; change: 'added' | 'removed'; source: 'refresh' | 'manual'; changed_by: string | null; changed_by_name: string | null; at: string }
+
+// how long and how often a new dynamic list is checked while its members are worked out
+const WAIT_MS = 120_000;
+const WAIT_POLL_MS = 3_000;
 
 const first = (v: unknown) => (Array.isArray(v) ? v[0] : v) as string | undefined;
 const when = (iso: string | null | undefined) => (iso ? new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '');
@@ -96,10 +102,48 @@ export function ListPage() {
   const [version, setVersion] = useState(0);
   // Refresh now on a static list: the dialog asking whether to keep records added by hand
   const [askFill, setAskFill] = useState(false);
+  // A dynamic list's members are worked out on the server within half a
+  // minute of being made, saved or switched to dynamic. While that runs the
+  // page checks every few seconds and, once the list's refresh time moves on,
+  // shows the new count and loads the members again, without a reload.
+  // since: the refresh time when the wait began; until: when to give up.
+  const [waiting, setWaiting] = useState<{ since: string | null; until: number } | null>(null);
+  // bumped when a wait ends, so the members and history load again (the
+  // filters pane keeps any edits, unlike a version bump)
+  const [membersTick, setMembersTick] = useState(0);
+  const autoWaited = useRef(false);
+  const startWaiting = useCallback((since: unknown) => {
+    setWaiting({ since: typeof since === 'string' ? since : null, until: Date.now() + WAIT_MS });
+  }, []);
 
   const reload = useCallback(async () => {
     setRecord(await api<CrmRecord>('GET', `/v1/objects/lists/${id}`));
   }, [id]);
+
+  // a list still being worked out when the page opens (just made from a table)
+  useEffect(() => {
+    if (!record || autoWaited.current) return;
+    autoWaited.current = true;
+    const pr = record.properties;
+    if ((first(pr.list_type) ?? 'dynamic') === 'dynamic' && record.record_status !== 'archived' && !pr.last_refreshed_at) startWaiting(null);
+  }, [record, startWaiting]);
+
+  useEffect(() => {
+    if (!waiting) return;
+    let live = true;
+    const timer = setInterval(async () => {
+      const r = await api<CrmRecord>('GET', `/v1/objects/lists/${id}`).catch(() => null);
+      if (!live || !r) return;
+      const at = r.properties.last_refreshed_at;
+      const done = typeof at === 'string' && at !== waiting.since;
+      if (done || Date.now() > waiting.until) {
+        setRecord(r);
+        setWaiting(null);
+        setMembersTick((t) => t + 1);
+      }
+    }, WAIT_POLL_MS);
+    return () => { live = false; clearInterval(timer); };
+  }, [waiting, id]);
   useEffect(() => {
     setRecord(null);
     setError(null);
@@ -215,9 +259,13 @@ export function ListPage() {
             <span className="muted small">In the recycle bin: it doesn't refresh, and campaigns skip it.</span>
           ) : dynamic ? (
             <>
-              <span className="muted small" title={p.last_refreshed_at ? when(p.last_refreshed_at as string) : undefined}>
-                {p.last_refreshed_at ? `Refreshed ${ago(p.last_refreshed_at as string)}` : 'Working out its members…'}
-              </span>
+              {waiting ? (
+                <span className="muted small list-working"><Loading inline label="Working out its members" /> <span aria-hidden="true">Working out its members…</span></span>
+              ) : (
+                <span className="muted small" title={p.last_refreshed_at ? when(p.last_refreshed_at as string) : undefined}>
+                  {p.last_refreshed_at ? `Refreshed ${ago(p.last_refreshed_at as string)}` : 'Not worked out yet. Use Refresh now.'}
+                </span>
+              )}
               <Select className="list-schedule" value={first(p.refresh_schedule) ?? 'hourly'} aria-label="Refresh schedule" onChange={setSchedule} options={REFRESH_OPTIONS} />
               <button className="btn small" onClick={() => refreshNow()} disabled={refreshing}>
                 <RefreshCw size={14} className={refreshing ? 'spin' : undefined} aria-hidden /> {refreshing ? 'Refreshing…' : 'Refresh now'}
@@ -245,7 +293,13 @@ export function ListPage() {
 
       <div className="list-body">
         <RulePane key={`${dynamic}-${version}`} record={record} schema={schema} listsSchema={listsSchema} fields={fields} dynamic={dynamic} archived={archived}
-          onSaved={setRecord} onFilled={() => setVersion((v) => v + 1)} onRule={setRuleState} />
+          onSaved={(r) => {
+            const before = record.properties.last_refreshed_at;
+            setRecord(r);
+            // saved filters on a dynamic list: the members follow within half a minute
+            if (dynamic && !archived) startWaiting(before);
+          }}
+          onFilled={() => setVersion((v) => v + 1)} onRule={setRuleState} />
 
         <section className="list-records" aria-label="The list's records">
           <div className="tabs list-tabs" role="tablist">
@@ -255,9 +309,9 @@ export function ListPage() {
               </div>
             ))}
           </div>
-          {right === 'members' && <MembersTab key={version} record={record} schema={schema} dynamic={dynamic} archived={archived} onChanged={changed} />}
+          {right === 'members' && <MembersTab key={`${version}-${membersTick}`} record={record} schema={schema} dynamic={dynamic} archived={archived} waiting={!!waiting} onChanged={changed} />}
           {right === 'associations' && <AssociationsTab record={record} listObject={listObject} />}
-          {right === 'history' && <HistoryTab key={version} listId={id} object={schema.api_name} noun={noun} />}
+          {right === 'history' && <HistoryTab key={`${version}-${membersTick}`} listId={id} object={schema.api_name} noun={noun} />}
           {right === 'changes' && (
             listsSchema ? (
               <div className="list-changelog">
@@ -268,8 +322,13 @@ export function ListPage() {
           )}
           {right === 'sql' && <SqlTab key={version} listId={id} rule={ruleState} dynamic={dynamic} />}
           {right === 'settings' && listsSchema && (
-            <SettingsTab record={record} listsSchema={listsSchema} schema={schema} dynamic={dynamic} archived={archived}
-              onChanged={changed} onArchived={() => navigate('/objects/lists')} />
+            <SettingsTab record={record} listsSchema={listsSchema} schema={schema} dynamic={dynamic} archived={archived} ruleText={ruleText}
+              onChanged={(r) => {
+                changed(r);
+                // made dynamic: its members are worked out again from the filters
+                if (!dynamic && first(r.properties.list_type) === 'dynamic') startWaiting(record.properties.last_refreshed_at);
+              }}
+              onArchived={() => navigate('/objects/lists')} />
           )}
         </section>
       </div>
@@ -410,8 +469,10 @@ function SqlTab({ listId, rule, dynamic }: { listId: string; rule: RuleState; dy
 
 // ---- right: the records -----------------------------------------------------
 
-function MembersTab({ record, schema, dynamic, archived, onChanged }: {
-  record: CrmRecord; schema: ObjectDef; dynamic: boolean; archived: boolean; onChanged: (r: CrmRecord) => void;
+// waiting: the members are still being worked out (see ListPage), so an
+// empty table means "not yet", not "none match"
+function MembersTab({ record, schema, dynamic, archived, waiting, onChanged }: {
+  record: CrmRecord; schema: ObjectDef; dynamic: boolean; archived: boolean; waiting: boolean; onChanged: (r: CrmRecord) => void;
 }) {
   const { toast, objectByName } = useApp();
   // the columns: the list's own (member_columns), else the object's first
@@ -473,10 +534,10 @@ function MembersTab({ record, schema, dynamic, archived, onChanged }: {
   const cell = (r: Member, c: Column) => {
     if (c.type === 'property') {
       const pr = byName.get(c.property)!;
-      return displayValue(pr, r.properties[c.property]) || <span className="muted">--</span>;
+      return displayValue(pr, r.properties[c.property]) || <EmptyValue />;
     }
     const items = (r.associations?.[c.object] ?? []).filter((a) => !c.label_id || a.labels.some((l) => l.label_id === c.label_id));
-    if (!items.length) return <span className="muted">--</span>;
+    if (!items.length) return <EmptyValue />;
     return items.map((a, i) => (
       <span key={a.id}>{i > 0 && ', '}<Link to={`/objects/${c.object}/${a.id}`}>{displayName(a.properties, a.id)}</Link></span>
     ));
@@ -552,7 +613,8 @@ function MembersTab({ record, schema, dynamic, archived, onChanged }: {
       {error ? <div className="error">{error}</div> : !rows || !columns ? <Loading /> : rows.length === 0 ? (
         <div className="list-empty">
           {query.trim() ? <p>No {plural} in this list match "{query.trim()}".</p>
-            : dynamic ? <p>No {plural} match the filters yet. Change them on the left, or refresh if you just saved.</p>
+            : dynamic && waiting ? <div className="list-working"><Loading inline label="Finding members" /> Finding the {plural} that match. They show here by themselves.</div>
+            : dynamic ? <p>No {plural} match the filters yet. Change them on the left.</p>
             : <p>No {plural} yet. Use Add {plural}, fill the list from filters on the left, or tick rows in the {plural} table and choose Add to list.</p>}
         </div>
       ) : (
@@ -710,7 +772,7 @@ function HistoryTab({ listId, object, noun }: { listId: string; object: string; 
                     <span className="change-actor">{person ?? 'Scheduled refresh'}</span>
                     <span className="change-tag">{h.source === 'refresh' ? 'Refresh' : person ? 'By hand' : 'Refresh'}</span>
                   </div>
-                  <time className="ledger-time" dateTime={h.at}>{isoLocal(h.at)}</time>
+                  <time className="ledger-time" dateTime={h.at} title={isoLocal(h.at)}>{friendlyDate(h.at, true)}</time>
                 </div>
                 <div className="change-batch-items">
                   {[{ list: joined, on: true }, { list: left, on: false }].filter((g) => g.list.length).map((g) => {
@@ -744,10 +806,29 @@ function HistoryTab({ listId, object, noun }: { listId: string; object: string; 
   );
 }
 
-function SettingsTab({ record, listsSchema, schema, dynamic, archived, onChanged, onArchived }: {
-  record: CrmRecord; listsSchema: ObjectDef; schema: ObjectDef; dynamic: boolean; archived: boolean; onChanged: (r: CrmRecord) => void; onArchived: () => void;
+// The list's stored filters and member columns are JSON: they are left out of
+// the property list and shown as words above it (they are edited in the
+// filters pane and with Edit columns on Members).
+const RAW_LIST_PROPS = ['definition', 'member_columns'];
+
+function SettingsTab({ record, listsSchema, schema, dynamic, archived, ruleText, onChanged, onArchived }: {
+  record: CrmRecord; listsSchema: ObjectDef; schema: ObjectDef; dynamic: boolean; archived: boolean; ruleText: string;
+  onChanged: (r: CrmRecord) => void; onArchived: () => void;
 }) {
-  const { toast } = useApp();
+  const { toast, objectByName } = useApp();
+  const shownSchema = useMemo(() => ({ ...listsSchema, properties: listsSchema.properties.filter((pr) => !RAW_LIST_PROPS.includes(pr.api_name)) }), [listsSchema]);
+  // "Name, Email, Associated deals", or the standard set when none are saved
+  const memberColumns = useMemo(() => {
+    try {
+      const cols = JSON.parse(String(record.properties.member_columns ?? '')) as Column[];
+      if (!Array.isArray(cols) || cols.length === 0) return null;
+      return ['Name', ...cols.map((c) => (c.type === 'property'
+        ? schema.properties.find((pr) => pr.api_name === c.property)?.label ?? c.property
+        : `Associated ${(objectByName.get(c.object)?.label_plural ?? c.object).toLowerCase()}`))].join(', ');
+    } catch {
+      return null;
+    }
+  }, [record.properties.member_columns, schema, objectByName]);
   const memberCount = Number(record.properties.member_count ?? 0);
   const plural = schema.label_plural.toLowerCase();
   const hasFilters = parseDefinitionText(record.properties.definition).groups.length > 0;
@@ -769,9 +850,9 @@ function SettingsTab({ record, listsSchema, schema, dynamic, archived, onChanged
   }
 
   async function archive() {
-    if (!(await confirmDialog(`The ${plural} in it are not deleted, and campaigns stop sending to it. You can restore the list from the recycle bin.`, { title: 'Delete this list?', confirmLabel: 'Delete list', danger: true }))) return;
+    if (!(await confirmDialog(`The ${plural} in it are not deleted, and campaigns stop sending to it. You can restore the list from the recycle bin.`, { title: 'Move this list to the recycle bin?', confirmLabel: 'Move to recycle bin', danger: true }))) return;
     await api('DELETE', `/v1/objects/lists/${record.id}`);
-    toast('List deleted.');
+    toast('List moved to the recycle bin.');
     onArchived();
   }
 
@@ -792,14 +873,20 @@ function SettingsTab({ record, listsSchema, schema, dynamic, archived, onChanged
           </p>
         </div>
       )}
+      <dl className="list-readable">
+        <dt>Filters</dt>
+        <dd>{ruleText} <span className="muted">Change them on the left.</span></dd>
+        <dt>Member columns</dt>
+        <dd>{memberColumns ?? `The standard columns of the ${plural} table.`} <span className="muted">Change them with Edit columns on Members.</span></dd>
+      </dl>
       <div className="list-props">
-        <PropertyList schema={listsSchema} record={record} lock={null} onSaved={onChanged} />
+        <PropertyList schema={shownSchema} record={record} lock={null} onSaved={onChanged} />
       </div>
       <div className="list-setting-row">
         {archived ? (
           <button className="btn" onClick={restore}><RotateCcw size={14} aria-hidden /> Restore list</button>
         ) : (
-          <button className="btn danger-text" onClick={archive}><Trash2 size={14} aria-hidden /> Delete list</button>
+          <button className="btn danger-text" onClick={archive}><Trash2 size={14} aria-hidden /> Move to recycle bin</button>
         )}
         <p className="muted small">The {plural} in it are not deleted.</p>
       </div>

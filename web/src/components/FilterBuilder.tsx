@@ -170,10 +170,10 @@ function FilterRow({ schema, filter, onChange, onRemove }: { schema: ObjectDef; 
             </span>
           ))}
           {remaining.length > 0 && (
-            <Select className="role-add" value="" aria-label="Add a value" onChange={(v) => onChange({ ...filter, values: [...values, v] })}>
-              <option value="">Add value…</option>
-              {remaining.map((o) => <option key={o.api_value} value={o.api_value}>{o.label}</option>)}
-            </Select>
+            // the placeholder is the closed button's face, never a ticked choice in the list
+            <Select className="role-add" value="" aria-label="Add a value" face="Add value…"
+              onChange={(v) => v && onChange({ ...filter, values: [...values, v] })}
+              options={remaining.map((o) => ({ value: o.api_value, label: o.label }))} />
           )}
         </div>
       )}

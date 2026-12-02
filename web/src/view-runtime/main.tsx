@@ -1,7 +1,7 @@
 import * as React from 'react';
 import * as jsxRuntime from 'react/jsx-runtime';
 import { createRoot } from 'react-dom/client';
-import * as Recharts from 'recharts';
+import { chartsModule } from './charts';
 import '@fontsource/inter/latin-400.css';
 import '@fontsource/inter/latin-500.css';
 import '@fontsource/inter/latin-600.css';
@@ -23,7 +23,8 @@ installNoAutofill();
 // CSP allows only this inline script (by hash) plus eval for the module, and
 // no network at all: data comes through the bridge.
 
-const MODULES: Record<string, unknown> = { react: React, 'react/jsx-runtime': jsxRuntime, '@pcrm/view': kit, recharts: Recharts };
+// recharts with straight lines, gaps for missing dates and CRM-style ticks (charts.tsx)
+const MODULES: Record<string, unknown> = { react: React, 'react/jsx-runtime': jsxRuntime, '@pcrm/view': kit, recharts: chartsModule };
 
 // what the view says about itself besides its component
 interface Loaded {

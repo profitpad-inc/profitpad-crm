@@ -104,7 +104,8 @@ export function moreGroups(objects: string[]) {
 }
 
 // The best human name for a record: name, else first + last, else email,
-// domain or subject, else its id.
+// domain or subject, else (records with no name of their own, calls and
+// notes) "Call, Dec 2" or the first words of the body, else its id.
 export function displayName(props: Record<string, unknown> | undefined, id: string): string {
   if (!props) return `#${id}`;
   const pick = (k: string) => {
@@ -113,7 +114,53 @@ export function displayName(props: Record<string, unknown> | undefined, id: stri
     return typeof v === 'string' && v.trim() ? v.trim() : null;
   };
   const full = [pick('first_name'), pick('last_name')].filter(Boolean).join(' ');
-  return pick('name') ?? (full || null) ?? pick('email') ?? pick('domain') ?? pick('subject') ?? `#${id}`;
+  // a name stored from a note's first words can carry mention markup: show it as "@Name"
+  const name = pick('name')?.replace(/@\[([^\]]+)\]\([^)]*\)/g, '@$1') ?? null;
+  return name ?? (full || null) ?? pick('email') ?? pick('domain') ?? pick('subject') ?? untitledName(props) ?? `#${id}`;
+}
+
+// A call is told by its call properties (its own page reads them all, the
+// stream reads call_type and started_at too)
+const isCallLike = (props: Record<string, unknown>) => 'call_type' in props || 'duration_seconds' in props;
+
+// "Dec 2", with the year when it is not this year
+export function shortDate(iso: string): string {
+  const d = new Date(iso.length === 10 ? `${iso}T00:00:00` : iso);
+  if (Number.isNaN(d.getTime())) return '';
+  const thisYear = d.getFullYear() === new Date().getFullYear();
+  return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', ...(thisYear ? {} : { year: 'numeric' }) });
+}
+
+// The first words of a body as plain text, cut on a word to about max
+// characters: @mentions as "@Name", Markdown marks, HTML tags and entities dropped.
+export function firstWords(text: unknown, max = 60): string {
+  if (typeof text !== 'string') return '';
+  const plain = text
+    .replace(/@\[([^\]]+)\]\([^)]*\)/g, '@$1')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
+    .replace(/(\*\*|__|~~|`)/g, '')
+    .replace(/^\s*(#{1,6}\s+|>\s?|[-*+]\s+|\d+\.\s+)/gm, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (plain.length <= max) return plain;
+  const cut = plain.slice(0, max);
+  const space = cut.lastIndexOf(' ');
+  return `${(space > max * 0.5 ? cut.slice(0, space) : cut).replace(/[\s,.;:!?-]+$/, '')}…`;
+}
+
+// A readable title for a record without a name of its own: a call is
+// "Call, Dec 2" (its start, else when it was logged), anything with a body
+// (a note) its first words; null when neither applies.
+export function untitledName(props: Record<string, unknown>): string | null {
+  if (isCallLike(props)) {
+    const at = typeof props.started_at === 'string' ? props.started_at : typeof props.created_at === 'string' ? props.created_at : '';
+    const day = at ? shortDate(at) : '';
+    return day ? `Call, ${day}` : 'Call';
+  }
+  const words = firstWords(props.body);
+  return words || null;
 }
 
 export function recordName(r: CrmRecord): string {
@@ -158,7 +205,46 @@ export function actorLabel(p: Property, value: string): string {
 
 export { displayPhone };
 
-export function formatValue(p: Property, value: unknown): string {
+// Links that dial a stored phone number (+18882345678ext9 becomes
+// tel:+18882345678;ext=9, RFC 3966) or write to an email address; null when the
+// value is not one.
+export function telHref(value: string): string | null {
+  const m = /^(\+?[0-9]{3,})(?:ext([0-9]+))?$/.exec(value.replace(/[\s().-]/g, ''));
+  return m ? `tel:${m[1]}${m[2] ? `;ext=${m[2]}` : ''}` : null;
+}
+
+export function mailtoHref(value: string): string | null {
+  const v = value.trim();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) ? `mailto:${v}` : null;
+}
+
+// A byte count in words ("302 KB"), for files' size_bytes (the same steps as
+// the table's own formatBytes in ObjectTable).
+function formatBytes(n: number): string {
+  if (!Number.isFinite(n)) return '';
+  if (n < 1024) return `${n.toLocaleString()} ${n === 1 ? 'byte' : 'bytes'}`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let v = n / 1024;
+  let u = 0;
+  while (v >= 1024 && u < units.length - 1) { v /= 1024; u++; }
+  return `${v.toLocaleString(undefined, { maximumFractionDigits: v < 10 && u > 0 ? 1 : 0 })} ${units[u]}`;
+}
+
+// The currency a money property is shown in. With the record's values (row):
+// the dropdown its currency_property names, or for `amount` the record's own
+// `currency` (deals, quotes, invoices), as the API's format.ts does; else the
+// property's fixed currency_code (a base amount follows the base currency).
+function currencyOf(p: Property, row?: Record<string, unknown>): string {
+  const first = (v: unknown) => (Array.isArray(v) ? v[0] : v);
+  const own = row && typeof p.options.currency_property === 'string' ? first(row[p.options.currency_property])
+    : row && p.api_name === 'amount' ? first(row.currency) : null;
+  if (typeof own === 'string' && own) return own;
+  return typeof p.options.currency_code === 'string' ? p.options.currency_code : 'USD';
+}
+
+// row: the record's values, when the caller has them, so money shows in the
+// record's own currency (optional; every older call still works without it)
+export function formatValue(p: Property, value: unknown, row?: Record<string, unknown>): string {
   if (value === null || value === undefined || value === '') return '';
   // email and phone lists: every entry, primary first
   if (p.type === 'email') return entriesOf(value).map((e) => e.value).join(', ');
@@ -175,11 +261,23 @@ export function formatValue(p: Property, value: unknown): string {
     const decimals = typeof p.options.decimals === 'number' ? p.options.decimals : undefined;
     const format = p.options.format;
     let text: string;
+    // a file's size reads as "302 KB", not "302,041"
+    if (p.api_name === 'size_bytes' && (format === undefined || format === 'formatted')) return formatBytes(n);
     if (format === 'unformatted') text = String(n);
     else if (format === 'percentage') text = `${(n * 100).toLocaleString(undefined, { maximumFractionDigits: decimals ?? 2 })}%`;
     else if (format === 'currency') {
-      const code = typeof p.options.currency_code === 'string' ? p.options.currency_code : 'USD';
-      text = n.toLocaleString(undefined, { style: 'currency', currency: code, minimumFractionDigits: decimals, maximumFractionDigits: decimals ?? 2 });
+      const code = currencyOf(p, row);
+      // on a record with its own currency, an amount in another currency (the
+      // base amount) carries its code ("USD 2,417.87"), so two amounts in
+      // different currencies never both read as a bare "$"
+      const recordCurrency = row ? (Array.isArray(row.currency) ? row.currency[0] : row.currency) : null;
+      const foreign = typeof recordCurrency === 'string' && recordCurrency !== '' && recordCurrency !== code;
+      try {
+        text = n.toLocaleString(undefined, { style: 'currency', currency: code, currencyDisplay: foreign ? 'code' : 'symbol', minimumFractionDigits: decimals, maximumFractionDigits: decimals ?? 2 });
+      } catch {
+        // a code Intl does not know (a hand-made currency): the number and the code
+        text = `${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${code}`;
+      }
     } else text = n.toLocaleString(undefined, { maximumFractionDigits: decimals ?? 6 });
     return `${p.options.prefix ?? ''}${text}${p.options.suffix ?? ''}`;
   }
@@ -233,8 +331,8 @@ function UrlLink({ href }: { href: string }) {
 // formatValue for showing on screen: dropdown choices with a colour get a
 // large dot or a pill, as the property's color_display says ('' when empty,
 // like formatValue).
-export function displayValue(p: Property, value: unknown): ReactNode {
-  const shown = plainDisplayValue(p, value);
+export function displayValue(p: Property, value: unknown, row?: Record<string, unknown>): ReactNode {
+  const shown = plainDisplayValue(p, value, row);
   if (p.options.phi === true && shown !== '' && shown !== null && shown !== undefined) return <PhiValue>{shown}</PhiValue>;
   return shown;
 }
@@ -271,7 +369,7 @@ export function PhiValue({ children }: { children: ReactNode }) {
 }
 
 // displayValue without the PHI wrapper, for callers that wrap it themselves
-export function plainDisplayValue(p: Property, value: unknown): ReactNode {
+export function plainDisplayValue(p: Property, value: unknown, row?: Record<string, unknown>): ReactNode {
   // email and phone lists (tables, merge, history): the primary, then how many more
   if (p.type === 'email' || p.type === 'phone') {
     const list = entriesOf(value);
@@ -282,7 +380,7 @@ export function plainDisplayValue(p: Property, value: unknown): ReactNode {
   if (isButton(p) && typeof value === 'string' && BUTTON_LINK.test(value.trim())) return <PropertyButton p={p} href={value.trim()} />;
   if (isUrlDisplay(p) && typeof value === 'string' && WEB_LINK.test(value.trim())) return <UrlLink href={value.trim()} />;
   const style = p.options.color_display;
-  if (p.type !== 'dropdown' || (style !== 'dot' && style !== 'pill') || value === null || value === undefined || value === '') return formatValue(p, value);
+  if (p.type !== 'dropdown' || (style !== 'dot' && style !== 'pill') || value === null || value === undefined || value === '') return formatValue(p, value, row);
   const values = (Array.isArray(value) ? value : [value]).map(String);
   const options = values.map((v) => p.dropdown_options?.find((o) => o.api_value === v));
   if (!options.some((o) => o?.color)) return formatValue(p, value);

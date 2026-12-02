@@ -1,0 +1,73 @@
+/* Settings pages for access, integrations and security (AccessSettings, SecuritySettings,
+   StrictModeSettings, the integration pages). Kept apart from settings.css, which the
+   other settings pages share. */
+
+/* Risky ghost and icon buttons are colored as danger at rest globally (styles.css). */
+
+/* Wide tables keep whose row it is in view: the first column (the name) is pinned on the left and
+   the row actions on the right, so scrolling sideways never shows a menu without its name. */
+.settings-page .access-table.pin-ends .grid th:first-child,
+.settings-page .access-table.pin-ends .grid td:first-child {
+  position: sticky; left: 0; z-index: 1; background: var(--page-background);
+  box-shadow: 1px 0 0 var(--hairline);
+}
+.settings-page .access-table.pin-ends .grid th:last-child,
+.settings-page .access-table.pin-ends .grid td.row-actions {
+  position: sticky; right: 0; z-index: 1; background: var(--page-background);
+  box-shadow: -1px 0 0 var(--hairline);
+}
+.settings-page .access-table.pin-ends .grid tbody tr:hover td:first-child,
+.settings-page .access-table.pin-ends .grid tbody tr:hover td.row-actions { background: var(--surface); }
+
+/* long cells wrap instead of widening the table past the page */
+.settings-page .access-table .grid td.roles-cell { white-space: normal; min-width: 160px; max-width: 300px; }
+.settings-page .access-table .grid td.wrap-cell { white-space: normal; overflow-wrap: anywhere; min-width: 140px; max-width: 320px; }
+/* the shared grid sizes to max-content; a table with wrapping cells fits the card instead (it still scrolls when it cannot) */
+.settings-page .access-table .grid:has(td.wrap-cell) { width: 100%; }
+
+/* Security log: one readable line per detail, the raw data behind a disclosure */
+/* the shared grid sizes to max-content, so an opened "Raw data" would widen it past the card: fit it to the card instead */
+.security-log .grid { width: 100%; }
+.security-log .grid td { vertical-align: top; }
+.security-log .grid td:nth-child(3), .security-log .grid td:nth-child(4) { white-space: normal; min-width: 110px; }
+.security-log .grid td.when-cell { white-space: nowrap; }
+.security-log .grid td.event-cell { white-space: normal; min-width: 150px; max-width: 220px; }
+.security-log .grid td.details-cell { white-space: normal; min-width: 240px; max-width: 420px; font-size: 12px; color: var(--muted-text); }
+.security-log .detail-lines { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 2px; }
+.security-log .detail-lines li { overflow-wrap: anywhere; }
+.security-log .detail-lines .detail-key { color: var(--text); font-weight: 500; }
+.security-log details.raw-details { margin-top: 4px; }
+.security-log details.raw-details summary { cursor: pointer; color: var(--primary); font-size: 12px; }
+.security-log details.raw-details pre {
+  margin: 6px 0 0; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--surface);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+
+/* "For the person running the server": install settings, SQL and provider scopes kept out of the way */
+details.server-notes {
+  max-width: 920px; border: 1px solid var(--border); border-radius: var(--radius); padding: 10px 14px;
+  background: var(--page-background); font-size: 13px; color: var(--muted-text);
+}
+details.server-notes > summary { cursor: pointer; color: var(--text); font-weight: 500; }
+details.server-notes[open] > summary { margin-bottom: 8px; }
+details.server-notes p { margin: 6px 0 0; }
+details.server-notes code { font-size: 12px; overflow-wrap: anywhere; }
+
+/* the top-of-page warning on Security when nothing is backed up */
+.callout.warn.backup-alert .callout-title { color: inherit; }
+
+/* API key scopes: one row per scope with what it allows */
+.scope-list { display: flex; flex-direction: column; gap: 8px; margin: 0; padding: 0; border: 0; }
+.scope-list legend { font-weight: 500; font-size: 13px; margin-bottom: 6px; padding: 0; }
+.scope-list .check { align-items: flex-start; }
+.scope-list .scope-text { display: flex; flex-direction: column; gap: 1px; }
+.scope-list .scope-text .muted { font-size: 12px; font-weight: 400; }
+.scope-list .scope-admin .scope-name { color: color-mix(in srgb, var(--warn) 70%, var(--text)); }
+
+/* a field's own validation message, under the box */
+.field-error { color: var(--danger); font-size: 12px; margin-top: 4px; }
+
+/* the foot of an inline create form: a hint, then Cancel and the main action on the right */
+.key-row.create-foot { justify-content: flex-end; }
+.key-row.create-foot > .muted { margin-right: auto; }
+

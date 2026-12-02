@@ -71,9 +71,11 @@ export function PublicLinkCard({ object, record, onChanged }: {
     }
   }
 
-  // makes the link first when there is none, then sets the published status
+  // makes the link first when there is none, then sets the published status.
+  // A quote or invoice is a document for one customer, so it asks first.
   async function publish() {
     if (expired) return;
+    if (isDoc && !(await confirmDialog(`Customers with the link will be able to open this ${kind}.`, { title: `Publish this ${kind}?`, confirmLabel: 'Publish' }))) return;
     setError(null);
     setBusy(true);
     try {
@@ -86,7 +88,25 @@ export function PublicLinkCard({ object, record, onChanged }: {
       // unsaved changes in the page's editor (booking pages) are saved with it, and checked as they will be
       const pending = pendingEdits(object, record.id);
       onChanged(await api<CrmRecord>('PATCH', `/v1/objects/${object}/${record.id}`, { properties: { ...pending, status: PUBLISHED[object] } }));
-      toast(isQuote ? 'Quote sent' : isInvoice ? 'Invoice opened' : `${isBooking ? 'Booking page' : 'Form'} published`);
+      toast(`${isQuote ? 'Quote' : isInvoice ? 'Invoice' : isBooking ? 'Booking page' : 'Form'} published`);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  // Back to draft: the link stays, but the customer's page stops opening it
+  // until it is published again. Only while the customer has not answered
+  // (a sent quote, an open invoice); accepted, paid and the rest stay as they are.
+  const canUnpublish = (isQuote && status === 'sent') || (isInvoice && status === 'open');
+  async function unpublish() {
+    if (!(await confirmDialog(`The customer's link stops opening this ${kind} until you publish it again.`, { title: `Unpublish this ${kind}?`, confirmLabel: 'Unpublish' }))) return;
+    setError(null);
+    setBusy(true);
+    try {
+      onChanged(await api<CrmRecord>('PATCH', `/v1/objects/${object}/${record.id}`, { properties: { status: 'draft' } }));
+      toast(`${isQuote ? 'Quote' : 'Invoice'} unpublished, back to draft`);
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -116,7 +136,10 @@ export function PublicLinkCard({ object, record, onChanged }: {
         <span className="card-icon"><Globe size={15} strokeWidth={1.75} /></span>
         <h3>{isDoc ? 'Customer link' : isBooking ? 'Booking link' : 'Public form'}</h3>
         <span className="push-right">
-          <StatusPill tone={isDraft ? 'off' : live ? 'on' : 'warn'}>{isDraft ? 'Draft' : live ? 'Live' : 'Hidden'}</StatusPill>
+          {/* published but with no key or address yet: nobody can open it, so it never reads "Live" */}
+          <StatusPill tone={isDraft || (!key && !live) ? 'off' : live && key ? 'on' : 'warn'}>
+            {isDraft ? 'Draft' : !key ? (live ? 'Published, no link yet' : isDoc || isBooking ? 'No link' : 'No key') : live ? 'Live' : 'Hidden'}
+          </StatusPill>
         </span>
       </div>
       {isDraft && (
@@ -163,6 +186,7 @@ export function PublicLinkCard({ object, record, onChanged }: {
         )}
         {snippet && <button className="btn small" onClick={() => copy(snippet, 'snippet')}>Copy snippet</button>}
         {key && isQuote && status && status !== 'draft' && <a className="btn small" href={`${API_BASE}/v1/public/quotes/${encodeURIComponent(key)}/pdf`}>PDF</a>}
+        {canUnpublish && <button className="btn small" onClick={unpublish} disabled={busy}>Unpublish</button>}
         {copied && <span className="small muted" role="status">Copied</span>}
       </div>
     </div>

@@ -11,6 +11,7 @@ import { confirmDialog } from './confirm';
 import './email-composer.css';
 import { Loading } from './Loading';
 import { isGmailTypo } from '../lib/email-typo';
+import { friendlyDate } from '../lib/date-format';
 
 // Writing and sending an email from a record page, from the user's own
 // mailbox or a shared one (Settings → Mailboxes). The email is saved on this
@@ -36,6 +37,119 @@ function parseAddresses(text: string): string[] {
     return (m ? m[1] : s).trim().toLowerCase();
   }).filter(Boolean);
 }
+
+// ---- template merge fields ---------------------------------------------------
+// Email templates are written for campaigns, in Liquid: {{ contact.first_name
+// | default: "there" }}, {{ owner.first_name }}. The render endpoint fills only
+// the snippet style fields ({{r.x}}, {{me.x}}), and the one-to-one send does
+// not run Liquid at all, so whatever is left would be mailed as raw code. Here
+// the composer fills them from the contact and its owner where the data is on
+// hand, uses the template's own default where it has one, and otherwise
+// leaves a plain marked placeholder ("[Contact first name]") to fill in by hand.
+
+interface MergeData {
+  contact: Record<string, unknown> | null;
+  owner: Record<string, unknown> | null;
+  company: Record<string, unknown> | null;
+}
+
+// A property value as text: multi-values ({ value, label } lists) give their
+// first value, arrays their first item.
+function mergeText(v: unknown): string {
+  if (v === null || v === undefined) return '';
+  if (Array.isArray(v)) return mergeText(v[0]);
+  if (typeof v === 'object') {
+    const o = v as Record<string, unknown>;
+    return mergeText(o.value ?? o.name ?? o.label ?? '');
+  }
+  return String(v).trim();
+}
+
+const escapeHtml = (s: string) => s.replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!);
+const unescapeHtml = (s: string) => s.replace(/&quot;|&#34;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+
+// "contact.first_name" → "[Contact first name]"
+const placeholderFor = (path: string) => {
+  const words = path.replace(/[._]+/g, ' ').trim();
+  return `[${words.charAt(0).toUpperCase()}${words.slice(1)}]`;
+};
+
+const LIQUID_OUT = /\{\{-?\s*([a-zA-Z_][\w.]*)\s*((?:\|[^}]*)?)-?\}\}/g;
+const LIQUID_TAG = /\{%-?[\s\S]*?-?%\}/g;
+const DEFAULT_RE = /default\s*:\s*(?:"|'|&quot;|&#34;|&#39;|“|‘)([\s\S]*?)(?:"|'|&quot;|&#34;|&#39;|”|’)/;
+
+function fillMergeFields(text: string, data: MergeData, html: boolean): string {
+  const today = new Date().toISOString().slice(0, 10);
+  return text
+    // {% if %} and other tags cannot be run here; they are dropped so no code shows
+    .replace(LIQUID_TAG, '')
+    .replace(LIQUID_OUT, (_all, path: string, filters: string) => {
+      const [head, ...rest] = path.split('.');
+      let value = '';
+      if (head === 'today' && !rest.length) value = today;
+      else if ((head === 'contact' || head === 'owner' || head === 'company') && rest.length === 1) {
+        const src = data[head];
+        if (src) {
+          value = mergeText(src[rest[0]]);
+          // owners have a name but sometimes no first name of their own
+          if (!value && head === 'owner' && rest[0] === 'first_name') value = mergeText(src.name).split(/\s+/)[0] ?? '';
+        }
+      }
+      if (value) return html ? escapeHtml(value) : value;
+      const fallback = DEFAULT_RE.exec(filters ?? '')?.[1];
+      if (fallback !== undefined) return html ? fallback : unescapeHtml(fallback);
+      return placeholderFor(path);
+    });
+}
+
+// The marked placeholders still in a text, for the note under the editor.
+const placeholdersIn = (text: string) => [...new Set(text.match(/\[(?:Contact|Owner|Company|Campaign|Unsubscribe|Mailing)[^\]]{0,60}\]/g) ?? [])];
+
+// The last few lines of a template's text end with a sign-off ("Talk soon,"
+// then a name, "Best regards"), so the user's signature would sign it twice.
+function endsWithSignOff(html: string): boolean {
+  const lines = html
+    .replace(/<\s*(br|\/p|\/div|\/tr|\/h\d|\/li)[^>]*>/gi, '\n')
+    .replace(/<[^>]*>/g, '')
+    .split('\n').map((l) => unescapeHtml(l).replace(/ /g, ' ').trim()).filter(Boolean);
+  return lines.slice(-4).some((l) => /^(talk soon|speak soon|cheers|thanks|thank you|many thanks|best|best wishes|all the best|regards|kind regards|best regards|warm regards|warmly|sincerely|yours|see you soon)\b[\s\S]{0,20}[,.!]?$/i.test(l));
+}
+
+// ---- send later ---------------------------------------------------------------
+
+// a local "YYYY-MM-DDTHH:MM", the value the date picker takes
+function localStamp(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
+// The quick choices under "Send at": in an hour, tomorrow at 9, next Monday at 9.
+function laterPresets(): { label: string; value: string }[] {
+  const hour = new Date(Date.now() + 60 * 60_000);
+  hour.setSeconds(0, 0);
+  const tomorrow = new Date();
+  tomorrow.setDate(tomorrow.getDate() + 1);
+  tomorrow.setHours(9, 0, 0, 0);
+  const monday = new Date();
+  // next Monday, a week out when today is Monday
+  monday.setDate(monday.getDate() + (((8 - monday.getDay()) % 7) || 7));
+  monday.setHours(9, 0, 0, 0);
+  return [
+    { label: 'In 1 hour', value: localStamp(hour) },
+    { label: 'Tomorrow, 9:00 AM', value: localStamp(tomorrow) },
+    { label: 'Monday, 9:00 AM', value: localStamp(monday) }
+  ];
+}
+
+// The viewer's time zone, named: "Toronto, GMT-5" (the IANA name on hover).
+const zoneName = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return ''; } })();
+const zoneLabel = (() => {
+  try {
+    const offset = new Intl.DateTimeFormat(undefined, { timeZoneName: 'shortOffset' }).formatToParts(new Date()).find((p) => p.type === 'timeZoneName')?.value ?? '';
+    const city = zoneName.split('/').pop()?.replace(/_/g, ' ') ?? '';
+    return [city, offset].filter(Boolean).join(', ') || 'this device';
+  } catch { return 'this device'; }
+})();
 
 function AddressInput({ label, value, onChange, suggestions, autoFocus, single, taken = [] }: {
   label: string; value: string[]; onChange: (v: string[]) => void; suggestions: Recipient[]; autoFocus?: boolean; single?: boolean;
@@ -206,6 +320,9 @@ export function EmailComposer({ page, pageLabel, recipients, prefill, attachable
   const dirty = !!subject.trim() || !body.empty || files.length > 0 || cc.length > 0 || bcc.length > 0;
   useEffect(() => { onDirty?.(dirty); }, [dirty, onDirty]);
 
+  // marked placeholders a template left in the subject or body
+  const unfilled = useMemo(() => placeholdersIn(`${subject}\n${body.html}`), [subject, body.html]);
+
   const sender = senders?.find((s) => s.key === senderKey) ?? null;
   const total = files.reduce((n, f) => n + (f.size ?? 0), 0);
   const badAddress = [...to, ...cc, ...bcc, ...replyTo].find((a) => addressProblem(a));
@@ -222,12 +339,46 @@ export function EmailComposer({ page, pageLabel, recipients, prefill, attachable
     if (!id) return;
     if ((subject.trim() || !body.empty) && !(await confirmDialog('The template replaces the subject and the text you wrote.', { title: 'Use this template?', confirmLabel: 'Replace' }))) return;
     try {
-      const t = await api<{ subject: string; body_html: string }>('POST', `/v1/mailboxes/templates/${id}/render`, { object: page.object, record_id: page.id });
-      setSubject(t.subject);
-      editor.current?.setHTML(t.body_html);
+      const [t, data] = await Promise.all([
+        api<{ subject: string; body_html: string }>('POST', `/v1/mailboxes/templates/${id}/render`, { object: page.object, record_id: page.id }),
+        loadMergeData()
+      ]);
+      const filledSubject = fillMergeFields(t.subject, data, false);
+      const filledBody = fillMergeFields(t.body_html, data, true);
+      setSubject(filledSubject);
+      editor.current?.setHTML(filledBody);
+      // the template signs off itself: one sign-off is enough
+      if (signature && me.user?.email_signature && endsWithSignOff(filledBody)) {
+        setSignature(false);
+        toast('The template ends with its own sign-off, so your signature is off for this email. Turn it back on with the Signature switch.');
+      }
     } catch (err) {
       setError((err as Error).message);
     }
+  }
+
+  // The contact the email is about (the contact page itself, or the contact
+  // whose address is first in To) and that contact's owner, for merge fields.
+  // Anything that cannot be read is left out, so its placeholder shows.
+  async function loadMergeData(): Promise<MergeData> {
+    const data: MergeData = { contact: null, owner: null, company: null };
+    try {
+      if (page.object === 'contacts') {
+        data.contact = (await api<CrmRecord>('GET', `/v1/objects/contacts/${page.id}`)).properties;
+      } else if (to[0]) {
+        const res = await api<{ results: CrmRecord[] }>('QUERY', '/v1/objects/contacts/search', { query: to[0], limit: 5 });
+        const hit = res.results.find((r) => mergeText(r.properties.email).toLowerCase() === to[0]) ?? null;
+        data.contact = hit?.properties ?? null;
+      }
+    } catch { /* placeholders stay */ }
+    const ownerId = mergeText(data.contact?.owner);
+    if (ownerId && me.user && ownerId === me.user.id) data.owner = me.user as unknown as Record<string, unknown>;
+    else if (/^[0-9a-f]{10}$/.test(ownerId)) {
+      try {
+        data.owner = (await api<CrmRecord>('GET', `/v1/objects/users/${ownerId}`)).properties;
+      } catch { /* placeholders stay */ }
+    }
+    return data;
   }
 
   async function upload(list: FileList | null) {
@@ -272,7 +423,7 @@ export function EmailComposer({ page, pageLabel, recipients, prefill, attachable
       // box closes either way (sending this draft again would save a second one)
       toast(result.status === 'failed'
         ? `Not sent: ${result.error ?? 'the provider refused it'}. It is saved on this ${pageLabel.toLowerCase()}: use Send again there.`
-        : result.status === 'scheduled' ? `Scheduled for ${new Date(result.scheduled_at!).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}` : 'Email sent');
+        : result.status === 'scheduled' ? `Scheduled for ${friendlyDate(result.scheduled_at!, true)} (${zoneLabel})` : 'Email sent');
       await onSent(result);
     } catch (err) {
       setError((err as Error).message);
@@ -359,8 +510,22 @@ export function EmailComposer({ page, pageLabel, recipients, prefill, attachable
         <div className="ec-row ec-later">
           <span className="ec-label">Send at</span>
           <DatePicker withTime noPastDays value={later} onChange={setLater} ariaLabel="Send at" />
+          <span className="muted small" title={zoneName}>Your time, {zoneLabel}</span>
           {!laterOk && later && <span className="error small">Pick a time at least a minute from now.</span>}
           <button type="button" className="ec-link" onClick={() => setLater(null)}>Send now instead</button>
+        </div>
+      )}
+      {later !== null && (
+        <div className="ec-row ec-later-presets" role="group" aria-label="Quick send times">
+          <span className="ec-label" />
+          {laterPresets().map((p) => (
+            <button key={p.label} type="button" className="btn small" onClick={() => setLater(p.value)}>{p.label}</button>
+          ))}
+        </div>
+      )}
+      {unfilled.length > 0 && (
+        <div className="composer-note muted small" role="status">
+          Fill in {unfilled.join(', ')} before sending: the CRM did not have {unfilled.length === 1 ? 'that value' : 'those values'} for this email.
         </div>
       )}
       {error && <div className="error composer-note" role="alert">{error}</div>}
@@ -395,8 +560,7 @@ export function EmailComposer({ page, pageLabel, recipients, prefill, attachable
             <button className="btn small" disabled={sending} title="Send later" onClick={() => {
               const d = new Date(Date.now() + 60 * 60_000);
               d.setMinutes(0, 0, 0);
-              const pad = (n: number) => String(n).padStart(2, '0');
-              setLater(`${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`);
+              setLater(localStamp(d));
             }}><Clock size={14} /> Send later</button>
           )}
           <button className="btn primary small" onClick={send} disabled={sending || !ready || !laterOk}>
@@ -410,10 +574,21 @@ export function EmailComposer({ page, pageLabel, recipients, prefill, attachable
 
 // The signature as it will look, in a sandboxed frame (it is HTML from the
 // user's own settings, cleaned by the API, still kept away from this page).
+// It follows the app's light or dark mode: a frame whose color-scheme differs
+// from the page's is painted on an opaque white backdrop, so the frame's own
+// document says the same scheme as the app and takes the app's text color.
 function SignaturePreview({ html }: { html: string }) {
   const [height, setHeight] = useState(40);
   const frame = useRef<HTMLIFrameElement>(null);
-  const doc = `<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0}body{font:14px/1.55 Inter,system-ui,sans-serif;color:#1f2328;background:transparent}img{max-width:100%;height:auto}</style></head><body>${html}</body></html>`;
+  const [mode, setMode] = useState(() => document.documentElement.dataset.mode === 'dark' ? 'dark' : 'light');
+  useEffect(() => {
+    const root = document.documentElement;
+    const watch = new MutationObserver(() => setMode(root.dataset.mode === 'dark' ? 'dark' : 'light'));
+    watch.observe(root, { attributes: true, attributeFilter: ['data-mode'] });
+    return () => watch.disconnect();
+  }, []);
+  const color = (typeof document !== 'undefined' && getComputedStyle(document.body).color) || (mode === 'dark' ? '#e6e8eb' : '#1f2328');
+  const doc = `<!doctype html><html><head><meta charset="utf-8"><meta name="color-scheme" content="${mode}"><style>html,body{margin:0;color-scheme:${mode};background:transparent}body{font:14px/1.55 Inter,system-ui,sans-serif;color:${color}}img{max-width:100%;height:auto}</style></head><body>${html}</body></html>`;
   return (
     <iframe ref={frame} className="ec-signature-frame" title="Signature" sandbox="allow-same-origin" srcDoc={doc} style={{ height }}
       onLoad={() => { const d = frame.current?.contentDocument; if (d) setHeight(Math.min(240, Math.max(24, d.documentElement.scrollHeight))); }} />

@@ -37,6 +37,12 @@
 }
 .record-page .record-avatar-btn:hover { background: color-mix(in srgb, var(--primary) 16%, var(--page-background)); box-shadow: inset 0 0 0 1px var(--primary-line); }
 .record-page .record-identity h1 { font-size: 20px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.2; }
+/* a very long name (400 characters) wraps to at most three lines and ends with an ellipsis */
+.record-page .record-title { min-width: 0; }
+.record-page .record-identity h1 {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3;
+  overflow: hidden; overflow-wrap: anywhere;
+}
 .record-subtitle { margin-top: 4px; font-size: 13px; color: var(--muted-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }
 .record-page .record-archived {
   margin: 8px 10px 0; padding: 8px 8px 8px 12px; border-bottom: 0; border-radius: var(--radius); font-size: 13px;
@@ -126,11 +132,70 @@
 }
 .record-page .user-roles h3 { margin: 0 0 10px; }
 
+/* ---- stage bar (StageBar: deals, tickets) ---------------------------------------- */
+/* every stage of the pipeline as a step over the middle column; the current one in the brand colour,
+   the steps before it ticked, a won stage green and a lost one red. Scrolls sideways when the steps
+   do not fit (phones). Won and lost use --money and --danger, so dark mode follows. */
+.stage-bar-wrap { max-width: 1000px; margin: 0 auto 18px; }
+.stage-bar {
+  display: flex; gap: 4px; margin: 0; padding: 0; list-style: none;
+  overflow-x: auto; scrollbar-width: thin;
+}
+.stage-step { flex: 1 0 auto; min-width: 0; }
+.stage-step > button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 5px; width: 100%; min-height: 34px;
+  padding: 6px 12px; border: 1px solid var(--border); border-radius: var(--radius);
+  background: var(--surface); color: var(--muted-text); font: inherit; font-size: 13px; font-weight: 500;
+  white-space: nowrap; cursor: pointer;
+}
+.stage-step > button:hover:not(:disabled) { color: var(--text); border-color: var(--primary-line); }
+.stage-step > button:disabled { cursor: default; }
+.stage-step.done > button { color: var(--primary); background: var(--primary-soft); border-color: var(--primary-line); }
+/* --primary-fill: in dark --primary is the lighter text tint, too pale under white text */
+.stage-step.current > button { color: #fff; background: var(--primary-fill); border-color: var(--primary-fill); font-weight: 600; }
+/* closed stages: a hint of their outcome at rest, full colour when the record is in them */
+.stage-step.won:not(.current) > button { border-style: dashed; border-color: color-mix(in srgb, var(--money) 45%, var(--border)); }
+.stage-step.lost:not(.current) > button { border-style: dashed; border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); }
+/* tinted rather than filled, so the text keeps its contrast in both themes (dark --money is light) */
+.stage-step.current.won > button {
+  color: var(--money); background: color-mix(in srgb, var(--money) 14%, var(--page-background));
+  border-color: var(--money); box-shadow: inset 0 0 0 1px var(--money);
+}
+.stage-step.current.lost > button {
+  color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, var(--page-background));
+  border-color: var(--danger); box-shadow: inset 0 0 0 1px var(--danger);
+}
+.stage-step .spinner { width: 12px; height: 12px; }
+.stage-bar-error { margin-top: 6px; }
+@media (max-width: 767px) {
+  .stage-bar-wrap { margin-bottom: 12px; }
+  .stage-step { flex: 0 0 auto; }
+  .stage-step > button { min-height: 44px; }
+}
+
 /* ---- centre: tabs and note composer --------------------------------------------- */
-.record-page .activity > .tabs { gap: 20px; margin-bottom: 16px; scrollbar-width: none; }
-.record-page .activity > .tabs .tab > button:first-child { display: inline-flex; align-items: center; gap: 6px; padding: 10px 0 11px; }
-.record-page .activity > .tabs .tab > button:first-child:hover { color: var(--text); }
-.record-page .activity > .tabs .tab > button:first-child:focus-visible { outline-offset: -2px; border-radius: var(--radius-sm); }
+/* the strip sits in .tabs-scroll, which fades whichever end has tabs cut off and puts a chevron there */
+.record-page .activity > .tabs-scroll { position: relative; margin-bottom: 16px; }
+.record-page .activity > .tabs-scroll > .tabs { gap: 20px; margin-bottom: 0; scrollbar-width: none; }
+.record-page .activity > .tabs-scroll > .tabs::-webkit-scrollbar { display: none; }
+.record-page .activity > .tabs-scroll.cut-right > .tabs { mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent); }
+.record-page .activity > .tabs-scroll.cut-left > .tabs { mask-image: linear-gradient(to left, #000 calc(100% - 56px), transparent); }
+.record-page .activity > .tabs-scroll.cut-left.cut-right > .tabs {
+  mask-image: linear-gradient(to right, transparent, #000 56px, #000 calc(100% - 56px), transparent);
+}
+.tabs-more {
+  position: absolute; top: 50%; transform: translateY(-50%); display: grid; place-items: center;
+  width: 26px; height: 26px; padding: 0; border: 1px solid var(--border); border-radius: 999px;
+  background: var(--surface); color: var(--muted-text); box-shadow: var(--shadow-pop); cursor: pointer;
+}
+.tabs-more:hover { color: var(--text); }
+.tabs-more.left { left: 0; }
+.tabs-more.right { right: 0; }
+/* touch screens swipe the strip; the fade alone says there is more */
+@media (hover: none) { .tabs-more { display: none; } }
+.record-page .activity > .tabs-scroll > .tabs .tab > button:first-child { display: inline-flex; align-items: center; gap: 6px; padding: 10px 0 11px; }
+.record-page .activity > .tabs-scroll > .tabs .tab > button:first-child:hover { color: var(--text); }
+.record-page .activity > .tabs-scroll > .tabs .tab > button:first-child:focus-visible { outline-offset: -2px; border-radius: var(--radius-sm); }
 .tab-count {
   padding: 0 6px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 18px;
   color: var(--muted-text); background: var(--surface);
@@ -811,8 +876,25 @@ button.le-tile:hover { border-color: var(--primary); }
   .record-quick-actions .quick-icon { width: 28px; height: 28px; flex: none; }
   .record-quick-actions .quick-icon svg { width: 14px; height: 14px; }
   .record-page .history-filters .select-face, .record-page .history-filters .activity-search { flex: 1 1 100%; }
-  .record-page .activity > .tabs { gap: 16px; }
+  .record-page .activity > .tabs-scroll > .tabs { gap: 16px; }
+  /* 44px touch targets (padding and hit areas, the icons keep their size): a property's edit, history and
+     copy icons (negative block margins keep the label line's height), the header's Record actions, the
+     association cards' icon buttons, the quick actions, the tabs, and inline and composer Save and Cancel */
+  .prop-tools { gap: 0; opacity: 0.7; }
+  .prop-tool { width: 44px; height: 44px; margin-block: -11px; }
+  .record-page .icon-btn { min-width: 44px; min-height: 44px; }
+  .record-quick-actions button { min-height: 44px; }
+  .record-quick-actions .menu-anchor > button { width: 100%; }
+  .record-page .activity > .tabs-scroll > .tabs .tab > button:first-child { min-height: 44px; padding-block: 12px; }
+  :is(.record-page, .list-props) .prop-edit-actions .btn.small { min-height: 44px; padding-inline: 14px; }
+  .record-page .composer .btn { min-height: 44px; }
+  /* the small buttons of the cards on a record page (quote link, signing, template) and the in-card back link */
+  .record-page .card .btn.small { min-height: 44px; }
+  .record-page .record-head-bar .back { display: inline-flex; align-items: center; min-height: 44px; margin-block: -8px; }
 }
+/* the phone Call menu's trigger fills its quick action cell like the other buttons */
+.record-quick-actions .menu-anchor { display: flex; }
+.record-quick-actions .menu-anchor > button { flex: 1; }
 
 @media (prefers-reduced-motion: reduce) {
   .record-page .prop-row.editing, .file-preview-skeleton, .skeleton-block { animation: none; }
@@ -1018,6 +1100,8 @@ a.comment-author:hover { color: var(--primary); }
 .merge-picker-list { max-height: 260px; overflow: auto; padding: 4px; }
 .merge-picker-item { display: block; width: 100%; text-align: left; border: 0; background: none; padding: 6px 8px; border-radius: var(--radius-sm); font: inherit; color: var(--text); cursor: pointer; min-width: 0; }
 .merge-picker-item:hover { background: var(--surface); }
+/* the row picked with the arrow keys (MergeRecordsModal) */
+.merge-picker-item.active { background: var(--surface); }
 .merge-picker-name { display: block; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .merge-picker-none { padding: 8px; font-size: 13px; }
 
@@ -1224,3 +1308,33 @@ a.comment-author:hover { color: var(--primary); }
 .erase-preview h3 { margin: 6px 0 0; font-size: 14px; }
 .erase-preview ul { margin: 0; padding-left: 20px; }
 .erase-preview li { margin: 2px 0; }
+
+/* ---- email and phone values (ContactValues, the header) ----------------------------- */
+/* mailto: and tel: links that read as the value, underlined on hover; the row's pencil still edits */
+.contact-link { color: inherit; text-decoration: none; overflow-wrap: anywhere; }
+.contact-link:hover { color: var(--primary); text-decoration: underline; }
+/* header email and phone each get their own line, so a long email cannot push the phone out of sight */
+.record-subtitle .contact-link { display: block; color: var(--muted-text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; overflow-wrap: normal; }
+.record-subtitle > span[aria-hidden] { display: none; }
+.record-subtitle .contact-link:hover { color: var(--primary); }
+/* a link in a menu (the phone Call menu's "Call +1 ..."), drawn like the menu's buttons */
+.menu .menu-link {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 10px; border-radius: var(--radius-sm);
+  color: var(--text); text-decoration: none;
+}
+.menu .menu-link:hover { background: var(--surface); }
+@media (max-width: 767px) { .menu .menu-link { min-height: 44px; } }
+
+/* ---- one-click task complete (the stream's task rows) ------------------------------------- */
+/* a round check before the title: empty while open, filled green once completed */
+.task-check {
+  flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; padding: 0; margin-right: 2px;
+  border: 1.5px solid var(--muted-text); border-radius: 999px; background: var(--page-background);
+  color: transparent; cursor: pointer; position: relative;
+}
+/* the hit area reaches 32px (44px on phones) without a bigger circle */
+.task-check::after { content: ''; position: absolute; inset: -6px; }
+.task-check:hover:not(:disabled) { border-color: var(--money); color: var(--money); }
+.task-check.done { border-color: var(--money); background: var(--money); color: var(--page-background); }
+.task-check:disabled { opacity: 0.6; cursor: default; }
+@media (max-width: 767px) { .task-check::after { inset: -12px; } }

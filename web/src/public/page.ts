@@ -97,7 +97,15 @@ async function load(): Promise<void> {
   frame.setAttribute('allowfullscreen', '');
   frame.src = withVisitorParams(page.html_url);
   const parts: HTMLElement[] = [frame];
-  if (draft || previewToken) {
+  // inside a frame (the CRM's own preview, which labels itself) the draft badge
+  // would only repeat that label
+  let framed = false;
+  try {
+    framed = window.top !== window;
+  } catch {
+    framed = true;
+  }
+  if ((draft && !framed) || (!draft && previewToken)) {
     const badge = document.createElement('div');
     badge.className = 'lp-badge';
     badge.textContent = draft ? 'Draft preview' : 'Preview';

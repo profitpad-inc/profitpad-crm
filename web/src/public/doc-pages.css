@@ -1,0 +1,8 @@
+/* Only the customer's quote and invoice pages (quote.ts, invoice.ts) load this, after public.css, which every public
+   page shares. Customers often open these on a phone and press Accept or Pay with a thumb, so every button and
+   button-like link is at least 44px tall (public.css draws them at 43px). */
+.pp-btn { min-height: 44px; display: inline-flex; align-items: center; justify-content: center; box-sizing: border-box; }
+
+/* The quote's title under its document: the document shows it already, so it is kept only for screen readers, as the
+   heading of the status and buttons card. */
+.pp-sr { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }

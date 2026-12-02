@@ -6,6 +6,7 @@ import { useApp } from '../lib/app-context';
 import { confirmDialog } from '../components/confirm';
 import { SaveBar, SavedSecret, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
 import { Select } from '../components/Select';
+import '../settings-access.css';
 
 // Settings -> Card scanner (admins): how the business card scanner reads
 // cards (api/src/card-scan.ts). Tesseract on this server by default; Claude
@@ -172,7 +173,7 @@ export function CardScannerSettings() {
 
       <SettingsSection
         title="Extra fields"
-        description="Contact properties the scanner reads off a card too, after its own fields: a military branch, a command or unit, a rank. The hint tells Claude what to look for. Tesseract leaves them empty for people to fill in."
+        description="Contact properties the scanner reads off a card too, after its own fields: for example a department, a license number or a second phone. The hint tells Claude what to look for. Tesseract leaves them empty for people to fill in."
         actions={(
           <button className="btn small" disabled={fields.length >= MAX_EXTRA} onClick={() => setFields((list) => [...list, { property: '', label: '', hint: '' }])}>
             <Plus size={14} /> Add field
@@ -210,7 +211,7 @@ export function CardScannerSettings() {
                     </label>
                     <label className="field wide">
                       <span>Hint for Claude</span>
-                      <input value={f.hint} maxLength={200} placeholder="e.g. military rank as printed, e.g. COL, Lt Col, SGT" onChange={(e) => setField(i, { hint: e.target.value })} />
+                      <input value={f.hint} maxLength={200} placeholder="e.g. the department as printed, such as Sales or Finance" onChange={(e) => setField(i, { hint: e.target.value })} />
                     </label>
                   </div>
                   <div className="scan-extra-actions">

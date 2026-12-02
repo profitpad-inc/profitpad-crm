@@ -7,6 +7,8 @@ import { confirmDialog } from '../components/confirm';
 import { Select } from '../components/Select';
 import { Menu, Modal } from '../components/ui';
 import { EmptyState, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
+import { friendlyDate } from '../lib/date-format';
+import '../settings-access.css';
 
 // Settings > Connections (api/src/automations/connections.ts): credentials
 // automations use for outside APIs, one table row each. An AI can add a
@@ -103,7 +105,7 @@ async function loadBuiltIns(): Promise<BuiltIn[]> {
     const { configured, connection: c } = pay.value;
     out.push({
       name: 'Stripe', usedFor: 'Online payments', to: '/settings/payments', page: 'Payments',
-      ...(!configured ? { tone: 'off', status: 'Not set up on the server' }
+      ...(!configured ? { tone: 'off', status: 'Off: Stripe keys not added on the server' }
         : !c ? { tone: 'off', status: 'Not connected' }
         : c.status === 'active' ? { tone: 'on', status: 'Connected' }
         : { tone: 'pending', status: c.status === 'onboarding' ? 'Finishing setup' : 'Needs attention' })
@@ -112,7 +114,7 @@ async function loadBuiltIns(): Promise<BuiltIn[]> {
   if (mail.status === 'fulfilled') {
     const m = mail.value;
     out.push({
-      name: 'Postmark', usedFor: 'Campaign, tracked and notification email', to: '/settings/email', page: 'Postmark Email',
+      name: 'Postmark', usedFor: 'Campaign, tracked and notification email', to: '/settings/email', page: 'Sending email',
       ...(m.missing.length === 0 ? { tone: 'on', status: `Ready${hint(m.token_hint)}` }
         : m.has_token ? { tone: 'pending', status: `Almost ready${hint(m.token_hint)}` }
         : { tone: 'off', status: 'Not set up' })
@@ -147,6 +149,7 @@ function BuiltInServices() {
     <SettingsSection title="Built-in services"
       description="Services the CRM itself uses. Each keeps its key on its own settings page, so they can't be changed here, and automations can't use them with connection().">
       {!list ? <TableSkeleton rows={4} /> : (
+        // cells wrap within a set range so the four columns fit the page at 1440px
         <div className="access-table">
           <table className="grid">
             <thead>
@@ -155,10 +158,10 @@ function BuiltInServices() {
             <tbody>
               {list.map((b) => (
                 <tr key={b.name}>
-                  <td className="primary-cell wrap">{b.name}</td>
-                  <td className="wrap">{b.usedFor}</td>
-                  <td><StatusPill tone={b.tone}>{b.status}</StatusPill></td>
-                  <td className="small"><Link to={b.to}>Settings &gt; {b.page}</Link></td>
+                  <td className="primary-cell wrap-cell">{b.name}</td>
+                  <td className="wrap-cell">{b.usedFor}</td>
+                  <td className="wrap-cell"><StatusPill tone={b.tone}>{b.status}</StatusPill></td>
+                  <td className="small wrap-cell"><Link to={b.to}>Settings &gt; {b.page}</Link></td>
                 </tr>
               ))}
             </tbody>
@@ -207,7 +210,7 @@ export function ConnectionSettings() {
       if (form.secret.trim()) await api('PUT', `/v1/connections/${name}/secret`, { secret: form.secret.trim() });
       setAdding(false);
       setForm({ name: '', type: 'bearer', description: '', hosts: '', settings: {}, secret: '' });
-      toast(form.secret.trim() ? 'Connection added' : 'Connection added. Paste its key from the table.');
+      toast(form.secret.trim() ? 'Connection created' : 'Connection created. Paste its key from the table.');
       await load();
     } catch (e) {
       setError((e as Error).message);
@@ -236,7 +239,7 @@ export function ConnectionSettings() {
     <SettingsPage
       title="Connections"
       description="Keys and passwords automations use for outside services. Paste keys here, never in a chat with an AI: automations use them by name, connection('name'), and never see them. Each key is only sent to the hosts listed."
-      actions={!adding && <button className="btn primary" onClick={() => setAdding(true)}><Plus size={14} /> Add connection</button>}
+      actions={!adding && <button className="btn primary" onClick={() => setAdding(true)}><Plus size={14} /> Create connection</button>}
     >
       {error && <div className="error">{error}</div>}
       {adding && (
@@ -264,16 +267,20 @@ export function ConnectionSettings() {
           <SettingRow label="Description" htmlFor="conn-desc">
             <input id="conn-desc" value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder="What it is for" />
           </SettingRow>
-          <div className="key-row">
-            <button className="btn primary" disabled={busy || !formValid} onClick={() => void add()}>Add</button>
-            <button className="btn ghost" disabled={busy} onClick={() => setAdding(false)}>Cancel</button>
+          {/* Cancel, then the main action, as in the other create forms in Settings */}
+          <div className="key-row create-foot">
+            {!formValid && <span className="muted small">Needs a name{type.hosts ? ', allowed hosts' : ''}{type.settings.some((x) => !x.optional) ? ` and ${type.settings.filter((x) => !x.optional).map((x) => x.label.toLowerCase()).join(', ')}` : ''}.</span>}
+            <button className="btn" disabled={busy} onClick={() => setAdding(false)}>Cancel</button>
+            <button className="btn primary" disabled={busy || !formValid} onClick={() => void add()}>Create connection</button>
           </div>
         </SettingsSection>
       )}
       {!list ? <TableSkeleton rows={3} /> : list.length === 0 ? (!adding && (
-        <EmptyState icon={<KeyRound size={18} />} title="No connections yet">Add one here, or ask your AI to request one when an automation needs an outside service.</EmptyState>
+        <EmptyState icon={<KeyRound size={18} />} title="No connections yet" action={<button className="btn primary" onClick={() => setAdding(true)}>Create connection</button>}>
+          Keys for outside services your automations use will appear here. Create one, or ask your AI to request one when an automation needs it.
+        </EmptyState>
       )) : (
-        <div className="access-table">
+        <div className="access-table pin-ends">
           <table className="grid">
             <thead>
               <tr><th>Name</th><th>Type</th><th>Sent only to</th><th>Key</th><th>Last used</th><th /></tr>
@@ -281,7 +288,7 @@ export function ConnectionSettings() {
             <tbody>
               {list.map((c) => (
                 <tr key={c.name} id={`connection-${c.name}`} className={focus === c.name ? 'reviewing' : undefined}>
-                  <td className="primary-cell wrap">
+                  <td className="primary-cell wrap-cell">
                     {c.name}
                     {c.description && <span className="sub">{c.description}</span>}
                   </td>
@@ -297,7 +304,7 @@ export function ConnectionSettings() {
                       ? <StatusPill tone="on">Saved{c.secret_hint ? ` ••••${c.secret_hint.replace('…', '')}` : ''}</StatusPill>
                       : <StatusPill tone="pending">Needs its key</StatusPill>}
                   </td>
-                  <td className="small">{c.last_used_at ? new Date(c.last_used_at).toLocaleString() : <span className="muted">Never</span>}</td>
+                  <td className="small">{c.last_used_at ? friendlyDate(c.last_used_at, true) : <span className="muted">Never</span>}</td>
                   <td className="row-actions">
                     <Menu
                       align="right"

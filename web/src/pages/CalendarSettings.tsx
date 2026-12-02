@@ -7,6 +7,7 @@ import { EmptyState, SettingsPage, StatusPill, TableSkeleton } from '../componen
 import { Select } from '../components/Select';
 import '../booking.css';
 import { confirmDialog } from '../components/confirm';
+import '../settings-access.css';
 
 // Settings -> Calendars: the user's Google and Microsoft calendars for the
 // meeting booker (api/src/calendar/connect.ts). Connecting leaves the CRM for

@@ -1,4 +1,4 @@
-import { cachedPropertyById } from './registry.js';
+import { cachedObject, cachedPropertyById } from './registry.js';
 
 export class ApiError extends Error {
   constructor(
@@ -42,5 +42,33 @@ export function fromPg(err: unknown): ApiError | null {
     return new ApiError(status, `Another ${found.obj.label_singular.toLowerCase()} already uses this ${found.prop.label.toLowerCase()}. Choose a different one.`, kind,
       { property: found.prop.api_name });
   }
+  const friendly = friendlyPgMessage(pgErr.message);
+  if (friendly) {
+    // the database's own wording stays in details.raw for scripts and logs
+    return new ApiError(status, friendly, kind, { raw: pgErr.message, ...(pgErr.detail ? { detail: pgErr.detail, constraint: pgErr.constraint } : {}) });
+  }
   return new ApiError(status, pgErr.message, kind, pgErr.detail ? { detail: pgErr.detail, constraint: pgErr.constraint } : undefined);
+}
+
+// "pc_0010" -> "contacts", falling back to the id before the registry loads
+const objectWord = (id: string): string => cachedObject(id)?.label_plural.toLowerCase() ?? id;
+const singularWord = (key: string): string => cachedObject(key)?.label_singular.toLowerCase() ?? 'record';
+
+// Plain sentences for the messages the meta.* functions raise most often, so
+// people see what is wrong and how to fix it instead of internal names and ids.
+// Anything not listed here passes through unchanged.
+export function friendlyPgMessage(message: string): string | null {
+  let m = /^a property with api_name "([^"]+)" already exists on (\w+)$/.exec(message);
+  if (m) return `A property with this name already exists on ${objectWord(m[2])} (internal name "${m[1]}"). Pick another name.`;
+  m = /^a property labeled "([^"]+)" already exists on (\w+)$/.exec(message);
+  if (m) return `A property with this name already exists on ${objectWord(m[2])}. Pick another name.`;
+  if (message === 'min cannot be greater than max') return 'The minimum is larger than the maximum. Make the minimum smaller or the maximum larger.';
+  m = /^option "([^"]*)" \/ "([^"]*)" already exists on this property$/.exec(message);
+  if (m) return `This property already has an option "${m[2]}". Give each option its own name and value.`;
+  m = /^record (\w+)\/(\w+) (does not exist|is not active)$/.exec(message);
+  // keeps "not found" in the text: pages look for it to show their not-found state
+  if (m) return `This ${singularWord(m[1])} was not found. It may have been moved to the recycle bin or deleted.`;
+  m = /^record (\w+) does not exist$/.exec(message);
+  if (m) return 'This record was not found. It may have been moved to the recycle bin or deleted.';
+  return null;
 }

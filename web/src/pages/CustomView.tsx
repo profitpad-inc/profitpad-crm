@@ -82,7 +82,16 @@ function PreviewLayer({ previews }: { previews: Record<string, Preview> }) {
     </>
   );
 }
-const THEME_VARS = ['--primary', '--page-background', '--surface', '--text', '--muted-text', '--border', '--money', '--danger'];
+// the colours the frame gets, with the ones lib/theme.ts works out (derivedTokens)
+const THEME_VARS = ['--primary', '--primary-fill', '--page-background', '--surface', '--raised', '--text', '--muted-text', '--border', '--control-edge', '--money', '--danger', '--danger-fill'];
+// The frame stays hidden behind the spinner until the view's first queries
+// have answered, then shows once, whole: SETTLE_MS of quiet after the last
+// answer (a query that starts when another answers still counts), at most
+// MAX_HIDDEN_MS, so a slow or stuck query cannot hide the view for good.
+const SETTLE_MS = 150;
+const MAX_HIDDEN_MS = 10_000;
+// the calls that read what the view first shows (a query often waits on a setting)
+const HOLDING_CALLS = new Set<string>(['query', 'getSettings', 'objectFields', 'getFiles']);
 
 function parseHash(hash: string): { slug: string; params: Params } {
   const raw = hash.replace(/^#/, '');
@@ -180,6 +189,12 @@ export function CustomView() {
   const [frameKey, setFrameKey] = useState(0);
   // true until the frame has loaded the view's code and starts drawing it
   const [starting, setStarting] = useState(true);
+  // false until the first queries have answered (SETTLE_MS); the frame lays out hidden until then
+  const [settled, setSettled] = useState(false);
+  const settledRef = useRef(false);
+  const pendingQueries = useRef(0);
+  const settleTimer = useRef<number | undefined>(undefined);
+  const maxTimer = useRef<number | undefined>(undefined);
   const [reloads, setReloads] = useState(0);
   const [busy, setBusy] = useState(false);
   // A view's record changes are asked about once per view: the first yes
@@ -255,11 +270,34 @@ export function CustomView() {
     emailingRef.current?.resolve({ sent: false });
     setEmailing(null);
   }, [slug]);
+  const reveal = useCallback(() => {
+    window.clearTimeout(settleTimer.current);
+    window.clearTimeout(maxTimer.current);
+    settledRef.current = true;
+    setSettled(true);
+  }, []);
+  // shows the frame once no query has been waiting for SETTLE_MS
+  const settleSoon = useCallback(() => {
+    window.clearTimeout(settleTimer.current);
+    settleTimer.current = window.setTimeout(() => {
+      if (pendingQueries.current === 0) reveal();
+    }, SETTLE_MS);
+  }, [reveal]);
+  useEffect(() => () => {
+    window.clearTimeout(settleTimer.current);
+    window.clearTimeout(maxTimer.current);
+  }, []);
+
   useEffect(() => {
     frameLoads.current = 0;
     setPreviews({});
     setFill(false);
     setStarting(true);
+    window.clearTimeout(settleTimer.current);
+    window.clearTimeout(maxTimer.current);
+    pendingQueries.current = 0;
+    settledRef.current = false;
+    setSettled(false);
     // the new frame reports its own height; do not keep the last view's
     setHeight(400);
   }, [frameKey]);
@@ -299,7 +337,7 @@ export function CustomView() {
       ro.disconnect();
       if (raf) cancelAnimationFrame(raf);
     };
-  }, [view, frameKey, fill, height]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [view, frameKey, fill, height, settled]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // what went wrong in the frame goes to the API, where the view's builder
   // (an admin's AI) reads it with get_view_runtime_errors
@@ -676,6 +714,12 @@ export function CustomView() {
       } else if (msg.type === 'pcrm:mode') {
         setFill(msg.fill === true);
         setStarting(false);
+        // the view's first queries start as it first draws, just after this
+        if (!settledRef.current) {
+          settleSoon();
+          window.clearTimeout(maxTimer.current);
+          maxTimer.current = window.setTimeout(reveal, MAX_HIDDEN_MS);
+        }
       } else if (msg.type === 'pcrm:report') {
         if (Array.isArray(msg.errors)) reportErrors(msg.errors);
       } else if (msg.type === 'pcrm:preview') {
@@ -698,9 +742,21 @@ export function CustomView() {
         setHeight(Math.max(200, Math.min(Number(msg.height) || 0, 100_000)));
       } else if (msg.type === 'pcrm:error') {
         setStarting(false);
+        reveal();
         setError(`This view could not start: ${msg.message}`);
       } else if (msg.type === 'pcrm:call') {
+        // queries asked for before the view shows hold it back until they answer
+        const first = HOLDING_CALLS.has(msg.method) && !settledRef.current;
+        if (first) {
+          pendingQueries.current += 1;
+          window.clearTimeout(settleTimer.current);
+        }
         runCall(msg.method, Array.isArray(msg.args) ? msg.args : [], msg.id)
+          .finally(() => {
+            if (!first) return;
+            pendingQueries.current = Math.max(0, pendingQueries.current - 1);
+            if (pendingQueries.current === 0 && !settledRef.current) settleSoon();
+          })
           .then((value) => {
             send({ type: 'pcrm:reply', id: msg.id, ok: true, value });
             if (msg.method === 'createRecord' || msg.method === 'updateRecord' || msg.method === 'associateRecords') toast();
@@ -713,15 +769,18 @@ export function CustomView() {
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [me, runCall, send, toast, reportErrors]);
+  }, [me, runCall, send, toast, reportErrors, reveal, settleSoon]);
 
   return (
     <>
       <div className="custom-view">
+        {/* in the page's top right gutter (a row of its own on phones), clear of the view's content */}
         {view?.can_edit && !view.draft && !barOpen && (
-          <button className="custom-view-bar-show" title="Show view tools" aria-label="Show view tools" onClick={() => setBarOpen(true)}>
-            <SlidersHorizontal size={14} />
-          </button>
+          <div className="custom-view-bar-show-row">
+            <button className="custom-view-bar-show" title="Show view tools" aria-label="Show view tools" onClick={() => setBarOpen(true)}>
+              <SlidersHorizontal size={14} />
+            </button>
+          </div>
         )}
         {view?.can_edit && (view.draft || barOpen) && (
           <div className="custom-view-bar">
@@ -751,26 +810,30 @@ export function CustomView() {
         )}
         {!slug && <div className="page"><p className="muted">No view picked. Admins can see every view under <Link to="/objects/views">Views</Link>.</p></div>}
         {error && <div className="page"><div className="error">{error}</div></div>}
-        {slug && !error && (!view || starting) && (
+        {slug && !error && (!view || starting || !settled) && (
           <Loading className="view-loading muted" />
         )}
         {view && !error && (
-          <div className="custom-view-stage">
+          <div className={`custom-view-stage${settled ? '' : ' laying-out'}`}>
           <iframe
             key={frameKey}
             ref={frameRef}
             className="custom-view-frame"
-            title={view.name ?? view.slug}
+            // a name for screen readers; a title would also pop up the app's
+            // tooltip over the whole view whenever the pointer rests on it
+            aria-label={view.name ?? view.slug}
             src={FRAME_URL}
             sandbox="allow-scripts"
-            // stays hidden (but running) until the view starts drawing
-            style={starting ? { height: 0, visibility: 'hidden' } : { height: fill ? fillHeight : height }}
+            // stays hidden (but running) until the view starts drawing, then
+            // lays out at its real size, still hidden and out of the page's
+            // flow, until its first queries answer, so it shows once, whole
+            style={starting ? { height: 0, visibility: 'hidden' } : settled ? { height: fill ? fillHeight : height } : { height: fill ? fillHeight : height, visibility: 'hidden', position: 'absolute', top: 0, left: 0 }}
             onLoad={() => {
               frameLoads.current += 1;
               if (frameLoads.current > 1) setError('This view tried to open another page, so it was stopped.');
             }}
           />
-          {!starting && <PreviewLayer previews={previews} />}
+          {!starting && settled && <PreviewLayer previews={previews} />}
           </div>
         )}
       </div>
@@ -798,7 +861,7 @@ export function CustomView() {
       {bulk?.kind === 'delete' && (
         <BulkDeleteModal object={bulk.object} schema={bulk.schema} target={{ ids: bulk.ids }}
           onClose={() => { bulkRef.current?.resolve(0); setBulk(null); }}
-          onDone={({ length: n }) => { bulkRef.current?.resolve(n); setBulk(null); toast(`${n.toLocaleString()} ${n === 1 ? 'record' : 'records'} deleted`); }} />
+          onDone={({ length: n }) => { bulkRef.current?.resolve(n); setBulk(null); toast(`${n.toLocaleString()} ${n === 1 ? 'record' : 'records'} moved to the recycle bin`); }} />
       )}
       {emailing && (
         <ViewEmailComposer request={emailing} onDone={(sent) => {

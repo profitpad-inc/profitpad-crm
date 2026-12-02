@@ -178,7 +178,9 @@ export function addressValues(group: AddressGroup, a: PlaceAddress, properties: 
 
 const newSession = () => (crypto.randomUUID?.() ?? `${Date.now()}${Math.random()}`.replace(/\D/g, '')).replace(/-/g, '');
 
-export function AddressInput({ part = 'street_1', value, onChange, onPick, autoFocus, onFocus, onCommit, onBlur }: {
+export function AddressInput({ part = 'street_1', value, onChange, onPick, autoFocus, onFocus, onCommit, onBlur, ariaLabel }: {
+  // the box's name for screen readers (the property's label)
+  ariaLabel?: string;
   // the box's part of its group: what Google searches for
   part?: AddressPart;
   value: string;
@@ -332,6 +334,7 @@ export function AddressInput({ part = 'street_1', value, onChange, onPick, autoF
           if (!picking.current) onBlur?.();
         }}
         role="combobox"
+        aria-label={ariaLabel}
         aria-expanded={open}
         aria-autocomplete="list"
       />

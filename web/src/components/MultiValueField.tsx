@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import { Plus, Star, Trash2 } from 'lucide-react';
+import { EmptyValue } from './settings';
 import { Select } from './Select';
 import { PhoneInput, type PhoneSource } from './PhoneInput';
 import { displayPhone } from '../lib/phone-display';
@@ -16,7 +17,7 @@ const shownValue =(type: MultiType, value: string) => (type === 'phone' ? displa
 // Read-only: one row per entry: the value, then its label.
 export function MultiValueTable({ type, value }: { type: MultiType; value: unknown }) {
   const list = entriesOf(value);
-  if (list.length === 0) return <span className="muted empty-value">--</span>;
+  if (list.length === 0) return <EmptyValue />;
   return (
     <table className="mv-table">
       <tbody>
@@ -57,7 +58,10 @@ const valueInputs = (el: HTMLElement | null) => (el ? [...el.querySelectorAll<HT
 // Editing: rows of value, label, make primary and remove, then "+ Add".
 // value and onChange carry the list as JSON (encodeEntries), like every
 // property editor's one string; the caller saves it.
-export function MultiValueEditor({ type, value, onChange, autoFocus, phoneSource, onSave, onCancel, classes, openLabelsOnTab }: {
+export function MultiValueEditor({ type, value, onChange, autoFocus, phoneSource, onSave, onCancel, classes, openLabelsOnTab, label }: {
+  // the property's label, naming each value box for screen readers ("Phone 1",
+  // "Work email 2"); defaults to "Email" or "Phone"
+  label?: string;
   type: MultiType;
   value: string;
   onChange: (v: string) => void;
@@ -133,6 +137,7 @@ export function MultiValueEditor({ type, value, onChange, autoFocus, phoneSource
   };
 
   const noun = type === 'email' ? 'email' : 'phone';
+  const boxName = label?.trim() || (type === 'email' ? 'Email' : 'Phone');
   const filled = rows.filter((r) => r.value.trim() !== '').length;
 
   return (
@@ -155,12 +160,13 @@ export function MultiValueEditor({ type, value, onChange, autoFocus, phoneSource
                     source={phoneSource}
                     check
                     classes={classes}
+                    ariaLabel={`${boxName} ${i + 1}`}
                   />
                 ) : (
                   <input
                     type="text" inputMode="email" autoCapitalize="none" value={r.value} placeholder="name@example.com" autoFocus={focusId === r.id} className={classes?.input}
                     onChange={(e) => set(r.id, { value: e.target.value })}
-                    aria-label={`Email ${i + 1}`}
+                    aria-label={`${boxName} ${i + 1}`}
                   />
                 )}
               </td>

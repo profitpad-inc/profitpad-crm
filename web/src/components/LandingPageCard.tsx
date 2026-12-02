@@ -31,6 +31,22 @@ function readWrap(): boolean {
   }
 }
 
+// The desktop preview frame, with the app's spinner over it until the page
+// has loaded (a blank white box otherwise sits there for seconds).
+function PreviewFrame({ src }: { src: string }) {
+  const [loaded, setLoaded] = useState(false);
+  return (
+    <div className="landing-preview-wrap" style={{ position: 'relative', height: '100%' }}>
+      {!loaded && (
+        <div style={{ position: 'absolute', inset: 0, display: 'grid', placeItems: 'center', background: 'var(--page-background)' }}>
+          <Loading label="Loading the preview…" />
+        </div>
+      )}
+      <iframe className="landing-preview" title="Page preview" src={src} onLoad={() => setLoaded(true)} />
+    </div>
+  );
+}
+
 const pagePath = (slug: string, draft = false) => `/p/page/${slug}${draft ? '?draft=1' : ''}`;
 
 // A landing page's record page: a preview and the HTML (draft and
@@ -153,6 +169,8 @@ export function LandingPageCard({ record, onChanged }: { record: CrmRecord; onCh
         <div className={`tab${which === 'draft' ? ' active' : ''}`}><button onClick={() => setWhich('draft')}>Draft</button></div>
         <div className={`tab${which === 'published' ? ' active' : ''}`}><button onClick={() => setWhich('published')} disabled={!published}>Published</button></div>
         <span style={{ flex: 1 }} />
+        {/* the preview is a draft: said here, beside the tabs, not over the page */}
+        {which === 'draft' && tab !== 'html' && html && <span className="muted small">Draft preview</span>}
         {tab === 'html' && !typing && (
           <label className="small muted code-wrap-toggle">
             <input type="checkbox" role="switch" checked={wrap} onChange={(e) => setWrap(e.target.checked)} /> Wrap lines
@@ -182,14 +200,24 @@ export function LandingPageCard({ record, onChanged }: { record: CrmRecord; onCh
           </div>
         </>
       ) : !html ? (
-        <p className="muted">No HTML yet. Ask your AI to build this page through the CRM's MCP connection{which === 'draft' ? ', or press Edit to write it' : ''}.</p>
+        which === 'draft' ? (
+          <div className="muted">
+            <p>This page is empty so far. There are two ways to build it:</p>
+            <ul>
+              <li>Ask your connected AI assistant to write it for you (the notice above says how to connect one).</li>
+              <li>Write or paste the page's HTML yourself: <button type="button" className="btn small" onClick={() => { setTab('html'); setEditing(true); }}><Pencil size={13} /> Edit HTML</button></li>
+            </ul>
+          </div>
+        ) : (
+          <p className="muted">Nothing is published yet. Publish the draft to see it here.</p>
+        )
       ) : (
         <div ref={bodyRef} className="landing-body" style={bodyHeight ? { height: bodyHeight } : undefined}>
           {tab === 'html'
             ? <CodeBlock text={html} wrap={wrap} lang="html" />
             : tab === 'mobile'
               ? <DevicePreview key={`${which}-m-${record.properties.updated_at as string}`} title="Mobile page preview" src={previewSrc} />
-              : <iframe key={`${which}-${record.properties.updated_at as string}`} className="landing-preview" title="Page preview" src={previewSrc} />}
+              : <PreviewFrame key={`${which}-${record.properties.updated_at as string}`} src={previewSrc} />}
         </div>
       )}
     </div>

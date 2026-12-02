@@ -15,6 +15,7 @@ import { SaveHint } from '../components/SaveHint';
 import { CreateUserModal, preloadCreateUser } from '../components/CreateUserModal';
 import { CALENDAR_ERRORS } from './CalendarSettings';
 import { useIsMobile } from '../lib/use-mobile';
+import '../settings-access.css';
 
 // Admin pages for who can see what: users get roles (directly; team
 // assignments made through the API are shown too), roles get object access
@@ -179,7 +180,15 @@ function useAccessData() {
 export function UserSettings() {
   const { me, toast } = useApp();
   const { roles, users, loaded, error, setError, reloadRoles, reloadUsers } = useAccessData();
-  const [show, setShow] = useState<'active' | 'deactivated'>('active');
+  // Active or Deactivated lives in the URL (?show=deactivated), so a reload or a copied link keeps it
+  const [params, setParams] = useSearchParams();
+  const show: 'active' | 'deactivated' = params.get('show') === 'deactivated' ? 'deactivated' : 'active';
+  const setShow = (v: 'active' | 'deactivated') => setParams((prev) => {
+    const n = new URLSearchParams(prev);
+    if (v === 'deactivated') n.set('show', v);
+    else n.delete('show');
+    return n;
+  }, { replace: true });
   const [creating, setCreating] = useState(false);
   const isMobile = useIsMobile();
   const shown = users.filter((u) => (show === 'active') === !u.deactivated);
@@ -203,7 +212,6 @@ export function UserSettings() {
     api<{ google: boolean; microsoft: boolean }>('GET', '/v1/calendar/config').then(setCalendarConfig).catch(() => undefined);
   }, [reloadConnections]);
   // back from connecting a calendar for someone (the provider round trip), shown once
-  const [params] = useSearchParams();
   const navigate = useNavigate();
   useEffect(() => {
     const failed = params.get('calendar_error');
@@ -325,7 +333,7 @@ export function UserSettings() {
           <td><span className="muted">No email</span></td>
           <td><StatusPill tone="on">Active</StatusPill></td>
           <td />
-          <td colSpan={2}>{note}</td>
+          <td colSpan={2} className="wrap">{note}</td>
         </tr>
       );
     }
@@ -376,7 +384,11 @@ export function UserSettings() {
               <button
                 className="icon-btn"
                 aria-label={`Remove ${role.name}`}
-                onClick={() => run(() => api('DELETE', `/v1/roles/${role.id}/assignments/${assignmentId}`))}
+                onClick={async () => {
+                  // a removed role takes its access away at once, so ask first (one stray click on the x used to do it)
+                  if (!(await confirmDialog(`${u.name} loses the access this role gives them. You can add it again from the row menu.`, { title: `Remove ${role.name} from ${u.name}?`, confirmLabel: 'Remove role', danger: true }))) return;
+                  run(() => api('DELETE', `/v1/roles/${role.id}/assignments/${assignmentId}`));
+                }}
               >
                 <X size={12} />
               </button>
@@ -416,7 +428,7 @@ export function UserSettings() {
                       <button key={a} onClick={() => { close(); linkMailbox(u, a); }}><Plus size={14} /> Connect {a} through the organization</button>
                     ))}
                     {calendarProviders.map((p) => (
-                      <button key={p} onClick={() => { close(); connectCalendar(u, p); }}><Plus size={14} /> Connect a {CALENDAR_PROVIDER[p]} for them</button>
+                      <button key={p} onClick={() => { close(); connectCalendar(u, p); }}><Plus size={14} /> Connect {p === 'microsoft' ? 'an' : 'a'} {CALENDAR_PROVIDER[p]} for them</button>
                     ))}
                     {linked.map((m) => (
                       <button key={m.address} className="danger" onClick={() => { close(); removeConnection(u, m.address, `/v1/users/${u.id}/linked-mailboxes/${m.linked_id}`); }}>Remove {m.address}</button>
@@ -427,8 +439,10 @@ export function UserSettings() {
                     {(canSignInAs || canInvite || canSetStatus) && <div className="menu-sep" />}
                   </>
                 )}
-                {canSignInAs &&<button onClick={() => { close(); signInAs(u); }}>Sign in as {u.name}</button>}
+                {canSignInAs && <button onClick={() => { close(); signInAs(u); }}>Sign in as {u.name}</button>}
                 {canInvite && <button onClick={() => { close(); sendInvite(u); }}>Send invite</button>}
+                {/* the one destructive item sits apart from the harmless ones above it */}
+                {canSetStatus && (canSignInAs || canInvite) && <div className="menu-sep" />}
                 {canSetStatus && (u.deactivated
                   ? <button onClick={() => { close(); setStatus(u, 'active'); }}>Reactivate</button>
                   : <button className="danger" onClick={() => { close(); setStatus(u, 'deactivated'); }}>Deactivate</button>)}
@@ -455,7 +469,7 @@ export function UserSettings() {
         <td>{email}</td>
         <td>{status}</td>
         <td>{connected}</td>
-        <td>{roleChips}</td>
+        <td className="roles-cell">{roleChips}</td>
         <td className="row-actions">{actions}</td>
       </tr>
     );
@@ -470,7 +484,7 @@ export function UserSettings() {
       </>}
       actions={<>
         <Link className="btn" to="/objects/users"><Table2 size={14} /> View table</Link>
-        {canAssign && <button className="btn primary" onClick={() => setCreating(true)}><Plus size={14} /> Add a user</button>}
+        {canAssign && <button className="btn primary" onClick={() => setCreating(true)}><Plus size={14} /> Create user</button>}
       </>}
     >
       {loaded && users.length > 0 && (
@@ -485,17 +499,17 @@ export function UserSettings() {
       {notice && <div className="error">{notice}</div>}
       {!loaded && <TableSkeleton rows={4} />}
       {loaded && users.length === 0 && (
-        <EmptyState icon={<Users size={18} />} title="No users yet" action={canAssign ? <button className="btn primary" onClick={() => setCreating(true)}>Add a user</button> : undefined}>
+        <EmptyState icon={<Users size={18} />} title="No users yet" action={canAssign ? <button className="btn primary" onClick={() => setCreating(true)}>Create user</button> : undefined}>
           Create a user record with someone's email so they can sign in.
         </EmptyState>
       )}
       {loaded && users.length > 0 && shown.length === 0 && (
         <EmptyState icon={<Users size={18} />} title={show === 'active' ? 'No active users' : 'No deactivated users'}>
-          Nothing matches this filter.
+          {show === 'active' ? 'Everyone here is deactivated. Reactivate someone from Deactivated, or create a user.' : 'Users you deactivate will appear here.'}
         </EmptyState>
       )}
       {loaded && shown.length > 0 && (
-        <div className="access-table">
+        <div className="access-table pin-ends">
           {isMobile ? (
             <ul className="user-cards">{shown.map(userRow)}</ul>
           ) : (
@@ -687,7 +701,7 @@ export function RoleSettings() {
         which settings they can manage. Someone with several roles gets the most permissive combination. Assign roles on
         the <Link to="/settings/users">Users</Link> page.
       </>}
-      actions={<button className="btn primary" onClick={() => pick('new')}><Plus size={14} /> New role</button>}
+      actions={<button className="btn primary" onClick={() => pick('new')}><Plus size={14} /> Create role</button>}
     >
       {!loaded ? <TableSkeleton rows={4} /> : (
         <div className="roles-layout">
@@ -722,7 +736,7 @@ export function RoleSettings() {
           <div className="role-editor">
             {error && <div className="error">{error}</div>}
             {!role && selected !== 'new' && !isMobile && (
-              <EmptyState icon={<ShieldCheck size={18} />} title="No role chosen" action={<button className="btn primary" onClick={() => pick('new')}>New role</button>}>
+              <EmptyState icon={<ShieldCheck size={18} />} title="No role chosen" action={<button className="btn primary" onClick={() => pick('new')}>Create role</button>}>
                 Pick a role on the left, or create one.
               </EmptyState>
             )}
@@ -775,8 +789,8 @@ export function RoleSettings() {
                           onChange={(e) => setDraft({ ...draft, phi_files: e.target.checked ? (draft.is_admin ? 'any' : 'contacts') : 'none' })}
                         />
                         {draft.is_admin
-                          ? 'Open any PHI file: every file marked Contains PHI, whoever it belongs to'
-                          : 'Open PHI files: files marked Contains PHI, for contacts this role can read (every contact the file is associated with)'}
+                          ? 'Open any PHI file (protected health information): every file marked Contains PHI, whoever it belongs to'
+                          : 'Open PHI files (protected health information): files marked Contains PHI, for contacts this role can read (every contact the file is associated with)'}
                       </label>
                     )}
                   </fieldset>
@@ -821,7 +835,7 @@ export function RoleSettings() {
                   title="Object access"
                   description={role.is_admin
                     ? 'Super Admin roles can use every object.'
-                    : 'Own reaches the records they own (see Details); All reaches every record and includes Own. Create, edit and delete each include read.'}
+                    : 'Own reaches the records they own (see Details); All reaches every record and includes Own. Create, edit and delete each include read. These switches save as soon as you change them; Save role is only for Details and Permissions.'}
                 >
                   {!role.is_admin && !role.object_permissions.some((p) => p.can_read) && (
                     <div className="callout warn">This role cannot read any object yet, so its users see nothing. Turn on Read for the objects they should use.</div>

@@ -1,4 +1,4 @@
-import { useEffect, useRef, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import flatpickr from 'flatpickr';
 import type { Instance } from 'flatpickr/dist/types/instance';
 import { friendlyDate } from '../lib/date-format';
@@ -25,9 +25,34 @@ import { useIsMobile } from '../lib/use-mobile';
 // their .v-input look and sizes).
 // On a phone the box can't be typed in (the keyboard would cover the
 // calendar): it is read-only, always shows the friendly date, and the
-// calendar has a Clear button to empty it.
+// calendar has a Clear button to empty it (and Done, for a date and time).
+// Picking a day closes it for a date, and a tap anywhere outside closes it.
+// Typed text that is not a date keeps the date that was there and shows the
+// CRM's own message under the box until the next valid date.
 export function localToday(d = new Date()): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+// What a typed date may look like: "2026-12-31", "2026-12-31 14:05" (or with a
+// T), "12/31/2026", or anything the browser reads with a four-digit year
+// ("Dec 31, 2026"). Anything else, and dates that don't exist (month 13, day
+// 45), are not a date: flatpickr's own parser would guess one (12/31/2026
+// became Jan 1, 2026) and save it.
+export function parseTypedDate(text: string): Date | undefined {
+  const s = text.trim();
+  const real = (y: number, mo: number, d: number, h = 0, mi = 0) => {
+    const date = new Date(y, mo - 1, d, h, mi, 0, 0);
+    return date.getFullYear() === y && date.getMonth() === mo - 1 && date.getDate() === d && h < 24 && mi < 60 ? date : undefined;
+  };
+  let m = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::\d{2})?)?$/.exec(s);
+  if (m) return real(+m[1], +m[2], +m[3], m[4] ? +m[4] : 0, m[5] ? +m[5] : 0);
+  m = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s);
+  if (m) return real(+m[3], +m[1], +m[2]);
+  if (/\b\d{4}\b/.test(s) && /[a-z]/i.test(s)) {
+    const date = new Date(s);
+    if (!Number.isNaN(date.getTime())) return date;
+  }
+  return undefined;
 }
 
 export function DatePicker({ value, onChange, withTime, autoFocus, onCommit, ariaLabel, noPastDays, inputClassName, inputStyle }: {
@@ -40,6 +65,8 @@ export function DatePicker({ value, onChange, withTime, autoFocus, onCommit, ari
   const latest = useRef({ onChange, onCommit });
   latest.current = { onChange, onCommit };
   const mobile = useIsMobile();
+  // typed text that was not a date (parseTypedDate): the message under the box
+  const [rejected, setRejected] = useState(false);
 
   useEffect(() => {
     const host = hostRef.current!;
@@ -79,26 +106,92 @@ export function DatePicker({ value, onChange, withTime, autoFocus, onCommit, ari
       });
     };
     const opened = value.slice(0, 10);
+    // what was last typed in the box, and whether the last parse refused it:
+    // the refused parse hands flatpickr the kept date, whose onChange must not
+    // clear the message
+    let typed = '';
+    let justRejected = false;
+    // the box holds text that is not a date: closing then does not commit,
+    // so an inline editor stays open and shows the message
+    let holdsRejected = false;
+    const altFormat = withTime ? 'Y-m-d H:i' : 'Y-m-d';
+    // A tap or click outside closes the calendar. flatpickr listens for
+    // touchstart only when the browser has touch events (phones, and laptops
+    // with a touch screen), so a mouse click outside did nothing there, and a
+    // tap whose event an editor stopped never reached it. In capture, before
+    // anything can stop it; where flatpickr listens for mousedown itself (no
+    // touch events) it is left to flatpickr, as before.
+    const onOutside = (e: PointerEvent) => {
+      if (!('ontouchstart' in window)) return;
+      const t = e.target as Node | null;
+      if (!instance.isOpen || !t || instance.calendarContainer.contains(t) || host.contains(t)) return;
+      // what flatpickr does on an outside click: typed text counts first
+      if (!mobile) instance.setDate(instance._input.value, false, altFormat);
+      instance.close();
+    };
+    // Escape with the calendar open closes only the calendar: in capture on the
+    // window, before an inline editor (which cancels the edit on Escape) or a
+    // dialog can hear it, and without committing, so a second Escape, with the
+    // calendar shut, reaches the editor and cancels as usual. defaultPrevented
+    // tells a Modal around it to stay open too.
+    let escaping = false;
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || !instance.isOpen) return;
+      e.preventDefault();
+      e.stopPropagation();
+      escaping = true;
+      instance.close();
+      escaping = false;
+    };
     const instance = flatpickr(input, {
       disable: noPastDays ? [(d: Date) => { const day = localToday(d); return day < localToday() && day !== opened; }] : [],
       dateFormat: withTime ? 'Y-m-d\\TH:i' : 'Y-m-d',
       altInput: true,
+      // the month is changed with the arrows: flatpickr's month list is a native select
+      monthSelectorType: 'static',
+      // typed text that is not a date keeps the date that was there (see parseTypedDate)
+      parseDate: (text: string) => {
+        const date = parseTypedDate(text);
+        if (date) {
+          holdsRejected = false;
+          setRejected(false);
+          return date;
+        }
+        holdsRejected = !!text.trim();
+        if (text.trim()) {
+          justRejected = true;
+          setRejected(true);
+        }
+        const kept = fp.current?.selectedDates[0];
+        return kept ? new Date(kept.getTime()) : (undefined as unknown as Date);
+      },
       ...(inputClassName !== undefined ? { altInputClass: inputClassName } : {}),
-      altFormat: withTime ? 'Y-m-d H:i' : 'Y-m-d',
+      altFormat,
       allowInput: !mobile,
       enableTime: withTime,
       time_24hr: true,
       minuteIncrement: 1,
       disableMobile: true,
       defaultDate: value || undefined,
-      onChange: (_dates, dateStr) => latest.current.onChange(dateStr),
+      onChange: (_dates, dateStr) => {
+        // a day picked, a valid date typed, or the box emptied on purpose clears the message
+        if (justRejected) justRejected = false;
+        else if (dateStr || !typed.trim()) { holdsRejected = false; setRejected(false); }
+        latest.current.onChange(dateStr);
+        // a phone: picking a day closes the calendar for a date (flatpickr does it too; this makes sure)
+        if (mobile && !withTime && dateStr && instance.isOpen) instance.close();
+      },
       onOpen: () => {
         window.addEventListener('scroll', follow, true);
+        window.addEventListener('keydown', onEscape, true);
+        document.addEventListener('pointerdown', onOutside, true);
         settle();
       },
       onClose: (_dates, dateStr) => {
         window.removeEventListener('scroll', follow, true);
-        latest.current.onCommit?.(dateStr);
+        window.removeEventListener('keydown', onEscape, true);
+        document.removeEventListener('pointerdown', onOutside, true);
+        if (!escaping && !holdsRejected) latest.current.onCommit?.(dateStr);
         setTimeout(showFriendly);
       },
       onValueUpdate: () => showFriendly()
@@ -115,13 +208,18 @@ export function DatePicker({ value, onChange, withTime, autoFocus, onCommit, ari
       if (box) box.value = instance.input.value ? instance.input.value.replace('T', ' ') : '';
     }
     const onBlur = () => setTimeout(showFriendly);
+    const onType = () => { typed = box?.value ?? ''; holdsRejected = false; };
     box?.addEventListener('focus', showEditable);
     box?.addEventListener('blur', onBlur);
+    box?.addEventListener('input', onType);
     showFriendly();
     showFriendlyRef.current = showFriendly;
     if (ariaLabel) instance.altInput?.setAttribute('aria-label', ariaLabel);
-    // nothing to backspace on a phone, so the calendar empties the date itself
+    // nothing to backspace on a phone, so the calendar empties the date itself;
+    // with a time, picking a day keeps it open for the time, so Done closes it
     if (mobile) {
+      const actions = document.createElement('div');
+      actions.className = 'date-picker-actions';
       const clear = document.createElement('button');
       clear.type = 'button';
       clear.className = 'date-picker-clear';
@@ -130,7 +228,16 @@ export function DatePicker({ value, onChange, withTime, autoFocus, onCommit, ari
         instance.clear();
         instance.close();
       });
-      instance.calendarContainer.appendChild(clear);
+      actions.appendChild(clear);
+      if (withTime) {
+        const done = document.createElement('button');
+        done.type = 'button';
+        done.className = 'date-picker-clear date-picker-done';
+        done.textContent = 'Done';
+        done.addEventListener('click', () => instance.close());
+        actions.appendChild(done);
+      }
+      instance.calendarContainer.appendChild(actions);
     }
     if (autoFocus) {
       instance.altInput?.focus();
@@ -139,8 +246,11 @@ export function DatePicker({ value, onChange, withTime, autoFocus, onCommit, ari
     return () => {
       box?.removeEventListener('focus', showEditable);
       box?.removeEventListener('blur', onBlur);
+      box?.removeEventListener('input', onType);
       showFriendlyRef.current = null;
       window.removeEventListener('scroll', follow, true);
+      window.removeEventListener('keydown', onEscape, true);
+      document.removeEventListener('pointerdown', onOutside, true);
       instance.destroy(); // turns the hidden input back into a text box,
       fp.current = null;
       host.replaceChildren(); // so remove it (the ref may already be cleared here)
@@ -169,5 +279,15 @@ export function DatePicker({ value, onChange, withTime, autoFocus, onCommit, ari
     }
   }, [value]);
 
-  return <span ref={hostRef} className="date-picker" />;
+  // the message sits after the box (a sibling, since flatpickr owns what is inside the span)
+  return (
+    <>
+      <span ref={hostRef} className="date-picker" />
+      {rejected && !mobile && (
+        <div className="error prop-error date-picker-error" role="alert">
+          {withTime ? 'Enter a date and time like 2026-12-31 14:30.' : 'Enter a date like 2026-12-31.'}
+        </div>
+      )}
+    </>
+  );
 }

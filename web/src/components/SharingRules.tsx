@@ -8,6 +8,7 @@ import { Select } from './Select';
 import { confirmDialog } from './confirm';
 import { Loading } from './Loading';
 import { useDirty } from '../lib/use-dirty';
+import '../settings-access.css';
 
 // Settings → Roles: sharing rules widen which records a role's users see (or
 // edit) beyond their own or their team's: records of one object that match
@@ -170,7 +171,7 @@ export function SharingRules({ roleId }: { roleId: string }) {
             <div className="rule-head">
               <strong>{rule.name}</strong>
               <button className="icon-btn" aria-label={`Edit ${rule.name}`} onClick={() => edit(rule)}><Pencil size={14} /></button>
-              <button className="icon-btn" aria-label={`Delete ${rule.name}`} onClick={() => remove(rule)}><Trash2 size={14} /></button>
+              <button className="icon-btn danger-text" aria-label={`Delete ${rule.name}`} title="Delete" onClick={() => remove(rule)}><Trash2 size={14} /></button>
             </div>
             {schema && <p>{describeRule(rule, schema, objectByName)}</p>}
             {rule.problem && <div className="error">This rule shares nothing right now: {rule.problem}. Edit it to fix the conditions.</div>}

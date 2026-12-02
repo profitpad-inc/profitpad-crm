@@ -1,4 +1,4 @@
-import { Children, Fragment, isValidElement, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react';
+import { Children, Fragment, isValidElement, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactElement, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 
 // A single-choice dropdown drawn like the app's menus (Menu in ui.tsx): a
@@ -45,7 +45,19 @@ function optionsFrom(children: ReactNode): SelectOption[] {
   return out;
 }
 
-export function Select({ value: raw, onChange, options, children, id, className, style, disabled, autoFocus, openOnMount, openOnTab, onBlur, title, face, search, onSearch, loading, 'aria-label': ariaLabel }: {
+// A choice with no value whose label is blank or reads like a prompt ("Pick
+// values", "Choose a list", "Select…") is the dropdown's placeholder, not a
+// choice: it is left out of the open list while nothing is picked, so the list
+// never shows it ticked. Empty-value choices that mean something ("None",
+// "All events", "No label") stay, ticked when they are the value. The
+// `placeholder` prop makes the empty value a placeholder whatever its label.
+const PROMPT = /^(pick|choose|select)\b|…$|\.\.\.$/i;
+const isPlaceholder = (o: SelectOption, placeholder: string | undefined) => o.value === '' && (placeholder !== undefined || o.label.trim() === '' || PROMPT.test(o.label.trim()));
+
+export function Select({ value: raw, onChange, options, children, id, className, style, disabled, autoFocus, openOnMount, openOnTab, onBlur, title, face, search, onSearch, loading, placeholder, 'aria-label': ariaLabel }: {
+  // shown greyed on the closed button while the value is '' (and the empty
+  // choice is then never listed)
+  placeholder?: string;
   value: string | number; onChange: (value: string) => void; options?: SelectOption[]; children?: ReactNode;
   id?: string; className?: string; style?: CSSProperties; disabled?: boolean; autoFocus?: boolean; onBlur?: () => void; title?: string;
   // shown on the closed button instead of the picked choice's label
@@ -68,8 +80,16 @@ export function Select({ value: raw, onChange, options, children, id, className,
   'aria-label'?: string;
 }) {
   const value = String(raw);
-  const all = options ?? optionsFrom(children);
-  const current = all.find((o) => o.value === value);
+  const given = options ?? optionsFrom(children);
+  const current = given.find((o) => o.value === value);
+  // the placeholder is not listed while it is the value (see isPlaceholder);
+  // once something is picked it comes back as the way to clear it, unless the
+  // caller gave `placeholder`
+  const all = given.filter((o) => !(isPlaceholder(o, placeholder) && (value === '' || placeholder !== undefined)));
+  const showPlaceholder = value === '' && (placeholder !== undefined || (current !== undefined && isPlaceholder(current, undefined)));
+  const baseId = useId();
+  const listId = `${baseId}-list`;
+  const optionId = (i: number) => `${baseId}-opt-${i}`;
   const [rect, setRect] = useState<DOMRect | null>(null);
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
@@ -87,11 +107,15 @@ export function Select({ value: raw, onChange, options, children, id, className,
   // started the edit from a tap meant for the button
   const openedAt = useRef(0);
   const close = () => setRect(null);
-  const openList = () => {
+  // from: which choice is highlighted when nothing is picked yet (ArrowUp on
+  // the closed button starts at the bottom)
+  const openList = (from: 'first' | 'last' = 'first') => {
     if (disabled || !faceRef.current) return;
     setQuery('');
     onSearch?.('');
-    setActive(Math.max(0, all.findIndex((o) => o.value === value)));
+    const picked = all.findIndex((o) => o.value === value);
+    const enabled = all.map((o, i) => (o.disabled ? -1 : i)).filter((i) => i >= 0);
+    setActive(picked >= 0 ? picked : (from === 'last' ? enabled[enabled.length - 1] : enabled[0]) ?? 0);
     setRect(faceRef.current.getBoundingClientRect());
   };
   const pick = (o: SelectOption | undefined) => {
@@ -199,9 +223,12 @@ export function Select({ value: raw, onChange, options, children, id, className,
   };
   const onKey = (e: React.KeyboardEvent) => {
     if (!open) {
+      // ArrowDown opens the list with the picked choice (or the first one)
+      // highlighted; the arrows then move through it from the button or the
+      // search box alike
       if (['ArrowDown', 'ArrowUp', 'Enter', ' '].includes(e.key)) {
         e.preventDefault();
-        openList();
+        openList(e.key === 'ArrowUp' ? 'last' : 'first');
       }
       return;
     }
@@ -231,6 +258,8 @@ export function Select({ value: raw, onChange, options, children, id, className,
     }
   };
 
+  // the list and its search box are named after the dropdown
+  const listName = ariaLabel || title || 'Choices';
   const below = rect ? window.innerHeight - rect.bottom - 8 : 0;
   const above = rect ? rect.top - 8 : 0;
   const up = below < 240 && above > below;
@@ -257,6 +286,9 @@ export function Select({ value: raw, onChange, options, children, id, className,
         aria-label={ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-controls={open ? listId : undefined}
+        // the highlighted choice, read out as the arrows move (focus stays here)
+        aria-activedescendant={open && shown[active] ? optionId(active) : undefined}
         onClick={() => {
           // a phone sends the tap that opened the editor on to the button
           // that appears under the finger; it must not close the list again
@@ -272,7 +304,9 @@ export function Select({ value: raw, onChange, options, children, id, className,
         } : undefined}
         onBlur={leave}
       >
-        <span className="select-face-label">{face ?? (loading ? spinner : current?.label ?? value)}</span>
+        <span className="select-face-label">
+          {face ?? (loading ? spinner : showPlaceholder ? <span className="muted v-muted select-placeholder">{placeholder ?? current?.label}</span> : current?.label ?? value)}
+        </span>
       </button>
       {rect &&
         createPortal(
@@ -291,14 +325,18 @@ export function Select({ value: raw, onChange, options, children, id, className,
                 className="select-search"
                 value={query}
                 placeholder="Search"
-                aria-label="Search"
+                aria-label={`Search ${listName.toLowerCase()}`}
+                aria-controls={listId}
+                aria-activedescendant={shown[active] ? optionId(active) : undefined}
+                aria-autocomplete="list"
                 onChange={(e) => { setQuery(e.target.value); setActive(0); onSearch?.(e.target.value); }}
               />
             )}
-            <div className="select-options" role="listbox" aria-label={ariaLabel} ref={listRef}>
+            <div className="select-options" role="listbox" id={listId} aria-label={listName} ref={listRef}>
               {shown.map((o, i) => (
                 <button
                   key={o.value}
+                  id={optionId(i)}
                   type="button"
                   role="option"
                   tabIndex={-1}

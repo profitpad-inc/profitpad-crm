@@ -5,6 +5,8 @@ import { useApp } from '../lib/app-context';
 import { SaveBar, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton, type Tone } from '../components/settings';
 import { Select } from '../components/Select';
 import { confirmDialog } from '../components/confirm';
+import { ServerNotes } from '../components/ServerNotes';
+import '../settings-access.css';
 
 // Settings -> Payments (admins): the Stripe account customers pay into, and
 // the Interac e-Transfer details shown on quote and invoice pages
@@ -120,8 +122,8 @@ export function PaymentSettings() {
   }
 
   const description = <>
-    Customers pay quotes and invoices from their customer link: online through Stripe (cards, and bank payments,
-    Klarna and other methods you turn on in Stripe), or by Interac e-Transfer, which you confirm by hand.
+    How customers pay your quotes and invoices from the link you send them: online through Stripe (cards, bank payments,
+    Klarna and the other methods you turn on in Stripe), or by Interac e-Transfer, which you confirm by hand.
   </>;
   if (!state || !draft) {
     return <SettingsPage title="Payments" description={description}>{error ? <div className="error">{error}</div> : <TableSkeleton rows={4} />}</SettingsPage>;
@@ -136,7 +138,13 @@ export function PaymentSettings() {
 
       <SettingsSection title="Stripe" description="Online payments by card, bank and the other methods you turn on in Stripe.">
         {!state.configured ? (
-          <div className="callout">Stripe is not set up on the server yet.</div>
+          // who can fix it and how, instead of a dead end
+          <div className="callout">
+            <span><strong>Online payments are off.</strong> Whoever runs your server needs to add your Stripe keys to the install settings; then you connect your Stripe account here. Customers can still pay by Interac e-Transfer below.</span>
+            <ServerNotes>
+              <p>Set <code>STRIPE_SECRET_KEY</code> and <code>STRIPE_WEBHOOK_SECRET</code> in the install settings (<code>.env</code>) and restart the CRM.</p>
+            </ServerNotes>
+          </div>
         ) : !conn ? (
           <div className="thing">
             <div className="thing-head">

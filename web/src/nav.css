@@ -1,0 +1,46 @@
+/* Navigation pieces added with the UX audit: the avatar's account menu, the
+   search palette's two-line rows and key footer, and the keyboard shortcuts
+   sheet. Imported by components/Sidebar.tsx (the palette and the sheet only
+   ever open from the sidebar or the phone bar, which loads it too). */
+
+/* the avatar is a button now: no browser button look */
+.avatar-btn { cursor: pointer; font: inherit; text-align: left; width: 100%; min-width: 0; }
+.sidebar:not(.expanded) .avatar-btn { width: auto; }
+
+/* account menu */
+.user-menu { width: 260px; padding: 6px; }
+.user-menu-head { display: flex; flex-direction: column; gap: 2px; padding: 6px 10px 4px; min-width: 0; }
+.user-menu-head strong, .user-menu-head span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.user-menu-head span { font-size: 12px; }
+.user-menu .user-menu-item { display: flex; align-items: center; gap: 10px; width: 100%; border: 0; background: none; text-align: left; padding: 7px 10px; border-radius: var(--radius-sm); color: var(--text); font-weight: 400; font-size: 14px; }
+.user-menu a.user-menu-item:hover { text-decoration: none; }
+@media (hover: hover) { .user-menu .user-menu-item:hover { background: var(--surface); } }
+.user-menu .user-menu-item kbd { margin-left: auto; }
+.user-menu-modes { display: flex; margin: 0 6px 6px; }
+.user-menu-modes button { flex: 1; justify-content: center; padding: 5px 6px; font-size: 13px; }
+.user-menu kbd, .palette-foot kbd, .shortcuts-sheet kbd {
+  font: inherit; font-size: 12px; font-weight: 500; padding: 1px 6px; min-width: 22px; text-align: center; display: inline-block;
+  border: 1px solid var(--border); border-bottom-width: 2px; border-radius: var(--radius-sm); background: var(--page-background); color: var(--text);
+}
+
+/* search palette: a second, muted line per row, so same-named records can be told apart */
+.palette-row-text { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.palette-row-label, .palette-row-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.palette-row-detail { font-size: 12px; color: var(--muted-text); }
+.palette-group-head { display: flex; align-items: center; gap: 6px; }
+.palette-note { font-size: 13px; padding-top: 4px; padding-bottom: 4px; }
+.palette-foot { display: flex; align-items: center; gap: 16px; padding: 8px 16px; border-top: 1px solid var(--border); font-size: 12px; color: var(--muted-text); }
+.palette-foot kbd { margin-right: 4px; }
+@media (max-width: 767px) {
+  .palette-foot { display: none; }
+  /* rows are thumbs' targets on phones */
+  .palette-row, .palette-more { min-height: 48px; }
+}
+
+/* keyboard shortcuts sheet */
+.shortcuts-group + .shortcuts-group { margin-top: 18px; }
+.shortcuts-group h3 { font-size: 13px; font-weight: 500; color: var(--muted-text); margin: 0 0 6px; }
+.shortcuts-group dl { margin: 0; }
+.shortcuts-row { display: flex; align-items: center; gap: 16px; padding: 6px 0; border-bottom: 1px solid var(--hairline); }
+.shortcuts-row dt { display: flex; gap: 4px; width: 110px; flex: none; }
+.shortcuts-row dd { margin: 0; }

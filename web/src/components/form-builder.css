@@ -1,0 +1,19 @@
+/* Form builder on phones and tablets (editors.css holds the shared editor
+   styles; these are the form builder's own small-screen fixes). */
+
+/* the three add pickers ("Contact property", "Ticket property", "Question")
+   each take a full row on narrow screens, so their labels are never cut off */
+@media (max-width: 900px) {
+  .form-builder .ed-add-bar { flex-direction: column; }
+  .form-builder .ed-add { flex: 1 1 auto; width: 100%; }
+}
+
+/* Move up, Move down and Remove reach a 44px touch target on touch screens,
+   with a little space between them so a slip does not remove a field */
+@media (pointer: coarse), (max-width: 600px) {
+  .form-builder .ed-item-actions { gap: 4px; }
+  .form-builder .ed-item-actions .icon-btn { min-width: 44px; min-height: 44px; }
+}
+
+/* a field the builder cannot read (no key, no type, or a property that is gone) */
+.form-builder .ed-item.broken .ed-item-label { font-style: italic; }

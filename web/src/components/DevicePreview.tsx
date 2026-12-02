@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Select } from './Select';
+import { Loading } from './Loading';
 
 // A landing page drawn at a device's size, like Chrome DevTools' device
 // toolbar: pick a device, rotate it, and the frame scales down to fit the
@@ -65,6 +66,9 @@ export function DevicePreview({ src, title }: { src: string; title: string }) {
   const [choice, setChoice] = useState(readDevice);
   const stageRef = useRef<HTMLDivElement>(null);
   const [room, setRoom] = useState<{ w: number; h: number } | null>(null);
+  // the spinner shows over the frame until the page in it has loaded, again
+  // whenever the address changes
+  const [loadedSrc, setLoadedSrc] = useState<string | null>(null);
 
   useEffect(() => {
     try {
@@ -108,8 +112,9 @@ export function DevicePreview({ src, title }: { src: string; title: string }) {
       <div ref={stageRef} className="device-stage">
         {room && (
           <div className="device-frame" style={{ width: w * scale, height: h * scale }}>
-            <iframe className="landing-preview" title={title} src={src}
+            <iframe className="landing-preview" title={title} src={src} onLoad={() => setLoadedSrc(src)}
               style={{ width: w, height: h, transform: `scale(${scale})` }} />
+            {loadedSrc !== src && <Loading className="device-loading" label="Loading the page…" />}
           </div>
         )}
       </div>

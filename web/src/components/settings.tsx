@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Check, Copy, KeyRound } from 'lucide-react';
+import { Check, Copy, Eye, EyeOff, KeyRound } from 'lucide-react';
+import { friendlyDateTime } from '../lib/date-format';
 
 // Building blocks shared by every Settings page (styles in settings.css). A page is a header (title, description,
 // main action top right) and a body of sections; settings themselves are label/control rows, lists are framed
@@ -23,11 +24,13 @@ export function SettingsPage({ title, description, actions, children, className 
   );
 }
 
-export function SettingsSection({ title, description, actions, children, className }: {
-  title?: string; description?: ReactNode; actions?: ReactNode; children?: ReactNode; className?: string;
+// id: an address to scroll to (a link to "#backups", the search palette's
+// scrollToSection), set on the section itself so it lands on the heading.
+export function SettingsSection({ title, description, actions, children, className, id }: {
+  title?: string; description?: ReactNode; actions?: ReactNode; children?: ReactNode; className?: string; id?: string;
 }) {
   return (
-    <div className={`settings-section${className ? ` ${className}` : ''}`}>
+    <div className={`settings-section${className ? ` ${className}` : ''}`} id={id}>
       {(title || actions) && (
         <div className="settings-section-head">
           <div>
@@ -92,6 +95,18 @@ export function EmptyState({ icon, title, children, action, compact }: { icon?: 
   );
 }
 
+// An empty value in a table cell, a property row or a list: one muted dash
+// (the .empty-value style in styles.css), read out as "Empty" by screen readers.
+// Use it in place of "--" text.
+export const EMPTY_DASH = '\u2013';
+export function EmptyValue({ className }: { className?: string }) {
+  return (
+    <span className={`empty-value${className ? ` ${className}` : ''}`}>
+      <span aria-hidden="true">{EMPTY_DASH}</span><span className="sr-only">Empty</span>
+    </span>
+  );
+}
+
 export function TableSkeleton({ rows = 3 }: { rows?: number }) {
   return (
     <div className="table-skeleton" aria-busy="true" aria-label="Loading">
@@ -141,7 +156,7 @@ export function ApprovalNote({ item, pill = true }: { item: Approval; pill?: boo
     <span className="sub approval-note">
       {pill && <><StatusPill tone="warn">Waiting for approval</StatusPill>{' '}</>}
       {item.requested_via ? `Added by ${item.requested_via}` : 'Added outside the CRM'}
-      {item.requested_at && `, ${new Date(item.requested_at).toLocaleString()}`}. Check where it sends data, then turn it on.
+      {item.requested_at && `, ${friendlyDateTime(item.requested_at)}`}. Check where it sends data, then turn it on.
     </span>
   );
 }
@@ -179,9 +194,18 @@ export function SaveBar({ dirty, message, error, children }: { dirty?: boolean; 
 // A value to copy (an address, a secret shown once).
 export function CopyField({ value, label, secret }: { value: string; label: string; secret?: boolean }) {
   const [copied, setCopied] = useState(false);
+  // a secret stays covered until Show is pressed (Copy always copies the real value): an address
+  // with a password in it (https://name:password@host) covers only the password
+  const [shown, setShown] = useState(false);
+  const covered = /:\/\/[^:@/]+:[^@/]+@/.test(value) ? value.replace(/(:\/\/[^:@/]+:)[^@/]+@/, '$1••••••••@') : '••••••••••••••••';
   return (
     <div className={`copy-field${secret ? ' secret' : ''}`}>
-      <code aria-label={label}>{value}</code>
+      <code aria-label={label}>{secret && !shown ? covered : value}</code>
+      {secret && (
+        <button type="button" className="btn small" aria-pressed={shown} onClick={() => setShown((s) => !s)}>
+          {shown ? <EyeOff size={14} /> : <Eye size={14} />} {shown ? 'Hide' : 'Show'}
+        </button>
+      )}
       <button type="button" className="btn small" onClick={() => {
         navigator.clipboard.writeText(value).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(() => undefined);
       }}>

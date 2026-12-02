@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Code, Eye, Globe, Pencil, ImagePlus, Search, Upload } from 'lucide-react';
+import { Code, Eye, Globe, Moon, Pencil, ImagePlus, Search, Sun, Upload } from 'lucide-react';
 import { api, type SearchResult } from '../lib/api';
 import { uploadFile, type FileInfo } from '../lib/files';
 import { Menu, Modal } from './ui';
@@ -17,13 +17,34 @@ import { CodeTextarea } from './CodeTextarea';
 const PREVIEW_STYLE = `html, body { margin: 0; } body { padding: 12px 14px; font: 14px/1.5 Inter, system-ui, sans-serif; color: #1f2328; background: #fff; overflow-wrap: anywhere; }
   img { max-width: 100%; } pre { white-space: pre-wrap; }`;
 
+// An email app in dark mode: a dark page and light text, for whatever the HTML
+// does not color itself. Close to what Apple Mail and Outlook do; each app
+// differs a little, so this is a check, not a promise.
+export type PreviewScheme = 'light' | 'dark';
+const DARK_PAGE = '#1e1f22';
+const DARK_STYLE = `html { color-scheme: dark; } body { color: #e6e8eb; background: ${DARK_PAGE}; } a { color: #8ab4f8; }`;
+
+// What the app itself is showing right now, the starting point for the toggle
+export const appScheme = (): PreviewScheme =>
+  (typeof document !== 'undefined' && document.documentElement.dataset.mode === 'dark' ? 'dark' : 'light');
+
 // The page an HTML value is drawn in (links open in a new tab)
-export const htmlPreviewDoc = (html: string) =>
-  `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"><style>${PREVIEW_STYLE}</style></head><body>${html}</body></html>`;
+export const htmlPreviewDoc = (html: string, scheme: PreviewScheme = 'light') =>
+  `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"><style>${PREVIEW_STYLE}${scheme === 'dark' ? DARK_STYLE : ''}</style></head><body>${html}</body></html>`;
+
+// Light or Dark for one preview box only (the app's own theme stays as it is)
+export function SchemeToggle({ scheme, onChange }: { scheme: PreviewScheme; onChange: (s: PreviewScheme) => void }) {
+  return (
+    <div className="html-seg html-scheme" role="group" aria-label="Preview as an email app in">
+      <button type="button" aria-pressed={scheme === 'light'} onClick={() => onChange('light')} title="How it looks in an email app in light mode"><Sun size={13} /> Light</button>
+      <button type="button" aria-pressed={scheme === 'dark'} onClick={() => onChange('dark')} title="How it looks in an email app in dark mode (each app differs a little)"><Moon size={13} /> Dark</button>
+    </div>
+  );
+}
 
 // No scripts, forms or plugins. allow-same-origin (without allow-scripts) only
 // lets this page read the frame's height; links open in a new tab.
-export function HtmlPreview({ html, title = 'HTML preview', minHeight = 40, maxHeight }: { html: string; title?: string; minHeight?: number; maxHeight?: number }) {
+export function HtmlPreview({ html, title = 'HTML preview', minHeight = 40, maxHeight, scheme = 'light' }: { html: string; title?: string; minHeight?: number; maxHeight?: number; scheme?: PreviewScheme }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(minHeight);
   const fit = () => {
@@ -37,17 +58,20 @@ export function HtmlPreview({ html, title = 'HTML preview', minHeight = 40, maxH
     fit();
     frame.current?.contentDocument?.querySelectorAll('img').forEach((img) => img.addEventListener('load', fit));
   };
-  const doc = htmlPreviewDoc(html);
+  const doc = htmlPreviewDoc(html, scheme);
   return (
     <iframe ref={frame} className="html-preview" title={title} sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
-      srcDoc={doc} style={{ height }} onLoad={onLoad} />
+      srcDoc={doc} style={scheme === 'dark' ? { height, background: DARK_PAGE } : { height }} onLoad={onLoad} />
   );
 }
 
 // A saved HTML value on a record page or a settings page: the preview, or the
-// code, with an Edit button when onEdit is given.
-export function HtmlValue({ html, title, onEdit }: { html: string; title?: string; onEdit?: () => void }) {
+// code, with an Edit button when onEdit is given. schemeToggle adds Light and
+// Dark for the preview alone (email signatures: the reader's email app may be
+// in either), starting on whichever the app is in.
+export function HtmlValue({ html, title, onEdit, schemeToggle }: { html: string; title?: string; onEdit?: () => void; schemeToggle?: boolean }) {
   const [view, setView] = useState<'preview' | 'code'>('preview');
+  const [scheme, setScheme] = useState<PreviewScheme>(() => (schemeToggle ? appScheme() : 'light'));
   return (
     <div className="html-value" onClick={(e) => e.stopPropagation()}>
       <div className="html-seg" role="group" aria-label="Show">
@@ -55,7 +79,8 @@ export function HtmlValue({ html, title, onEdit }: { html: string; title?: strin
         <button type="button" aria-pressed={view === 'code'} onClick={() => setView('code')}><Code size={13} /> HTML</button>
         {onEdit && <button type="button" onClick={onEdit}><Pencil size={13} /> Edit</button>}
       </div>
-      {view === 'preview' ? <HtmlPreview html={html} title={title} maxHeight={480} /> : <CodeBlock text={html} wrap lang="html" className="html-code-block" />}
+      {schemeToggle && view === 'preview' && <SchemeToggle scheme={scheme} onChange={setScheme} />}
+      {view === 'preview' ? <HtmlPreview html={html} title={title} maxHeight={480} scheme={scheme} /> : <CodeBlock text={html} wrap lang="html" className="html-code-block" />}
     </div>
   );
 }
@@ -69,14 +94,17 @@ async function publicLink(id: string): Promise<string> {
   return f.public_url;
 }
 
-export function HtmlEditorModal({ title, value, hint, onSave, onClose }: {
+export function HtmlEditorModal({ title, value, hint, onSave, onClose, schemeToggle }: {
   title: string; value: string; hint?: string;
+  // Light and Dark for the preview alone, see HtmlValue
+  schemeToggle?: boolean;
   // resolves to the value as saved (the API may clean it), or throws
   onSave: (html: string) => Promise<void>;
   onClose: () => void;
 }) {
   const [draft, setDraft] = useState(value);
   const [shown, setShown] = useState(value);
+  const [scheme, setScheme] = useState<PreviewScheme>(() => (schemeToggle ? appScheme() : 'light'));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [panel, setPanel] = useState<'none' | 'url' | 'files'>('none');
@@ -195,9 +223,9 @@ export function HtmlEditorModal({ title, value, hint, onSave, onClose }: {
             onChange={(e) => { setDraft(e.target.value); remember(); }} onSelect={remember} onKeyUp={remember} onClick={remember} />
         </div>
         <div className="html-editor-pane">
-          <span className="html-editor-label">Preview</span>
+          <span className="html-editor-label html-editor-label-row">Preview{schemeToggle && <SchemeToggle scheme={scheme} onChange={setScheme} />}</span>
           <div className="html-editor-preview">
-            {shown.trim() ? <HtmlPreview html={shown} minHeight={120} /> : <div className="muted html-editor-empty">Nothing to show yet.</div>}
+            {shown.trim() ? <HtmlPreview html={shown} minHeight={120} scheme={scheme} /> : <div className="muted html-editor-empty">Nothing to show yet.</div>}
           </div>
         </div>
       </div>

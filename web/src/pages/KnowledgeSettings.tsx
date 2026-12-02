@@ -133,7 +133,7 @@ export function KnowledgeSettings() {
         you tell it something new. Roles decide who reads it and who edits it.
         {canEdit ? ' Every save is kept, so you can see and undo what changed.' : ' Your team keeps it up to date.'}
       </>}
-      actions={canEdit && !d && <button className="btn primary" onClick={() => start(blank())}><Plus size={14} /> New article</button>}
+      actions={canEdit && !d && <button className="btn primary" onClick={() => start(blank())}><Plus size={14} /> Create article</button>}
     >
       {error && <div className="error">{error}</div>}
 

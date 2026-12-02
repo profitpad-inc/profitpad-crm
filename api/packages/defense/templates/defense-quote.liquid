@@ -195,10 +195,13 @@
     {%- if quote.discount_type == "percent" -%}{%- assign disc = sub | times: quote.discount_value | divided_by: 100.0 | round: 2 -%}
     {%- elsif quote.discount_type == "amount" -%}{%- assign disc = quote.discount_value -%}{%- endif -%}
   {%- endif %}
-  {%- if disc != 0 and lines.size > 0 %}
+  {%- comment -%} the rows show only while the total is the subtotal less the discount (an amount typed over it hides them), and the discount row is the difference, so the rows always add up {%- endcomment -%}
+  {%- assign shown = sub | minus: disc -%}
+  {%- assign gap = total | minus: shown | abs -%}
+  {%- if disc != 0 and lines.size > 0 and gap < 0.015 %}
   <div class="subtotals">
     <div><span class="total-label">Subtotal</span><span>{{ sub | money: cur }}</span></div>
-    <div><span class="total-label">Discount{% if quote.discount_type == "percent" %} ({{ quote.discount_value | number }}%){% endif %}</span><span>-{{ disc | money: cur }}</span></div>
+    <div><span class="total-label">Discount{% if quote.discount_type == "percent" %} ({{ quote.discount_value | number }}%){% endif %}</span><span>-{{ sub | minus: total | money: cur }}</span></div>
   </div>
   {%- endif %}
 

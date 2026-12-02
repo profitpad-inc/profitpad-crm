@@ -7,6 +7,7 @@ import { confirmDialog } from './confirm';
 import { SaveHint } from './SaveHint';
 import { useDirty } from '../lib/use-dirty';
 import { EditPanel, EmptyState, SettingsSection, StatusPill, TableSkeleton } from './settings';
+import '../settings-access.css';
 
 // Settings → Email, Subscription types (api/src/email/topics.ts, migration
 // 0157): topics of marketing email contacts can leave one at a time on the
@@ -88,7 +89,7 @@ export function EmailSubscriptionTypes() {
     <SettingsSection
       title="Subscription types"
       description="Kinds of marketing email, like a newsletter or product updates. Contacts can leave one without leaving the rest, on the page behind the unsubscribe link. Once there is one, every campaign needs a type."
-      actions={!d && types && types.length > 0 ? <button className="btn" onClick={() => setDraft({ kind: 'new', label: '', description: '' })}><Plus size={14} /> New type</button> : undefined}
+      actions={!d && types && types.length > 0 ? <button className="btn" onClick={() => setDraft({ kind: 'new', label: '', description: '' })}><Plus size={14} /> Create type</button> : undefined}
     >
       {error && <div className="error">{error}</div>}
       {d && (
@@ -116,7 +117,7 @@ export function EmailSubscriptionTypes() {
       {!types && !error && <TableSkeleton rows={2} />}
       {types && types.length === 0 && !d && (
         <EmptyState compact icon={<Mailbox size={18} />} title="No subscription types"
-          action={<button className="btn" onClick={() => setDraft({ kind: 'new', label: '', description: '' })}><Plus size={14} /> New type</button>}>
+          action={<button className="btn" onClick={() => setDraft({ kind: 'new', label: '', description: '' })}><Plus size={14} /> Create type</button>}>
           Unsubscribing stops all marketing email.
         </EmptyState>
       )}

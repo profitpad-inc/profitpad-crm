@@ -1,12 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { ArrowDown, ArrowUp, MoreHorizontal, Plus, SlidersHorizontal, Trash2 } from 'lucide-react';
-import { api, can, clearSchemaCache, getSchema, type DropdownOption, type OptionList, type Property, type SearchResult } from '../lib/api';
+import { ApiError, api, can, clearSchemaCache, getSchema, type DropdownOption, type OptionList, type Property, type SearchResult } from '../lib/api';
 import { useApp } from '../lib/app-context';
+import { confirmDialog } from '../components/confirm';
 import { nameProperties, recordName } from '../lib/display';
 import { Menu, Modal } from '../components/ui';
 import { SaveHint } from '../components/SaveHint';
-import { useDirty } from '../lib/use-dirty';
+import { norm, useDirty } from '../lib/use-dirty';
 import { EmptyState, SettingsPage, TableSkeleton } from '../components/settings';
 import { ColorPicker } from '../components/ColorPicker';
 import { Select } from '../components/Select';
@@ -15,7 +16,8 @@ import { AccessTab, UsageTab, accessBody, accessDraftOf, type AccessDraft, type 
 
 // Admin page for an object's properties. Every change goes through the
 // /v1/schema endpoints, so the database (meta.* functions) enforces the
-// naming and option rules; its messages are shown as they come back.
+// naming and option rules. In the property form its known messages are
+// reworded into plain sentences (friendlyPropertyError).
 
 type PropType = 'text' | 'number' | 'dropdown' | 'date' | 'datetime' | 'file' | 'calculation' | 'email' | 'phone';
 type Options = Record<string, unknown>;
@@ -89,6 +91,43 @@ function sameKeys(o: Options): string {
   return JSON.stringify(Object.keys(o).sort().map((k) => [k, o[k]]));
 }
 
+// Which part of the property form a save error is about, so the message can
+// go away once that part is changed.
+type ErrorField = 'label' | 'apiName' | 'minmax' | 'regex' | 'choices' | 'form';
+
+// The database's own messages (meta.* functions) speak in api_name and
+// object codes ("pc_0010"). Known ones become sentences in the form's own
+// words that say how to fix them; anything else is shown as it came, since
+// the API may already have made it a plain sentence.
+export function friendlyPropertyError(raw: string, objectLabel: string): { text: string; field: ErrorField } {
+  const m = raw.trim();
+  const plural = objectLabel.toLowerCase();
+  let hit: RegExpMatchArray | null;
+  if ((hit = m.match(/property with api_name "([^"]+)" already exists/i))) {
+    return { text: `${objectLabel} already has a property with the internal name ${hit[1]}. Pick another internal name.`, field: 'apiName' };
+  }
+  if ((hit = m.match(/property labell?ed "([^"]+)" already exists/i))) {
+    return { text: `${objectLabel} already has a property called "${hit[1]}". Pick another label.`, field: 'label' };
+  }
+  if (/already exists/i.test(m) && /internal name|api_name/i.test(m)) return { text: m, field: 'apiName' };
+  if (/already exists/i.test(m) && /propert/i.test(m)) return { text: m, field: 'label' };
+  if (/min(imum)? cannot be (greater|higher) than max/i.test(m)) return { text: 'The minimum is higher than the maximum. Lower the minimum or raise the maximum.', field: 'minmax' };
+  if (/^api_name must be/i.test(m)) {
+    return { text: 'The internal name can only use lowercase letters, digits, dots and underscores, must start with a letter and be at most 63 characters. Change the internal name.', field: 'apiName' };
+  }
+  if ((hit = m.match(/^api_name "([^"]+)" is reserved/i))) {
+    return { text: `The internal name ${hit[1]} is kept for the CRM's own use (so are names starting with pc_ or row_, and double underscores). Pick another internal name.`, field: 'apiName' };
+  }
+  if (/^label must be 1 to 63/i.test(m)) return { text: 'The label must be 1 to 63 characters long.', field: 'label' };
+  if (/^regex is invalid/i.test(m)) return { text: 'The pattern is not a valid regular expression. Check it, or clear it.', field: 'regex' };
+  if (/^regex_scope requires regex/i.test(m)) return { text: 'Choose where the pattern is checked only after typing a pattern.', field: 'regex' };
+  if ((hit = m.match(/^option "([^"]+)" \/ "([^"]+)" already exists on this property/i))) {
+    return { text: `Two choices use the same internal value or label ("${hit[2]}"). Give each choice its own.`, field: 'choices' };
+  }
+  // the object code at the end of a message ("on pc_0010") means nothing to people
+  return { text: m.replace(/\bon pc_\d+\b/g, `on ${plural}`), field: 'form' };
+}
+
 export function PropertySettings() {
   const { me, objects, toast } = useApp();
   // the object lives in the URL (?object=<api_name>), so a refresh, a copied
@@ -104,9 +143,19 @@ export function PropertySettings() {
   }, { replace: true });
   const [props, setProps] = useState<Property[] | null>(null);
   const [query, setQuery] = useUrlSearch();
-  const [status, setStatus] = useState<'active' | 'archived'>('active');
-  const [typeFilter, setTypeFilter] = useState('');
-  const [sourceFilter, setSourceFilter] = useState('');
+  // the list filters live in the address too (?status=archived&type=number&source=Custom),
+  // so "deals, archived properties" survives a reload and can be shared; defaults are left out
+  const status: 'active' | 'archived' = params.get('status') === 'archived' ? 'archived' : 'active';
+  const typeFilter = params.get('type') ?? '';
+  const sourceFilter = params.get('source') ?? '';
+  const setParam = (k: string, v: string) => setParams((prev) => {
+    const next = new URLSearchParams(prev);
+    if (v) next.set(k, v); else next.delete(k);
+    return next;
+  }, { replace: true });
+  const setStatus = (v: 'active' | 'archived') => setParam('status', v === 'archived' ? v : '');
+  const setTypeFilter = (v: string) => setParam('type', v);
+  const setSourceFilter = (v: string) => setParam('source', v);
   const [editing, setEditing] = useState<Property | 'new' | null>(null);
   const [deleting, setDeleting] = useState<Property | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -122,6 +171,26 @@ export function PropertySettings() {
     setError(null);
     load().catch((e) => setError((e as Error).message));
   }, [load]);
+
+  // ?edit=<api_name> opens that property's editor once the list is in (the
+  // Option lists page links a list's "Edit choices" here); the parameter is
+  // then dropped so closing the editor does not open it again
+  const editAsked = params.get('edit');
+  useEffect(() => {
+    if (!editAsked || !props) return;
+    const p = props.find((x) => x.api_name === editAsked);
+    if (p) setEditing(p);
+    setParam('edit', '');
+  }, [editAsked, props]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // archiving hides the property everywhere, so it asks first and says how to undo it
+  async function archive(p: Property) {
+    const ok = await confirmDialog(
+      `${p.label} disappears from records, tables, forms and filters. Its values are kept, and you can bring it back from the Archived list with Unarchive.`,
+      { title: `Archive ${p.label}?`, confirmLabel: 'Archive' }
+    );
+    if (ok) await run(() => api('POST', `${base}/${encodeURIComponent(p.api_name)}/archive`), `${p.label} archived`);
+  }
 
   async function changed(message: string) {
     clearSchemaCache();
@@ -152,6 +221,12 @@ export function PropertySettings() {
     .sort((a, b) => (TYPE_LABELS[a] ?? a).localeCompare(TYPE_LABELS[b] ?? b));
   const filtered = !!(q || typeFilter || sourceFilter);
   const archivedCount = (props ?? []).filter((p) => p.record_status === 'archived').length;
+  // archived properties that match the same search and filters, offered when no active one does
+  const otherMatches = (props ?? [])
+    .filter((p) => p.record_status === 'archived')
+    .filter((p) => !q || p.label.toLowerCase().includes(q) || p.api_name.toLowerCase().includes(q))
+    .filter((p) => !typeFilter || p.type === typeFilter)
+    .filter((p) => !sourceFilter || source(p) === sourceFilter).length;
   const base = `/v1/schema/${object}/properties`;
 
   return (
@@ -188,8 +263,15 @@ export function PropertySettings() {
       </div>
       {!props && !error && <TableSkeleton rows={6} />}
       {props && shown.length === 0 && (
-        <EmptyState icon={<SlidersHorizontal size={18} />} title={filtered ? 'No matching properties' : `No ${status} properties`}>
-          {filtered ? 'Try a different search or filter.' : status === 'archived' ? 'Archived properties show up here.' : 'Create a property to store a new field on these records.'}
+        <EmptyState icon={<SlidersHorizontal size={18} />} title={filtered ? 'No matching properties' : `No ${status} properties`}
+          action={status === 'active' && otherMatches > 0
+            ? <button className="btn" onClick={() => setStatus('archived')}>Show {otherMatches} archived</button>
+            : undefined}>
+          {filtered
+            ? (status === 'active' && otherMatches > 0
+              ? `No active properties match, but ${otherMatches} archived ${otherMatches === 1 ? 'one does' : 'ones do'}.`
+              : 'Try a different search or filter.')
+            : status === 'archived' ? 'Archived properties show up here.' : 'Create a property to store new information on these records.'}
         </EmptyState>
       )}
       {props && shown.length > 0 && (
@@ -213,7 +295,7 @@ export function PropertySettings() {
                         <>
                           <button onClick={() => { close(); setEditing(p); }}>Edit</button>
                           {!p.is_base && p.record_status === 'active' && (
-                            <button onClick={() => { close(); run(() => api('POST', `${base}/${encodeURIComponent(p.api_name)}/archive`), `${p.label} archived`); }}>Archive</button>
+                            <button onClick={() => { close(); void archive(p); }}>Archive</button>
                           )}
                           {p.record_status === 'archived' && (
                             <>
@@ -334,6 +416,8 @@ function PropertyEditor({ object, property, siblings, onClose, onSaved }: {
   const isNew = property === null;
   const { me, objects } = useApp();
   const objectLabel = objects.find((o) => o.api_name === object)?.label_plural ?? object;
+  // the create dialog's title names the object ("Create contact property")
+  const objectSingular = (objects.find((o) => o.api_name === object)?.label_singular ?? 'record').toLowerCase();
   // tabs for an existing property: Details, Access (who sees and edits it), Usage
   const [tab, setTab] = useState<'details' | 'access' | 'usage'>('details');
   const seeAccess = !isNew && (can(me, 'roles') || can(me, 'users'));
@@ -384,13 +468,40 @@ function PropertyEditor({ object, property, siblings, onClose, onSaved }: {
   // user pickers and money properties' currency dropdowns fill themselves
   const isCurrency = !!property && siblings.some((s) => s.options.currency_property === property.api_name);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  // a save error remembers the part of the form it is about and that part's
+  // value at the time; once the part changes, the message is out of date and
+  // is not shown any more (the next save checks again)
+  const [saveError, setSaveError] = useState<{ text: string; field: ErrorField; at: string } | null>(null);
+  const partOf = (field: ErrorField): string => norm(
+    field === 'label' ? label
+      : field === 'apiName' ? apiName
+      : field === 'minmax' ? [options.min, options.max]
+      : field === 'regex' ? [options.regex, options.regex_scope]
+      : field === 'choices' ? choices
+      : { label, apiName, description, type, options, calcSql, calcType, choices, stages, listId }
+  );
+  const error = saveError && saveError.at === partOf(saveError.field) ? saveError.text : null;
+  // a save error about one field shows right under that field; anything else shows at the bottom
+  const INLINE_FIELDS: ErrorField[] = ['label', 'apiName', 'minmax', 'regex'];
+  const fieldError = (...fields: ErrorField[]) => (error && saveError && fields.includes(saveError.field)
+    ? <div className="error field-error" role="alert">{error}</div>
+    : null);
+  const setError = (raw: string | null, field?: ErrorField) => {
+    if (raw === null) return setSaveError(null);
+    const f = field ? { text: raw, field } : friendlyPropertyError(raw, objectLabel);
+    setSaveError({ ...f, at: partOf(f.field) });
+  };
   // once something is edited, closing asks first so the work isn't lost by accident;
   // until then Escape, clicking outside, X and Cancel just close
   const { dirty: detailsDirty } = useDirty({ label, apiName, description, type, options, calcSql, calcType, choices, stages, listId });
   const dirty = detailsDirty || (editAccess && accessDirty);
   const [confirmClose, setConfirmClose] = useState(false);
   const requestClose = () => (dirty ? setConfirmClose(true) : onClose());
+  // the Advanced fold starts open when one of its options is already set (an edit)
+  const [advancedOpen] = useState(() => ['phi', 'json_only', 'regex', 'allow_user_add', 'auto_append_users'].some((k) => {
+    const v = property?.options?.[k];
+    return v !== undefined && v !== null && v !== false && v !== '';
+  }));
   // choices get a colour swatch once the dropdown shows colours
   const colored = options.color_display === 'dot' || options.color_display === 'pill';
 
@@ -413,6 +524,20 @@ function PropertyEditor({ object, property, siblings, onClose, onSaved }: {
       if (patch.api_value !== undefined) next.auto = false;
       return next;
     }));
+  }
+
+  // "Add choice" (or Enter in the last choice's label) adds a row and puts the
+  // cursor in its label, so typing goes there and not into the property's label
+  const choiceList = useRef<HTMLDivElement>(null);
+  const [focusChoice, setFocusChoice] = useState<number | null>(null);
+  useEffect(() => {
+    if (focusChoice === null) return;
+    choiceList.current?.querySelector<HTMLInputElement>(`input[data-choice="${focusChoice}"]`)?.focus();
+    setFocusChoice(null);
+  }, [focusChoice]);
+  function addChoice() {
+    setFocusChoice(choices.length);
+    setChoices((cs) => [...cs, { api_value: '', label: '', record_status: 'active', auto: true, parent_values: [], is_closed: false, is_won: false, percent: '', color: null }]);
   }
 
   function moveChoice(i: number, d: number) {
@@ -465,7 +590,13 @@ function PropertyEditor({ object, property, siblings, onClose, onSaved }: {
     const base = `/v1/schema/${object}/properties`;
     const bad = stages ? choices.find((c) => !c.is_closed && c.percent.trim() !== '' && !(Number(c.percent) >= 0 && Number(c.percent) <= 100)) : undefined;
     if (bad) {
-      setError(`The chance of winning for ${bad.label || 'a choice'} must be a number from 0 to 100.`);
+      setError(`The chance of winning for ${bad.label || 'a choice'} must be a number from 0 to 100.`, 'choices');
+      setBusy(false);
+      return;
+    }
+    // caught here as well as by the database, so the answer comes at once
+    if (typeof options.min === 'number' && typeof options.max === 'number' && options.min > options.max) {
+      setError('The minimum is higher than the maximum. Lower the minimum or raise the maximum.', 'minmax');
       setBusy(false);
       return;
     }
@@ -549,7 +680,14 @@ function PropertyEditor({ object, property, siblings, onClose, onSaved }: {
     } catch (e) {
       // a failed step may have saved earlier ones, so reload on the next open
       clearSchemaCache();
-      setError((e as Error).message);
+      // the API's plain message for a duplicate label or internal name reads
+      // alike for both, so which box to mark comes from the database's own
+      // wording it keeps in details.raw ("a property labeled ..." or "a property
+      // with api_name ..."); anything not recognized there shows the API's message
+      const raw = e instanceof ApiError && typeof e.details?.raw === 'string' ? e.details.raw : null;
+      const known = raw ? friendlyPropertyError(raw, objectLabel) : null;
+      if (known && known.field !== 'form') setError(known.text, known.field);
+      else setError((e as Error).message);
       setBusy(false);
     }
   }
@@ -598,14 +736,15 @@ function PropertyEditor({ object, property, siblings, onClose, onSaved }: {
         <div className="field-row">
           <label className="field">
             <span>Minimum</span>
-            <input type="number" value={str('min')} onChange={(e) => set('min', num(e.target.value))} className="input-sm" />
+            <input type="number" value={str('min')} onChange={(e) => set('min', num(e.target.value))} className="input-sm" aria-invalid={saveError?.field === 'minmax' && !!error} />
           </label>
           <label className="field">
             <span>Maximum</span>
-            <input type="number" value={str('max')} onChange={(e) => set('max', num(e.target.value))} className="input-sm" />
+            <input type="number" value={str('max')} onChange={(e) => set('max', num(e.target.value))} className="input-sm" aria-invalid={saveError?.field === 'minmax' && !!error} />
           </label>
         </div>
       )}
+      {type === 'number' && fieldError('minmax')}
     </>
   );
 
@@ -613,8 +752,10 @@ function PropertyEditor({ object, property, siblings, onClose, onSaved }: {
     <>
     <Modal
       wide
-      locked={dirty}
-      title={property ?`Edit ${property.label}` : 'Create property'}
+      // not locked while dirty: Escape and a click outside go through
+      // requestClose too, so they ask "Discard this property?" like Cancel
+      // (locked made Escape do nothing at all)
+      title={property ? `Edit ${property.label}` : `Create ${objectSingular} property`}
       onClose={requestClose}
       footer={
         <>
@@ -642,7 +783,7 @@ function PropertyEditor({ object, property, siblings, onClose, onSaved }: {
         <div className="field-row">
           <label className="field grow">
             <span>Label</span>
-            <input value={label} maxLength={63} onChange={(e) => onLabel(e.target.value)} autoFocus />
+            <input value={label} maxLength={63} onChange={(e) => onLabel(e.target.value)} autoFocus aria-invalid={saveError?.field === 'label' && !!error} />
           </label>
           <label className="field grow">
             <span>Internal name</span>
@@ -650,10 +791,12 @@ function PropertyEditor({ object, property, siblings, onClose, onSaved }: {
               value={apiName}
               maxLength={63}
               disabled={!isNew}
+              aria-invalid={saveError?.field === 'apiName' && !!error}
               onChange={(e) => { setAutoName(false); setApiName(e.target.value); }}
             />
           </label>
         </div>
+        {fieldError('label', 'apiName')}
         {isNew && <p className="muted small">The internal name is used by the API, imports and reports. It cannot be changed later.</p>}
         <label className="field">
           <span>Description (shown when people hover over the property)</span>
@@ -669,12 +812,6 @@ function PropertyEditor({ object, property, siblings, onClose, onSaved }: {
             </Select>
           )}
         </label>
-        {!locked && !nameProp && (
-          <label className="check">
-            <input type="checkbox" checked={bool('phi')} onChange={(e) => set('phi', e.target.checked)} />
-            Health information (PHI): on a computer, values stay hidden until someone points at them
-          </label>
-        )}
         {locked && !nameProp && <p className="muted small">This is a system property: only its label and description can be changed.</p>}
         {nameProp && <p className="muted small">The record name is text people type, or a calculation of other properties (shown as text, not editable on records).</p>}
         {nameProp && type !== property!.type && (
@@ -700,22 +837,6 @@ function PropertyEditor({ object, property, siblings, onClose, onSaved }: {
               <label><input type="checkbox" checked={bool('unique')} onChange={(e) => set('unique', e.target.checked)} /> Unique: no two records may share a value</label>
               {bool('unique') && (
                 <label className="child"><input type="checkbox" checked={bool('case_insensitive')} onChange={(e) => set('case_insensitive', e.target.checked)} /> Ignore upper and lower case when comparing</label>
-              )}
-              <label><input type="checkbox" checked={bool('json_only')} onChange={(e) => set('json_only', e.target.checked)} /> Must be valid JSON</label>
-            </div>
-            <div className="field-row">
-              <label className="field grow">
-                <span>Pattern (regular expression, optional)</span>
-                <input className="mono" value={str('regex')} onChange={(e) => set('regex', e.target.value)} placeholder="^[A-Z]{2}[0-9]{4}$" />
-              </label>
-              {str('regex') && (
-                <label className="field">
-                  <span>Checked</span>
-                  <Select value={str('regex_scope') || 'all'} onChange={(v) => set('regex_scope', v === 'all' ? undefined : v)}>
-                    <option value="all">Everywhere</option>
-                    <option value="ui">In the app only</option>
-                  </Select>
-                </label>
               )}
             </div>
           </>
@@ -795,8 +916,6 @@ function PropertyEditor({ object, property, siblings, onClose, onSaved }: {
                 // multi-choice dropdowns can't show a dot
                 if (!e.target.checked && str('color_display') === 'dot') set('color_display', 'pill');
               }} /> One choice per record</label>
-              <label><input type="checkbox" checked={bool('allow_user_add')} onChange={(e) => set('allow_user_add', e.target.checked)} /> API writes may add new choices</label>
-              <label><input type="checkbox" checked={bool('auto_append_users')} disabled={!!listId} onChange={(e) => set('auto_append_users', e.target.checked)} /> Fill choices with every active user</label>
             </div>
             {bool('single_value') && (
               <label className="field">
@@ -831,7 +950,7 @@ function PropertyEditor({ object, property, siblings, onClose, onSaved }: {
               </Select>
             </label>
             <label className="field">
-              <span>Colours</span>
+              <span>Colors</span>
               <Select value={str('color_display') || 'none'} onChange={(v) => set('color_display', v)}>
                 <option value="none">None</option>
                 {bool('single_value') && <option value="dot">Dot</option>}
@@ -842,12 +961,21 @@ function PropertyEditor({ object, property, siblings, onClose, onSaved }: {
               blocked={bool('auto_append_users') ? 'Choices filled with users cannot be shared.' : isCurrency ? 'Currency choices follow Settings > Currencies, so they cannot be shared.' : null} />
             <div className="field">
               <span>Choices</span>
-              <div className="choice-list">
+              <div className="choice-list" ref={choiceList}>
                 {choices.length === 0 && <div className="muted small">No choices yet.</div>}
                 {choices.map((c, i) => (
                   <div key={c.existing?.api_value ?? `new-${i}`} className={`choice-row${c.record_status === 'archived' ? ' archived' : ''}`}>
-                    {colored && <ColorPicker value={c.color} onChange={(color) => updateChoice(i, { color })} label={`Colour for ${c.label || 'this choice'}`} />}
-                    <input value={c.label} maxLength={63} placeholder="Label" onChange={(e) => updateChoice(i, { label: e.target.value })} aria-label="Choice label" />
+                    {colored && <ColorPicker value={c.color} onChange={(color) => updateChoice(i, { color })} label={`Color for ${c.label || 'this choice'}`} />}
+                    <input
+                      value={c.label} maxLength={63} placeholder="Label" aria-label="Choice label" data-choice={i}
+                      onChange={(e) => updateChoice(i, { label: e.target.value })}
+                      onKeyDown={(e) => {
+                        // Enter moves to the next choice, adding one after the last
+                        if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+                        e.preventDefault();
+                        if (i === choices.length - 1) { if (c.label.trim()) addChoice(); } else setFocusChoice(i + 1);
+                      }}
+                    />
                     <input
                       className="mono"
                       value={c.api_value}
@@ -912,20 +1040,60 @@ function PropertyEditor({ object, property, siblings, onClose, onSaved }: {
                 ))}
               </div>
               <div>
-                <button className="btn small" onClick={() => setChoices((cs) => [...cs, { api_value: '', label: '', record_status: 'active', auto: true, parent_values: [], is_closed: false, is_won: false, percent: '', color: null }])}>
+                <button className="btn small" onClick={addChoice}>
                   <Plus size={14} /> Add choice
                 </button>
               </div>
               {!isNew && (
                 <p className="muted small">
-                  Archived choices stay on records that have them but can't be picked again. Removing a choice deletes it, which the database refuses while records still use it.
+                  Archived choices stay on records that have them but can't be picked again. A choice that records still use cannot be removed: archive it instead.
                 </p>
               )}
             </div>
           </>
         )}
+        {/* expert options, folded so the form leads with label, type and description;
+            open from the start when one of them is already set */}
+        {!locked && !nameProp && (
+          <details className="prop-advanced" open={advancedOpen}>
+            <summary>Advanced</summary>
+            <label className="check">
+              <input type="checkbox" checked={bool('phi')} onChange={(e) => set('phi', e.target.checked)} />
+              Health information (PHI): on a computer, values stay hidden until someone points at them
+            </label>
+            {type === 'text' && (
+              <>
+                <div className="checks">
+                  <label><input type="checkbox" checked={bool('json_only')} onChange={(e) => set('json_only', e.target.checked)} /> Must be valid JSON (structured data for integrations)</label>
+                </div>
+                <div className="field-row">
+                  <label className="field grow">
+                    <span>Pattern every value must match (a regular expression, optional)</span>
+                    <input className="mono" value={str('regex')} onChange={(e) => set('regex', e.target.value)} placeholder="^[A-Z]{2}[0-9]{4}$" aria-invalid={saveError?.field === 'regex' && !!error} />
+                  </label>
+                  {str('regex') && (
+                    <label className="field">
+                      <span>Checked</span>
+                      <Select value={str('regex_scope') || 'all'} onChange={(v) => set('regex_scope', v === 'all' ? undefined : v)}>
+                        <option value="all">Everywhere</option>
+                        <option value="ui">In the app only</option>
+                      </Select>
+                    </label>
+                  )}
+                </div>
+                {fieldError('regex')}
+              </>
+            )}
+            {type === 'dropdown' && (
+              <div className="checks">
+                <label><input type="checkbox" checked={bool('allow_user_add')} onChange={(e) => set('allow_user_add', e.target.checked)} /> Let integrations add new choices when they save a value that is not on the list</label>
+                <label><input type="checkbox" checked={bool('auto_append_users')} disabled={!!listId} onChange={(e) => set('auto_append_users', e.target.checked)} /> Fill choices with every active user</label>
+              </div>
+            )}
+          </details>
+        )}
       </div>
-      {error && <div className="error">{error}</div>}
+      {error && saveError && !INLINE_FIELDS.includes(saveError.field) && <div className="error">{error}</div>}
     </Modal>
     {confirmClose && (
       <Modal
@@ -968,7 +1136,7 @@ function SharedChoices({ object, property, listId, setListId, lists, blocked }: 
       ? `Same choices as ${others.map((m) => `${m.object_label} · ${m.property_label}`).join(', ')}. Changing a choice here changes it there too.`
       : 'No other dropdown shares this list yet.';
   } else if (listId) {
-    hint = `Saving links this dropdown to ${list?.label ?? 'the list'}: choices with the same internal value become one (the list's label, order and colour win), and its other choices are added to ${others.length ? others.map((m) => `${m.object_label} · ${m.property_label}`).join(', ') : 'the list'}.`;
+    hint = `Saving links this dropdown to ${list?.label ?? 'the list'}: choices with the same internal value become one (the list's label, order and color win), and its other choices are added to ${others.length ? others.map((m) => `${m.object_label} · ${m.property_label}`).join(', ') : 'the list'}.`;
   } else if (before) {
     hint = 'Saving unlinks this dropdown. It keeps the choices it has now.';
   }

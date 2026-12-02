@@ -3,12 +3,14 @@ import { useLocation, useNavigationType, type Location } from 'react-router-dom'
 import type { CustomViewSummary, NavItem, ObjectSummary } from './api';
 import { useApp } from './app-context';
 import { isNavActive, navHolds } from './nav';
+import { recordVisit } from './recent';
 
 // The trail: the pages someone clicked through to reach the one they are on
 // (Pipeline > a deal > its quote). It starts over when they pick something
 // from the menu or search, grows when a page links to another, and is cut back
-// when they return to a page already on it. The crumb bar, the record back
-// link, the sidebar highlight and the tab title all read it.
+// when they return to a page already on it. The record back link, the sidebar
+// highlight and the tab title read it. The crumb bar does not: it shows the
+// page's place in the app (see TrailValue.place).
 
 export interface Crumb {
   // the page, whatever its params: a view's slug, a record, an object's table
@@ -72,7 +74,7 @@ function defaultLabel(key: string, nav: NavItem[], objectByName: Map<string, Obj
   const record = RECORD_PATH.exec(key);
   if (record) return objectByName.get(record[1])?.label_singular ?? record[1];
   const table = TABLE_PATH.exec(key);
-  if (table) return objectByName.get(table[1])?.label_plural ?? table[1];
+  if (table) return objectByName.get(table[1])?.label_plural ?? (table[1] === 'lists' ? 'Lists' : table[1]);
   return 'Page';
 }
 
@@ -91,10 +93,16 @@ interface TrailValue {
   crumbs: { key: string; to: string; label: string }[];
   // the menu section the trail started in, when it started from a menu page inside one
   section: string | null;
+  // the crumb bar's content: where this page sits in the app (Object > Record), worked out from
+  // the address alone, never from the pages visited before, so a record moved to the recycle bin
+  // is never shown as a parent and a record opened straight from a link still gets its object
+  place: { crumbs: { key: string; to: string; label: string }[]; section: string | null };
   // where the menu should show the user as being: the page itself when it is in the menu, else the
   // nearest page behind it on the trail that is
   navPlace: (items: NavItem[]) => Place;
   setLabel: (key: string, label: string | null) => void;
+  // a page's own name for the browser tab (useTabTitle), kept apart from its crumb label
+  setTabTitle: (key: string, title: string | null) => void;
 }
 
 const TrailContext = createContext<TrailValue | null>(null);
@@ -152,6 +160,17 @@ export function TrailProvider({ children }: { children: ReactNode }) {
     setState((prev) => (prev.trail.some((c) => c.key === forKey && c.label !== label) ? { ...prev, trail: prev.trail.map((c) => (c.key === forKey ? { ...c, label } : c)) } : prev));
   }, []);
 
+  // the browser tab name a page asked for (useTabTitle), for the page with this key only
+  const [tabTitle, setTabTitleState] = useState<{ key: string; title: string } | null>(null);
+  const setTabTitle = useCallback((forKey: string, title: string | null) => {
+    setTabTitleState((prev) => {
+      if (title) return prev?.key === forKey && prev.title === title ? prev : { key: forKey, title };
+      // clearing: only the page that set it may clear it, so a page leaving after the next one
+      // has named itself does not wipe the new name
+      return prev?.key === forKey ? null : prev;
+    });
+  }, []);
+
   const value = useMemo<TrailValue>(() => {
     // before the effect above has caught up with a navigation, show the page itself
     const current = trail.length > 0 && trail[trail.length - 1].key === key ? trail : [...trail.filter((c) => c.key !== key), { key, to, label: null }];
@@ -165,11 +184,34 @@ export function TrailProvider({ children }: { children: ReactNode }) {
       }
       return location;
     };
-    return { crumbs, section: sectionOf(nav, placeOf(crumbs[0].to)), navPlace, setLabel };
-  }, [trail, key, to, nav, objectByName, customViews, location, setLabel]);
+    // the place: a record sits under its object's table (reusing the table's last address on the
+    // trail, so its filters come back); any other page stands on its own
+    const here = crumbs[crumbs.length - 1];
+    const record = RECORD_PATH.exec(key);
+    let place: TrailValue['place'];
+    if (record) {
+      const tableKey = `/objects/${record[1]}`;
+      const tableTo = crumbs.find((c) => c.key === tableKey)?.to ?? tableKey;
+      place = {
+        crumbs: [{ key: tableKey, to: tableTo, label: defaultLabel(tableKey, nav, objectByName, customViews) }, here],
+        section: sectionOf(nav, placeOf(tableTo))
+      };
+    } else {
+      place = { crumbs: [here], section: sectionOf(nav, location) };
+    }
+    return { crumbs, section: sectionOf(nav, placeOf(crumbs[0].to)), place, navPlace, setLabel, setTabTitle };
+  }, [trail, key, to, nav, objectByName, customViews, location, setLabel, setTabTitle]);
 
-  // the tab title follows the page on screen
-  const title = value.crumbs[value.crumbs.length - 1].label;
+  // Recently viewed (Home, the search palette): a record counts once its page has named itself
+  const last = trail[trail.length - 1];
+  const visitKey = last && isRecord(last.key) && last.label ? last.key : null;
+  const visitLabel = visitKey ? last.label : null;
+  useEffect(() => {
+    if (visitKey && visitLabel) recordVisit(visitKey, visitLabel);
+  }, [visitKey, visitLabel]);
+
+  // the tab title follows the page on screen: its own tab name when it gave one, else its crumb
+  const title = tabTitle?.key === key ? tabTitle.title : value.crumbs[value.crumbs.length - 1].label;
   useEffect(() => {
     document.title = key === '/' ? BASE_TITLE : `${title} · ${BASE_TITLE}`;
   }, [title, key]);
@@ -197,6 +239,19 @@ export function useCrumbLabel(label: string | null | undefined): void {
   useEffect(() => {
     if (label) setLabel(key, label);
   }, [key, label, setLabel]);
+}
+
+// A page names the browser tab ("Properties · Settings" becomes
+// "Properties · Settings · ProfitPad CRM") without changing its crumb label;
+// pass null to fall back to the crumb. The name is dropped when the page goes.
+export function useTabTitle(title: string | null | undefined): void {
+  const location = useLocation();
+  const { setTabTitle } = useTrail();
+  const key = pageKey(location);
+  useEffect(() => {
+    setTabTitle(key, title || null);
+    return () => setTabTitle(key, null);
+  }, [key, title, setTabTitle]);
 }
 
 // The location the menu highlights from (see TrailValue.navPlace)

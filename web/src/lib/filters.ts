@@ -6,6 +6,15 @@
 // custom views (view-runtime/kit.tsx), so it imports nothing from the app:
 // fields are described with FilterField, which fieldsFromSchema builds from an
 // object's schema and views write by hand or get from useObjectFields.
+// (lib/date-format.ts is plain formatting with no imports, so it is fine here.)
+
+import { friendlyDateTime } from './date-format';
+
+// A datetime condition's value with a time of day ("2026-12-02T13:58:50Z"),
+// not a whole day ("2026-12-02"): such a range is kept to the exact times.
+function hasTime(v: unknown): boolean {
+  return typeof v === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(v);
+}
 
 export interface Filter {
   property: string;
@@ -517,7 +526,11 @@ export function filterParts(f: Filter, field: FilterField | undefined, fields: F
     case 'none': return { subject: field.label, verb: op.label, value: '' };
     case 'single': return { subject: field.label, verb: op.label, value: empty(f.value) ? '…' : `${quote(f.value)}${cs}` };
     case 'days': return { subject: field.label, verb: op.label, value: `${empty(f.value) ? '…' : String(f.value)} ${daysSuffix(f.operator)}` };
-    case 'range': return { subject: field.label, verb: op.label, value: `${String(f.values?.[0] ?? '…')} and ${String(f.values?.[1] ?? '…')}` };
+    case 'range': {
+      // an exact-time datetime range reads as "Dec 2, 2026, 1:58 PM", not raw ISO text
+      const end = (v: unknown) => (field.type === 'datetime' && hasTime(v) ? friendlyDateTime(v as string) : String(v ?? '…'));
+      return { subject: field.label, verb: op.label, value: `${end(f.values?.[0])} and ${end(f.values?.[1])}` };
+    }
     case 'text_list':
     case 'number_list': return { subject: field.label, verb: op.label, value: f.values?.length ? `${orList(f.values.map(quote))}${cs}` : '…' };
     default: return {
@@ -555,7 +568,11 @@ export function toSearchGroups(groups: FilterGroup[], fields: FilterField[]): Fi
         case 'eq': return { ...base, operator: 'between', values: [start(f.value), end(f.value)] };
         case 'lt': return { ...base, operator: 'lt', value: start(f.value) };
         case 'gt': return { ...base, operator: 'gt', value: end(f.value) };
-        case 'between': return { ...base, operator: 'between', values: [start(f.values![0]), end(f.values![1])] };
+        case 'between':
+          // a range given in exact times (the import's "records created while
+          // it ran" link) keeps its times; whole days widen to the full days
+          if (hasTime(f.values?.[0]) && hasTime(f.values?.[1])) return f;
+          return { ...base, operator: 'between', values: [start(f.values![0]), end(f.values![1])] };
         default: return f;
       }
     })
@@ -747,7 +764,13 @@ function matchOne(row: Record<string, unknown>, f: Filter, field: FilterField): 
       case 'eq': return day === String(f.value).slice(0, 10);
       case 'lt': return day < String(f.value).slice(0, 10);
       case 'gt': return day > String(f.value).slice(0, 10);
-      case 'between': return day >= values[0].slice(0, 10) && day <= values[1].slice(0, 10);
+      case 'between':
+        // exact times compare as times, whole days as days
+        if (field.type === 'datetime' && hasTime(values[0]) && hasTime(values[1])) {
+          const t = new Date(String(raw)).getTime();
+          return t >= new Date(values[0]).getTime() && t <= new Date(values[1]).getTime();
+        }
+        return day >= values[0].slice(0, 10) && day <= values[1].slice(0, 10);
       case 'last_n_days': return day >= todayPlus(-n) && day <= todayPlus(0);
       case 'next_n_days': return day >= todayPlus(0) && day <= todayPlus(n);
       case 'more_than_n_days_ago': return day < todayPlus(-n);

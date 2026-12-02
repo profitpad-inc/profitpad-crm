@@ -123,14 +123,26 @@ const all = ['name', 'first_name', 'last_name', 'email', 'phone'];
 
 test('search uses the row_search_text column when it holds every searched property', () => {
   const params: unknown[] = [];
-  const q = compileSearch(contacts(all), { query: 'Smith' }, params, () => false);
+  const q = compileSearch(contacts(all), { query: 'Smit' }, params, () => false);
   assert.match(q.where, /^t\.record_status = \$1 and t\.row_search_text ilike \$2$/);
-  assert.deepEqual(params, ['active', '%Smith%']);
-  // phone digits are matched too
+  assert.deepEqual(params, ['active', '%Smit%']);
+  // phone digits are matched too, and each word on its own
   const p2: unknown[] = [];
   const q2 = compileSearch(contacts(all), { query: '(613) 555' }, p2, () => false);
   assert.match(q2.where, /\(t\.row_search_text ilike \$2 or t\.row_search_text like \$3\)/);
-  assert.deepEqual(p2, ['active', '%(613) 555%', '%613555%']);
+  assert.deepEqual(p2, ['active', '%(613) 555%', '%613555%', '%(613)%', '%555%']);
+});
+
+test('search ignores repeated spaces, matches words in any order, and allows a typo in longer names', () => {
+  const params: unknown[] = [];
+  const q = compileSearch(contacts(all), { query: '  Becher   Christopher ' }, params, () => false);
+  assert.equal(q.where, 't.record_status = $1 and (t.row_search_text ilike $2 or (t.row_search_text ilike $3 and t.row_search_text ilike $4)'
+    + ' or $5 operator(public.<%) t.name)');
+  assert.deepEqual(params, ['active', '%Becher Christopher%', '%Becher%', '%Christopher%', 'Becher Christopher']);
+  // short queries and digits only stay exact
+  const p2: unknown[] = [];
+  compileSearch(contacts(all), { query: '55501' }, p2, () => false);
+  assert.equal(p2.length, 3);
 });
 
 test('search matches each property when the column is missing, stale or holds a hidden property', () => {

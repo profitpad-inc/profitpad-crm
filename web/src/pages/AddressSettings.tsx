@@ -6,6 +6,7 @@ import { confirmDialog } from '../components/confirm';
 import { EmptyState, SaveBar, SavedSecret, SettingRow, SettingsPage, SettingsSection, TableSkeleton } from '../components/settings';
 import { Select } from '../components/Select';
 import { reloadAddressConfig, type AddressGroup } from '../components/AddressInput';
+import '../settings-access.css';
 
 // Settings → Address autocomplete (admins): the Google Maps API key and the
 // address groups whose street box suggests addresses (api/src/address.ts).
@@ -186,7 +187,13 @@ export function AddressSettings() {
       >
         {draft.defaults && <p className="muted small">Using the defaults: Street 1 on contacts and companies.</p>}
         {draft.groups.length === 0 ? (
-          <EmptyState compact title="No address groups">Street boxes won't suggest addresses until you add one.</EmptyState>
+          <EmptyState
+            compact
+            title="No address groups"
+            action={<button className="btn" onClick={() => setDraft({ ...draft, defaults: false, groups: [{ object: '', street_1: '' }] })}><Plus size={16} /> Add address group</button>}
+          >
+            The street boxes that suggest addresses will appear here. Until you add one, no street box suggests addresses.
+          </EmptyState>
         ) : (
           <div className="address-groups">
             {draft.groups.map((g, i) => {

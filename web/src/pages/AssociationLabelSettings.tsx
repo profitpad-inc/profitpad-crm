@@ -140,12 +140,12 @@ export function AssociationLabelSettings() {
         A label can read differently from each side (a company's <em>billing contact</em>). Put them on associations from the tag button on
         a record's association cards, or pick them while associating. Records stay associated when their labels are taken off.
       </>}
-      actions={!d && <button className="btn primary" onClick={() => setDraft(emptyDraft(filter))}><Plus size={14} /> New label</button>}
+      actions={!d && <button className="btn primary" onClick={() => setDraft(emptyDraft(filter))}><Plus size={14} /> Create label</button>}
     >
       {error && <div className="error">{error}</div>}
       {d && (
         <EditPanel
-          title={d.editing ? `Edit ${d.editing.label}` : 'New association label'}
+          title={d.editing ? `Edit ${d.editing.label}` : 'Create association label'}
           onSubmit={() => save(d)}
           footer={<>
             <SaveHint missing={[!d.from && 'an object', !d.to && 'the other object', !d.label.trim() && 'a label', !(limitOk(d.maxTo) && (d.symmetric || limitOk(d.maxFrom))) && 'limits that are whole numbers of 1 or more']} />
@@ -181,28 +181,39 @@ export function AssociationLabelSettings() {
               Reads the same both ways (like <em>spouse</em> or <em>partner</em>)
             </label>
           )}
+          {/* the four labels read as sentences with the picked objects' names in them */}
           <label>
-            {d.symmetric
-              ? `Label (what the ${one(toObj, 'records')}s are to each other)`
-              : `Label (what a ${one(toObj, 'record on the other side')} is to a ${one(fromObj, 'record')})`}
+            {!fromObj || !toObj ? 'Label'
+              : d.symmetric ? `Label (two ${many(toObj, 'records')} are each other's…)`
+              : `Label (a ${one(fromObj, 'record')}'s ${one(toObj, 'record')} is its…)`}
             <input value={d.label} maxLength={63} required autoFocus placeholder={same ? 'Manager' : 'Billing company'}
               onChange={(e) => setDraft({ ...d, label: e.target.value })} />
           </label>
           {!d.symmetric && (
             <label>
-              Label from the other side (what a {one(fromObj, 'record')} is to a {one(toObj, 'record on the other side')}, optional)
+              {!fromObj || !toObj ? 'Label from the other side (optional)'
+                : `Label from the other side (a ${one(toObj, 'record')}'s ${one(fromObj, 'record')} is its…, optional)`}
               <input value={d.inverse} maxLength={63} placeholder={same ? 'Report' : 'Billing contact'}
                 onChange={(e) => setDraft({ ...d, inverse: e.target.value })} />
             </label>
           )}
+          {fromObj && toObj && d.label.trim() && (
+            <p className="muted small">
+              {d.symmetric
+                ? `Shown on both ${many(toObj, 'records')} as "${d.label.trim()}".`
+                : `Shown on the ${one(fromObj, 'record')} as "${d.label.trim()}", and on the ${one(toObj, 'record')} as "${d.inverse.trim() || d.label.trim()}".`}
+            </p>
+          )}
           <div className="field-row">
             <label className="field">
-              <span>{d.symmetric ? `Most per ${one(fromObj, 'record')}` : `Most ${many(toObj, 'records')} per ${one(fromObj, 'record')}`}</span>
+              <span>{d.symmetric
+                ? `Each ${one(fromObj, 'record')} can have at most this many`
+                : `Each ${one(fromObj, 'record')} can have at most this many ${many(toObj, 'records')} with this label`}</span>
               <input type="number" min={1} step={1} value={d.maxTo} placeholder="No limit" onChange={(e) => setDraft({ ...d, maxTo: e.target.value })} />
             </label>
             {!d.symmetric && (
               <label className="field">
-                <span>Most {many(fromObj, 'records')} per {one(toObj, 'record')}</span>
+                <span>Each {one(toObj, 'record')} can have at most this many {many(fromObj, 'records')} with this label</span>
                 <input type="number" min={1} step={1} value={d.maxFrom} placeholder="No limit" onChange={(e) => setDraft({ ...d, maxFrom: e.target.value })} />
               </label>
             )}
@@ -221,7 +232,7 @@ export function AssociationLabelSettings() {
       {!labels && !error && <TableSkeleton rows={3} />}
       {labels && labels.length === 0 && !d && (
         <EmptyState icon={<Tags size={18} />} title="No association labels yet"
-          action={<button className="btn primary" onClick={() => setDraft(emptyDraft(filter))}>New label</button>}>
+          action={<button className="btn primary" onClick={() => setDraft(emptyDraft(filter))}>Create label</button>}>
           Create one to say how associated records relate, like a contact's billing company.
         </EmptyState>
       )}
@@ -230,7 +241,8 @@ export function AssociationLabelSettings() {
       )}
       {shown.length > 0 && (
         <div className="access-table">
-          <table className="grid">
+          {/* label-table: narrower wrapping columns, so the row menu stays inside the card at 1440px (settings-workspace.css) */}
+          <table className="grid label-table">
             <thead>
               <tr><th>Objects</th><th>Label</th><th>Limits</th><th>Associations</th><th /></tr>
             </thead>
@@ -250,7 +262,7 @@ export function AssociationLabelSettings() {
                     </td>
                     <td className="primary-cell wrap">
                       {l.label}
-                      {native && <> <StatusPill tone="info">Built-in</StatusPill></>}
+                      {native && <> <StatusPill tone="info">Built in</StatusPill></>}
                       {l.record_status === 'archived' && <> <StatusPill tone="off">Archived</StatusPill></>}
                       <span className="sub">
                         {l.is_symmetric ? 'Same both ways'

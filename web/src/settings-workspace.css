@@ -1,0 +1,78 @@
+/* Workspace settings pages (Objects, Properties, Option lists, Association labels, Calculations, Imports, Branding,
+   Account). Kept apart from settings.css so these pages' own touches sit in one place; imported by pages/Settings.tsx. */
+
+/* Association labels: the shared wrapping widths (260px, 420px for the main cell) made the table wider than the card
+   at 1440px, which pushed the row menu out of sight. Narrower columns here leave room for it. */
+.settings .access-table .grid.label-table td.wrap { width: 200px; max-width: 200px; }
+.settings .access-table .grid.label-table td.primary-cell.wrap { width: 280px; max-width: 280px; }
+
+/* Branding: a color whose text would be hard to read gets a warning line under its row */
+.color-field.has-warning { flex-wrap: wrap; }
+.color-field > .contrast-warning {
+  flex: 0 0 100%; display: flex; align-items: center; gap: 6px; font-size: 12.5px; line-height: 1.4;
+  color: var(--danger); padding-left: 40px;
+}
+.contrast-warning svg { flex: none; }
+
+/* Account: links to the sections further down this long page */
+.account-jumps { display: flex; flex-wrap: wrap; gap: 6px 8px; margin-top: -12px; }
+.account-jumps a {
+  display: inline-flex; align-items: center; min-height: 30px; padding: 4px 12px; border: 1px solid var(--border);
+  border-radius: 999px; font-size: 13px; font-weight: 500; color: var(--text); text-decoration: none;
+}
+.account-jumps a:hover { background: var(--surface); text-decoration: none; }
+.account-profile, .account-appearance, .account-notifications, .account-email-logging, .account-email-signature { scroll-margin-top: 16px; }
+
+/* Tablets (768 to 1100px): the full settings rail beside the app's own icon rail left the page about 390px, so text
+   wrapped two or three words a line. Here the settings menu becomes the phone's strip instead: a row of page names
+   across the top (stuck there while the page scrolls) with the list button at its start, which opens every page
+   grouped. Unlike phones, the window keeps scrolling the page, so nothing here changes heights. */
+@media (min-width: 768px) and (max-width: 1100px) {
+  .settings-layout { display: flex; flex-direction: column; min-height: 100%; }
+  .settings-top { position: sticky; top: 0; z-index: 8; flex: none; }
+  .settings-rail {
+    position: relative; z-index: 6; height: auto; flex-direction: row; gap: 4px; overflow-x: auto;
+    padding: 8px 12px 8px 0; border-right: 0; border-bottom: 1px solid var(--border); scrollbar-width: none;
+  }
+  .settings-rail-toggle {
+    display: grid; place-items: center; position: sticky; left: 0; z-index: 1; flex: none; width: 44px; margin-right: 2px;
+    border: 0; border-right: 1px solid var(--border); background: var(--surface); color: var(--muted-text); cursor: pointer;
+  }
+  .settings-rail-toggle[aria-expanded='true'] { color: var(--primary); }
+  .settings-list-backdrop { display: block; position: fixed; inset: 0; z-index: 7; background: color-mix(in srgb, #000 30%, transparent); }
+  .settings-list {
+    display: flex; flex-direction: column; gap: 14px; position: absolute; left: 0; width: min(420px, 100%); top: 100%;
+    max-height: calc(100dvh - 120px); overflow-y: auto; overscroll-behavior: contain; padding: 14px 12px 20px;
+    background: var(--surface); border: 1px solid var(--border); border-top: 0; border-radius: 0 0 var(--radius-lg) 0;
+    box-shadow: var(--shadow-modal);
+  }
+  .settings-list-group { display: flex; flex-direction: column; gap: 1px; }
+  .settings-list .settings-group-label { display: block; }
+  .settings-list a { display: flex; align-items: center; gap: 10px; padding: 9px 10px; border-radius: var(--radius); color: var(--text); }
+  .settings-list a svg { color: var(--muted-text); flex: none; }
+  .settings-list a.active { background: var(--primary-soft); color: var(--primary); }
+  .settings-list a.active svg { color: var(--primary); }
+  .settings-rail-title, .settings-rail .settings-group-label { display: none; }
+  .settings-group { flex-direction: row; gap: 4px; }
+  .settings-rail a { white-space: nowrap; padding: 6px 10px; }
+  .settings-rail a svg { display: none; }
+  .settings-body { padding: 24px 24px 0; }
+  /* title and description first, the page's actions under them */
+  .settings-head { flex-direction: column; gap: 14px; }
+  .settings-head-actions { justify-content: flex-start; flex: initial; max-width: 100%; }
+}
+
+/* Calculations: one status line, the queue's parts folded under Details */
+.calc-status { font-weight: 500; }
+.calc-details > summary { cursor: pointer; color: var(--muted-text); font-size: 13px; width: max-content; }
+.calc-details[open] > summary { margin-bottom: 8px; }
+.calc-details > p { margin-bottom: 8px; max-width: 80ch; }
+
+/* Create property: expert options folded under Advanced */
+.prop-advanced { border: 1px solid var(--hairline); border-radius: var(--radius); padding: 8px 12px; }
+.prop-advanced > summary { cursor: pointer; font-weight: 500; width: max-content; }
+.prop-advanced[open] > summary { margin-bottom: 10px; }
+.prop-advanced > * + * { margin-top: 10px; }
+/* Create property: a save error sits under the field it is about, and that field reads as wrong */
+.prop-editor input[aria-invalid='true'] { border-color: var(--danger); }
+.prop-editor .field-error { margin: 0; }

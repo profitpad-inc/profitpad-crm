@@ -13,14 +13,14 @@ export function LogoMark({ size = 24 }: { size?: number }) {
   );
 }
 
-// The portal's own logo when an admin set one in Settings, Theme (a data URL),
+// The workspace's own logo when an admin set one in Settings > Branding (a data URL),
 // else the CRM mark. The image keeps its shape inside a size × size box.
 export function BrandMark({ src, size = 24 }: { src: string | null | undefined; size?: number }) {
   if (!src) return <LogoMark size={size} />;
   return <img className="brand-logo" src={src} alt="" width={size} height={size} />;
 }
 
-// Points the browser tab icon at the portal's logo (the same one as the
+// Points the browser tab icon at the workspace's logo (the same one as the
 // sidebar), or back at the CRM mark in public/favicon.svg when there is none.
 const DEFAULT_FAVICON = '/favicon.svg';
 export function setFavicon(src: string | null | undefined) {
@@ -39,8 +39,8 @@ export function setFavicon(src: string | null | undefined) {
   }
 }
 
-// The home screen icon (apple-touch-icon) in the portal's colours at the time
-// it is added: the sidebar background with the portal's logo, or the CRM mark
+// The home screen icon (apple-touch-icon) in the workspace's colors at the time
+// it is added: the sidebar background with the workspace's logo, or the CRM mark
 // in the sidebar text colour, as the sidebar shows them. iOS copies the icon
 // when the page is added, so a later theme change does not reach an icon
 // already on a home screen. public/apple-touch-icon.png (the default theme)

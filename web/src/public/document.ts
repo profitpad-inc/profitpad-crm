@@ -23,18 +23,21 @@ export function day(iso: string): string {
   return new Date(y, m - 1, d).toLocaleDateString(undefined, { year: 'numeric', month: 'long', day: 'numeric' });
 }
 
-// The lines: item (name over SKU), Qty, Unit price, Discount, Amount.
+// The lines: item (name over SKU), Qty, Unit price, Discount, Amount. The
+// Discount column only shows when a line has a discount; an empty column on a
+// customer's invoice only raises questions.
 export function linesTable(lines: DocLine[], currency: string | null): HTMLElement | null {
   if (!lines.length) return null;
+  const discounts = lines.some((l) => l.discount);
   return el('table', { class: 'pp-lines' },
     el('thead', {}, el('tr', {},
       el('th', {}, 'Item'), el('th', { class: 'num' }, 'Qty'), el('th', { class: 'num' }, 'Unit price'),
-      el('th', { class: 'num' }, 'Discount'), el('th', { class: 'num' }, 'Amount'))),
+      discounts ? el('th', { class: 'num' }, 'Discount') : null, el('th', { class: 'num' }, 'Amount'))),
     el('tbody', {}, ...lines.map((l) => el('tr', {},
       el('td', { class: 'pp-item' }, l.name ?? '', l.sku ? el('div', { class: 'pp-sku' }, `SKU ${l.sku}`) : null),
       el('td', { class: 'num', 'data-label': 'Qty' }, l.quantity === null ? '' : String(l.quantity)),
       el('td', { class: 'num', 'data-label': 'Unit price' }, money(l.unit_price, currency)),
-      el('td', { class: 'num', 'data-label': 'Discount' }, l.discount ? money(l.discount, currency) : ''),
+      discounts ? el('td', { class: 'num', 'data-label': 'Discount' }, l.discount ? money(l.discount, currency) : '') : null,
       el('td', { class: 'num pp-line-amount', 'data-label': 'Amount' }, money(l.amount, currency))))));
 }
 

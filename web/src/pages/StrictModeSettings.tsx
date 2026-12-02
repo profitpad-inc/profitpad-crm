@@ -4,6 +4,9 @@ import { useApp } from '../lib/app-context';
 import { confirmDialog, promptDialog } from '../components/confirm';
 import { EmptyState, SaveBar, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
 import { Select } from '../components/Select';
+import { friendlyDate } from '../lib/date-format';
+import '../settings-access.css';
+import { ServerNotes } from '../components/ServerNotes';
 
 // Settings > Security (api/src/routes/security.ts, migration 0172): Strict mode,
 // data protection agreements with outside services, the domains webhooks
@@ -72,7 +75,8 @@ const MAX_CHOICES = [8, 12, 24, 72, 168, 336, 720];
 const minutesLabel = (m: number) => (m < 60 ? `${m} minutes` : m < 1440 ? `${m / 60} ${m === 60 ? 'hour' : 'hours'}` : `${m / 1440} ${m === 1440 ? 'day' : 'days'}`);
 const hoursLabel = (h: number) => minutesLabel(h * 60);
 const RETENTION_YEARS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
-const when = (iso: string) => new Date(iso).toLocaleString();
+// "Dec 2, 2026, 1:29 AM", the app's one date and time format
+const when = (iso: string) => friendlyDate(iso, true);
 
 export function StrictModeSettings() {
   const { toast, me } = useApp();
@@ -203,21 +207,41 @@ export function StrictModeSettings() {
     backup?.files?.bytes != null ? `files ${bytesLabel(backup.files.bytes)}` : null
   ].filter((x): x is string => x !== null);
   const backupStale = backup?.last_success_at ? Date.now() - new Date(backup.last_success_at).getTime() > BACKUP_STALE_HOURS * 3600_000 : true;
+  // a warning for the top of the page: no backups at all, the last one failed, or none finished lately
+  const backupAlert = !backup
+    ? 'Nothing is backed up. If the server is lost, its records and files are lost with it.'
+    : backup.state === 'error'
+      ? 'The last backup failed.'
+      : backupStale
+        ? (backup.last_success_at ? `No backup has finished in the last ${BACKUP_STALE_HOURS} hours.` : 'No backup has finished yet.')
+        : null;
   const withCurrent = (choices: number[], saved: number | null) => (saved === null || choices.includes(saved) ? choices : [...choices, saved].sort((a, b) => a - b));
 
   return (
     <SettingsPage title="Security" description={description}>
+      {backupAlert && (
+        // the most dangerous state an admin can be in is said first, not left in a grey line near the bottom
+        <div className="callout warn backup-alert" role="status">
+          <div className="callout-title">{backupAlert}</div>
+          <span>Ask whoever runs your server to {backup ? 'check the backups' : 'set up backups'}. Details are under <button type="button" className="link-btn" onClick={() => document.getElementById('backups')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>Backups</button> below.</span>
+        </div>
+      )}
       <SettingsSection title="Strict mode">
         <SettingRow
           label="Status"
           hint={state.strict_mode
             ? 'Nothing is sent to an outside service until its agreement is confirmed below. Webhooks and automation calls to outside services only reach allowed domains.'
-            : 'To turn it on, the server admin adds PCRM_STRICT_MODE=1 to the install settings (.env) and restarts the CRM.'}
+            : 'Strict mode is off. Whoever runs your server turns it on; it cannot be switched here.'}
         >
           {state.strict_mode
-            ? <StatusPill tone="on">On{state.strict_mode_since ? ` since ${new Date(state.strict_mode_since).toLocaleDateString()}` : ''}</StatusPill>
+            ? <StatusPill tone="on">On{state.strict_mode_since ? ` since ${friendlyDate(state.strict_mode_since)}` : ''}</StatusPill>
             : <StatusPill tone="off">Off</StatusPill>}
         </SettingRow>
+        {!state.strict_mode && (
+          <ServerNotes>
+            <p>Add <code>PCRM_STRICT_MODE=1</code> to the install settings (<code>.env</code>) and restart the CRM.</p>
+          </ServerNotes>
+        )}
         {state.strict_mode && state.locked.length > 0 && (
           <div className="callout warn">
             Held back until an agreement is confirmed: {state.vendors.filter((v) => state.locked.includes(v.id)).map((v) => v.name).join(', ')}.
@@ -226,7 +250,7 @@ export function StrictModeSettings() {
         {state.files_not_phi !== null && (state.strict_mode || state.files_not_phi > 0) && (
           <SettingRow
             label="Files not marked as PHI"
-            hint="Files uploaded before PHI files existed, or uploaded as not PHI, open for anyone who can read them. In a CRM that holds health information, mark them all, then unmark the ones that hold none."
+            hint="PHI is protected health information. Files uploaded before PHI files existed, or uploaded as not PHI, open for anyone who can read them. In a CRM that holds health information, mark them all, then unmark the ones that hold none."
           >
             <span>
               {state.files_not_phi}
@@ -236,14 +260,17 @@ export function StrictModeSettings() {
         )}
         {state.db_login && state.db_login.problems.length > 0 && (
           <div className="callout warn">
-            The CRM connects to its database as {state.db_login.login}, which {state.db_login.problems.join(' and ')}. The server admin should connect it as pc_api_login, as the install kit does.{state.strict_mode ? '' : ' In Strict mode the CRM will not start this way.'}
+            The CRM connects to its database with a login that has more power than it needs. Ask whoever runs your server to fix it.{state.strict_mode ? '' : ' In Strict mode the CRM will not start this way.'}
+            <ServerNotes>
+              <p>The CRM connects as <code>{state.db_login.login}</code>, which {state.db_login.problems.join(' and ')}. Connect it as <code>pc_api_login</code>, as the install kit does.</p>
+            </ServerNotes>
           </div>
         )}
       </SettingsSection>
 
       <SettingsSection
         title="Outside services"
-        description="Confirm an agreement only when your organization has signed one with that company. Whether a company offers one, and for which products, is for you to check with them."
+        description="The companies the CRM can send data to. Confirm an agreement only when your organization has signed a data protection agreement with that company (for health data in the US, a business associate agreement, or BAA). Whether a company offers one, and for which products, is for you to check with them."
       >
         <div className="access-table">
         <table className="grid">
@@ -265,7 +292,7 @@ export function StrictModeSettings() {
                 </td>
                 <td className="actions">
                   {canEdit && (v.agreement
-                    ? <button className="btn ghost" disabled={busy} onClick={() => withdraw(v)}>Withdraw</button>
+                    ? <button className="btn ghost danger-text" disabled={busy} onClick={() => withdraw(v)}>Withdraw</button>
                     : <button className="btn" disabled={busy} onClick={() => confirmAgreement(v)}>Confirm agreement</button>)}
                 </td>
               </tr>
@@ -290,7 +317,7 @@ export function StrictModeSettings() {
                   <tr key={d.domain}>
                     <td>{d.domain}</td>
                     <td className="muted">{when(d.added_at)}</td>
-                    <td className="actions">{canEdit && <button className="btn ghost" disabled={busy} onClick={() => removeDomain(d.domain)}>Remove</button>}</td>
+                    <td className="actions">{canEdit && <button className="btn ghost danger-text" disabled={busy} onClick={() => removeDomain(d.domain)}>Remove</button>}</td>
                   </tr>
                 ))}
               </tbody>
@@ -335,7 +362,7 @@ export function StrictModeSettings() {
         </SettingRow>
       </SettingsSection>
 
-      <SettingsSection title="Sign-in" description="How often people sign in again with Google or Microsoft. Applies to everyone, admins included. Only Super Admins can change it.">
+      <SettingsSection title="Sign-in" description="How often people sign in again with Google or Microsoft. Applies to everyone, Super Admins included. Only Super Admins can change it.">
         <SettingRow label="Sign in again every" htmlFor="max-session" hint="However active they are, people sign in again this long after they last signed in.">
           <Select
             id="max-session"
@@ -343,7 +370,7 @@ export function StrictModeSettings() {
             disabled={!canEdit}
             onChange={setMaxHours}
             options={[
-              { value: 'default', label: 'Default (30 days, 7 days for admins)' },
+              { value: 'default', label: 'Default (30 days, 7 days for Super Admins)' },
               ...withCurrent(MAX_CHOICES, state.max_session_hours).map((h) => ({ value: String(h), label: hoursLabel(h) }))
             ]}
           />
@@ -355,7 +382,7 @@ export function StrictModeSettings() {
             disabled={!canEdit}
             onChange={setIdle}
             options={[
-              { value: 'default', label: 'Default (7 days, 24 hours for admins)' },
+              { value: 'default', label: 'Default (7 days, 24 hours for Super Admins)' },
               ...withCurrent(IDLE_CHOICES, state.idle_minutes).map((m) => ({ value: String(m), label: minutesLabel(m) }))
             ]}
           />
@@ -364,24 +391,34 @@ export function StrictModeSettings() {
 
       <SettingsSection
         title="Reporting login"
-        description="The read-only database login for reporting tools (reporting_reader) sees what the person picked here may see: their records, and none of the properties their roles hide. Changes to their roles and teams reach it within a minute."
+        description="Reporting tools (such as a spreadsheet or BI tool connected straight to the database) read the CRM's data as the person picked here: only their records, and none of the properties their roles hide. Changes to their roles and teams reach it within a minute."
       >
         <SettingRow
           label="Reads as"
           htmlFor="reporting-user"
           hint={state.reporting_login
             ? 'The login is turned on for this database.'
-            : 'The login is off. The server admin turns it on with ALTER ROLE reporting_reader LOGIN PASSWORD.'}
+            : 'The reporting login is off, so no reporting tool can connect yet. Whoever runs your server turns it on.'}
         >
           {canEdit
             ? <Select id="reporting-user" value={reportingUser} onChange={setReportingUser} loading={users === null} options={reportingOptions} />
             : <span>{state.reporting_scope?.user_name ?? 'Nobody'}</span>}
         </SettingRow>
+        <ServerNotes>
+          <p>The database login is <code>reporting_reader</code> (read-only).{state.reporting_login ? '' : <> Turn it on with <code>ALTER ROLE reporting_reader LOGIN PASSWORD '…'</code>.</>}</p>
+        </ServerNotes>
       </SettingsSection>
 
-      <SettingsSection title="Backups" description="Nightly encrypted backups of the database and stored files, to the bucket the server admin set up.">
+      <SettingsSection id="backups" title="Backups" description="Nightly encrypted backups of the database and stored files, to the storage whoever runs your server set up.">
         {!backup
-          ? <EmptyState compact title="No backups reported">The server admin sets them up with PCRM_BACKUP_TARGET in the install settings (.env). Until then nothing is backed up here.</EmptyState>
+          ? (
+            <>
+              <div className="callout warn"><span><strong>Nothing is backed up.</strong> If the server is lost, its records and files are lost with it. Ask whoever runs your server to set up backups.</span></div>
+              <ServerNotes>
+                <p>Set <code>PCRM_BACKUP_TARGET</code> in the install settings (<code>.env</code>) and restart the CRM. This page shows the last backup once one has run.</p>
+              </ServerNotes>
+            </>
+          )
           : (
             <>
               <SettingRow label="Last good backup" hint={backup.target ? `To ${backup.target}${backup.retention_days ? `, kept ${backup.retention_days} days` : ''}.` : undefined}>

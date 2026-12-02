@@ -48,7 +48,7 @@ async function contactRow(db: Db, id: string): Promise<{ id: string; name: strin
   checkId(id);
   const { rows } = await db.query('select pc_0010_id as id, name, record_status as status from crm.pc_0010 where pc_0010_id = $1', [id]);
   const r = rows[0];
-  if (!r || r.status === 'deleted') throw notFound(`contacts record ${id} not found`);
+  if (!r || r.status === 'deleted') throw notFound('This contact was not found. It may have been deleted already.');
   if (r.status === 'merged') throw badRequest('this contact was merged into another one: use that contact instead');
   return r as { id: string; name: string | null; status: string };
 }

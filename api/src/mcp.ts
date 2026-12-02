@@ -582,7 +582,7 @@ export function buildServer(p: Principal, icons: { src: string; mimeType: string
 
   server.registerTool('get_theme', {
     title: 'Get theme',
-    description: 'The portal colours in use (Settings > Theme): the light and dark palettes (primary, sidebar_background, sidebar_text, sidebar_active, page_background, surface, text, muted_text, border) as #rrggbb, the 16 colours offered for dropdown choices, and whether a logo is set. Saved colours are shown over the defaults.',
+    description: 'The workspace colors in use (Settings > Branding): the light and dark palettes (primary, sidebar_background, sidebar_text, sidebar_active, page_background, surface, text, muted_text, border) as #rrggbb, the 16 colors offered for dropdown choices, and whether a logo is set. Saved colors are shown over the defaults.',
     annotations: { readOnlyHint: true }
   }, async () => run(async () => {
     requireScope(p, 'read');
@@ -736,7 +736,7 @@ function registerSetupTools(server: McpServer, p: Principal, req?: FastifyReques
 
   server.registerTool('send_setup_test_email', {
     title: 'Send a test email',
-    description: 'Sends a test email through Postmark to the signed-in admin\'s own address, on the transactional stream, to check that email works after Settings > Postmark Email is filled in. Answers with the address it went to; ask the admin whether it arrived (and not in spam).',
+    description: 'Sends a test email through Postmark to the signed-in admin\'s own address, on the transactional stream, to check that email works after Settings > Sending email is filled in. Answers with the address it went to; ask the admin whether it arrived (and not in spam).',
     inputSchema: z.object({}),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true },
     scopeChallenge: writeChallenge
@@ -1566,7 +1566,7 @@ function registerAdminTools(server: McpServer, p: Principal, req?: FastifyReques
 
   server.registerTool('list_option_lists', {
     title: 'List shared option lists',
-    description: 'Lists shared option lists: groups of dropdowns, on any objects, that keep the same choices. Adding, relabelling, recolouring, reordering, archiving or deleting a choice on one linked dropdown does the same on all of them (stage details such as parent_values and probability stay per dropdown). Shows each list\'s dropdowns and choices.',
+    description: 'Lists shared option lists: groups of dropdowns, on any objects, that keep the same choices. Adding, relabeling, recoloring, reordering, archiving or deleting a choice on one linked dropdown does the same on all of them (stage details such as parent_values and probability stay per dropdown). Shows each list\'s dropdowns and choices.',
     inputSchema: z.object({}),
     annotations: { readOnlyHint: true }
   }, async () => run(async () => ({ option_lists: await listOptionLists(p) })));
@@ -1595,7 +1595,7 @@ function registerAdminTools(server: McpServer, p: Principal, req?: FastifyReques
 
   server.registerTool('link_dropdown_to_option_list', {
     title: 'Link dropdown to shared option list',
-    description: 'Makes a dropdown share a list\'s choices. Choices are matched by value: the list\'s label, order, colour and status win for values both have, and the dropdown\'s other choices are added to every dropdown on the list. Refused when one label is used for two different values, for user pickers and currency dropdowns, and for a dropdown already on another list.',
+    description: 'Makes a dropdown share a list\'s choices. Choices are matched by value: the list\'s label, order, color and status win for values both have, and the dropdown\'s other choices are added to every dropdown on the list. Refused when one label is used for two different values, for user pickers and currency dropdowns, and for a dropdown already on another list.',
     inputSchema: z.object({ list: listArg, object: objectArg, property: propertyArg }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     scopeChallenge: schemaChallenge
@@ -1735,11 +1735,11 @@ function registerAdminTools(server: McpServer, p: Principal, req?: FastifyReques
 
   server.registerTool('update_theme', {
     title: 'Update theme',
-    description: 'Changes the portal colours everyone sees (Settings > Theme). Give only the colours to change; the rest stay. light and dark are the two palettes (each person picks light or dark for themselves). dropdown_colors replaces the 16 colours offered for dropdown choices. reset puts a palette back to the defaults before applying any colours given. Call get_theme first, keep text readable on its background (and sidebar_text on sidebar_background) in both palettes, and confirm the colours with the admin before saving. Returns the theme now in use.',
+    description: 'Changes the workspace colors everyone sees (Settings > Branding). Give only the colors to change; the rest stay. light and dark are the two palettes (each person picks light or dark for themselves). dropdown_colors replaces the 16 colors offered for dropdown choices. reset puts a palette back to the defaults before applying any colors given. Call get_theme first, keep text readable on its background (and sidebar_text on sidebar_background) in both palettes, and confirm the colors with the admin before saving. Returns the theme now in use.',
     inputSchema: z.object({
-      light: paletteArg.optional().describe('Light palette colours to change'),
-      dark: paletteArg.optional().describe('Dark palette colours to change'),
-      dropdown_colors: z.array(hexArg).length(16).optional().describe('All 16 dropdown choice colours, in order'),
+      light: paletteArg.optional().describe('Light palette colors to change'),
+      dark: paletteArg.optional().describe('Dark palette colors to change'),
+      dropdown_colors: z.array(hexArg).length(16).optional().describe('All 16 dropdown choice colors, in order'),
       reset: z.array(z.enum(['light', 'dark', 'dropdown_colors'])).optional().describe('Palettes to put back to the defaults first')
     }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },

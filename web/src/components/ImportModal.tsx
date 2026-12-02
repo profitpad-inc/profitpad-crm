@@ -756,7 +756,9 @@ export function ImportModal({ object, onClose, onImported }: { object: ObjectDef
   return (
     <Modal
       title={step !== 'done' ? `Import ${plural}` : error ? 'Import stopped partway' : `${object.label_plural} imported successfully`}
-      onClose={onClose} wide locked={step === 'running' || checking} className="import-modal" footer={footer}>
+      onClose={onClose} wide locked={step === 'running' || checking} className="import-modal" footer={footer}
+      // a file read or text pasted, not yet imported: Escape, the X and a click outside ask first
+      dirty={step !== 'done' && (!!sheets || paste.trim() !== '')}>
       {error && <div className="error">{error}</div>}
       {content}
     </Modal>

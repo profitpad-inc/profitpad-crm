@@ -157,9 +157,9 @@ export async function setupStatus(p: Principal, req: FastifyRequest | undefined)
           hooks === null ? 'Could not ask Postmark about webhooks.' : hookProblems.length ? `Webhooks: ${hookProblems.join('; ')}.` : 'Webhooks reach the CRM.',
           lastHook ? `Postmark last reached the CRM at ${lastHook}.` : ''
         ].filter(Boolean).join(' '),
-    next_step: !email.token ? 'In Postmark: a server, a sending domain with DKIM and Return-Path confirmed, then paste the server API token in Settings > Postmark Email.'
-      : emailGaps.length ? `Fill in ${emailGaps.join(', ')} in Settings > Postmark Email.`
-      : hookProblems.length ? 'Copy the events webhook address from Settings > Postmark Email into the Webhooks tab of both Postmark streams, with every trigger the page lists.'
+    next_step: !email.token ? 'In Postmark: a server, a sending domain with DKIM and Return-Path confirmed, then paste the server API token in Settings > Sending email.'
+      : emailGaps.length ? `Fill in ${emailGaps.join(', ')} in Settings > Sending email.`
+      : hookProblems.length ? 'Copy the events webhook address from Settings > Sending email into the Webhooks tab of both Postmark streams, with every trigger the page lists.'
       : 'Send a test with send_setup_test_email, and ask Postmark support to let you manage unsubscribes yourself.',
     settings_url: page('email'),
     ...(await locked('postmark') ? { locked_by_strict_mode: true } : {})

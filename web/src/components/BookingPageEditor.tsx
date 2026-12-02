@@ -448,12 +448,19 @@ function CoHostsCard({ value, onChange, users, host, saving, noCalendar }: {
   // users with no connected calendar: switched on with Check calendar off, which they cannot turn on until they connect one
   noCalendar: Set<string> | null;
 }) {
-  // the host is not a co-host; someone picked who is no longer a user still shows, to be switched off
+  // the host is not a co-host; someone picked who is no longer a user still shows, to be removed
   const people = [...users.filter((u) => u.id !== host), ...value.filter((c) => !users.some((u) => u.id === c.id)).map((c) => ({ id: c.id, name: `User ${c.id}` }))];
-  const set = (id: string, next: CoHost | null) => {
-    const rest = value.filter((c) => c.id !== id);
-    onChange(next ? people.map((p) => (p.id === id ? next : rest.find((c) => c.id === p.id))).filter((c): c is CoHost => Boolean(c)) : rest);
+  const nameOf = (id: string) => people.find((p) => p.id === id)?.name ?? `User ${id}`;
+  // only the chosen co-hosts are listed; the others are found through the search menu
+  const [query, setQuery] = useState('');
+  const q = query.trim().toLowerCase();
+  const addable = people.filter((p) => !value.some((c) => c.id === p.id) && (!q || p.name.toLowerCase().includes(q)));
+  const add = (id: string) => {
+    if (!id || value.some((c) => c.id === id)) return;
+    onChange([...value, { id, checked: !noCalendar?.has(id) }]);
+    setQuery('');
   };
+  const set = (id: string, next: CoHost | null) => onChange(next ? value.map((c) => (c.id === id ? next : c)) : value.filter((c) => c.id !== id));
   return (
     <section className="ed-section">
       <div className="ed-section-head">
@@ -465,27 +472,34 @@ function CoHostsCard({ value, onChange, users, host, saving, noCalendar }: {
         </p>
       </div>
       {people.length === 0 ? <p className="ed-hint">No other users to add.</p> : (
-        <div className="bk-cohosts">
-          {people.map((p) => {
-            const on = value.find((c) => c.id === p.id);
-            const calendarless = Boolean(noCalendar?.has(p.id));
-            return (
-              <div key={p.id} className="bk-cohost">
-                <label className="bk-switch">
-                  <input type="checkbox" checked={Boolean(on)} disabled={saving} onChange={(e) => set(p.id, e.target.checked ? { id: p.id, checked: !calendarless } : null)} />
-                  {p.name}
-                </label>
-                {on && calendarless && <span className="bk-cohost-note small muted">No calendar connected</span>}
-                {on && (
-                  <label className="bk-switch bk-cohost-check" title={calendarless && !on.checked ? 'Connect a calendar for them first (Settings > Users)' : undefined}>
-                    <input type="checkbox" checked={on.checked} disabled={saving || (calendarless && !on.checked)} onChange={(e) => set(p.id, { id: p.id, checked: e.target.checked })} />
-                    Check calendar
-                  </label>
-                )}
-              </div>
-            );
-          })}
-        </div>
+        <>
+          {value.length === 0 ? <p className="ed-hint">No co-hosts yet: the Host meets visitors alone.</p> : (
+            <div className="bk-cohosts">
+              {value.map((on) => {
+                const calendarless = Boolean(noCalendar?.has(on.id));
+                return (
+                  <div key={on.id} className="bk-cohost">
+                    <span className="bk-cohost-name">{nameOf(on.id)}</span>
+                    {calendarless && <span className="bk-cohost-note small muted">No calendar connected</span>}
+                    <label className="bk-switch bk-cohost-check" title={calendarless && !on.checked ? 'Connect a calendar for them first (Settings > Users)' : undefined}>
+                      <input type="checkbox" checked={on.checked} disabled={saving || (calendarless && !on.checked)} onChange={(e) => set(on.id, { id: on.id, checked: e.target.checked })} />
+                      Check calendar
+                    </label>
+                    <button type="button" className="icon-btn danger" disabled={saving} aria-label={`Remove ${nameOf(on.id)}`} title="Remove" onClick={() => set(on.id, null)}><X size={14} /></button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {(addable.length > 0 || q) && (
+            <div className="bk-cohost-add">
+              <Select value="" disabled={saving} aria-label="Add a co-host" face={<><Plus size={14} /> Add a co-host</>}
+                onSearch={setQuery}
+                options={addable.length ? addable.map((p) => ({ value: p.id, label: p.name })) : [{ value: '', label: 'No one matches that name' }]}
+                onChange={add} />
+            </div>
+          )}
+        </>
       )}
     </section>
   );
@@ -725,7 +739,8 @@ export function BookingPageEditor({ record, onSaved }: { record: CrmRecord; onSa
                 <div className="bk-slots">{check.next_slots.map((s) => <span key={s} className="bk-slot">{when.format(new Date(s))}</span>)}</div>
               </div>
             ) : !check.slot_error && <p className="ed-hint">No open times in the next 14 days.</p>}
-            <p className="ed-hint">Visitors can book once the page is published (Publish in the Booking link card).</p>
+            {/* the hint only while the page is not published; a live page needs no reminder */}
+            {first(record.properties.status) !== 'published' && <p className="ed-hint">Visitors can book once the page is published (Publish in the Booking link card).</p>}
           </>
         )}
       </section>

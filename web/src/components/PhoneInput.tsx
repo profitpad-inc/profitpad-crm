@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { displayPhone } from '../lib/phone-display';
 import { composePhone, regionForNumber, regionLabel, regionShort, type PhoneRegions } from '../public/phone-regions';
 import { Select } from './Select';
@@ -26,7 +26,12 @@ export interface PhoneSource {
 // that save later, like Create), leaving them also checks the number: a valid
 // one is shown formatted (+1 888-234-5678 ext9) and its country picked, an
 // invalid one gets a message under the box.
-export function PhoneInput({ value, onChange, autoFocus, onCommit, source, check, classes }: {
+// The number box's error is tied to it (aria-describedby) and goes away as
+// soon as the number is typed into again, so a fixed number never keeps a
+// stale message.
+export function PhoneInput({ value, onChange, autoFocus, onCommit, source, check, classes, ariaLabel }: {
+  // the number box's name for screen readers ("Phone 1"); the country picker is "Country"
+  ariaLabel?: string;
   value: string;
   onChange: (v: string) => void;
   autoFocus?: boolean;
@@ -40,6 +45,7 @@ export function PhoneInput({ value, onChange, autoFocus, onCommit, source, check
   // a stored number (+18882345678ext9) starts formatted (+1 888-234-5678 ext9)
   const [text, setText] = useState(() => (value ? displayPhone(value) : value));
   const [error, setError] = useState<string | null>(null);
+  const errorId = useId();
   // the latest text, for check answers that come back after more typing
   const textRef = useRef(text);
   textRef.current = text;
@@ -100,7 +106,9 @@ export function PhoneInput({ value, onChange, autoFocus, onCommit, source, check
           value={text}
           autoFocus={autoFocus}
           placeholder="888-234-5678 ext9"
+          aria-label={ariaLabel}
           aria-invalid={error ? true : undefined}
+          aria-describedby={error ? errorId : undefined}
           onChange={(e) => {
             setText(e.target.value);
             setError(null);
@@ -127,7 +135,7 @@ export function PhoneInput({ value, onChange, autoFocus, onCommit, source, check
           />
         )}
       </div>
-      {error && <div className={classes?.error ?? 'error prop-error'} role="alert">{error}</div>}
+      {error && <div id={errorId} className={classes?.error ?? 'error prop-error'} role="alert">{error}</div>}
     </>
   );
 }

@@ -6,9 +6,9 @@ import { useApp } from '../lib/app-context';
 import { dropdownColorName } from '../lib/theme';
 
 
-// A swatch button that opens the portal's 16 dropdown colours (Settings, Theme), a custom colour and "No
+// A swatch button that opens the workspace's 16 dropdown colours (Settings > Branding), a custom colour and "No
 // colour". value is #rrggbb (lowercase) or null.
-export function ColorPicker({ value, onChange, label = 'Colour' }: { value: string | null; onChange: (v: string | null) => void; label?: string }) {
+export function ColorPicker({ value, onChange, label = 'Color' }: { value: string | null; onChange: (v: string | null) => void; label?: string }) {
   const { dropdownColors } = useApp();
   const custom = value !== null && !dropdownColors.includes(value);
   const [showCustom, setShowCustom] = useState(custom);
@@ -44,12 +44,12 @@ export function ColorPicker({ value, onChange, label = 'Colour' }: { value: stri
           </div>
           <button type="button" className={`color-custom-toggle${custom ? ' selected' : ''}`} onClick={() => setShowCustom((v) => !v)} aria-expanded={showCustom}>
             <span className="color-swatch" style={custom ? { background: value! } : undefined} />
-            Custom colour
+            Custom color
             {showCustom ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
           </button>
           {showCustom && <HexPicker value={value ?? '#3b82f6'} onChange={onChange} />}
           <button type="button" className="color-clear" onClick={() => { onChange(null); close(); }} disabled={value === null}>
-            No colour
+            No color
           </button>
         </div>
       )}
@@ -64,7 +64,7 @@ export function HexPicker({ value, onChange }: { value: string; onChange: (hex: 
       <HexColorPicker color={value} onChange={(c) => onChange(c.toLowerCase())} />
       <label className="hex-picker-input">
         <span>#</span>
-        <HexColorInput color={value} onChange={(c) => onChange(c.toLowerCase())} aria-label="Hex colour" />
+        <HexColorInput color={value} onChange={(c) => onChange(c.toLowerCase())} aria-label="Hex color" />
       </label>
     </div>
   );

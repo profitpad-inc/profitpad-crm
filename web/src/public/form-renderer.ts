@@ -32,7 +32,7 @@ export const FORM_CSS = `
 .pcrm-form .pcrm-req { color: #b42318; margin-left: 3px; }
 .pcrm-form input[type=text], .pcrm-form input[type=email], .pcrm-form input[type=tel], .pcrm-form input[type=url], .pcrm-form input[type=number],
 .pcrm-form input[type=date], .pcrm-form input[type=datetime-local],
-.pcrm-form select, .pcrm-form .pcrm-dd-face, .pcrm-form textarea { display: block; width: 100%; max-width: none; height: auto; min-height: 42px; font: inherit; line-height: 1.4; color: inherit;
+.pcrm-form select, .pcrm-form .pcrm-dd-face, .pcrm-form textarea { display: block; width: 100%; max-width: none; height: auto; min-height: 42px; font: inherit; font-size: 16px; line-height: 1.4; color: inherit;
   background-color: var(--pcrm-field); border: 1px solid var(--pcrm-border); border-radius: 8px; padding: 10px 12px; margin: 0; box-shadow: none;
   transition: border-color .15s, box-shadow .15s; }
 .pcrm-form select:not([multiple]), .pcrm-form .pcrm-dd-face { -webkit-appearance: none; appearance: none; padding-right: 36px;
@@ -118,6 +118,10 @@ function control(f: FormField, id: string): HTMLElement {
   }
 }
 
+// The submit button's words: a form left on the generic "Submit" says what
+// it does instead ("Send"); any other wording the builder chose is kept.
+const submitText = (label: string | undefined) => (!label?.trim() || label.trim().toLowerCase() === 'submit' ? 'Send' : label);
+
 // Generated markup for the fields the form asks. The builder's "Customize
 // HTML" starts from the same structure (see formHtml).
 function generatedField(f: FormField, id: string): HTMLElement {
@@ -138,18 +142,13 @@ function generatedField(f: FormField, id: string): HTMLElement {
 export function formHtml(def: PublicForm['definition']): string {
   const box = document.createElement('div');
   const form = el('form', {}, ...def.fields.filter((f) => !f.from_url).map((f) => generatedField(f, `f-${f.name}`)),
-    el('div', { class: 'pcrm-error', 'data-error': '_form' }), el('button', { type: 'submit' }, def.submit_label));
+    el('div', { class: 'pcrm-error', 'data-error': '_form' }), el('button', { type: 'submit' }, submitText(def.submit_label)));
   box.append(form);
   return box.innerHTML.replace(/></g, '>\n<');
 }
 
 // The answer key that carries a labelable field's label (api/src/forms.ts).
 const labelKey = (name: string) => `${name}__label`;
-const OTHER_LABEL = '__other';
-const LABEL_PRESETS: Record<'email' | 'phone', { value: string; label: string }[]> = {
-  email: [{ value: 'work', label: 'Work' }, { value: 'personal', label: 'Personal' }],
-  phone: [{ value: 'cell', label: 'Cell' }, { value: 'landline', label: 'Landline' }, { value: 'work', label: 'Work' }]
-};
 
 const controlsNamed = (form: HTMLFormElement, name: string) =>
   [...form.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('input, select, textarea')].filter((c) => c.name === name);
@@ -259,7 +258,7 @@ export function renderForm(container: HTMLElement, opts: {
   } else {
     form = el('form', {}, ...asked.map((f) => generatedField(f, `${prefix}-${f.name}`)),
       el('div', { class: 'pcrm-error', role: 'alert', 'data-error': '_form' }),
-      el('button', { type: 'submit' }, opts.submitLabel ?? definition.submit_label));
+      el('button', { type: 'submit' }, opts.submitLabel ?? submitText(definition.submit_label)));
     container.append(form);
   }
   form.noValidate = true;
@@ -269,46 +268,19 @@ export function renderForm(container: HTMLElement, opts: {
   // every single-choice select opens the CRM's dropdown list
   const dropdowns: Dropdown[] = [...form.querySelectorAll('select')].filter((s) => !s.multiple).map((s) => enhanceSelect(s));
 
-  // Email and phone properties: the visitor may label the address or number.
-  // Custom HTML may have its own "<name>__label" control; otherwise a label
-  // menu goes beside the box, and "Other" opens a box for their own words.
+  // Email and phone properties can carry a label (work, personal). Visitors
+  // are not asked for it: that is CRM bookkeeping, so no label menu is added
+  // beside the box. Custom HTML that has its own "<name>__label" control still
+  // sends what the visitor picked there.
   const labelOf = new Map<string, () => string>();
   for (const f of asked) {
     if (!f.can_label || (f.format !== 'email' && f.format !== 'phone')) continue;
     const own = controlsNamed(form, labelKey(f.name));
-    if (own.length) {
-      labelOf.set(f.name, () => {
-        const radios = own.filter((c) => c instanceof HTMLInputElement && c.type === 'radio') as HTMLInputElement[];
-        return (radios.length ? (radios.find((r) => r.checked)?.value ?? '') : own[0].value).trim();
-      });
-      continue;
-    }
-    const input = controlsNamed(form, f.name).find((c): c is HTMLInputElement => c instanceof HTMLInputElement);
-    if (!input) continue;
-    const select = el('select', { class: 'pcrm-entry-label', 'aria-label': `${f.label} label` },
-      el('option', { value: '' }, 'No label'),
-      ...LABEL_PRESETS[f.format].map((o) => el('option', { value: o.value }, o.label)),
-      el('option', { value: OTHER_LABEL }, 'Other'));
-    const custom = el('input', { type: 'text', class: 'pcrm-entry-custom', maxlength: '40', placeholder: 'Label, e.g. Assistant', 'aria-label': `${f.label} label`, hidden: true });
-    const row = el('div', { class: 'pcrm-entry-row' });
-    const box = el('div', { class: 'pcrm-entry' }, row, custom);
-    input.before(box);
-    row.append(input, select);
-    // Tab from the address or number opens the label menu
-    const face = enhanceSelect(select, { face: (s) => (s.value ? s.selectedOptions[0]?.textContent ?? '' : 'Label'), openOnTab: true });
-    dropdowns.push(face);
-    select.addEventListener('change', () => {
-      custom.hidden = select.value !== OTHER_LABEL;
-      if (!custom.hidden) custom.focus();
+    if (!own.length) continue;
+    labelOf.set(f.name, () => {
+      const radios = own.filter((c) => c instanceof HTMLInputElement && c.type === 'radio') as HTMLInputElement[];
+      return (radios.length ? (radios.find((r) => r.checked)?.value ?? '') : own[0].value).trim();
     });
-    const start = opts.initialValues?.[labelKey(f.name)];
-    if (typeof start === 'string' && start) {
-      const preset = LABEL_PRESETS[f.format].some((o) => o.value === start);
-      select.value = preset ? start : OTHER_LABEL;
-      if (!preset) custom.value = start;
-      custom.hidden = preset;
-    }
-    labelOf.set(f.name, () => (select.value === OTHER_LABEL ? custom.value.trim().replace(/\s+/g, ' ') : select.value));
   }
 
   // where each field shows, hides and reports errors
@@ -494,7 +466,8 @@ export function renderForm(container: HTMLElement, opts: {
       if (!shown.has(f.name)) continue;
       const v = all[f.name];
       if (isEmpty(v)) {
-        if (f.required) bad(f, `${f.label} is required.`);
+        // an on/off field's label is a whole sentence (a consent), so it is not repeated
+        if (f.required) bad(f, f.type === 'checkbox' ? 'Please tick this box to continue.' : `${f.label} is required.`);
         continue;
       }
       const known = f.format === 'phone' ? phones.get(f.name) : undefined;

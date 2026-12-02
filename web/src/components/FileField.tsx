@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Download, Paperclip, Upload, X } from 'lucide-react';
+import { EmptyValue } from './settings';
 import { api, type CrmRecord, type Property } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { fileInfo, formatBytes, openFile, uploadFile, type FileInfo } from '../lib/files';
@@ -85,7 +86,7 @@ export function FileField({ object, record, property, canEdit, onSaved }: {
         </div>
       ))}
       {hiddenCount > 0 && <div className="muted small">{hiddenCount === 1 ? '1 file you cannot open' : `${hiddenCount} files you cannot open`}</div>}
-      {files && ids.length === 0 && !progress && <span className="muted empty-value">--</span>}
+      {files && ids.length === 0 && !progress && <EmptyValue />}
       {progress && (
         <div className="file-progress" role="status">
           <span className="small">{progress.name}</span>

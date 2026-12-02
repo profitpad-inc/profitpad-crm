@@ -3,7 +3,7 @@ import { api, ApiError, getSchema, type ObjectDef, type Property } from '../lib/
 import { useApp } from '../lib/app-context';
 import { TextArea } from '../lib/snippets';
 import { encodeMentions, type MentionUser } from '../lib/text-complete';
-import { PropertyInput, fromInput, isEditable } from './ui';
+import { NumberInput, PropertyInput, fromInput, inputProblem, isEditable, startingValues } from './ui';
 import { confirmDialog } from './confirm';
 
 // The activities a record page can write in place, in the order the name
@@ -23,6 +23,10 @@ const COMPOSE_FIELDS: Record<ComposeObject, string[]> = {
   tasks: ['name', 'task_type', 'status', 'priority', 'due_at', 'owner']
 };
 const STARTS_AS_ME = ['owner'];
+// a call's duration is stored in seconds but people think in minutes: the box
+// takes minutes (decimals allowed, 1.5 is 90 seconds)
+const MINUTES_FIELD = 'duration_seconds';
+const canSet = (p: Property | undefined): p is Property => !!p && p.record_status === 'active' && isEditable(p);
 const PLACEHOLDER: Record<ComposeObject, string> = {
   calls: 'Call notes… (# for a snippet)',
   emails: 'Email body… (# for a snippet)',
@@ -48,6 +52,8 @@ export function ActivityComposer({ object, page, pageLabel, focusKey, hidden, on
   const { me } = useApp();
   const [schema, setSchema] = useState<ObjectDef | null>(null);
   const [values, setValues] = useState<Record<string, string>>({});
+  // what the fields started as (defaults and the owner), so only real typing is a change
+  const [initial, setInitial] = useState<Record<string, string>>({});
   const [body, setBody] = useState('');
   // users picked from the @ menu (notes only: they notify)
   const [mentioned, setMentioned] = useState<MentionUser[]>([]);
@@ -62,12 +68,16 @@ export function ActivityComposer({ object, page, pageLabel, focusKey, hidden, on
       .then((s) => {
         if (cancelled) return;
         setSchema(s);
-        const start: Record<string, string> = {};
+        // a logged call starts Outbound, Completed and now; a logged email
+        // sent now (startingValues in ui.tsx); none of it counts as typed
+        const shown = COMPOSE_FIELDS[object].map((n) => s.properties.find((p) => p.api_name === n)).filter(canSet);
+        const start: Record<string, string> = startingValues(object, shown);
         for (const n of STARTS_AS_ME) {
           const p = s.properties.find((x) => x.api_name === n);
           if (me.user && p?.dropdown_options?.some((o) => o.api_value === me.user!.id && o.record_status === 'active')) start[n] = me.user.id;
         }
         setValues(start);
+        setInitial(start);
       })
       .catch((err) => !cancelled && setError({ message: (err as Error).message }));
     return () => {
@@ -75,17 +85,18 @@ export function ActivityComposer({ object, page, pageLabel, focusKey, hidden, on
     };
   }, [object, me.user]);
 
-  const canSet = (p: Property | undefined): p is Property => !!p && p.record_status === 'active' && isEditable(p);
   const bodyProp = schema?.properties.find((p) => p.api_name === 'body');
   const hasBody = canSet(bodyProp);
   const fields = schema ? COMPOSE_FIELDS[object].map((n) => schema.properties.find((p) => p.api_name === n)).filter(canSet) : [];
   // tasks lead with their title; the others with the body
   const titleFirst = object === 'tasks';
-  const dirty = !!body.trim() || fields.some((p) => values[p.api_name] && !STARTS_AS_ME.includes(p.api_name));
+  const dirty = !!body.trim() || fields.some((p) => (values[p.api_name] ?? '').trim() !== (initial[p.api_name] ?? '').trim());
   useEffect(() => {
     onDirty?.(dirty);
   }, [dirty, onDirty]);
-  const ready = object === 'notes' ? !!body.trim() : object === 'tasks' && fields.some((p) => p.api_name === 'name') ? !!values.name?.trim() : dirty;
+  // a number that is not one ("12abc") holds the save back; its box says why
+  const invalid = fields.some((p) => inputProblem(p, values[p.api_name] ?? '') !== null);
+  const ready = !invalid && (object === 'notes' ? !!body.trim() : object === 'tasks' && fields.some((p) => p.api_name === 'name') ? !!values.name?.trim() : dirty);
 
   useEffect(() => {
     if (!schema) return;
@@ -101,13 +112,20 @@ export function ActivityComposer({ object, page, pageLabel, focusKey, hidden, on
     const properties: Record<string, unknown> = {};
     for (const p of fields) {
       const v = values[p.api_name];
-      if (v !== undefined && v !== '') properties[p.api_name] = fromInput(p, v);
+      if (v === undefined || v.trim() === '') continue;
+      // typed in minutes, stored in seconds
+      if (p.api_name === MINUTES_FIELD) properties[p.api_name] = Math.round((fromInput(p, v) as number) * 60);
+      else properties[p.api_name] = fromInput(p, v);
     }
     if (hasBody && body.trim()) properties.body = object === 'notes' ? encodeMentions(body.trim(), mentioned) : body.trim();
     try {
       await api('POST', `/v1/objects/${object}`, { properties, associations: [page] });
       setBody('');
       setMentioned([]);
+      // the next one starts fresh, with "now" read again
+      const fresh = { ...initial, ...startingValues(object, fields) };
+      setValues(fresh);
+      setInitial(fresh);
       await onSaved();
     } catch (err) {
       const property = err instanceof ApiError ? err.details?.property : undefined;
@@ -127,8 +145,12 @@ export function ActivityComposer({ object, page, pageLabel, focusKey, hidden, on
     <div className="composer-fields">
       {fields.map((p) => (
         <label key={p.api_name} className={`field${p.api_name === 'name' || p.api_name === 'subject' || p.api_name === 'to_addresses' ? ' wide' : ''}`}>
-          <span title={p.description || undefined}>{p.label}</span>
-          <PropertyInput property={p} object={object} value={values[p.api_name] ?? ''} onChange={(v) => setValues((s) => ({ ...s, [p.api_name]: v }))} />
+          <span title={p.description || undefined}>{p.api_name === MINUTES_FIELD ? 'Duration (minutes)' : p.label}</span>
+          {p.api_name === MINUTES_FIELD ? (
+            <NumberInput ariaLabel="Duration in minutes" value={values[p.api_name] ?? ''} onChange={(v) => setValues((s) => ({ ...s, [p.api_name]: v }))} />
+          ) : (
+            <PropertyInput property={p} object={object} value={values[p.api_name] ?? ''} onChange={(v) => setValues((s) => ({ ...s, [p.api_name]: v }))} />
+          )}
           {error?.property === p.api_name && <div className="error prop-error" role="alert">{error.message}</div>}
         </label>
       ))}

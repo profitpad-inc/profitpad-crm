@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 // Rule for the whole CRM: a Save button stays disabled until the form differs
 // from what it opened with. useDirty snapshots the form's starting values and
@@ -20,10 +20,29 @@ export function useDirty<T>(value: T, resetKey?: unknown): { dirty: boolean; mar
     base = now;
     setSnap({ key: resetKey, base: now });
   }
+  const dirty = now !== base;
+  // counted while it has unsaved changes, so leaving the page can ask first (UnsavedGuard)
+  const id = useRef<symbol | null>(null);
+  useEffect(() => {
+    if (!dirty) return;
+    const mine = (id.current ??= Symbol('form'));
+    unsaved.add(mine);
+    return () => { unsaved.delete(mine); };
+  }, [dirty]);
   return {
-    dirty: now !== base,
+    dirty,
     markSaved: (saved?: T) => setSnap((s) => ({ ...s, base: saved === undefined ? now : norm(saved) })),
   };
+}
+
+// Every form on screen (through useDirty) that differs from what it opened with.
+const unsaved = new Set<symbol>();
+export function hasUnsavedChanges(): boolean {
+  return unsaved.size > 0;
+}
+// the user chose to leave: what was typed is given up
+export function forgetUnsavedChanges(): void {
+  unsaved.clear();
 }
 
 // Stable text form of a value for comparing: object keys sorted, strings

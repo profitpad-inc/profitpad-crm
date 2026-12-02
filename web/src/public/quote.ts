@@ -3,6 +3,7 @@ import '@fontsource/inter/500.css';
 import '@fontsource/inter/600.css';
 import '@fontsource/montserrat/700.css';
 import './public.css';
+import './doc-pages.css';
 import { applyTheme } from '../lib/theme';
 import { el, keyFromHash, publicApi, queryParamsFromLocation, type PublicQuote } from './public-api';
 import { attachSignaturePad } from './signature-pad';
@@ -20,8 +21,9 @@ const api = publicApi(API_BASE);
 const root = document.getElementById('root')!;
 const key = keyFromHash();
 
+// as the customer reads it ("Open" is the CRM's word, and means nothing to them)
 const STATUS: Record<PublicQuote['status'], string> = {
-  sent: 'Open', pending_countersign: 'Awaiting countersignature', accepted: 'Accepted', rejected: 'Declined', expired: 'Expired'
+  sent: 'Awaiting your response', pending_countersign: 'Awaiting countersignature', accepted: 'Accepted', rejected: 'Declined', expired: 'Expired'
 };
 
 // signing times are shown in UTC, to the second: 2026-11-02 14:05:33 UTC
@@ -69,14 +71,16 @@ function render(q: PublicQuote): void {
 
   // The quote's document template draws the whole quote (there is no
   // built-in layout); status, signatures, paying and the buttons sit under it
-  // in a card of their own.
+  // in a card of their own. The document already carries the title, so the
+  // card names only the status (it repeats the title only when there is no
+  // document to show).
   root.replaceChildren(el('main', { class: 'pp-page pp-templated' },
     q.document_html
       ? documentFrame(q.document_html, q.name ?? 'Quote')
       : el('div', { class: 'pp-card pp-center' }, el('p', {}, 'This quote can\'t be shown right now. Please try again later or contact us.')),
     el('div', { class: 'pp-card pp-under' },
       el('div', { class: 'pp-head' },
-        el('h2', {}, q.name ?? 'Quote'),
+        q.document_html ? el('h2', { class: 'pp-sr' }, q.name ?? 'Quote') : el('h2', {}, q.name ?? 'Quote'),
         el('span', { class: `pp-pill ${q.status}` }, STATUS[q.status])),
       note,
       signatures(q),
@@ -254,7 +258,8 @@ async function load(): Promise<void> {
     await afterCheckout(reload, () => api.checkPayment('quotes', key));
   } catch (err) {
     const status = (err as { status?: number }).status;
-    message(status === 404 ? 'This quote link is not valid or has been withdrawn.' : (err as Error).message);
+    // nothing about the sender comes back with a 404, so the page can only point back to whoever sent the link
+    message(status === 404 ? 'This quote link is not valid or has been withdrawn. Ask the person who sent it to you for a new link.' : (err as Error).message);
   }
 }
 

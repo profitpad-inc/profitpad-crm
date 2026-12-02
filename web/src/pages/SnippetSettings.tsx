@@ -7,6 +7,8 @@ import { confirmDialog } from '../components/confirm';
 import { SaveHint } from '../components/SaveHint';
 import { useDirty } from '../lib/use-dirty';
 import { EditPanel, EmptyState, SettingsPage, StatusPill, TableSkeleton } from '../components/settings';
+import { friendlyDate } from '../lib/date-format';
+import '../settings-access.css';
 
 // Settings → Snippets: saved text pulled into any text box by typing # and
 // the shortcut (api/src/snippets.ts). Snippets are shared with everyone unless
@@ -40,7 +42,11 @@ interface Draft {
 
 const shortcutFrom = (name: string) => name.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 40);
 const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
-const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '');
+// "Dec 2, 2026, 1:29 AM", the app's one date and time format
+const when = (iso: string | null) => (iso ? friendlyDate(iso, true) : '');
+// the shortcuts the API accepts (api/src/snippets.ts); checked here so the CRM says what is wrong, not the browser
+const SHORTCUT_RE = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+const shortcutProblem = (v: string) => (!v || SHORTCUT_RE.test(v) ? null : 'Use lowercase letters, digits, _ and -, starting with a letter or digit, like welcome_email.');
 
 export function SnippetSettings() {
   const { me, toast } = useApp();
@@ -72,7 +78,7 @@ export function SnippetSettings() {
       else await api('POST', '/v1/snippets', body);
       clearSnippetCache();
       setDraft(null);
-      toast(d.id ? 'Snippet saved' : 'Snippet added');
+      toast(d.id ? 'Snippet saved' : 'Snippet created');
       await load();
     } catch (e) {
       setError((e as Error).message);
@@ -98,10 +104,10 @@ export function SnippetSettings() {
   const mineShortcuts = new Set(list?.filter((s) => !s.shared).map((s) => s.shortcut));
 
   const table = (rows: Snippet[]) => (
-    <div className="access-table">
+    <div className="access-table pin-ends">
       <table className="grid">
         <thead>
-          <tr><th>Shortcut</th><th>Name and text</th><th>Added by</th><th>Last used</th><th>Updated</th><th>Created</th><th /></tr>
+          <tr><th>Shortcut</th><th>Name and text</th><th>Added by</th><th>Last used</th><th>Updated</th><th aria-label="Actions" /></tr>
         </thead>
         <tbody>
           {rows.map((s) => (
@@ -113,10 +119,10 @@ export function SnippetSettings() {
                 {s.shared && mineShortcuts.has(s.shortcut) && <> <StatusPill tone="off">Replaced by yours</StatusPill></>}
                 <span className="sub">{oneLine(s.body).slice(0, 160)}{oneLine(s.body).length > 160 ? '…' : ''}</span>
               </td>
-              <td className="muted">{!s.added_by ? 'An admin' : s.added_by.id === me.user?.id ? 'You' : s.added_by.name ?? 'Unknown user'}</td>
+              <td className="muted">{!s.added_by ? 'An admin API key' : s.added_by.id === me.user?.id ? 'You' : s.added_by.name ?? 'Unknown user'}</td>
               <td className="muted" style={{ whiteSpace: 'nowrap' }}>{s.last_used_at ? when(s.last_used_at) : 'Never'}</td>
-              <td className="muted" style={{ whiteSpace: 'nowrap' }}>{when(s.updated_at)}</td>
-              <td className="muted" style={{ whiteSpace: 'nowrap' }}>{when(s.created_at)}</td>
+              {/* created sits on hover so the table fits a 1440px screen with Edit and Delete in view */}
+              <td className="muted" style={{ whiteSpace: 'nowrap' }} title={`Created ${when(s.created_at)}`}>{when(s.updated_at)}</td>
               <td className="row-actions">
                 {s.can_edit && (
                   <span className="row-actions-inner">
@@ -140,13 +146,10 @@ export function SnippetSettings() {
       className="wide"
       title="Snippets"
       description={<>
-        Saved text you can drop into any text box (notes, call notes, emails, long text properties and custom views that allow it) by typing{' '}
-        <code>#</code> and the shortcut, then picking it from the menu. Merge fields fill in when the snippet goes in:{' '}
-        <code>{'{{r.first_name|there}}'}</code> is the first name of the record you are on, or "there" when it has none, and{' '}
-        <code>{'{{me.first_name}}'}</code> is yours. Any property's API name works after <code>r.</code> or <code>me.</code>.
-        {' '}Snippets are shared with everyone unless you turn that off to keep one for yourself. The person who added a shared snippet, or an admin, can change it.
+        Saved text you drop into notes and emails by typing <code>#</code> and its shortcut. Snippets are shared with everyone unless you keep
+        one for yourself; the person who added a shared snippet, or a Super Admin, can change it.
       </>}
-      actions={!d && canAdd && <button className="btn primary" onClick={() => start(newDraft())}><Plus size={14} /> New snippet</button>}
+      actions={!d && canAdd && <button className="btn primary" onClick={() => start(newDraft())}><Plus size={14} /> Create snippet</button>}
     >
       {error && <div className="error">{error}</div>}
       {d && (
@@ -156,18 +159,22 @@ export function SnippetSettings() {
           footer={<>
             <SaveHint missing={[!d.name.trim() && 'a name', !d.shortcut && 'a shortcut', !d.body.trim() && 'the text']} />
             <button className="btn" type="button" onClick={() => setDraft(null)}>Cancel</button>
-            <button className="btn primary" type="submit" disabled={busy || !d.name.trim() || !d.shortcut || !d.body.trim() || (!!d.id && !dirty)}>{d.id ? 'Save' : 'Add snippet'}</button>
+            <button className="btn primary" type="submit" disabled={busy || !d.name.trim() || !d.shortcut || !!shortcutProblem(d.shortcut) || !d.body.trim() || (!!d.id && !dirty)}>{d.id ? 'Save' : 'Create snippet'}</button>
           </>}
         >
           <div className="field-row">
             <label>Name
-              <input value={d.name} required maxLength={100} placeholder="Welcome email"
+              <input value={d.name} maxLength={100} placeholder="Welcome email"
                 onChange={(e) => setDraft({ ...d, name: e.target.value, shortcut: shortcutTouched ? d.shortcut : shortcutFrom(e.target.value) })} />
             </label>
             <label>Shortcut (typed after #)
-              <input value={d.shortcut} required maxLength={40} pattern="[a-z0-9][a-z0-9_\-]{0,39}" placeholder="welcome_email"
-                title="Lowercase letters, digits, _ and -"
-                onChange={(e) => { setShortcutTouched(true); setDraft({ ...d, shortcut: e.target.value.toLowerCase().replace(/^#/, '') }); }} />
+              {/* no browser pattern bubble: the message under the box says what is wrong. The filled-in
+                  shortcut is selected on focus, so typing replaces it instead of adding to its end */}
+              <input value={d.shortcut} maxLength={40} placeholder="welcome_email" aria-invalid={!!shortcutProblem(d.shortcut)}
+                aria-describedby="snippet-shortcut-error"
+                onFocus={(e) => { if (!shortcutTouched) e.target.select(); }}
+                onChange={(e) => { setShortcutTouched(true); setDraft({ ...d, shortcut: e.target.value.toLowerCase().replace(/^#/, '').replace(/\s+/g, '_') }); }} />
+              {shortcutProblem(d.shortcut) && <span id="snippet-shortcut-error" className="field-error" role="alert">{shortcutProblem(d.shortcut)}</span>}
             </label>
             {d.canShare && (
               <label className="check" title="Off: only you see this snippet">
@@ -176,15 +183,19 @@ export function SnippetSettings() {
             )}
           </div>
           <label>Text
-            <textarea value={d.body} rows={8} maxLength={20000} required
+            <textarea value={d.body} rows={8} maxLength={20000}
               placeholder={'Hi {{r.first_name|there}},\n\nWelcome to ProfitPad!\n\nCheers,\n\n{{me.first_name}}'}
               onChange={(e) => setDraft({ ...d, body: e.target.value })} />
+            <span className="muted small">
+              Fill in names as the snippet goes in: <code>{'{{r.first_name|there}}'}</code> is the first name of the record you are on (or
+              "there" when it has none), and <code>{'{{me.first_name}}'}</code> is yours. Any property's internal name works after <code>r.</code> or <code>me.</code>
+            </span>
           </label>
         </EditPanel>
       )}
       {!list && !error && <TableSkeleton rows={3} />}
       {list && list.length === 0 && !d && (
-        <EmptyState icon={<Hash size={18} />} title="No snippets yet" action={canAdd ? <button className="btn primary" onClick={() => start(newDraft())}>New snippet</button> : undefined}>
+        <EmptyState icon={<Hash size={18} />} title="No snippets yet" action={canAdd ? <button className="btn primary" onClick={() => start(newDraft())}>Create snippet</button> : undefined}>
           Add text you type often, like a quick reply (#omw for "On my way!") or a whole welcome email.
         </EmptyState>
       )}

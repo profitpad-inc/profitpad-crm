@@ -1,11 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Coins, MoreHorizontal, Plus } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { Menu, Modal } from '../components/ui';
 import { SaveHint } from '../components/SaveHint';
 import { useDirty } from '../lib/use-dirty';
-import { EmptyState, SaveBar, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
+import { EmptyState, EmptyValue, SaveBar, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
+import { friendlyDate, friendlyDateTime } from '../lib/date-format';
 import { Select, type SelectOption } from '../components/Select';
 
 // Settings -> Currencies (admins): the base currency, how exchange rates are
@@ -61,8 +63,8 @@ const SCHEDULE_LABEL: Record<string, string> = {
 const num = (v: number, digits = 6) => v.toLocaleString(undefined, { maximumSignificantDigits: digits });
 // "1 base = x code" from the stored "1 code = rate_to_base base"
 const perBase = (c: Currency) => 1 / Number(c.rate_to_base);
-const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : '--');
-const day = (d: string | null) => (d ? new Date(`${d}T00:00:00Z`).toLocaleDateString(undefined, { dateStyle: 'medium', timeZone: 'UTC' }) : '--');
+const when = (iso: string | null) => (iso ? friendlyDateTime(iso) : <EmptyValue />);
+const day = (d: string | null) => (d ? friendlyDate(d) : <EmptyValue />);
 
 function fetchMessage(f: FetchOutcome | undefined): string | null {
   if (!f) return null;
@@ -81,7 +83,14 @@ export function CurrencySettings() {
   const [baseRate, setBaseRate] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [showArchived, setShowArchived] = useState(false);
+  // "Show archived" is kept in the address (?archived=1), like other settings list filters
+  const [params, setParams] = useSearchParams();
+  const showArchived = params.get('archived') === '1';
+  const setShowArchived = (on: boolean) => setParams((prev) => {
+    const next = new URLSearchParams(prev);
+    if (on) next.set('archived', '1'); else next.delete('archived');
+    return next;
+  }, { replace: true });
   const [editing, setEditing] = useState<Currency | 'new' | null>(null);
   const [historyKey, setHistoryKey] = useState(0);
 
@@ -240,7 +249,7 @@ export function CurrencySettings() {
                 {settings.last_status === 'partial' && <StatusPill tone="warn">Partly updated</StatusPill>}
                 {settings.last_status === 'failed' && <StatusPill tone="failed">Failed</StatusPill>}
                 {!settings.last_status && <StatusPill tone="off">Not yet</StatusPill>}
-                {' '}<span className="muted small">{when(settings.last_attempt_at)}{settings.next_fetch_at && ` · next ${when(settings.next_fetch_at)}`}</span>
+                {' '}<span className="muted small">{when(settings.last_attempt_at)}{settings.next_fetch_at && ` · next ${friendlyDateTime(settings.next_fetch_at)}`}</span>
               </div>
               {settings.last_error && <div className="small error">{settings.last_error}</div>}
               <div>
@@ -286,8 +295,8 @@ export function CurrencySettings() {
                 {shown.map((c) => (
                   <tr key={c.code} className={c.record_status === 'archived' ? 'muted' : undefined}>
                     <td className="primary-cell"><code>{c.code}</code> {c.name}</td>
-                    <td className="num">{c.is_base ? '1' : c.rate_date ? `${num(perBase(c))} ${c.code}` : '--'}</td>
-                    <td>{c.is_base ? '--' : day(c.rate_date)}</td>
+                    <td className="num">{c.is_base ? '1' : c.rate_date ? `${num(perBase(c))} ${c.code}` : <EmptyValue />}</td>
+                    <td>{c.is_base ? <EmptyValue /> : day(c.rate_date)}</td>
                     <td>
                       {c.is_base ? <StatusPill tone="info">Base</StatusPill>
                         : c.record_status === 'archived' ? <StatusPill tone="off">Archived</StatusPill>

@@ -1,7 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
-import { api, ApiError, type CrmRecord, type ObjectDef } from '../lib/api';
+import { useEffect, useId, useRef, useState } from 'react';
+import { X } from 'lucide-react';
+import { api, ApiError, getSchema, type CrmRecord, type ObjectDef, type SearchResult } from '../lib/api';
 import { useApp } from '../lib/app-context';
-import { PropertyInput, fromInput, isEditable } from './ui';
+import { NumberInput, PropertyInput, fromInput, inputProblem, isEditable, startingValues } from './ui';
+import { nameProperties, recordName } from '../lib/display';
+import { entriesOf } from '../lib/multi-values';
+import { useFocusTrap } from '../lib/focus-trap';
 import { confirmDialog } from './confirm';
 import { useLockPageScroll } from '../lib/pin-editor';
 import { useIsMobile } from '../lib/use-mobile';
@@ -13,6 +17,55 @@ import '../create-panel.css';
 
 // New quotes expire this many days from today unless the user picks a date.
 const QUOTE_EXPIRY_DAYS = 30;
+
+// objects whose create panel offers a contact and a company to associate
+const ASSOCIATE_IN_PANEL = ['deals', 'tickets', 'quotes', 'invoices'];
+interface Picked { id: string; name: string; hint?: string }
+
+// One searchable picker for a record to associate the new one with: the
+// list searches as you type (the search API, like the association cards on a
+// record page), each row with a second detail (email or domain) so records
+// with the same name can be told apart.
+function AssociatePicker({ object, label, value, onChange, disabled }: {
+  object: string; label: string; value: Picked | null; onChange: (r: Picked | null) => void; disabled?: boolean;
+}) {
+  const [found, setFound] = useState<Picked[]>([]);
+  const [loading, setLoading] = useState(false);
+  const asked = useRef(0);
+  const search = (q: string) => {
+    const n = ++asked.current;
+    setLoading(true);
+    // only the name properties this object has: the search refuses an unknown one
+    getSchema(object)
+      .then((def) => api<SearchResult>('QUERY', `/v1/objects/${object}/search`, { query: q.trim() || undefined, limit: 10, properties: nameProperties(def.properties) }))
+      .then((res) => {
+        if (n !== asked.current) return;
+        setFound(res.results.map((r) => {
+          const email = entriesOf(r.properties.email)[0]?.value;
+          const domain = typeof r.properties.domain === 'string' ? r.properties.domain : undefined;
+          return { id: r.id, name: recordName(r), hint: object === 'contacts' ? email : domain };
+        }));
+      })
+      .catch(() => { if (n === asked.current) setFound([]); })
+      .finally(() => { if (n === asked.current) setLoading(false); });
+  };
+  const list = value && !found.some((r) => r.id === value.id) ? [value, ...found] : found;
+  return (
+    <Select
+      value={value?.id ?? ''}
+      aria-label={label}
+      disabled={disabled}
+      onSearch={search}
+      loading={loading}
+      face={value ? value.name : <span className="muted">None</span>}
+      onChange={(id) => onChange(id ? list.find((r) => r.id === id) ?? null : null)}
+      options={[
+        ...(value ? [{ value: '', label: 'None' }] : []),
+        ...list.map((r) => ({ value: r.id, label: r.name, hint: r.hint || undefined }))
+      ]}
+    />
+  );
+}
 
 function daysFromToday(days: number): string {
   const d = new Date();
@@ -60,12 +113,22 @@ export function CreateRecordPanel({ object, onClose, onCreated, associations, co
   const editable = object.properties.filter((p) => isEditable(p) && p.api_name !== 'created_at');
   const form = object.create_form;
   const fields = form.fields.map((n) => editable.find((p) => p.api_name === n)).filter((p): p is NonNullable<typeof p> => !!p);
-  const [values, setValues] = useState<Record<string, string>>(() => {
+  // starting values that are only a sensible default (ui.tsx startingValues):
+  // a form holding nothing else is still blank, so Create stays off
+  const [autoDefaults] = useState(() => {
     const defaults: Record<string, string> = {};
+    // an owner that starts as me is a default too, not typing
     for (const p of editable) {
       if (!form.starts_as_me.includes(p.api_name) || !me.user) continue;
       if (p.dropdown_options?.some((o) => o.api_value === me.user!.id && o.record_status === 'active')) defaults[p.api_name] = me.user.id;
     }
+    for (const [k, v] of Object.entries(startingValues(object.api_name, fields))) if (defaults[k] === undefined) defaults[k] = v;
+    return defaults;
+  });
+  const [values, setValues] = useState<Record<string, string>>(() => {
+    const defaults: Record<string, string> = {};
+    // the first pipeline and its first stage, a call's Outbound and Completed
+    for (const [k, v] of Object.entries(autoDefaults)) if (defaults[k] === undefined) defaults[k] = v;
     if (object.api_name === 'quotes' && fields.some((p) => p.api_name === 'expiration_date')) defaults.expiration_date = daysFromToday(QUOTE_EXPIRY_DAYS);
     if (object.api_name === 'lists') defaults.list_type = 'dynamic';
     for (const [k, v] of Object.entries(prefill ?? {})) if (editable.some((p) => p.api_name === k)) defaults[k] = v;
@@ -85,6 +148,14 @@ export function CreateRecordPanel({ object, onClose, onCreated, associations, co
   // default changes still apply
   const [templates, setTemplates] = useState<TemplateChoice[]>([]);
   const [template, setTemplate] = useState('');
+  // Deals, tickets, quotes and invoices can be associated with a contact and a
+  // company right here, unless the page that opened the panel already gives
+  // one of that object (a deal created from a contact's card).
+  const given = new Set([...(associations ?? []).map((a) => a.object), ...(copyAssociations?.groups ?? []).map((g) => g.object)]);
+  const pickObjects = ASSOCIATE_IN_PANEL.includes(object.api_name)
+    ? ['contacts', 'companies'].filter((o) => object.associates_with.includes(o) && !given.has(o) && objects.some((x) => x.api_name === o))
+    : [];
+  const [picks, setPicks] = useState<Record<string, Picked | null>>({});
   // lists: a name and an object before Create; a static list has no refresh schedule
   const isList = object.api_name === 'lists';
   const required = isList ? ['name', 'list_object'] : [];
@@ -96,13 +167,18 @@ export function CreateRecordPanel({ object, onClose, onCreated, associations, co
   // contacts need at least one of these (the ones the form shows)
   // at least one of these (api/src/native-ui.ts REQUIRED_ONE_OF, contacts' names, email and phone)
   const oneOf = (form.required_one_of ?? []).filter((n) => fields.some((p) => p.api_name === n));
-  const missing = required.some((n) => !has(n)) || (oneOf.length > 0 && !oneOf.some(has));
-  const hint = isList ? 'Give the list a name and pick its object.' : oneOf.length ? form.hint : undefined;
+  // every other object: something filled in, so Create never makes a record with nothing in it
+  const typed = (name: string) => has(name) && (autoDefaults[name] === undefined || values[name] !== autoDefaults[name]);
+  const blank = !isList && oneOf.length === 0 && fields.length > 0 && !fields.some((p) => typed(p.api_name));
+  // a number box holding something that is not a number ("12abc"); the box says so
+  const badNumber = fields.find((p) => inputProblem(p, values[p.api_name] ?? '') !== null);
+  const missing = required.some((n) => !has(n)) || (oneOf.length > 0 && !oneOf.some(has)) || blank || !!badNumber;
+  const hint = isList ? 'Give the list a name and pick its object.' : oneOf.length ? form.hint : blank ? 'Fill in at least one of these.' : badNumber ? `Enter a number for ${badNumber.label}.` : undefined;
   const listStatic = isList && values.list_type === 'static';
 
   // what the form opened with, so closing only asks when something was typed
   const [initial] = useState(values);
-  const dirty = template !== '' || Object.keys({ ...initial, ...values }).some((k) => (initial[k] ?? '') !== (values[k] ?? ''));
+  const dirty = template !== '' || Object.values(picks).some(Boolean) || Object.keys({ ...initial, ...values }).some((k) => (initial[k] ?? '') !== (values[k] ?? ''));
   const closing = useRef(false);
   async function close() {
     if (busy || closing.current) return;
@@ -123,13 +199,28 @@ export function CreateRecordPanel({ object, onClose, onCreated, associations, co
     const onKey = (e: KeyboardEvent) => {
       if (submitShortcut(e, () => submitRef.current())) return;
       // Escape closes an open menu, picker or dialog first
-      if (e.key === 'Escape' && !document.querySelector('.select-menu, .menu, .modal, .flatpickr-calendar.open')) void closeRef.current();
+      // preventDefault: the "Discard it?" confirm opens during this same
+      // press, and its Modal would otherwise take the press as its own Escape
+      if (e.key === 'Escape' && !e.defaultPrevented && !document.querySelector('.select-menu, .menu, .modal, .flatpickr-calendar.open')) {
+        e.preventDefault();
+        void closeRef.current();
+      }
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, []);
   const panelRef = useRef<HTMLElement>(null);
   const createRef = useRef<HTMLButtonElement>(null);
+  // a modal dialog for the keyboard: Tab stays in the panel, and focus goes
+  // back to the button that opened it on close (lib/focus-trap.ts)
+  useFocusTrap(panelRef);
+  // On a record page the panel covers the page under a light scrim rather
+  // than pushing it over: the record's middle column is too narrow to share
+  // (create-panel.css). Tables keep the push, so the table stays in view.
+  const [overlays] = useState(() => /^\/objects\/[^/]+\/[^/]+/.test(window.location.pathname));
+  const titleId = useId();
+  // people think of a call's length in minutes; the property stores seconds
+  const isMinutes = (name: string) => object.api_name === 'calls' && name === 'duration_seconds';
   // on a phone the page behind holds still
   useLockPageScroll(useIsMobile());
 
@@ -154,7 +245,9 @@ export function CreateRecordPanel({ object, onClose, onCreated, associations, co
     }
     for (const p of editable.filter((x) => fields.includes(x) || filled.has(x.api_name))) {
       const v = values[p.api_name];
-      if (v !== undefined && v !== '') properties[p.api_name] = fromInput(p, v);
+      if (v === undefined || v.trim() === '') continue;
+      // a call's duration is typed in minutes and stored in seconds
+      properties[p.api_name] = isMinutes(p.api_name) ? Math.round((fromInput(p, v) as number) * 60) : fromInput(p, v);
     }
     // a calculated name (contacts by default) fills itself
     if (!properties.name && (properties.first_name || properties.last_name) && editable.some((p) => p.api_name === 'name') && object.properties.some((p) => p.api_name === 'first_name')) {
@@ -167,7 +260,9 @@ export function CreateRecordPanel({ object, onClose, onCreated, associations, co
         const associationList = [
           ...(associations ?? []),
           ...(copyAssociations?.groups ?? []).filter((g) => !skipAssociations.has(g.object)).flatMap((g) => g.records.map((r) => ({ object: g.object, id: r.id }))),
-          ...(template ? [{ object: 'document_templates', id: template }] : [])
+          ...(template ? [{ object: 'document_templates', id: template }] : []),
+          // the contact and company picked in the panel (the API associates them in the same request)
+          ...Object.entries(picks).filter(([, r]) => r).map(([o, r]) => ({ object: o, id: r!.id }))
         ];
         record = await api<CrmRecord>('POST', `/v1/objects/${object.api_name}`, { properties, associations: associationList });
         setCreated(record);
@@ -193,25 +288,34 @@ export function CreateRecordPanel({ object, onClose, onCreated, associations, co
   const shown = fields.filter((p) => !(listStatic && p.api_name === 'refresh_schedule'));
   const hasExtras = (copyLines && copyLines.count > 0) || (copyAssociations && copyAssociations.groups.length > 0);
   return (
-    <aside className="create-panel" role="dialog" aria-label={title} ref={panelRef}
+    <>
+    {overlays && <div className="create-panel-scrim" aria-hidden onMouseDown={() => void close()} />}
+    <aside className={`create-panel${overlays ? ' overlays' : ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId} ref={panelRef}
+      // focusable so focus can move in; not a control, so no ring
+      tabIndex={-1} style={{ outline: 'none' }}
       onKeyDown={(e) => enterToNext(e, panelRef.current, createRef.current)}
       onKeyDownCapture={(e) => shiftEnterUp(e, panelRef.current, createRef.current)}>
       <header className="create-panel-head">
         <div className="create-panel-title">
-          <h2>{title}</h2>
+          <h2 id={titleId}>{title}</h2>
           {hint && <p>{hint}</p>}
         </div>
-        <button className="btn" onClick={() => void close()}>Close</button>
+        {/* one way to close up here (the X), plus Cancel in the footer */}
+        <button className="icon-btn" onClick={() => void close()} aria-label="Close" title="Close">
+          <X size={18} />
+        </button>
       </header>
       <div className="create-panel-body">
         <div className="create-panel-fields">
           {shown.map((p, i) => (
             <label key={p.api_name} className={`prop-row${error?.property === p.api_name ? ' has-error' : ''}`}>
               <span className="prop-label" title={p.description || undefined}>
-                <span>{p.label}{required.includes(p.api_name) && <span className="required-mark" aria-label="required"> *</span>}</span>
+                <span>{isMinutes(p.api_name) ? 'Duration (minutes)' : p.label}{required.includes(p.api_name) && <span className="required-mark" aria-label="required"> *</span>}</span>
               </span>
               <div className="prop-edit">
-                {object.api_name === 'lists' && p.api_name === 'list_object' ? (
+                {isMinutes(p.api_name) ? (
+                  <NumberInput ariaLabel="Duration in minutes" value={values[p.api_name] ?? ''} autoFocus={i === 0} onChange={(v) => setValues((s) => ({ ...s, [p.api_name]: v }))} />
+                ) : object.api_name === 'lists' && p.api_name === 'list_object' ? (
                   <Select value={String(values[p.api_name] ?? '')} aria-label={p.label} search
                     onChange={(v) => setValues((s) => ({ ...s, [p.api_name]: v }))}
                     options={[{ value: '', label: 'Pick an object' }, ...listObjects]} />
@@ -225,10 +329,23 @@ export function CreateRecordPanel({ object, onClose, onCreated, associations, co
               {error?.property === p.api_name && <div className="error prop-error" role="alert">{error.message}</div>}
             </label>
           ))}
+          {pickObjects.map((o) => {
+            const def = objects.find((x) => x.api_name === o)!;
+            const label = def.label_singular;
+            return (
+              <div key={o} className="prop-row">
+                <span className="prop-label"><span>{label}</span></span>
+                <div className="prop-edit">
+                  <AssociatePicker object={o} label={`Associate with a ${label.toLowerCase()}`} value={picks[o] ?? null} disabled={!!created}
+                    onChange={(r) => setPicks((s) => ({ ...s, [o]: r }))} />
+                </div>
+              </div>
+            );
+          })}
           {templates.length > 0 && (
             <label className="prop-row">
               <span className="prop-label"><span>Template</span></span>
-              <div className="prop-edit"><Select value={template} onChange={setTemplate} options={templateOptions(templates)} /></div>
+              <div className="prop-edit"><Select value={template} onChange={setTemplate} options={templateOptions(templates)} aria-label="Template" /></div>
             </label>
           )}
         </div>
@@ -259,6 +376,7 @@ export function CreateRecordPanel({ object, onClose, onCreated, associations, co
         </button>
       </footer>
     </aside>
+    </>
   );
 }
 

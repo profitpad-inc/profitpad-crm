@@ -100,6 +100,11 @@
 .bk-cohost-check { color: var(--muted-text); font-size: 13px; }
 .bk-cohost-check:has(input:disabled) { opacity: 0.6; }
 .bk-cohost-note { margin-left: auto; }
+/* a chosen co-host: name first, then the calendar switch and Remove at the end */
+.bk-cohost-name { flex: 1 1 auto; min-width: 0; font-weight: 500; }
+.bk-cohost-note + .bk-cohost-check, .bk-cohost-name + .bk-cohost-check { margin-left: auto; }
+/* "Add a co-host": a search menu under the list instead of a switch per user */
+.bk-cohost-add { margin-top: 8px; max-width: 320px; }
 .bk-reminders { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px; }
 .bk-reminder { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 12px; border-radius: 999px; border: 1px solid var(--border); font-size: 13px; }
 .bk-reminder-x { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border: 0; border-radius: 50%; background: none; color: var(--muted-text); cursor: pointer; }

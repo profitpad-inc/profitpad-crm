@@ -15,6 +15,7 @@ import { Loading } from './Loading';
 import { primaryValue } from '../lib/multi-values';
 import '../email.css';
 import '../lists.css';
+import { friendlyDate } from '../lib/date-format';
 
 // The middle of an email campaign's record page (api/src/email/campaigns.ts),
 // in tabs (?campaign_tab=):
@@ -90,7 +91,7 @@ export function EmailCampaignEditor({ record, onChanged }: { record: CrmRecord; 
   // the contact lists it goes to (associated records), and the ones that could be added
   const [lists, setLists] = useState<AssociatedList[] | null>(null);
   const [choices, setChoices] = useState<{ value: string; label: string }[]>([]);
-  // email subscription types (Settings → Email); null while loading
+  // email subscription types (Settings > Email); null while loading
   const [types, setTypes] = useState<SubscriptionType[] | null>(null);
   const savedTopic = first(p.subscription_type) ?? '';
   const [topic, setTopic] = useState(savedTopic);
@@ -331,13 +332,13 @@ export function EmailCampaignEditor({ record, onChanged }: { record: CrmRecord; 
           <h3>Campaign</h3>
           <span className="push-right"><StatusPill tone={TONES[status] ?? 'off'}>{status.replace(/^./, (c) => c.toUpperCase())}</StatusPill></span>
         </div>
-        {status === 'scheduled' && p.scheduled_at ? <p className="muted">Goes out {new Date(String(p.scheduled_at)).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short', timeZoneName: 'short' })}.</p> : null}
+        {status === 'scheduled' && p.scheduled_at ? <p className="muted">Goes out {friendlyDate(String(p.scheduled_at), true)} (your time).</p> : null}
         {status === 'sending' && (() => {
           const testing = steps?.find((st) => st.status === 'testing');
           const next = steps?.find((st) => st.status === 'scheduled' && st.scheduled_at);
           return <>
-            {testing && <p className="muted">Email {testing.position} is being A/B tested{testing.ab_test?.winner_due_at ? `: the winner goes out ${new Date(testing.ab_test.winner_due_at).toLocaleString()}` : ''}.</p>}
-            {next && <p className="muted">Email {next.position} goes out {new Date(next.scheduled_at!).toLocaleString()}.</p>}
+            {testing && <p className="muted">Email {testing.position} is being A/B tested{testing.ab_test?.winner_due_at ? `: the winner goes out ${friendlyDate(testing.ab_test.winner_due_at, true)}` : ''}.</p>}
+            {next && <p className="muted">Email {next.position} goes out {friendlyDate(next.scheduled_at!, true)}.</p>}
           </>;
         })()}
         {sentCounts && (
@@ -459,10 +460,10 @@ export function EmailCampaignEditor({ record, onChanged }: { record: CrmRecord; 
         <div className="card-head campaign-preview-head">
           <h3>Email</h3>
           {previewOptions.length > 1 && (
-            <Select value={previewOf || previewOptions[0].value} onChange={pickPreview} options={previewOptions} disabled={!!busy} aria-label="Which email to draw" />
+            <Select value={previewOf || previewOptions[0].value} onChange={pickPreview} options={previewOptions} disabled={!!busy} aria-label="Which email to preview" />
           )}
           <span className="push-right campaign-actions">
-            <button className="btn small" disabled={!!busy} onClick={() => showPreview()}><Eye size={14} /> Redraw</button>
+            <button className="btn small" disabled={!!busy} onClick={() => showPreview()}><Eye size={14} /> Refresh preview</button>
             {editable && <button className="btn small" disabled={!!busy} onClick={() => setSendingTest(true)}><Send size={14} /> Send a test</button>}
           </span>
         </div>
@@ -470,7 +471,7 @@ export function EmailCampaignEditor({ record, onChanged }: { record: CrmRecord; 
         {preview ? (
           <>
             <div className="campaign-draw-for">
-              <span className="small muted">Drawn for</span>
+              <span className="small muted">Preview as</span>
               <Select
                 value={preview.contact_id}
                 onChange={drawFor}
@@ -479,14 +480,14 @@ export function EmailCampaignEditor({ record, onChanged }: { record: CrmRecord; 
                 onSearch={setWhoQuery}
                 face={whoFace}
                 disabled={!!busy}
-                aria-label="Draw the email for"
+                aria-label="Preview the email as"
               />
             </div>
             <p className="small muted">Subject: <strong>{preview.subject}</strong></p>
             <iframe ref={frame} className="campaign-preview" title="Email preview" sandbox="allow-same-origin" srcDoc={preview.html} onLoad={fit} />
           </>
         ) : busy === 'preview' ? <Loading /> : (
-          <p className="muted">The email is the email template associated with this campaign, drawn for a contact in the audience with the footer and unsubscribe link added.</p>
+          <p className="muted">The preview shows the campaign's email template as one contact in the audience will get it, with the footer and unsubscribe link added.</p>
         )}
       </div>
       )}

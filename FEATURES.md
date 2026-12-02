@@ -24,14 +24,18 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 
 ## Working in the CRM
 
-- Table view per object: view tabs, column picker, sorting, search, advanced filters, all kept in the URL
-- Record pages: properties, activity stream, association cards, paged for large records
+- Table view per object: view tabs (drag to reorder), column picker, sorting, search, advanced filters, all kept in the URL; "Reset view"
+- Home: your tasks, your open deals, recently viewed records and a first-day card
+- Record pages: properties, activity stream, association cards, paged for large records; a clickable stage bar on deals and tickets
 - Live updates on record pages when someone else changes a record
-- Side panel for creating records
+- Side panel for creating records, with a contact and company picked right there for deals, tickets, quotes and invoices
 - Activities: calls, meetings, emails, notes and tasks, logged on records
 - Comments on activities, with @mentions and a Mentions inbox
 - Snippets: saved text pulled into any text box by typing #
-- Global search palette
+- Email signature preview in light and dark, to check it for email apps in dark mode
+- Global search palette: records, pages ("Go to") and actions, with recently viewed
+- Keyboard shortcuts sheet (press ?)
+- Undo on "Move to recycle bin" and on completing a task
 - File storage, file viewer and PDF preview
 - Notification emails (tasks assigned, mentions)
 - Phone layout with a bottom hotbar and tabbed record pages; tablet layout

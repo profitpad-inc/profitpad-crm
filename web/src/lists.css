@@ -158,3 +158,10 @@
 .list-fill-choices { display: flex; flex-direction: column; gap: 10px; }
 .list-fill-choices p { margin: 0; line-height: 1.45; }
 .list-change-many { margin: 2px 0 0; }
+
+/* settings tab: the stored filters and member columns in words (their JSON stays out of the property list) */
+.list-readable { display: grid; grid-template-columns: 140px minmax(0, 1fr); gap: 8px 16px; margin: 0 0 16px; font-size: 13px; line-height: 1.5; }
+.list-readable dt { color: var(--muted-text); }
+.list-readable dd { margin: 0; }
+/* waiting for a new dynamic list's members: a spinner beside the words */
+.list-working { display: inline-flex; align-items: center; gap: 8px; }

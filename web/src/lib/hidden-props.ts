@@ -14,5 +14,10 @@ export const HIDDEN_PROPS: Record<string, string[]> = {
   lists: ['member_columns'],
   // the Preview tab (EmailTemplateCard)
   email_templates: ['body'],
-  emails: ['reply_token']
+  emails: ['reply_token'],
+  // the editor cards (DocumentTemplateEditor, AutomationCard, LandingPageCard)
+  // fetch and show these themselves; this list only hides the raw values
+  document_templates: ['draft_source', 'draft_queries', 'source', 'queries'],
+  automations: ['draft_source', 'source', 'draft_queries', 'queries', 'draft_config', 'config', 'draft_handoff', 'handoff'],
+  landing_pages: ['draft_html', 'html']
 };

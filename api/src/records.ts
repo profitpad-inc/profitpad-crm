@@ -201,7 +201,8 @@ export async function getRecord(
     else await attachAssociations(db, obj, principal, [record], associations);
     return record;
   }
-  throw notFound(`${obj.api_name} record ${id} not found`);
+  // keeps "not found" in the text: the record page looks for it to show its not-found state
+  throw notFound(`This ${obj.label_singular.toLowerCase()} was not found. It may have been deleted, or the address may be mistyped.`);
 }
 
 // Reads up to 100 records by id in one call. Merged ids resolve to their
@@ -432,8 +433,14 @@ async function planWrite(
 // Object-specific checks run before a create or update is planned, whatever
 // route the write comes from (forms check their custom HTML, see forms.ts).
 // A hook gets the incoming properties and the current row (null on create)
-// and returns the properties to write, or throws.
-type WriteHook = (client: pg.PoolClient, properties: Record<string, unknown>, existing: Record<string, unknown> | null) => Promise<Record<string, unknown>>;
+// and returns the properties to write, or throws. On create it also gets who
+// is creating it and the associations it is about to be made with (a call's
+// contact), so defaults can be filled in only where that person may write.
+export type CreateContext = { principal: Principal; associations: { object: string; id: string }[] };
+type WriteHook = (
+  client: pg.PoolClient, properties: Record<string, unknown>, existing: Record<string, unknown> | null,
+  create?: CreateContext
+) => Promise<Record<string, unknown>>;
 const writeHooks = new Map<string, WriteHook>();
 // a page address the user picked (slug): /p/quote/#acme-roof
 export const SLUG_RE = /^[a-z0-9](?:[a-z0-9-]{1,58}[a-z0-9])$/;
@@ -487,7 +494,7 @@ export async function createRecord(
     }
   }
   const hook = writeHooks.get(obj.api_name);
-  if (hook) properties = await hook(client, properties ?? {}, null);
+  if (hook) properties = await hook(client, properties ?? {}, null, { principal, associations });
   const plan = await planWrite(client, obj, principal, properties ?? {});
   const cols = plan.columns.map(quoteIdent).join(', ');
   const vals = plan.values.map((_, i) => `$${i + 1}`).join(', ');
@@ -520,7 +527,7 @@ export async function updateRecord(
      where t.${quoteIdent(obj.id_column)} = $1 and t.record_status in ('active', 'archived') and ${access} for update`,
     params
   );
-  if (rows.length === 0) throw notFound(`${obj.api_name} record ${id} not found`);
+  if (rows.length === 0) throw notFound(`This ${obj.label_singular.toLowerCase()} was not found. It may have been moved to the recycle bin, or you may not have access to edit it.`);
   // only the person who wrote a comment changes it, whatever the path
   if (obj.object_type_id === 'pc_0034' && rows[0].created_by !== principal.actor) {
     throw forbidden('only the person who wrote a comment can change it');
@@ -597,7 +604,7 @@ export async function assertAccessible(db: Db, obj: ObjectDef, principal: Princi
      where t.${quoteIdent(obj.id_column)} = any ($1) and t.record_status <> 'deleted' and ${access}`,
     params
   );
-  if (rows[0].n !== new Set(ids).size) throw notFound(`one or more ${obj.api_name} records not found`);
+  if (rows[0].n !== new Set(ids).size) throw notFound(`One or more of these ${obj.label_plural.toLowerCase()} were not found. They may have been deleted, or you may not have access to them.`);
 }
 
 // Whether the caller may edit this record: write scope, the role's edit
@@ -688,6 +695,6 @@ export async function assertUserAssociable(from: ObjectDef, toKey: string): Prom
 export async function objectForWrite(key: string): Promise<ObjectDef> {
   const reg = await getRegistry();
   const obj = reg.byKey.get(key);
-  if (!obj || obj.record_status !== 'active') throw notFound(`unknown object "${key}"`);
+  if (!obj || obj.record_status !== 'active') throw notFound(`The object "${key}" was not found. Check the name in the address.`);
   return obj;
 }

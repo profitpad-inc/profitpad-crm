@@ -39,6 +39,11 @@
 .view-tab-name:focus-visible, .view-tab-menu:focus-visible, .view-tab-add:focus-visible { outline-offset: -2px; }
 .view-tab-menu { margin-right: 6px; padding: 3px; }
 .view-tab-add { flex: none; margin-left: 4px; }
+/* dragging a tab to reorder: the tab being moved fades, a line marks where it lands */
+.view-tab[draggable='true'] { cursor: grab; }
+.view-tab.dragging { opacity: 0.45; }
+.view-tab.drop-before { box-shadow: inset 2px 0 0 var(--primary); }
+.view-tab.drop-after { box-shadow: inset -2px 0 0 var(--primary); }
 .view-tab-add svg { color: var(--primary); }
 
 /* toolbar, and the selection bar that takes its place (same height, so nothing jumps) */
@@ -80,6 +85,14 @@
 }
 .table-archived-chip svg { color: var(--muted-text); }
 .table-archived-chip:hover { border-color: var(--muted-text); }
+/* Reset view: shown only while the default tab no longer shows every record */
+.table-toolbar .table-reset { height: 32px; padding: 0 10px; gap: 6px; color: var(--muted-text); }
+.table-toolbar .table-reset.icon-only { width: 32px; padding: 0; justify-content: center; }
+.table-reset:hover:not(:disabled) { color: var(--text); }
+/* the tick by the column's current sort direction in its menu */
+.menu .menu-tick { margin-left: auto; color: var(--primary); }
+/* bulk edit: the note under the value keeps its line, so the buttons never jump */
+.bulk-edit-note { min-height: 1.5em; margin: 0; }
 
 .selection-bar {
   gap: 4px; padding: 0 4px 0 12px; border: 1px solid var(--primary-line); border-radius: var(--radius);
@@ -182,6 +195,13 @@ body.dg-moving .dg-grip { visibility: hidden; }
 .data-grid th.drop-after { box-shadow: inset -2px 0 0 var(--primary); }
 .data-grid th.lead-col.drop-before { box-shadow: inset 2px 0 0 var(--primary), inset -1px 0 0 var(--hairline); }
 .data-grid th.lead-col.drop-after { box-shadow: inset -2px 0 0 var(--primary); }
+
+/* numbers and money line up on the right; the header follows, its menu still at the edge.
+   An editable number keeps room for the pencil so it never covers the figure. */
+.data-grid td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.data-grid td.num.editable { padding-right: 36px; }
+.data-grid th.num .dg-sort { margin-left: auto; flex-direction: row-reverse; }
+.data-grid th.num .dg-head .menu-anchor { margin-left: 0; }
 
 /* body cells */
 .data-grid td.primary-cell .dg-name { color: var(--text); font-weight: 500; }
@@ -286,6 +306,20 @@ body.dg-moving .dg-grip { visibility: hidden; }
   .data-grid tbody tr:hover .dg-edit { visibility: visible; }
 }
 
+/* tablets and narrow windows (768 to 1100px): the page name never shrinks to "C…". The
+   header wraps instead, the buttons moving under the title, and the toolbar wraps too. */
+@media (min-width: 768px) {
+  .table-head { flex-wrap: wrap; row-gap: 10px; }
+  /* the title takes its full width and only gives way when it is wider than the whole row */
+  .table-title { flex: none; max-width: 100%; }
+  .table-head-actions { margin-left: auto; }
+}
+@media (min-width: 768px) and (max-width: 1100px) {
+  .table-head-actions { flex-wrap: wrap; }
+  .table-toolbar { flex-wrap: wrap; }
+  .table-toolbar .table-columns { margin-left: 0; }
+}
+
 @media (max-width: 767px) {
   .page.table-page { padding: 16px 16px 12px; }
   /* one row: title and count on the left (the count gives way first), Scan card and + on the right */
@@ -313,6 +347,20 @@ body.dg-moving .dg-grip { visibility: hidden; }
   /* a pinned first column narrow enough to leave room for the rest */
   .data-grid .lead-col { width: 44vw !important; min-width: 0 !important; max-width: 44vw !important; }
   .table-empty { padding: 40px 16px; }
+  /* touch targets: every toolbar control is at least 44px (the icons keep their size) */
+  .table-head-actions .btn { height: 44px; }
+  .table-head-actions .btn.icon-only { width: 44px; }
+  .table-toolbar .table-search-btn, .table-toolbar .table-filters-btn.icon-only, .table-toolbar .table-filters-clear,
+  .table-toolbar .table-more, .table-toolbar .table-reset.icon-only { height: 44px; min-width: 44px; }
+  .table-toolbar .table-search-btn, .table-toolbar .table-filters-btn.icon-only, .table-toolbar .table-filters-clear,
+  .table-toolbar .table-reset.icon-only { width: 44px; }
+  .table-toolbar .table-filters-btn.icon-only:has(.af-count) { width: auto; }
+  .table-search { height: 44px; }
+  .table-search .icon-btn { padding: 0; width: 44px; height: 44px; display: grid; place-items: center; margin-right: -4px; }
+  .selection-bar .btn.small { height: 44px; }
+  .view-tab-name { padding-top: 12px; padding-bottom: 13px; }
+  .view-tab-menu { padding: 0; width: 44px; height: 44px; display: grid; place-items: center; margin-right: 0; }
+  .view-tab-add { min-height: 44px; }
 
   .colpick { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); height: 70dvh; }
   .colpick-pane { padding: 14px 16px; }
@@ -327,8 +375,9 @@ body.dg-moving .dg-grip { visibility: hidden; }
    five of the view's columns as label and value. Tapping opens the record; while picking (the Select button or a
    long press) tapping picks it instead. Nothing is edited here: Edit all in the selection bar, or the record page. */
 .table-phone-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
-.table-phone-actions .btn { height: 32px; padding: 0 12px; }
-.table-phone-actions .btn.icon-only { width: 32px; padding: 0; justify-content: center; }
+/* 44px: touch targets on phones (the icons stay small) */
+.table-phone-actions .btn { height: 44px; padding: 0 12px; }
+.table-phone-actions .btn.icon-only { width: 44px; padding: 0; justify-content: center; }
 .table-phone-actions .btn.icon-only svg { color: var(--muted-text); }
 .menu .sort-current { color: var(--primary); font-weight: 500; }
 .sort-option-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

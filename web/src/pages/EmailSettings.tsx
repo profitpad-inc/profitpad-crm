@@ -7,6 +7,7 @@ import { confirmDialog } from '../components/confirm';
 import { EmailSubscriptionTypes } from '../components/EmailSubscriptionTypes';
 import { CheckCircle2, Circle, ExternalLink } from 'lucide-react';
 import '../email.css';
+import '../settings-access.css';
 
 // Settings → Email (admins): the Postmark server token, the default sender,
 // the reply domain, the mailing address, the marketing and transactional
@@ -124,8 +125,8 @@ export function EmailSettings() {
   }
 
   async function newSecret() {
-    const ok = await confirmDialog('Postmark will be refused until you paste both new webhook addresses into it. Make a new password?', {
-      title: 'New webhook password', confirmLabel: 'Make a new password'
+    const ok = await confirmDialog('The old password stops working at once: Postmark is refused, and deliveries, opens, bounces and replies stop coming back, until you paste both new webhook addresses into it. Make a new password?', {
+      title: 'New webhook password', confirmLabel: 'Make a new password', danger: true
     });
     if (ok) await put({ new_webhook_secret: true }, 'New webhook password made. Update both addresses in Postmark.');
   }
@@ -139,7 +140,7 @@ export function EmailSettings() {
 
   const description = 'Email goes out through Postmark: marketing campaigns on its broadcast stream, and one-to-one email (tests, sign-in links, notices) on its transactional stream. Deliveries, opens, clicks, bounces, unsubscribes and replies come back to the CRM.';
   if (!state || !draft) {
-    return <SettingsPage title="Postmark Email" description={description}>{error ? <div className="error">{error}</div> : <TableSkeleton rows={4} />}</SettingsPage>;
+    return <SettingsPage title="Sending email" description={description}>{error ? <div className="error">{error}</div> : <TableSkeleton rows={4} />}</SettingsPage>;
   }
 
   const dirty = draft.enabled !== state.enabled || draft.replies_enabled !== state.replies_enabled || FIELDS.some((f) => draft[f] !== (state[f] ?? ''))
@@ -151,14 +152,14 @@ export function EmailSettings() {
     marketing_footer: footerToSave(state, 'marketing', draft.marketing_footer),
     transactional_footer: footerToSave(state, 'transactional', draft.transactional_footer),
     ...Object.fromEntries(FIELDS.map((f) => [f, draft[f].trim() || null]))
-  }, 'Email settings saved.');
+  }, 'Sending email settings saved.');
 
   return (
     <SettingsPage
-      title="Postmark Email"
+      title="Sending email"
       description={description}
       actions={state.missing.length === 0
-        ? <><StatusPill tone="on">Ready</StatusPill> <button className="btn" disabled={busy} onClick={sendTest}>Send me a test</button></>
+        ? <><StatusPill tone="on">Ready</StatusPill> <button className="btn" disabled={busy} onClick={sendTest}>Send test email to me</button></>
         : <StatusPill tone={state.has_token ? 'pending' : 'off'}>{state.has_token ? 'Almost ready' : 'Not set up'}</StatusPill>}
     >
       {(state.missing.length > 0 || !state.mailing_address || (state.webhooks && !state.webhooks.done) || !state.last_webhook_at) && <SetupSteps state={state} />}
@@ -296,7 +297,7 @@ export function EmailSettings() {
         description={state.replies_enabled
           ? "Paste these into Postmark. The first goes on both the transactional and broadcast streams (Webhooks tab: Delivery, Bounce, Spam complaint, Open, Click, Subscription change); the second is the inbound stream's webhook. They include a password, so treat them as secrets."
           : "Paste this into Postmark, on both the transactional and broadcast streams (Webhooks tab: Delivery, Bounce, Spam complaint, Open, Click, Subscription change). It includes a password, so treat it as a secret. With replies on, an inbound webhook appears here too."}
-        actions={state.webhook_url ? <button className="btn" disabled={busy} onClick={newSecret}>New password</button> : undefined}
+        actions={state.webhook_url ? <button className="btn ghost danger-text" disabled={busy} onClick={newSecret}>New password</button> : undefined}
       >
         {state.webhook_url && state.inbound_url ? (
           <>

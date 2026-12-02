@@ -10,6 +10,7 @@ import { TRACKING_PARAMS } from '../lib/form-tracking';
 import { EmptyState, StatusPill } from './settings';
 import { Select } from './Select';
 import '../editors.css';
+import './form-builder.css';
 import { confirmDialog } from './confirm';
 
 // Form builder on a form's record page. Edits the form's definition (see
@@ -68,7 +69,14 @@ function parse(raw: unknown): Definition {
     const d = typeof raw === 'string' ? JSON.parse(raw) : null;
     if (d && Array.isArray(d.fields)) {
       return {
-        fields: d.fields as Field[],
+        // a property field saved without its key (written straight to the
+        // record, not through the builder or MCP) gets the key the API gives
+        // it anyway (readDefinition in api/src/forms.ts), so it is not shown
+        // as a broken row
+        fields: (d.fields as Field[]).map((f) =>
+          f && typeof f === 'object' && !f.name && f.property?.name && (f.property.object === 'contacts' || f.property.object === 'tickets')
+            ? { ...f, name: `${f.property.object === 'contacts' ? 'contact' : 'ticket'}_${f.property.name}` }
+            : f),
         submit_label: d.submit_label ?? 'Submit',
         success_message: d.success_message ?? 'Thanks, your answers were sent.'
       };
@@ -102,6 +110,11 @@ const optionsOf = (p: Property) =>
 function slug(label: string): string {
   return label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').replace(/^(\d)/, 'q_$1').slice(0, 50) || 'question';
 }
+
+// A field the builder cannot read: saved without a key or a type (old or
+// hand-made data), or with a type this builder does not know. It is shown as
+// a row to remove, never as a blank row or "undefined".
+const isBroken = (f: Field) => !f.name || !f.type || !(f.type in TYPE_LABELS);
 
 const visibilityOf = (f: Field): Visibility => (f.hidden ? 'fixed' : f.from_url ? 'url' : 'asked');
 const isContactEmail = (f: Field) => f.property?.object === 'contacts' && f.property.name === 'email';
@@ -154,7 +167,7 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
   const resolved = (f: Field): Field => {
     const p = propOf(f);
     const out = p?.type === 'dropdown' ? { ...f, options: optionsOf(p) } : f;
-    // the preview offers labels on fields not saved yet, as the live form will
+    // marked labelable as the live form will be (custom HTML may carry its own label control)
     return p?.type === 'email' || p?.type === 'phone' ? { ...out, can_label: true } : out;
   };
 
@@ -248,7 +261,7 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
       const out = await api<Definition>('PUT', `/v1/objects/forms/${record.id}/definition`, def);
       setDef(parse(JSON.stringify(out)));
       setDirty(false);
-      setSaved('Saved. The live form uses it right away.');
+      setSaved(live ? 'Saved. The live form uses it right away.' : 'Saved. Publish the form to make it live.');
       onSaved({ ...base, properties: { ...base.properties, definition: JSON.stringify(out) } });
       toast('Saved');
     } catch (err) {
@@ -280,6 +293,9 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
 
   const used = new Set(def.fields.filter((f) => f.property).map((f) => `${f.property!.object}.${f.property!.name}`));
   const status = Array.isArray(record.properties.status) ? record.properties.status[0] : record.properties.status;
+  // live: published and reachable (it has a public key); published with no key yet is not live
+  const hasKey = typeof record.properties.public_key === 'string' && !!record.properties.public_key;
+  const live = status === 'published' && hasKey;
 
   return (
     <div className="ed-sheet form-builder">
@@ -287,7 +303,7 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
         <div className="ed-head-text">
           <h2>Form</h2>
           <div className="ed-head-meta">
-            {status === 'published' ? <StatusPill tone="on">Live</StatusPill> : <StatusPill tone="warn">Not live</StatusPill>}
+            {live ? <StatusPill tone="on">Live</StatusPill> : status === 'published' ? <StatusPill tone="warn">Published, no link yet</StatusPill> : <StatusPill tone="warn">Not live</StatusPill>}
             <span>{def.fields.length === 1 ? '1 field' : `${def.fields.length} fields`}</span>
           </div>
         </div>
@@ -300,9 +316,11 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
         </div>
       </header>
 
-      {(status !== 'published' || error || (saved && !dirty)) && (
+      {(!live || error || (saved && !dirty) || (live && dirty)) && (
         <div className="ed-notices">
           {status !== 'published' && <p className="ed-note">The form is not live until it is published (Publish in the Public form card).</p>}
+          {status === 'published' && !hasKey && <p className="ed-note">The form is published but has no page address yet. Make one in the Public form card to host or embed it.</p>}
+          {live && dirty && <p className="ed-note">This form is live: saving changes the public form at once.</p>}
           {error && <div className="error">{error}</div>}
           {saved && !dirty && <p className="ed-note">{saved}</p>}
         </div>
@@ -330,7 +348,7 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
 
       {preview ? (
         <Preview
-          def={{ ...def, fields: def.fields.filter((f) => !f.hidden).map(resolved) }}
+          def={{ ...def, fields: def.fields.filter((f) => !f.hidden && !isBroken(f)).map(resolved) }}
           html={dirty ? null : html}
           name={publicName.trim() || textOf(record.properties.name)}
           description={description.trim() || null}
@@ -395,7 +413,23 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
               </EmptyState>
             ) : (
               <ol className="ed-items">
-                {def.fields.map((f, i) => (
+                {def.fields.map((f, i) => isBroken(f) ? (
+                  <li key={`broken-${i}`} className="ed-item has-error broken">
+                    <div className="ed-item-head">
+                      <span className="ed-item-num" aria-hidden="true">{i + 1}</span>
+                      <span className="ed-item-title">
+                        <span className="ed-item-text">
+                          <span className="ed-item-label">{f.label || 'Untitled field'}</span>
+                          <span className="ed-item-kind">Cannot be shown on the form</span>
+                        </span>
+                      </span>
+                      <span className="ed-item-actions">
+                        <button className="icon-btn danger" onClick={() => remove(f)} aria-label="Remove field"><Trash2 size={14} /></button>
+                      </span>
+                    </div>
+                    <div className="error ed-item-error">This field's property no longer exists, so visitors never see it. Remove the field.</div>
+                  </li>
+                ) : (
                   <FieldRow
                     key={f.name}
                     field={resolved(f)}

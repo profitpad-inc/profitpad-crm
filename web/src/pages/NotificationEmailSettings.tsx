@@ -7,6 +7,8 @@ import { SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton, t
 import { Select } from '../components/Select';
 import { Modal } from '../components/ui';
 import { useUrlSearch } from '../lib/use-url-search';
+import { ServerNotes } from '../components/ServerNotes';
+import '../settings-access.css';
 
 // Settings → Notification emails (admins, migration 0099): the system address
 // internal notifications come from (e.g. noreply@), sent through the Google or
@@ -84,7 +86,7 @@ export function NotificationEmailSettings() {
   return (
     <SettingsPage
       title="Notification emails"
-      description="Emails the CRM sends to its users from one system address: when someone @mentions them in a note or a comment, when a task is assigned to them, invites to sign in, and from automations through the API."
+      description="Emails the CRM sends to its own users, not to contacts: when someone mentions them in a note or a comment, when a task is assigned to them, invites to sign in, and emails from automations. They all come from one system address set up here."
     >
       {error && <div className="error">{error}</div>}
       {!state && !error && <TableSkeleton rows={3} />}
@@ -164,16 +166,26 @@ function SenderCard({ state, onSaved }: { state: State; onSaved: (s: State) => v
       title="System sender"
       actions={pill}
       description={postmark ? <>
-        Sent through Postmark's transactional stream, set up in <Link to="/settings/email">Postmark Email</Link>. The From address must be on a domain confirmed in Postmark; no mailbox or alias is needed.
+        Sent through Postmark's transactional stream, set up in <Link to="/settings/email">Sending email</Link>. The From address must be on a domain confirmed in Postmark; no mailbox or alias is needed.
       </> : <>
-        The Google or Microsoft service account from <Link to="/settings/mailboxes">Mailboxes</Link> sends as a real mailbox: a licensed user (for example noreply@ itself), or a user that has the system address as an alias.
-        On Google, add the alias in that user's Gmail settings (Accounts, Send mail as). On Microsoft, add it as an email alias of the user and turn on Send from aliases in Mailboxes (Exchange must allow SendFromAliasesEnabled).
+        The address these emails come from, such as noreply@. They are sent through your Google or Microsoft setup in <Link to="/settings/mailboxes">Mailboxes</Link>.
       </>}
     >
+      {!postmark && (
+        <ServerNotes summary="Setup steps">
+          <p>The service account sends as a real mailbox: a licensed user (for example noreply@ itself), or a user that has the system address as an alias.</p>
+          <p>On Google, add the alias in that user's Gmail settings (Accounts &gt; Send mail as). On Microsoft, add it as an email alias of the user and turn on Send from aliases in <Link to="/settings/mailboxes">Mailboxes</Link> (Exchange must allow <code>SendFromAliasesEnabled</code>).</p>
+        </ServerNotes>
+      )}
       {error && <div className="error">{error}</div>}
-      {!postmark && ready.length === 0 && <div className="callout warn">Set up Google or Microsoft in <Link to="/settings/mailboxes">Mailboxes</Link> first, or send through Postmark.</div>}
-      {postmark && state.postmark.problem && <div className="callout warn">{state.postmark.problem}. <Link to="/settings/email">Open Email settings</Link></div>}
-      {!state.ui_url_set && <div className="callout warn">UI_URL is not set on the server, so the buttons in the emails link to a path only. Set it to the address people sign in at.</div>}
+      {!postmark && ready.length === 0 && <div className="callout warn"><span>Set up Google or Microsoft in <Link to="/settings/mailboxes">Mailboxes</Link> first, or send through Postmark.</span></div>}
+      {postmark && state.postmark.problem && <div className="callout warn"><span>{state.postmark.problem}. <Link to="/settings/email">Open Sending email</Link></span></div>}
+      {!state.ui_url_set && (
+        <div className="callout warn">
+          The buttons in these emails can't link to the CRM yet, because the server doesn't know its own web address. Ask whoever runs your server to set it.
+          <ServerNotes><p>Set <code>UI_URL</code> in the install settings (<code>.env</code>) to the address people sign in at, then restart the CRM.</p></ServerNotes>
+        </div>
+      )}
       {s?.status === 'error' && s.last_error && !test && <div className="callout warn">Last test: {s.last_error}</div>}
 
       <SettingRow label="Sending" hint={s ? 'Turn off to stop every notification email. Ones caused while it is off are not sent later.' : 'Save the sender below first.'}>
@@ -182,7 +194,7 @@ function SenderCard({ state, onSaved }: { state: State; onSaved: (s: State) => v
       <SettingRow label="Invite new users" hint="Emails each new user an invite to sign in when their user is created with an email address. Admins can also send one from Users.">
         <label><input type="checkbox" role="switch" checked={!!s?.invite_new_users} disabled={busy || !s} onChange={(e) => put({ invite_new_users: e.target.checked }, e.target.checked ? 'New users will get an invite.' : 'New users will not get an invite.')} /> {s?.invite_new_users ? 'On' : 'Off'}</label>
       </SettingRow>
-      <SettingRow label="Send through" hint={postmark ? 'Postmark, from Settings > Postmark Email.' : 'The Google or Microsoft service account from Settings > Mailboxes.'}>
+      <SettingRow label="Send through" hint={postmark ? 'Postmark, from Settings > Sending email.' : 'The Google or Microsoft service account from Settings > Mailboxes.'}>
         <Select value={via} onChange={(v) => { setVia(v as Via); if (v === 'postmark' && !fromAddress.trim() && state.postmark.from_address) setFromAddress(state.postmark.from_address); }} aria-label="Send through">
           <option value="mailbox">Google or Microsoft (Mailboxes)</option>
           <option value="postmark">Postmark (Email)</option>
@@ -207,10 +219,10 @@ function SenderCard({ state, onSaved }: { state: State; onSaved: (s: State) => v
       </div>
 
       {s && (
-        <SettingRow label="Send a test" htmlFor="ne-test" hint="Sends one email now and checks the From address is allowed. Works while sending is off.">
+        <SettingRow label="Send test email" htmlFor="ne-test" hint="Sends one email now and checks the From address is allowed. Works while sending is off.">
           <div className="key-row">
             <input id="ne-test" type="text" inputMode="email" autoCapitalize="none" value={testTo} placeholder={me.user?.email ?? 'you@example.com'} onChange={(e) => setTestTo(e.target.value)} />
-            <button className="btn" disabled={busy || dirty} onClick={runTest}>{busy ? 'Sending…' : 'Send test'}</button>
+            <button className="btn" disabled={busy || dirty} onClick={runTest}>{busy ? 'Sending…' : 'Send test email'}</button>
           </div>
           {test && (test.ok
             ? <div className="callout">Sent to {test.to}. Check that inbox (and its spam folder).</div>

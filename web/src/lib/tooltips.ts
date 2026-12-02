@@ -64,8 +64,22 @@ export function installTooltips(): void {
     target = null;
   };
 
+  // Touch screens get no tooltips: a tap there is reported as a hover too, so
+  // the bubble stayed on screen over whatever came next (the phone drawer's
+  // first row, a menu). A device that cannot hover (hover: none) never shows
+  // one, and any touch or pen pointer hides a showing one.
+  const noHover = window.matchMedia?.('(hover: none)');
   document.addEventListener('pointerover', (e) => {
-    if (e.pointerType !== 'mouse') return;
+    if (e.pointerType !== 'mouse' || noHover?.matches) {
+      dismiss();
+      return;
+    }
+    // the pointer moving onto a frame (a view, a preview) is about to leave this
+    // document, which then hears nothing more from it
+    if ((e.target as Element | null)?.tagName === 'IFRAME') {
+      dismiss();
+      return;
+    }
     const el = (e.target as Element | null)?.closest?.('[title], [data-tip]') as HTMLElement | SVGElement | null;
     if (el === target) return;
     const wasShowing = !tip.hidden || Date.now() < warmUntil;
@@ -84,9 +98,31 @@ export function installTooltips(): void {
     hide();
   }, true);
 
-  const dismiss = () => { if (target) { hide(); warmUntil = 0; } };
+  function dismiss() { if (target) { hide(); warmUntil = 0; } }
   document.addEventListener('pointerdown', dismiss, true);
   document.addEventListener('keydown', dismiss, true);
   document.addEventListener('scroll', dismiss, true);
   window.addEventListener('blur', dismiss);
+  // a page change (Back, Forward) or the element going away or being hidden
+  // under the pointer (a menu closing, the page re-rendering) takes the
+  // tooltip with it instead of leaving it floating over the next page
+  window.addEventListener('popstate', dismiss);
+  // the pointer leaving the window (or going into a frame, which some browsers
+  // report the same way): a pointerout with nowhere it went to
+  document.addEventListener('pointerout', (e) => { if (!e.relatedTarget) dismiss(); }, true);
+  // the app moving to another page by a link or code (the router's pushState
+  // and replaceState fire no event of their own); a change to the query alone
+  // (a search box, a tab) leaves the tooltip be
+  for (const name of ['pushState', 'replaceState'] as const) {
+    const original = history[name];
+    history[name] = function (this: History, ...args: Parameters<History['pushState']>) {
+      const before = window.location.pathname;
+      const result = original.apply(this, args);
+      if (window.location.pathname !== before) dismiss();
+      return result;
+    };
+  }
+  window.setInterval(() => {
+    if (target && !tip.hidden && (!target.isConnected || target.getClientRects().length === 0)) dismiss();
+  }, 400);
 }

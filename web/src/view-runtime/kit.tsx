@@ -16,7 +16,7 @@ import type { FilterField, FilterGroup } from '../lib/filters';
 import { decodeEntries, encodeEntries, entriesOf, labelText } from '../lib/multi-values';
 import { PhoneInput as BasePhoneInput, type PhoneResult, type PhoneSource } from '../components/PhoneInput';
 import { decorateRegions, type PhoneRegions, type RawPhoneRegions } from '../public/phone-regions';
-import { dateTimeFmt, friendlyDate } from '../lib/date-format';
+import { dateTimeFmt, formatCompactNumber, friendlyDate, friendlyMonth, relativeTime } from '../lib/date-format';
 import { displayPhone } from '../lib/phone-display';
 import { usePinElement } from '../lib/pin-editor';
 import { enterToNext, shiftEnterUp, submitShortcut, SUBMIT_KEYS } from '../lib/field-keys';
@@ -418,6 +418,20 @@ export function formatDateTime(v: unknown): string {
   return Number.isNaN(d.getTime()) ? String(v) : dateTimeFmt.format(d);
 }
 
+// Chart rows with the missing days, weeks or months of a date axis added
+// (values null, so a line breaks there). LineChart and AreaChart do it by
+// themselves; this is for other charts and for tables.
+export { fillDateGaps } from './charts';
+
+// A month as the CRM writes it: "2026-07" (or a date in it) as "Jul 2026".
+export const formatMonth = (v: unknown): string => friendlyMonth(v === null || v === undefined ? '' : (v as string | number | Date));
+
+// A short number for chart axes: 1500 as "1.5K", 38000 as "38K".
+export const formatCompact = (v: unknown): string => formatCompactNumber(v);
+
+// How long ago a datetime was: "5 minutes ago", "in 3 days", the date past a week.
+export const formatRelative = (v: unknown): string => relativeTime(v === null || v === undefined ? '' : (v as string | number | Date));
+
 // A stored phone number (+18882345678ext9) as the CRM shows it: +1 888-234-5678 ext9.
 export function formatPhone(v: unknown): string {
   return v === null || v === undefined || v === '' ? '' : displayPhone(String(v));
@@ -791,9 +805,13 @@ export interface Column<Row> {
 
 export type ColumnFormat = 'date' | 'datetime' | 'phone' | 'email' | 'number' | 'money' | 'percent';
 
+// an empty value: one muted dash, as in the CRM (EmptyValue in components/settings.tsx)
+const EMPTY_DASH = '\u2013';
+const emptyDash = () => <span className="muted empty-value">{EMPTY_DASH}</span>;
+
 function formatCell(row: Record<string, any>, key: string, format: ColumnFormat | undefined, full = false): ReactNode {
   const v = row[key];
-  if (v === null || v === undefined || v === '') return <span className="muted">--</span>;
+  if (v === null || v === undefined || v === '') return emptyDash();
   if (format === 'phone' || format === 'email') {
     const first = format === 'phone' ? formatPhone(v) : String(v);
     const all = row[key + '__all'];
@@ -881,8 +899,8 @@ function SortMenu<Row>({ columns, current, onPick }: { columns: Column<Row>[]; c
   );
 }
 
-// a render that gives nothing shows "--", like an empty value
-const orDash = (n: ReactNode) => (n === null || n === undefined || n === false || n === '' ? <span className="muted">--</span> : n);
+// a render that gives nothing shows a dash, like an empty value
+const orDash = (n: ReactNode) => (n === null || n === undefined || n === false || n === '' ? emptyDash() : n);
 
 // first and last name repeat the title on a card, so cards leave them out (as the CRM's do)
 const CARD_NAME_PARTS = new Set(['first_name', 'last_name']);
@@ -1028,7 +1046,7 @@ export function Table<Row extends Record<string, any>>({
         if (!c.render) return cellCopyText(r, c.key, c.format);
         const td = body?.rows[selBox.r0 + i]?.cells[selBox.c0 + k + offset];
         const t = (td?.innerText ?? '').trim();
-        return t === '--' ? '' : t;
+        return t === EMPTY_DASH || t === '--' ? '' : t;
       }).map(tsvField).join('\t'));
       const text = lines.join('\n');
       e.preventDefault();
@@ -1612,7 +1630,7 @@ export function PropertyField({ label, description, type = 'text', value, option
                 </tr>
               ))}
             </tbody></table>
-          ) : text === '' ? <span className="muted">--</span>
+          ) : text === '' ? emptyDash()
             : type === 'longtext' ? <Markdown text={text} /> : text}
         </div>
       )}

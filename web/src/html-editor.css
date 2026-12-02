@@ -34,3 +34,8 @@
   .html-editor-pane .code-editor, .html-editor-preview { min-height: 220px; }
 }
 .html-editor-tools .btn.small { display: inline-flex; align-items: center; gap: 4px; }
+
+/* Light or Dark for one preview box (email signatures) */
+.html-scheme { align-self: flex-start; }
+.html-editor-label-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.html-editor-label-row .html-scheme { align-self: center; text-transform: none; letter-spacing: 0; }

@@ -1,6 +1,6 @@
 import { StrictMode, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Navigate, Outlet, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Link, Navigate, Outlet, Route, Routes } from 'react-router-dom';
 import '@fontsource/inter/400.css';
 import '@fontsource/inter/500.css';
 import '@fontsource/inter/600.css';
@@ -32,8 +32,10 @@ import { SignedInAsBanner } from './components/SignedInAsBanner';
 import { StrictModeBanner } from './components/StrictModeBanner';
 import { StrictContentPolicy } from './components/StrictContentPolicy';
 import { IdleSignOut } from './components/IdleSignOut';
+import { UnsavedGuard } from './components/UnsavedGuard';
 import { applyMode, getColorMode, resolveMode } from './lib/theme';
 import { Loading } from './components/Loading';
+import { EmptyState } from './components/settings';
 
 // Desktop: sidebar rail on the left. Phone: bottom bar, with the full menu
 // in a hamburger drawer on the home page.
@@ -50,6 +52,7 @@ function Layout() {
           <StrictModeBanner />
           <StrictContentPolicy />
           <IdleSignOut />
+          <UnsavedGuard />
           <Crumbs mobile={mobile} />
           <main className="main">
             <Outlet />
@@ -68,6 +71,17 @@ let startPageUsed = false;
 
 // / : the home page, or on opening the CRM at its bare address, the menu's start page when there is one
 // this user can open (else Home)
+// an address the CRM has no page for (a mistyped or outdated one)
+function NotFound() {
+  return (
+    <div className="page">
+      <EmptyState title="This page does not exist" action={<Link className="btn" to="/">Go to Home</Link>}>
+        The address may be mistyped, or the page may have moved.
+      </EmptyState>
+    </div>
+  );
+}
+
 function StartPage() {
   const { landing, objectByName, customViews } = useApp();
   const target = !startPageUsed && OPENED_AT === '/' && landing.type !== 'home' ? navLink(landing, objectByName, customViews)?.to : undefined;
@@ -114,7 +128,7 @@ function App() {
           {/* the old mock dashboard became the Reporting custom view */}
           <Route path="reporting" element={<Navigate to="/view/#reporting" replace />} />
           <Route path="settings/*" element={<Settings />} />
-          <Route path="*" element={<Navigate to="/" replace />} />
+          <Route path="*" element={<NotFound />} />
         </Route>
       </Routes>
     </AppProvider>
