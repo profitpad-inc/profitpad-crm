@@ -37,11 +37,13 @@ import { OptionListSettings } from './OptionListSettings';
 import { AssociationLabelSettings } from './AssociationLabelSettings';
 import { AddressSettings } from './AddressSettings';
 import { EmailSettings } from './EmailSettings';
-import { BookOpen, Calculator, History, Inbox, ListChecks, Lock, PlugZap, Repeat, Send, Tags, Video, Workflow } from 'lucide-react';
+import { BookOpen, Calculator, History, Inbox, Keyboard, ListChecks, Lock, PlugZap, Repeat, Send, Signature, Tags, Video, Workflow } from 'lucide-react';
+import { SigningFlowSettings } from './SigningFlowSettings';
 import { AutomationSettings } from './AutomationSettings';
 import { ConnectionSettings } from './ConnectionSettings';
 import { InboundWebhookSettings } from './InboundWebhookSettings';
 import { SnippetSettings } from './SnippetSettings';
+import { KeyboardShortcutSettings } from './KeyboardShortcutSettings';
 import { KnowledgeSettings } from './KnowledgeSettings';
 import { MailboxSettings } from './MailboxSettings';
 import { MeetingSettings } from './MeetingSettings';
@@ -66,7 +68,8 @@ const GROUPS: { label: string; links: SettingsLink[] }[] = [
     { path: '', label: 'Account', icon: <User size={16} />, gate: 'all', element: <Account /> },
     { path: 'connected-apps', label: 'Connected apps', icon: <Plug size={16} />, gate: 'all', element: <ConnectedApps /> },
     { path: 'calendars', label: 'Calendars', icon: <CalendarDays size={16} />, gate: 'user', element: <CalendarSettings /> },
-    { path: 'snippets', label: 'Snippets', icon: <Hash size={16} />, gate: 'all', element: <SnippetSettings /> }
+    { path: 'snippets', label: 'Snippets', icon: <Hash size={16} />, gate: 'all', element: <SnippetSettings /> },
+    { path: 'keyboard-shortcuts', label: 'Keyboard shortcuts', icon: <Keyboard size={16} />, gate: 'all', element: <KeyboardShortcutSettings /> }
   ] },
   { label: 'Workspace', links: [
     { path: 'navigation', label: 'Navigation menus', icon: <PanelLeft size={16} />, gate: 'nav', element: <NavSettings /> },
@@ -79,7 +82,8 @@ const GROUPS: { label: string; links: SettingsLink[] }[] = [
     { path: 'calculations', label: 'Calculations', icon: <Calculator size={16} />, gate: ['properties'], element: <CalculationSettings /> },
     { path: 'currencies', label: 'Currencies', icon: <Coins size={16} />, gate: 'admin', element: <CurrencySettings /> },
     { path: 'imports', label: 'Imports and exports', icon: <History size={16} />, gate: 'all', element: <ImportHistory /> },
-    { path: 'automations', label: 'Automations', icon: <Workflow size={16} />, gate: 'automations', element: <AutomationSettings /> }
+    { path: 'automations', label: 'Automations', icon: <Workflow size={16} />, gate: 'automations', element: <AutomationSettings /> },
+    { path: 'signing-flows', label: 'Signing flows', icon: <Signature size={16} />, gate: 'admin', element: <SigningFlowSettings /> }
   ] },
   { label: 'People and access', links: [
     { path: 'users', label: 'Users', icon: <Users size={16} />, gate: ['users', 'roles'], element: <UserSettings /> },

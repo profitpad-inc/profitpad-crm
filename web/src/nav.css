@@ -46,5 +46,18 @@
 .shortcuts-group h3 { font-size: 13px; font-weight: 500; color: var(--muted-text); margin: 0 0 6px; }
 .shortcuts-group dl { margin: 0; }
 .shortcuts-row { display: flex; align-items: center; gap: 16px; padding: 6px 0; border-bottom: 1px solid var(--hairline); }
-.shortcuts-row dt { display: flex; gap: 4px; width: 110px; flex: none; }
+.shortcuts-row dt { display: flex; align-items: center; gap: 4px; width: 140px; flex: none; }
 .shortcuts-row dd { margin: 0; }
+
+/* Settings > Keyboard shortcuts: key caps (as in the "?" sheet) and the box that records keys */
+.key-caps { display: inline-flex; align-items: center; gap: 4px; }
+.key-caps kbd, .key-capture kbd, .settings-head kbd, .empty-state kbd {
+  font: inherit; font-size: 12px; font-weight: 500; padding: 1px 6px; min-width: 22px; text-align: center; display: inline-block;
+  border: 1px solid var(--border); border-bottom-width: 2px; border-radius: var(--radius-sm); background: var(--page-background); color: var(--text);
+}
+.key-capture {
+  display: flex; align-items: center; gap: 4px; width: 100%; min-height: 36px; padding: 6px 10px; text-align: left; cursor: text;
+  font: inherit; color: var(--text); background: var(--page-background); border: 1px solid var(--control-edge); border-radius: var(--radius-sm);
+}
+.key-capture:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.key-capture[aria-invalid='true'] { border-color: var(--danger); }

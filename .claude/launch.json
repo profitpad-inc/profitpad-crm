@@ -490,6 +490,40 @@
         "--strictPort"
       ],
       "port": 5251
+    },
+    {
+      "name": "api-shortcuts-preview",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "PGHOST=127.0.0.1",
+        "PGPORT=5547",
+        "PGUSER=pc_migrator",
+        "PGDATABASE=profitpad_crm_db",
+        "PORT=3091",
+        "UI_URL=http://localhost:5261",
+        "npm",
+        "--prefix",
+        "api",
+        "start"
+      ],
+      "port": 3091
+    },
+    {
+      "name": "web-shortcuts-preview",
+      "runtimeExecutable": "env",
+      "runtimeArgs": [
+        "API_URL=http://127.0.0.1:3091",
+        "npm",
+        "--prefix",
+        "web",
+        "run",
+        "dev",
+        "--",
+        "--port",
+        "5261",
+        "--strictPort"
+      ],
+      "port": 5261
     }
   ]
 }

@@ -32,6 +32,7 @@ import {
   pageStats, pageSummary, publishPage, renderPage, restoreVersion, revertPageDraft, revokePreviewLink, savePageDraft, unpublishPage,
   updatePageSettings, uploadAsset, type LandingPageRow
 } from './landing-pages.js';
+import { registerSigningTools } from './signing-mcp.js';
 import { archiveForm, createForm, listBookingPages, listForms, setFormPublished } from './form-tools.js';
 import {
   createTemplate, listTemplates, loadTemplate, pdfPages, publishTemplate, renderPdf, renderScreenshot, renderTemplate, requireTemplateAdmin,
@@ -730,6 +731,8 @@ export function buildServer(p: Principal, icons: { src: string; mimeType: string
   registerListTools(server, p);
   // automations: anyone whose roles can view them (pc_0065, migration 0179)
   if (!p.permissions || p.permissions.objects.get('pc_0065')?.read) registerAutomationTools(server, p);
+  // document signing: anyone whose roles can view signing requests (pc_0067, migration 0192)
+  if (!p.permissions || p.permissions.objects.get('pc_0067')?.read) registerSigningTools(server, p);
   registerDisplayTools(server, p, SERVER_TITLE);
   if (p.scopes.has('schema')) registerAdminTools(server, p, req);
   if (isAdmin(p)) registerSetupTools(server, p, req);
@@ -1061,7 +1064,7 @@ function registerAdminTools(server: McpServer, p: Principal, req?: FastifyReques
     inputSchema: z.object({
       client_request_id: clientRequestIdArg,
       name: z.string(),
-      object: z.enum(['quotes']).optional().describe('Default quotes'),
+      object: z.enum(['quotes', 'signing_requests']).optional().describe('Default quotes. signing_requests: a document sent for signature (see docs/signing.md for answers and signers in Liquid)'),
       description: z.string().optional(),
       source: z.string().optional(),
       queries: sourcesArg,
@@ -1352,14 +1355,15 @@ function registerAdminTools(server: McpServer, p: Principal, req?: FastifyReques
 
   server.registerTool('create_form', {
     title: 'Create form',
-    description: `Creates a CRM form as a draft, to embed in a landing page. definition: {"fields": [...], "submit_label": "Send", "success_message": "Thanks!"}. A field: {"name": "email" (lowercase, digits, _), "label": "Work email", "type": text|textarea|number|select|multiselect|checkbox|date|datetime, "required": true, "placeholder"?, "help"?, "options"? [{"value","label"}] for select/multiselect, "format"? email|phone|url|regex with "pattern", "property"? {"object": "contacts"|"tickets", "name": "<property api_name>"} to fill a CRM property (use describe_object; contact properties update or create a contact by email, so include contacts.email), "hidden"? true with "value" (a fixed value, e.g. lead source), "from_url"? true (filled only from the page address's query parameter of the same name)}. Fields filling a property take its type. slug sets the key used in the embed (else a random key). A draft form shows in a landing page's draft and previews (with a "Draft form" notice) but cannot be sent, and does not show on a published page: ask the user, then publish_form.`,
+    description: `Creates a CRM form as a draft, to embed in a landing page. definition: {"fields": [...], "submit_label": "Send", "success_message": "Thanks!"}. A field: {"name": "email" (lowercase, digits, _), "label": "Work email", "type": text|textarea|number|select|multiselect|checkbox|date|datetime, "required": true, "placeholder"?, "help"?, "options"? [{"value","label"}] for select/multiselect, "format"? email|phone|url|regex with "pattern", "property"? {"object": "contacts"|"tickets", "name": "<property api_name>"} to fill a CRM property (use describe_object; contact properties update or create a contact by email, so include contacts.email), "hidden"? true with "value" (a fixed value, e.g. lead source), "from_url"? true (filled only from the page address's query parameter of the same name)}. Fields filling a property take its type. slug sets the key used in the embed (else a random key). form_type (default custom) makes a CSAT survey (1 to 5 satisfaction) or an NPS survey (0 to 10 likely to recommend) instead; it can never change later. For a survey, leave definition out to get the standard one (score question, comment box, contact Email), or give one with "survey": {"type": "csat"|"nps", "resurvey_days"?: days before the same contact is asked again, default 90 for NPS and 0 for CSAT} whose first field is {"name": "score", "type": "rating", "label": "<question>", "style"?: numbers|stars|faces (CSAT), "low_label"?, "high_label"?}; a field named "comment" fills the answer's Comment, other fields can show only for low scores with conditions [{"field": "score", "operator": "is_at_most", "value": "6"}], and it needs the contacts.email field (skipped when the survey is opened from a personal link). Surveys are sent by email with personal links: {{ survey.<slug>.buttons }} (one-click score buttons) or {{ survey.<slug>.url }} in email campaign templates, or POST /v1/objects/forms/<id>/survey-link {contact_id, about?: {object, id}} from automations (see automations_guide). Low scores are followed up with an automation (record trigger on form_submissions, score_group detractor or dissatisfied), not by the form. A draft form shows in a landing page's draft and previews (with a "Draft form" notice) but cannot be sent, and does not show on a published page: ask the user, then publish_form.`,
     inputSchema: z.object({
       client_request_id: clientRequestIdArg,
       name: z.string(),
       public_name: z.string().optional().describe('Heading visitors see on the form; when empty the name is shown'),
       slug: z.string().optional().describe('Form address, used as the embed key: lowercase letters, digits, dashes, 3 to 60'),
       description: z.string().optional().describe('For the team'),
-      definition: z.record(z.string(), z.unknown())
+      form_type: z.enum(['custom', 'csat', 'nps']).optional().describe('custom (default), csat or nps; cannot change later'),
+      definition: z.record(z.string(), z.unknown()).optional().describe('Required for a custom form; optional for a survey')
     }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     scopeChallenge: requireScopes('read', 'write')

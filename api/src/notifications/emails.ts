@@ -35,7 +35,7 @@ const RETRY_AFTER_MS = [60_000, 5 * 60_000];
 const KEEP_DAYS = 90;
 const EXCERPT = 300;
 
-export type Kind = 'mention' | 'task_assigned' | 'invite' | 'api' | 'test' | 'sign_in_as';
+export type Kind = 'mention' | 'task_assigned' | 'invite' | 'api' | 'test' | 'sign_in_as' | 'signing';
 export type Status = 'queued' | 'sending' | 'sent' | 'failed' | 'skipped';
 
 // How notifications go out: a Mailboxes service account, or Postmark.
@@ -444,6 +444,36 @@ export async function queueSignInAs(p: Principal, user: { id: string; email: str
     wake();
   } catch {
     // the security log already records the sign in
+  }
+}
+
+// Signing requests (migration 0192, signing.ts): answers to review, a CRM
+// user's turn to sign, and completed or declined notices, to one user. Sent
+// while notification emails are on (no per-user setting yet). Never throws:
+// the signing step that caused it has already happened.
+export async function queueSigningNotice(userId: string | null, o: { requestId: string; subject: string; text: string; details?: [string, string][]; linkLabel?: string }): Promise<void> {
+  try {
+    if (!userId) return;
+    const sender = await loadSender();
+    if (!sender?.enabled) return;
+    const { rows } = await pool.query(
+      `select email -> 0 ->> 'value' as email from crm.pc_0000
+       where pc_0000_id = $1 and record_status = 'active' and not coalesce(status, '{}') @> '{deactivated}'`,
+      [userId]
+    );
+    const to = rows[0]?.email as string | undefined;
+    if (!to || !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to)) return;
+    const subject = o.subject.replace(/[\r\n]+/g, ' ').slice(0, 300);
+    const link = `/objects/signing_requests/${o.requestId}`;
+    const html = layout({ heading: subject, bodyHtml: textToHtml(o.text), details: o.details, link, linkLabel: o.linkLabel ?? 'Open the request' });
+    await pool.query(
+      `insert into auth.notification_emails (kind, source_object, source_id, user_id, to_address, subject, html, link, created_by)
+       values ('signing', 'pc_0067', $1, $2, $3, $4, $5, $6, 'system:signing')`,
+      [o.requestId, userId, to, subject, html, link]
+    );
+    wake();
+  } catch (err) {
+    console.error(`signing notice for ${o.requestId} was not queued: ${(err as Error).message}`);
   }
 }
 

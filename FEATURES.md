@@ -34,7 +34,8 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Snippets: saved text pulled into any text box by typing #
 - Email signature preview in light and dark, to check it for email apps in dark mode
 - Global search palette: records, pages ("Go to") and actions, with recently viewed
-- Keyboard shortcuts sheet (press ?)
+- Keyboard shortcuts sheet (press ?), with your own and shared shortcuts and "Add a shortcut for this page"
+- Your own keyboard shortcuts (Settings > Keyboard shortcuts): Alt (Option) with a letter or digit, or two keys in turn, opening any CRM page or a web address; Super Admins can share one with everyone
 - Undo on "Archive" and on completing a task
 - File storage, file viewer and PDF preview
 - Notification emails (tasks assigned, mentions)
@@ -81,6 +82,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 ## Sales documents and payments
 
 - Quotes with a customer link, e-signature, signing fields, accept and decline
+- Document signing from any document template: signing flows with an optional form first, staff prefill, review, several signers in order (outside contacts and CRM users), a frozen signed PDF with a certificate of completion saved on the contact, company or deal, and answers written back to properties
 - Document templates (Liquid HTML) for quotes, with PDFs, barcodes and QR codes
 - Invoices with a customer link
 - Native Stripe integration (Stripe Connect): cards, bank debits, deposits or full payment
@@ -92,6 +94,10 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Website and landing pages: drafts, versions, preview links, publishing, assets
 - Draft forms show inside a landing page's draft and preview links with a "Draft form" notice, to check their look; they take answers only once published
 - Forms: form builder, conditions, custom HTML, hosted page or embedded on any website, spam protection
+- NPS and CSAT surveys built on forms: pick Custom form, CSAT or NPS when creating a form, any number of each; NPS 0 to 10, CSAT 1 to 5 drawn as numbers, stars or faces
+- Personal survey links per contact (and the ticket, deal or other record the survey is about) with one-click score buttons in emails; the comment can follow on the same answer
+- Survey Results card on the form: NPS or CSAT score, score groups, score spread, 12 month trend and latest comments, with a suggestion to follow up on low scores through an automation
+- Latest NPS and CSAT on contacts and companies, CSAT score on tickets, and a re-survey window per survey so people are not asked too often
 - UTM and campaign tracking on form submissions
 - Page view analytics for websites and landing pages, tied to contacts
 - Tracking consent banner (GDPR)

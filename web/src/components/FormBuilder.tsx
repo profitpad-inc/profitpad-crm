@@ -20,6 +20,11 @@ import { confirmDialog } from './confirm';
 // conditions, field formats, and hidden fields (filled from the page URL, or a
 // fixed value). The form's HTML property, when set, replaces the generated
 // markup; the API checks it still fits the fields on every save.
+//
+// CSAT and NPS surveys (the form's type, picked when it was made) start with
+// their score question, which stays first and cannot be removed, and keep
+// the contact Email (asked only when the survey is opened without a personal
+// link). The Survey section sets the scale's look and the re-survey window.
 
 type FormObject = 'contacts' | 'tickets';
 type Format = 'email' | 'phone' | 'url' | 'regex';
@@ -43,13 +48,24 @@ interface Field {
   conditions?: Condition[];
   // set by the API for email and phone properties: the visitor may label them
   can_label?: boolean;
+  // a survey's score question
+  scale?: { min: number; max: number };
+  style?: 'numbers' | 'stars' | 'faces';
+  low_label?: string;
+  high_label?: string;
 }
 
+type SurveyType = 'csat' | 'nps';
 interface Definition {
   fields: Field[];
   submit_label: string;
   success_message: string;
+  survey?: { type: SurveyType; resurvey_days: number };
 }
+
+const SURVEY_LABEL: Record<SurveyType, string> = { csat: 'CSAT survey', nps: 'NPS survey' };
+// the score that splits low from the rest: a condition's starting value
+const LOW_SCORE: Record<SurveyType, number> = { nps: 6, csat: 2 };
 
 const TYPE_LABELS: Partial<Record<FieldType, string>> = {
   text: 'Short text', textarea: 'Long text', number: 'Number', select: 'Dropdown', multiselect: 'Checkboxes (pick several)',
@@ -78,7 +94,8 @@ function parse(raw: unknown): Definition {
             ? { ...f, name: `${f.property.object === 'contacts' ? 'contact' : 'ticket'}_${f.property.name}` }
             : f),
         submit_label: d.submit_label ?? 'Submit',
-        success_message: d.success_message ?? 'Thanks, your answers were sent.'
+        success_message: d.success_message ?? 'Thanks, your answers were sent.',
+        ...(d.survey && (d.survey.type === 'csat' || d.survey.type === 'nps') ? { survey: { type: d.survey.type, resurvey_days: Number(d.survey.resurvey_days ?? 0) || 0 } } : {})
       };
     }
   } catch {
@@ -114,7 +131,15 @@ function slug(label: string): string {
 // A field the builder cannot read: saved without a key or a type (old or
 // hand-made data), or with a type this builder does not know. It is shown as
 // a row to remove, never as a blank row or "undefined".
-const isBroken = (f: Field) => !f.name || !f.type || !(f.type in TYPE_LABELS);
+const isBroken = (f: Field) => !f.name || !f.type || !(f.type in TYPE_LABELS || f.type === 'rating');
+const isScore = (f: Field) => f.type === 'rating';
+
+// The first condition on a field: the source's first operator, with a starting value.
+function firstCondition(s: Field): Condition {
+  const op = OPERATORS[s.type]![0].op;
+  if (s.type === 'rating') return { field: s.name, operator: op, value: String(s.scale?.max === 10 ? LOW_SCORE.nps : LOW_SCORE.csat) };
+  return { field: s.name, operator: op, ...(s.options ? { value: [] } : {}) };
+}
 
 const visibilityOf = (f: Field): Visibility => (f.hidden ? 'fixed' : f.from_url ? 'url' : 'asked');
 const isContactEmail = (f: Field) => f.property?.object === 'contacts' && f.property.name === 'email';
@@ -229,6 +254,11 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
   }
 
   async function remove(f: Field) {
+    if (isScore(f)) return;
+    if (def.survey && isContactEmail(f)) {
+      setError('A survey keeps the contact Email: it is asked only when the survey is opened without a personal link.');
+      return;
+    }
     if (isContactEmail(f) && def.fields.some((x) => x !== f && x.property?.object === 'contacts')) {
       setError('Remove the other contact fields first: contacts are matched by email.');
       return;
@@ -377,11 +407,25 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
             </div>
           </section>
 
+          {def.survey && (
+            <SurveySettings
+              survey={def.survey}
+              score={def.fields.find(isScore)}
+              onChange={(survey) => change({ ...def, survey })}
+              onScore={(patch) => {
+                const score = def.fields.find(isScore);
+                if (score) updateField(score.name, patch);
+              }}
+            />
+          )}
+
           <section className="ed-section">
             <div className="ed-section-head">
               <h3>Fields</h3>
               <p>
-                Contact properties update the contact with the same email, or create one. Ticket properties create a new ticket for each submission, associated with the contact.
+                {def.survey
+                  ? <>The score question comes first. Add a comment box or other questions after it; a condition on the score can ask more only for low scores. People who open the survey from a personal link are not asked for their email.</>
+                  : <>Contact properties update the contact with the same email, or create one. Ticket properties create a new ticket for each submission, associated with the contact.</>}{' '}
                 Any field can be prefilled from the page URL with <code>?key=value</code>.
               </p>
             </div>
@@ -436,6 +480,7 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
                     property={propOf(f)}
                     index={i}
                     count={def.fields.length}
+                    survey={!!def.survey}
                     earlier={def.fields.slice(0, i).map(resolved)}
                     all={def.fields}
                     open={open === f.name}
@@ -486,11 +531,14 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
   );
 }
 
-function FieldRow({ field: f, property, index, count, earlier, all, open, onToggle, onChange, onRename, onMove, onRemove }: {
-  field: Field; property: Property | undefined; index: number; count: number; earlier: Field[]; all: Field[]; open: boolean;
+function FieldRow({ field: f, property, index, count, survey, earlier, all, open, onToggle, onChange, onRename, onMove, onRemove }: {
+  field: Field; property: Property | undefined; index: number; count: number; survey: boolean; earlier: Field[]; all: Field[]; open: boolean;
   onToggle: () => void; onChange: (patch: Partial<Field>) => void; onRename: (name: string) => void; onMove: (by: -1 | 1) => void; onRemove: () => void;
 }) {
   const contactEmail = isContactEmail(f);
+  const score = isScore(f);
+  // a survey's score question stays first, and nothing moves above it
+  const firstSlot = survey ? 1 : 0;
   const visibility = visibilityOf(f);
   const missing = f.property && !property;
   const sources = earlier.filter((e) => !e.hidden && OPERATORS[e.type]);
@@ -512,7 +560,9 @@ function FieldRow({ field: f, property, index, count, earlier, all, open, onTogg
     if (v === 'fixed') onChange({ hidden: true, from_url: undefined, required: false, conditions: undefined, placeholder: undefined, help: undefined });
   }
 
-  const source = f.property ? `${OBJECT_LABEL[f.property.object]} property: ${property?.label ?? f.property.name}` : TYPE_LABELS[f.type] ?? f.type;
+  const source = score
+    ? `Score, ${f.scale?.min ?? 0} to ${f.scale?.max ?? 10}`
+    : f.property ? `${OBJECT_LABEL[f.property.object]} property: ${property?.label ?? f.property.name}${survey && contactEmail ? ' (only without a personal link)' : ''}` : TYPE_LABELS[f.type] ?? f.type;
 
   return (
     <li className={`ed-item${open ? ' open' : ''}${missing || badConditions.length ? ' has-error' : ''}`}>
@@ -527,9 +577,9 @@ function FieldRow({ field: f, property, index, count, earlier, all, open, onTogg
           <ChevronDown size={15} className="ed-chevron" aria-hidden="true" />
         </button>
         <span className="ed-item-actions">
-          <button className="icon-btn" onClick={() => onMove(-1)} disabled={index === 0} aria-label="Move up"><ArrowUp size={14} /></button>
-          <button className="icon-btn" onClick={() => onMove(1)} disabled={index === count - 1} aria-label="Move down"><ArrowDown size={14} /></button>
-          <button className="icon-btn danger" onClick={onRemove} aria-label="Remove field"><Trash2 size={14} /></button>
+          <button className="icon-btn" onClick={() => onMove(-1)} disabled={score || index <= firstSlot} aria-label="Move up"><ArrowUp size={14} /></button>
+          <button className="icon-btn" onClick={() => onMove(1)} disabled={score || index === count - 1} aria-label="Move down"><ArrowDown size={14} /></button>
+          <button className="icon-btn danger" onClick={onRemove} disabled={score || (survey && contactEmail)} aria-label="Remove field"><Trash2 size={14} /></button>
         </span>
       </div>
       {missing && <div className="error ed-item-error">This property was archived or can no longer be filled by a form. Remove the field.</div>}
@@ -537,7 +587,7 @@ function FieldRow({ field: f, property, index, count, earlier, all, open, onTogg
 
       {open && (
         <div className="ed-item-body">
-          {!contactEmail && (
+          {!contactEmail && !score && (
             <label className="field">
               <span>Shown on the form</span>
               <Select value={visibility} onChange={(v) => setVisibility(v as Visibility)}>
@@ -569,7 +619,7 @@ function FieldRow({ field: f, property, index, count, earlier, all, open, onTogg
           )}
 
           <div className="ed-pair">
-            {!f.property && (
+            {!f.property && !score && (
               <label className="field">
                 <span>Type</span>
                 <Select value={f.type} onChange={(v) => {
@@ -589,7 +639,7 @@ function FieldRow({ field: f, property, index, count, earlier, all, open, onTogg
             {visibility !== 'fixed' && (
               <label className="field">
                 <span>Key (URL parameter)</span>
-                {f.property ? (
+                {f.property || score ? (
                   <input className="mono" value={f.name} readOnly />
                 ) : (
                   <input
@@ -645,14 +695,16 @@ function FieldRow({ field: f, property, index, count, earlier, all, open, onTogg
             <p className="ed-hint">Options come from the {property?.label ?? 'property'} property: {(f.options ?? []).map((o) => `${o.label} (${o.value})`).join(', ') || 'none'}. URL parameters use the value in brackets.</p>
           )}
 
-          {visibility === 'asked' && (
+          {score && <p className="ed-hint">The look of the scale and the words at its ends are set in the Survey section above.</p>}
+
+          {visibility === 'asked' && !score && (
             <label className="ed-check">
               <input type="checkbox" checked={f.required} disabled={contactEmail} onChange={(e) => onChange({ required: e.target.checked })} />
               <span>Required{contactEmail ? ' (contacts are matched by email)' : f.conditions?.length ? ' when shown' : ''}</span>
             </label>
           )}
 
-          {visibility === 'asked' && !contactEmail && (
+          {visibility === 'asked' && !contactEmail && !score && (
             <div className="ed-group ed-conditions">
               <span className="ed-group-title">Show this field <span className="ed-group-rest">{f.conditions?.length ? 'only when all of these are true:' : 'always.'}</span></span>
               {(f.conditions ?? []).map((c, ci) => (
@@ -670,12 +722,12 @@ function FieldRow({ field: f, property, index, count, earlier, all, open, onTogg
               {sources.length > 0 ? (
                 <button className="btn small ghost ed-group-add" onClick={() => {
                   const s = sources[sources.length - 1];
-                  onChange({ conditions: [...(f.conditions ?? []), { field: s.name, operator: OPERATORS[s.type]![0].op, ...(s.options ? { value: [] } : {}) }] });
+                  onChange({ conditions: [...(f.conditions ?? []), firstCondition(s)] });
                 }}>
                   <Plus size={13} /> Add condition
                 </button>
               ) : (
-                <p className="ed-hint">Conditions use dropdown, on/off switch or date fields placed above this one.</p>
+                <p className="ed-hint">Conditions use dropdown, on/off switch, date or score fields placed above this one.</p>
               )}
             </div>
           )}
@@ -775,13 +827,14 @@ function ConditionRow({ condition: c, sources, onChange, onRemove }: {
   const ops = source ? OPERATORS[source.type] ?? [] : [];
   const needsOptions = c.operator === 'is_any_of' || c.operator === 'is_none_of';
   const needsDate = c.operator === 'is_before' || c.operator === 'is_after' || c.operator === 'is_on';
+  const needsScore = c.operator === 'is_at_most' || c.operator === 'is_at_least';
   const chosen = Array.isArray(c.value) ? c.value : [];
+  const scale = source?.scale;
   return (
     <div className="ed-condition">
       <div className="ed-condition-line">
         <Select value={c.field} onChange={(v) => {
-          const s = sources.find((x) => x.name === v)!;
-          onChange({ field: s.name, operator: OPERATORS[s.type]![0].op, ...(s.options ? { value: [] } : {}) });
+          onChange(firstCondition(sources.find((x) => x.name === v)!));
         }} aria-label="Field">
           {!source && <option value={c.field}>(missing field)</option>}
           {sources.map((s) => <option key={s.name} value={s.name}>{s.label}{s.from_url ? ' (from URL)' : ''}</option>)}
@@ -790,11 +843,17 @@ function ConditionRow({ condition: c, sources, onChange, onRemove }: {
           const op = v as Condition['operator'];
           const list = op === 'is_any_of' || op === 'is_none_of';
           const date = op === 'is_before' || op === 'is_after' || op === 'is_on';
-          onChange({ field: c.field, operator: op, ...(list ? { value: chosen } : date ? { value: typeof c.value === 'string' ? c.value : '' } : {}) });
+          const num = op === 'is_at_most' || op === 'is_at_least';
+          onChange({ field: c.field, operator: op, ...(list ? { value: chosen } : date || num ? { value: typeof c.value === 'string' ? c.value : '' } : {}) });
         }} aria-label="Operator">
           {ops.map((o) => <option key={o.op} value={o.op}>{o.label}</option>)}
         </Select>
         {needsDate && <input type="date" value={typeof c.value === 'string' ? c.value : ''} onChange={(e) => onChange({ ...c, value: e.target.value })} aria-label="Date" />}
+        {needsScore && scale && (
+          <Select value={typeof c.value === 'string' ? c.value : ''} onChange={(v) => onChange({ ...c, value: v })} aria-label="Score">
+            {Array.from({ length: scale.max - scale.min + 1 }, (_, i) => String(scale.min + i)).map((n) => <option key={n} value={n}>{n}</option>)}
+          </Select>
+        )}
         <button className="icon-btn ed-condition-remove" onClick={onRemove} aria-label="Remove condition"><X size={14} /></button>
       </div>
       {needsOptions && source?.options && (
@@ -808,6 +867,69 @@ function ConditionRow({ condition: c, sources, onChange, onRemove }: {
         </div>
       )}
     </div>
+  );
+}
+
+// A survey's own settings: the scale's look and words, and how often the
+// same contact may be asked.
+function SurveySettings({ survey, score, onChange, onScore }: {
+  survey: NonNullable<Definition['survey']>; score: Field | undefined;
+  onChange: (s: NonNullable<Definition['survey']>) => void; onScore: (patch: Partial<Field>) => void;
+}) {
+  const [days, setDays] = useState(String(survey.resurvey_days));
+  useEffect(() => setDays(String(survey.resurvey_days)), [survey.resurvey_days]);
+  return (
+    <section className="ed-section">
+      <div className="ed-section-head">
+        <h3>{SURVEY_LABEL[survey.type]}</h3>
+        <p>
+          {survey.type === 'nps'
+            ? 'Scores 0 to 10: 9 and 10 are promoters, 7 and 8 passives, 0 to 6 detractors. The NPS is the share of promoters minus the share of detractors.'
+            : 'Scores 1 to 5: 4 and 5 are satisfied, 3 neutral, 1 and 2 dissatisfied. The CSAT is the share of satisfied answers.'}
+          {' '}Send it by email with a personal link (the Results card says how). The type cannot change.
+        </p>
+      </div>
+      <div className="ed-rows">
+        {survey.type === 'csat' && score && (
+          <div className="ed-row">
+            <span className="ed-row-label">Scale looks like</span>
+            <div className="ed-row-control">
+              <Select value={score.style ?? 'numbers'} onChange={(v) => onScore({ style: v as Field['style'] })} aria-label="Scale looks like">
+                <option value="numbers">Numbers, 1 to 5</option>
+                <option value="stars">Stars</option>
+                <option value="faces">Faces</option>
+              </Select>
+            </div>
+          </div>
+        )}
+        {score && (survey.type === 'nps' || (score.style ?? 'numbers') === 'numbers') && (
+          <div className="ed-row">
+            <span className="ed-row-label">Words at the ends</span>
+            <div className="ed-row-control ed-pair">
+              <input aria-label="Under the lowest score" value={score.low_label ?? ''} placeholder={survey.type === 'nps' ? 'Not at all likely' : 'Very dissatisfied'} onChange={(e) => onScore({ low_label: e.target.value || undefined })} />
+              <input aria-label="Under the highest score" value={score.high_label ?? ''} placeholder={survey.type === 'nps' ? 'Extremely likely' : 'Very satisfied'} onChange={(e) => onScore({ high_label: e.target.value || undefined })} />
+            </div>
+          </div>
+        )}
+        <div className="ed-row">
+          <label className="ed-row-label" htmlFor="fb-resurvey">Ask the same person again after</label>
+          <div className="ed-row-control">
+            <input
+              id="fb-resurvey" type="number" min={0} max={3650} step={1} value={days}
+              onChange={(e) => {
+                setDays(e.target.value);
+                const n = Number(e.target.value);
+                if (e.target.value !== '' && Number.isInteger(n) && n >= 0 && n <= 3650) onChange({ ...survey, resurvey_days: n });
+              }}
+              onBlur={() => setDays(String(survey.resurvey_days))}
+            />
+            <p className="ed-hint">
+              Days. Inside this window, a personal link only thanks the contact, and links made for automations say it is not due, for any {survey.type.toUpperCase()} survey they answered. 0 asks every time.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
   );
 }
 

@@ -14,6 +14,7 @@ import { QuoteTemplateCard } from '../components/QuoteTemplateCard';
 import { QuoteSigningCard } from '../components/QuoteSigningCard';
 import { PaymentConfirmCard } from '../components/PaymentConfirmCard';
 import { FormBuilder } from '../components/FormBuilder';
+import { SurveyResultsCard } from '../components/SurveyResultsCard';
 import { BookingPageEditor } from '../components/BookingPageEditor';
 import { FileCard } from '../components/FileCard';
 import { PageViewsCard, VisitItem, groupVisits, type PageViews, type Visit } from '../components/PageViewsCard';
@@ -39,7 +40,10 @@ import { CreateRecordPanel } from '../components/CreateRecordPanel';
 import { MergeRecordsModal } from '../components/MergeRecordsModal';
 import { COMMENT_TARGETS, Comments } from '../components/Comments';
 import { ActivityComposer, COMPOSE_OBJECTS, COMPOSE_VERB, type ComposeObject } from '../components/ActivityComposer';
-import type { Attachable, Recipient } from '../components/EmailComposer';
+import type { Attachable, ComposeStart, Recipient } from '../components/EmailComposer';
+import { SignaturesCard, SigningRequestPanel } from '../components/SigningCards';
+
+type Compose = { object: ComposeObject; key: number; mode?: 'send'; to?: string[]; start?: ComposeStart };
 // the rich text editor is big: loaded when someone writes an email
 const EmailComposer = lazy(() => import('../components/EmailComposer').then((m) => ({ default: m.EmailComposer })));
 import { loadCanSend, type SendStatus } from '../lib/mailbox';
@@ -359,7 +363,8 @@ export function RecordPage() {
   // the activity being written in the stream (the name card's buttons and each tab's own);
   // key changes on every ask so the box takes focus again
   // mode send: writing an email to send (EmailComposer) rather than logging one
-  const [compose, setCompose] = useState<{ object: ComposeObject; key: number; mode?: 'send' } | null>(null);
+  // to and start: an email begun elsewhere on the page (a signing link), its recipients and wording
+  const [compose, setCompose] = useState<Compose | null>(null);
   const [canSend, setCanSend] = useState(false);
   useEffect(() => { void loadCanSend().then(setCanSend); }, []);
   // whether the open composer has unsaved text
@@ -712,14 +717,14 @@ export function RecordPage() {
     ? COMPOSE_OBJECTS.filter((o) => objectByName.has(o) && associatesWith.includes(o)
       && !(NO_CALL_OR_EMAIL.includes(object) && (o === 'calls' || o === 'emails'))) : [];
   // opens the box on that activity's tab; a draft of another kind is only thrown away once confirmed
-  async function startCompose(o: ComposeObject, mode?: 'send') {
-    if (compose && (compose.object !== o || compose.mode !== mode) && composeDirty.current) {
+  async function startCompose(o: ComposeObject, mode?: 'send', begun?: { to: string[]; start: ComposeStart }) {
+    if (compose && (compose.object !== o || compose.mode !== mode || begun) && composeDirty.current) {
       const was = (objectByName.get(compose.object)?.label_singular ?? compose.object).toLowerCase();
       if (!(await confirmDialog(`Your ${was} is not saved. Starting a ${(objectByName.get(o)?.label_singular ?? o).toLowerCase()} throws it away.`,
         { title: `Discard this ${was}?`, confirmLabel: 'Discard', danger: true }))) return;
     }
-    if (compose?.object !== o || compose.mode !== mode) composeDirty.current = false;
-    setCompose({ object: o, key: Date.now(), mode });
+    if (compose?.object !== o || compose.mode !== mode || begun) composeDirty.current = false;
+    setCompose({ object: o, key: Date.now(), mode, ...begun });
     const next = new URLSearchParams(location.search);
     next.set('tab', o);
     navigate({ search: `?${next.toString()}` }, { replace: true });
@@ -730,6 +735,9 @@ export function RecordPage() {
       <Comments object={object} id={record.id} readOnly={record.record_status === 'archived'} highlight={new URLSearchParams(location.search).get('comment')} />
     </div>
   );
+  // signing links go out as emails from the user's mailbox, in this page's composer
+  const emailSigning = canSend && composable.includes('emails')
+    ? (to: string[], start: ComposeStart) => void startCompose('emails', 'send', { to, start }) : null;
   // Landing pages, document and email templates and quotes lead their middle column
   // with a Preview tab (the page, the template, the email, or the quote as the
   // customer sees it), then Activity and Changes
@@ -744,7 +752,8 @@ export function RecordPage() {
     : object === 'email_templates'
       ? <EmailTemplateCard record={record} canEdit={schema.permissions.edit && record.can_edit !== false && record.record_status !== 'archived'} onChanged={setRecord} />
     : object === 'quotes' ? <QuotePreview record={record} onChanged={setRecord} />
-    : object === 'automations' ? <AutomationCard record={record} onChanged={setRecord} /> : undefined;
+    : object === 'automations' ? <AutomationCard record={record} onChanged={setRecord} />
+    : object === 'signing_requests' ? <SigningRequestPanel record={record} onEmail={emailSigning} /> : undefined;
   const streamProps = { preview, object, id, record, associated, onChanged: loadAssociations, onLoaded: onStreamLoaded, schema, compose, onComposeDirty, canSend, onCompose: (o: ComposeObject | null, mode?: 'send') => { if (o) void startCompose(o, mode); else { composeDirty.current = false; setCompose(null); } } };
   const propertyList = <PropertyList schema={schema} record={record} lock={recordLock(object, record, associated)} onSaved={saved} flash={flash} changedBy={changedBy} />;
   // deals and tickets (and any object whose stage follows a pipeline): the stage bar over the middle column
@@ -760,6 +769,7 @@ export function RecordPage() {
       {object === 'quotes' && <QuoteTemplateCard quoteId={record.id} canEdit={schema.permissions.edit && record.can_edit !== false} />}
       {object === 'quotes' && <QuoteSigningCard record={record} onChanged={setRecord} />}
       {object === 'files' && <FileCard record={record} />}
+      {(object === 'contacts' || object === 'companies' || object === 'deals') && <SignaturesCard object={object} record={record} onEmail={emailSigning} />}
     </>
   );
   const associationCards = (
@@ -813,7 +823,7 @@ export function RecordPage() {
   const userRoles = isUser && <UserRoles userId={record.id} onLoaded={(roles) => setUserSuperAdmin({ id: record.id, admin: roles.some((r) => r.is_admin) })} />;
   const archivedNote = (what: string, restoreTo: string) => <div className="card muted">Archived {what}. Restore this {restoreTo}.</div>;
   const editorPanel: { label: string; content: ReactNode } | null =
-    object === 'forms' ? { label: 'Builder', content: <FormBuilder record={record} onSaved={setRecord} /> }
+    object === 'forms' ? { label: 'Builder', content: <><SurveyResultsCard record={record} /><FormBuilder record={record} onSaved={setRecord} /></> }
     : object === 'booking_pages' ? { label: 'Editor', content: <BookingPageEditor record={record} onSaved={setRecord} /> }
     : object === 'form_submissions' ? { label: 'Answers', content: <><SubmissionAnswers record={record} />{commentThread}</> }
     : object === 'email_campaigns' ? {
@@ -1012,7 +1022,10 @@ export function RecordPage() {
         <>
           <section className="record-middle">
             {object === 'forms' ? (
-              <FormBuilder record={record} onSaved={setRecord} />
+              <>
+                <SurveyResultsCard record={record} />
+                <FormBuilder record={record} onSaved={setRecord} />
+              </>
             ) : object === 'booking_pages' ? (
               <BookingPageEditor record={record} onSaved={setRecord} />
             ) : object === 'form_submissions' ? (
@@ -1701,7 +1714,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   // the Preview tab's content (landing pages, quotes); files show the file
   preview?: ReactNode;
   object: string; id: string; record: CrmRecord; associated: Associated[]; onChanged: () => Promise<void>; schema: ObjectDef;
-  compose: { object: ComposeObject; key: number; mode?: 'send' } | null; onCompose: (o: ComposeObject | null, mode?: 'send') => void; onComposeDirty: (dirty: boolean) => void;
+  compose: Compose | null; onCompose: (o: ComposeObject | null, mode?: 'send') => void; onComposeDirty: (dirty: boolean) => void;
   canSend: boolean; panels?: StreamPanel[];
   // told which activities are loaded (object:id, newest first), for live updates
   onLoaded?: (keys: string[]) => void;
@@ -1756,6 +1769,21 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
     const at = status === 'pending_countersign' ? q.properties.customer_signed_at : ['accepted', 'rejected'].includes(status) ? q.properties.responded_at : null;
     return typeof at === 'string' ? [{ object: 'quotes', record: q, at, quoteResponse: true }] : [];
   });
+  // Signing requests (on the request's page and the records it is saved to):
+  // sent, then completed, declined or voided
+  const signingRequests = [
+    ...(object === 'signing_requests' ? [record] : []),
+    ...(associated.find((a) => a.object === 'signing_requests')?.records.map((r) => r.record) ?? [])
+  ];
+  const signingEvents: StreamItem[] = tab !== 'activity' ? [] : signingRequests.flatMap((q) => {
+    const p = q.properties;
+    const status = Array.isArray(p.status) ? String(p.status[0]) : String(p.status ?? '');
+    const out: StreamItem[] = [];
+    if (typeof p.sent_at === 'string') out.push({ object: 'signing_requests', record: q, at: p.sent_at, quoteResponse: false, signing: 'sent' });
+    if (status === 'completed' && typeof p.completed_at === 'string') out.push({ object: 'signing_requests', record: q, at: p.completed_at, quoteResponse: false, signing: 'completed' });
+    if ((status === 'declined' || status === 'voided') && typeof p.ended_at === 'string') out.push({ object: 'signing_requests', record: q, at: p.ended_at, quoteResponse: false, signing: status });
+    return out;
+  });
 
   // a contact's website visits (page views grouped by session), Activity tab only
   // (the Page views tab lists them one by one, and its count is the total)
@@ -1809,7 +1837,8 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   // the tab's type (or the Activity tab's type filter), the search words and
   // the time. Quote responses and visits are few and stay here.
   // text: the sentence of a Created entry
-  type StreamItem = { object: string; record: CrmRecord; at: string; quoteResponse: boolean; text?: string };
+  // signing: a signing request event (signingEvents)
+  type StreamItem = { object: string; record: CrmRecord; at: string; quoteResponse: boolean; text?: string; signing?: string };
   const isStreamTab = tab === 'activity' || (ACTIVITY_OBJECTS as readonly string[]).includes(tab);
   // the type filter is for the Activity tab; the other tabs are one type already
   const kindFilter = tab === 'activity' ? kind : '';
@@ -1910,7 +1939,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   // quote responses and visits: filtered here, and only down to the oldest
   // activity loaded while more are still to come (so they fall in order)
   const oldestLoaded = feed.next ? feedItems[feedItems.length - 1]?.at ?? null : null;
-  const localItems: StreamItem[] = [...quoteEvents, ...visitEvents, ...createdEvents].filter((x: StreamItem) => {
+  const localItems: StreamItem[] = [...quoteEvents, ...signingEvents, ...visitEvents, ...createdEvents].filter((x: StreamItem) => {
     if (kindFilter && (x.quoteResponse ? 'quotes' : x.object) !== kindFilter) return false;
     if (oldestLoaded && x.at < oldestLoaded) return false;
     if (since !== null && !(x.at && localDate(x.at).getTime() >= since)) return false;
@@ -1920,12 +1949,13 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   });
   // how many there are on this tab, whatever the filters (empty states, the filter row)
   const tabTotal = tab === 'activity'
-    ? Object.values(counts).reduce((n, c) => n + c, 0) + quoteEvents.length + visitEvents.length + createdEvents.length
+    ? Object.values(counts).reduce((n, c) => n + c, 0) + quoteEvents.length + signingEvents.length + visitEvents.length + createdEvents.length
     : counts[tab] ?? 0;
   const hasAny = tabTotal > 0;
   const kinds = [
     ...ACTIVITY_OBJECTS.filter((o) => (counts[o] ?? 0) > 0),
     ...(quoteEvents.length ? ['quotes'] : []),
+    ...(signingEvents.length ? ['signing_requests'] : []),
     ...(visitEvents.length ? ['page_views'] : [])
   ];
   const clearFilters = () => { setSearch(''); setKind(''); setDays(''); };
@@ -2158,7 +2188,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
     }
   }
 
-  const renderItem = ({ object: o, record: r, at, quoteResponse, text }: StreamItem) => {
+  const renderItem = ({ object: o, record: r, at, quoteResponse, text, signing }: StreamItem) => {
     const visit = o === 'page_views' ? visitById.get(r.id) : undefined;
     if (visit) return <VisitItem key={visit.id} visit={visit} />;
     if (o === CREATED_EVENT) {
@@ -2179,6 +2209,22 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
     }
     const Icon = objectIcon(o);
     const p = r.properties;
+    if (signing) {
+      const head = signing === 'sent' ? 'Sent for signature' : signing === 'completed' ? 'Signed by everyone' : signing === 'declined' ? 'Signing declined' : 'Signing voided';
+      return (
+        <Link key={`signing-${signing}-${r.id}`} to={`/objects/signing_requests/${r.id}`} className="activity-item">
+          <span className={`activity-icon${signing === 'completed' ? ' good' : signing === 'sent' ? '' : ' bad'}`}><Icon size={15} strokeWidth={1.75} /></span>
+          <div className="activity-body">
+            <div className="activity-head">
+              <strong>{head}</strong>
+              <time className="ledger-time push-right" dateTime={at}>{timeOf(at)}</time>
+            </div>
+            <div className="activity-text">{recordName(r)}</div>
+            {signing !== 'sent' && signing !== 'completed' && p.decline_reason ? <div className="small muted">Reason: {String(p.decline_reason)}</div> : null}
+          </div>
+        </Link>
+      );
+    }
     if (quoteResponse) {
       const pending = p.status === 'pending_countersign';
       const accepted = pending || p.status === 'accepted';
@@ -2296,8 +2342,8 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
       {/* kept (hidden) on the other tabs, so a draft survives a look around */}
       {compose && record.record_status !== 'archived' && (compose.mode === 'send' ? (
         <Suspense fallback={<div className="composer email-composer muted small" hidden={!composing}>Opening the email…</div>}>
-          <EmailComposer key="send" hidden={!composing} page={{ object, id }} pageLabel={schema.label_singular} focusKey={compose.key} onDirty={onComposeDirty}
-            recipients={recipients} prefill={pageContact ? [pageContact.email] : []} attachable={attachable}
+          <EmailComposer key={compose.start ? `send-${compose.key}` : 'send'} hidden={!composing} page={{ object, id }} pageLabel={schema.label_singular} focusKey={compose.key} onDirty={onComposeDirty}
+            recipients={recipients} prefill={compose.to ?? (pageContact ? [pageContact.email] : [])} start={compose.start} attachable={attachable}
             onSent={async () => { onCompose(null); await changed(); }} onCancel={() => onCompose(null)} />
         </Suspense>
       ) : (

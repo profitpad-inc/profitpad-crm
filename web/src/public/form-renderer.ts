@@ -75,6 +75,22 @@ export const FORM_CSS = `
 .pcrm-form .pcrm-hp { position: absolute !important; left: -10000px !important; width: 1px; height: 1px; overflow: hidden; }
 .pcrm-form .pcrm-done { padding: 16px 18px; border-radius: 8px; background: #ecfdf3; border-left: 3px solid #17b26a; color: #05603a; white-space: pre-line; }
 .pcrm-form .pcrm-muted { color: var(--pcrm-muted); }
+.pcrm-form .pcrm-rating { display: flex; flex-wrap: wrap; gap: 6px; }
+.pcrm-form .pcrm-rate { position: relative; flex: 1 1 0; min-width: 40px; max-width: 64px; margin: 0; cursor: pointer; }
+.pcrm-form .pcrm-rate input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.pcrm-form .pcrm-rate span { display: flex; align-items: center; justify-content: center; min-height: 44px; border: 1px solid var(--pcrm-border); border-radius: 8px;
+  background: var(--pcrm-field); font-weight: 600; font-size: 16px; line-height: 1; transition: background-color .15s, border-color .15s, color .15s; }
+.pcrm-form .pcrm-rate:hover span { border-color: var(--pcrm-primary); }
+.pcrm-form .pcrm-rate input:checked + span { background: var(--pcrm-primary); border-color: var(--pcrm-primary); color: #fff; }
+.pcrm-form .pcrm-rate input:focus-visible + span { outline: 2px solid var(--pcrm-primary); outline-offset: 2px; }
+.pcrm-form .pcrm-rating-stars .pcrm-rate, .pcrm-form .pcrm-rating-faces .pcrm-rate { flex: 0 0 auto; min-width: 48px; }
+.pcrm-form .pcrm-rating-stars .pcrm-rate span { border: 0; background: none; font-size: 32px; color: var(--pcrm-border); min-height: 44px; }
+.pcrm-form .pcrm-rating-stars .pcrm-rate.pcrm-on span, .pcrm-form .pcrm-rating-stars .pcrm-rate input:checked + span { background: none; color: #f5b301; }
+.pcrm-form .pcrm-rating-faces .pcrm-rate span { font-size: 28px; filter: grayscale(1); opacity: .6; }
+.pcrm-form .pcrm-rating-faces .pcrm-rate input:checked + span { filter: none; opacity: 1; background: color-mix(in srgb, var(--pcrm-primary) 14%, var(--pcrm-field)); color: inherit; }
+.pcrm-form .pcrm-rating-ends { display: flex; justify-content: space-between; gap: 12px; color: var(--pcrm-muted); font-size: 13px; }
+.pcrm-form .pcrm-greeting { margin: 0 0 14px; }
+@media (max-width: 480px) { .pcrm-form .pcrm-rating-numbers .pcrm-rate { flex: 0 0 calc((100% - 30px) / 6); } }
 .pcrm-form .pcrm-draft-note { margin: 0 0 14px; padding: 8px 12px; border-radius: 8px; font-size: 13px; line-height: 1.4; background: #fffaeb; border-left: 3px solid #f79009; color: #93370d; }
 @media (prefers-reduced-motion: reduce) { .pcrm-form *, .pcrm-form *::before, .pcrm-form *::after { transition: none !important; } }
 ${DROPDOWN_CSS}`;
@@ -90,9 +106,31 @@ export function injectFormCss(target: Document | ShadowRoot = document): void {
 // autocorrect in type=email boxes. The address is still checked (formatProblem).
 const INPUT_TYPE: Record<string, string> = { phone: 'tel', url: 'url' };
 
+// A survey score: radio buttons drawn as a row of numbers, stars or faces.
+const FACES = ['\u{1F61E}', '\u{1F641}', '\u{1F610}', '\u{1F642}', '\u{1F604}'];
+const FACE_WORDS = ['Very dissatisfied', 'Dissatisfied', 'Neutral', 'Satisfied', 'Very satisfied'];
+function ratingControl(f: FormField, id: string): HTMLElement {
+  const { min, max } = f.scale ?? { min: 0, max: 10 };
+  const style = f.style ?? 'numbers';
+  const options: HTMLElement[] = [];
+  for (let n = min; n <= max; n++) {
+    const face = style === 'faces' ? FACES[n - min] ?? String(n) : null;
+    const words = style === 'faces' ? FACE_WORDS[n - min] : style === 'stars' ? `${n} of ${max} stars` : String(n);
+    options.push(el('label', { class: 'pcrm-rate', for: `${id}-${n}` },
+      el('input', { type: 'radio', id: `${id}-${n}`, name: f.name, value: String(n), 'aria-label': words }),
+      el('span', { 'aria-hidden': 'true' }, style === 'stars' ? '\u2605' : face ?? String(n))));
+  }
+  const ends = f.low_label || f.high_label
+    ? el('div', { class: 'pcrm-rating-ends', 'aria-hidden': 'true' }, el('span', {}, f.low_label ?? ''), el('span', {}, f.high_label ?? ''))
+    : null;
+  return el('div', {}, el('div', { class: `pcrm-rating pcrm-rating-${style}` }, ...options), ends);
+}
+
 function control(f: FormField, id: string): HTMLElement {
   const common = { id, name: f.name, required: f.required, placeholder: f.placeholder };
   switch (f.type) {
+    case 'rating':
+      return ratingControl(f, id);
     case 'textarea':
       return el('textarea', { ...common, maxlength: '5000' });
     case 'select':
@@ -133,7 +171,7 @@ function generatedField(f: FormField, id: string): HTMLElement {
   if (f.type === 'checkbox') {
     return el('div', { class: 'pcrm-field', 'data-field': f.name }, el('label', { class: 'pcrm-check', for: id }, input, el('span', {}, f.label, req)), help, error);
   }
-  if (f.type === 'multiselect') {
+  if (f.type === 'multiselect' || f.type === 'rating') {
     return el('fieldset', { class: 'pcrm-field', 'data-field': f.name }, el('legend', { class: 'pcrm-label' }, f.label, req), help, input, error);
   }
   return el('div', { class: 'pcrm-field', 'data-field': f.name }, el('label', { class: 'pcrm-label', for: id }, f.label, req), help, input, error);
@@ -166,6 +204,11 @@ function readValue(form: HTMLFormElement, f: FormField): unknown {
     case 'select': {
       const radios = controls.filter((c) => c instanceof HTMLInputElement && c.type === 'radio');
       return radios.length ? (radios.find(checked)?.value ?? '') : (controls[0]?.value ?? '');
+    }
+    case 'rating': {
+      const picked = controls.find((c) => c instanceof HTMLInputElement && c.type === 'radio' ? checked(c) : !!c.value);
+      const n = picked ? Number(picked.value) : NaN;
+      return Number.isInteger(n) ? n : '';
     }
     case 'datetime': {
       const v = controls[0]?.value ?? '';
@@ -237,9 +280,17 @@ export function renderForm(container: HTMLElement, opts: {
   onSubmit?: (values: Record<string, unknown>, bot: { hp: string; elapsed: number }) => Promise<void>;
   submitLabel?: string;
   initialValues?: Record<string, unknown>;
+  // fields shown with their initial value but not editable (a signing
+  // request's answers staff filled in and locked; the API keeps their values)
+  lockedFields?: string[];
+  // a survey's personal link token (?t=): sent with the answers; with a
+  // ?score= in the link, that score is sent as soon as the form opens and the
+  // rest of the answers complete it
+  token?: string | null;
 }): void {
   const definition = opts.form.definition;
-  const asked = definition.fields.filter((f) => !f.from_url);
+  const skip = new Set(opts.form.personal?.skip ?? []);
+  const asked = definition.fields.filter((f) => !f.from_url && !skip.has(f.name));
   const fromUrl = definition.fields.filter((f) => f.from_url);
   const params = opts.params ?? queryParamsFromLocation();
   const api = publicApi(opts.apiBase);
@@ -319,6 +370,13 @@ export function renderForm(container: HTMLElement, opts: {
     const v = opts.initialValues?.[f.name] ?? fromParams(params, f);
     if (v !== undefined) prefill(form, f, v);
   }
+  for (const name of opts.lockedFields ?? []) {
+    if (opts.initialValues?.[name] === undefined) continue;
+    for (const c of controlsNamed(form, name)) {
+      c.disabled = true;
+      c.setAttribute('aria-readonly', 'true');
+    }
+  }
   for (const d of dropdowns) d.refresh();
   const urlValues = Object.fromEntries(fromUrl.map((f) => [f.name, fromParams(params, f)]).filter(([, v]) => !isEmpty(v)));
 
@@ -351,6 +409,42 @@ export function renderForm(container: HTMLElement, opts: {
   form.addEventListener('input', update);
   form.addEventListener('change', update);
   update();
+
+  // star ratings light up every star up to the one picked
+  const paintStars = () => {
+    for (const group of form.querySelectorAll<HTMLElement>('.pcrm-rating-stars')) {
+      const radios = [...group.querySelectorAll<HTMLInputElement>('input[type=radio]')];
+      const at = radios.findIndex((r) => r.checked);
+      radios.forEach((r, i) => r.closest('.pcrm-rate')?.classList.toggle('pcrm-on', at >= 0 && i <= at));
+    }
+  };
+  form.addEventListener('change', paintStars);
+  paintStars();
+
+  // A personal survey link with a score (the buttons in an email): the score
+  // is sent at once, so it counts even if the page is closed; the rest of the
+  // answers are added to the same answer (edit token) when they press Send.
+  let editToken: string | null = null;
+  const token = opts.token && opts.form.personal ? opts.token : null;
+  const scoreField = definition.survey ? asked.find((f) => f.type === 'rating') : undefined;
+  const oneClick = token && scoreField && !opts.preview && !opts.form.draft && !opts.onSubmit ? readValue(form, scoreField) : '';
+  let oneClickSent: Promise<void> | null = null;
+  if (oneClick !== '') {
+    oneClickSent = api.submit(opts.key, {
+      values: { ...urlValues, [scoreField!.name]: oneClick },
+      page_url: pageUrlWith(params),
+      ...visitorField(),
+      token: token!,
+      one_click: true,
+      _hp: '',
+      _elapsed: 0
+    }).then((res) => {
+      if (res.already_answered) container.replaceChildren(el('div', { class: 'pcrm-done', role: 'status' }, res.message));
+      else editToken = res.edit_token ?? null;
+    }).catch(() => {
+      // sent again with the rest of the answers
+    });
+  }
 
   // Formats are checked when the visitor leaves a field; while an error
   // shows, it clears as soon as the answer becomes valid. Phone answers are
@@ -505,14 +599,19 @@ export function renderForm(container: HTMLElement, opts: {
         return;
       }
       const pageUrl = pageUrlWith(params);
-      const res = await api.submit(opts.key, {
-        values,
-        page_url: pageUrl,
-        // ties this browser's page views to the contact (visitor.ts)
-        ...visitorField(),
-        _hp: hp.value,
-        _elapsed: Date.now() - shownAt
-      });
+      // the one-click score may still be on its way: finish that answer, not a second one
+      if (oneClickSent) await oneClickSent;
+      const res = editToken
+        ? await api.finishSurvey(opts.key, editToken, values)
+        : await api.submit(opts.key, {
+          values,
+          page_url: pageUrl,
+          // ties this browser's page views to the contact (visitor.ts)
+          ...visitorField(),
+          ...(token ? { token } : {}),
+          _hp: hp.value,
+          _elapsed: Date.now() - shownAt
+        });
       container.replaceChildren(el('div', { class: 'pcrm-done', role: 'status' }, res.message));
     } catch (err) {
       const e2 = err as PublicApiError;

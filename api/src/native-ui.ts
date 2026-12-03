@@ -19,8 +19,9 @@ const CREATE_FIELDS: Record<string, string[]> = {
   deals: ['name', 'amount', 'currency', 'pipeline', 'stage', 'close_date', 'owner'],
   tasks: ['name', 'task_type', 'status', 'priority', 'due_at', 'owner'],
   users: ['first_name', 'last_name', 'email', 'phone', 'status'],
-  // the builder, the link card and Status on the record page do the rest
-  forms: ['name', 'description'],
+  // the builder, the link card and Status on the record page do the rest;
+  // the type (custom form, CSAT or NPS survey) is picked here and never changes
+  forms: ['name', 'form_type', 'description'],
   // the rest is filled in on the record page; they start as drafts
   quotes: ['name', 'expiration_date'],
   invoices: ['name', 'due_date'],

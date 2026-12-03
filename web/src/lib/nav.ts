@@ -73,6 +73,7 @@ export const SETTINGS_PAGES: SettingsPageLink[] = [
   { path: 'connected-apps', label: 'Connected apps', gate: 'all', keywords: 'claude mcp oauth' },
   { path: 'calendars', label: 'Calendars', gate: 'user', keywords: 'google outlook connect calendar' },
   { path: 'snippets', label: 'Snippets', gate: 'all', keywords: 'canned text' },
+  { path: 'keyboard-shortcuts', label: 'Keyboard shortcuts', gate: 'all', keywords: 'keys hotkeys custom' },
   { path: 'navigation', label: 'Navigation menus', gate: 'nav', keywords: 'sidebar hotbar menu' },
   { path: 'theme', label: 'Branding', gate: 'admin', keywords: 'theme logo colors colours' },
   { path: 'knowledge', label: 'Knowledge base', gate: 'knowledge', keywords: 'articles help' },

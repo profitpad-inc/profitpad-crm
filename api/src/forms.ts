@@ -23,12 +23,22 @@ import { MULTI_LABELS, MultiValueError, isMultiType, normalizeLabel } from './mu
 // `from_url` is never shown: its value comes only from the page's query
 // parameter of the same key (any field is also prefilled that way). Text
 // fields can check a `format`: email, phone, url, or `regex` with `pattern`.
+//
+// Surveys (form type csat or nps, migration 0193) add a `survey` block and
+// always start with their score question: field "score", type "rating",
+// 0 to 10 for NPS, 1 to 5 for CSAT (shown as numbers, stars or faces). A
+// field named "comment" fills the submission's Comment. Survey answers are
+// usually sent through a personal link (survey-links.ts) that names the
+// contact, so the contact Email field is skipped when one is used.
 
-export type FieldType = 'text' | 'textarea' | 'number' | 'select' | 'multiselect' | 'checkbox' | 'date' | 'datetime';
+export type FieldType = 'text' | 'textarea' | 'number' | 'select' | 'multiselect' | 'checkbox' | 'date' | 'datetime' | 'rating';
 export type TextFormat = 'email' | 'phone' | 'url' | 'regex';
 export type FormObject = 'contacts' | 'tickets';
 export type ConditionOperator =
-  | 'is_any_of' | 'is_none_of' | 'is_checked' | 'is_not_checked' | 'is_before' | 'is_after' | 'is_on' | 'is_empty' | 'is_not_empty';
+  | 'is_any_of' | 'is_none_of' | 'is_checked' | 'is_not_checked' | 'is_before' | 'is_after' | 'is_on' | 'is_empty' | 'is_not_empty'
+  | 'is_at_most' | 'is_at_least';
+export type SurveyType = 'csat' | 'nps';
+export type RatingStyle = 'numbers' | 'stars' | 'faces';
 
 export interface Condition {
   field: string;
@@ -56,19 +66,37 @@ export interface FormField {
   // label the address or number (work, personal, cell, ... or their own
   // words), sent as the answer "<name>__label"
   can_label?: boolean;
+  // rating fields (surveys): the scale, how it is drawn, and the words at
+  // either end of an NPS scale
+  scale?: { min: number; max: number };
+  style?: RatingStyle;
+  low_label?: string;
+  high_label?: string;
 }
 
 // The answer key that carries a labelable field's label.
 export const labelKey = (name: string) => `${name}__label`;
 
+export interface SurveySettings {
+  type: SurveyType;
+  // a personal link shows only a thank-you when its contact answered a survey
+  // of the same type in the last resurvey_days days (0: always ask)
+  resurvey_days: number;
+}
+
 export interface FormDefinition {
   fields: FormField[];
   submit_label: string;
   success_message: string;
+  survey?: SurveySettings;
 }
 
 export const FORM_OBJECTS: FormObject[] = ['contacts', 'tickets'];
-const FIELD_TYPES: FieldType[] = ['text', 'textarea', 'number', 'select', 'multiselect', 'checkbox', 'date', 'datetime'];
+const FIELD_TYPES: FieldType[] = ['text', 'textarea', 'number', 'select', 'multiselect', 'checkbox', 'date', 'datetime', 'rating'];
+export const SURVEY_TYPES: SurveyType[] = ['csat', 'nps'];
+const RATING_STYLES: RatingStyle[] = ['numbers', 'stars', 'faces'];
+export const SURVEY_SCALE: Record<SurveyType, { min: number; max: number }> = { nps: { min: 0, max: 10 }, csat: { min: 1, max: 5 } };
+export const DEFAULT_RESURVEY_DAYS: Record<SurveyType, number> = { nps: 90, csat: 0 };
 const TEXT_FORMATS: TextFormat[] = ['email', 'phone', 'url', 'regex'];
 const FIELD_MAX: Partial<Record<FieldType, number>> = { text: 500, textarea: 5000 };
 const OPERATORS: Record<string, ConditionOperator[]> = {
@@ -76,7 +104,8 @@ const OPERATORS: Record<string, ConditionOperator[]> = {
   multiselect: ['is_any_of', 'is_none_of', 'is_empty', 'is_not_empty'],
   checkbox: ['is_checked', 'is_not_checked'],
   date: ['is_before', 'is_after', 'is_on', 'is_empty', 'is_not_empty'],
-  datetime: ['is_before', 'is_after', 'is_on', 'is_empty', 'is_not_empty']
+  datetime: ['is_before', 'is_after', 'is_on', 'is_empty', 'is_not_empty'],
+  rating: ['is_at_most', 'is_at_least', 'is_any_of', 'is_none_of', 'is_empty', 'is_not_empty']
 };
 const NAME_RE = /^[a-z][a-z0-9_]{0,62}$/;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
@@ -136,6 +165,16 @@ export async function readDefinition(raw: unknown, strict: boolean): Promise<For
   const objects = new Map<FormObject, ObjectDef>();
   for (const o of FORM_OBJECTS) objects.set(o, await getObject(o));
 
+  let survey: SurveySettings | undefined;
+  if (def.survey !== undefined && def.survey !== null) {
+    const raw = def.survey as Record<string, unknown>;
+    if (typeof raw !== 'object' || !SURVEY_TYPES.includes(raw.type as SurveyType)) throw fail('survey.type must be "csat" or "nps"');
+    const type = raw.type as SurveyType;
+    const days = raw.resurvey_days === undefined || raw.resurvey_days === null || raw.resurvey_days === '' ? DEFAULT_RESURVEY_DAYS[type] : Number(raw.resurvey_days);
+    if (!Number.isInteger(days) || days < 0 || days > 3650) throw fail('survey.resurvey_days must be a whole number of days from 0 to 3650');
+    survey = { type, resurvey_days: days };
+  }
+
   const fields: FormField[] = [];
   const names = new Set<string>();
   const properties = new Set<string>();
@@ -165,6 +204,15 @@ export async function readDefinition(raw: unknown, strict: boolean): Promise<For
     const given = (f.type ?? 'text') as FieldType;
     if (!FIELD_TYPES.includes(given)) throw fail(`${where} has unknown type "${String(f.type)}"`);
     const type = prop ? typeFor(prop, given) : given;
+    if (type === 'rating') {
+      if (prop) throw fail(`${where}: a rating question cannot fill a property`);
+      if (!survey) throw fail(`${where}: rating questions are only for CSAT and NPS surveys`);
+      if (name !== 'score' || fields.length !== 0) throw fail(`${where}: a survey has one rating question, its first field, with the key "score"`);
+      if (f.hidden === true || f.from_url === true) throw fail(`${where}: the score question is always asked`);
+      if (Array.isArray(f.conditions) && f.conditions.length) throw fail(`${where}: the score question is always shown`);
+    } else if (survey && fields.length === 0) {
+      throw fail('a survey starts with its score question (key "score", type "rating")');
+    }
 
     // format: what a text answer must look like
     let format: TextFormat | undefined;
@@ -214,8 +262,10 @@ export async function readDefinition(raw: unknown, strict: boolean): Promise<For
       ...(pattern ? { pattern } : {}),
       ...(pattern && str(f.pattern_message, 200) ? { pattern_message: str(f.pattern_message, 200) } : {}),
       ...(property ? { property } : {}),
-      ...(prop && isMultiType(prop) ? { can_label: true } : {})
+      ...(prop && isMultiType(prop) ? { can_label: true } : {}),
+      ...(type === 'rating' ? ratingAttributes(survey!.type, f) : {})
     };
+    if (type === 'rating') field.required = true;
 
     if (f.from_url === true) {
       if (f.hidden === true) throw fail(`${where}: a field is either filled from the URL or set to a fixed value, not both`);
@@ -254,7 +304,7 @@ export async function readDefinition(raw: unknown, strict: boolean): Promise<For
         const cond: Condition = { field: source.name, operator };
         if (operator === 'is_any_of' || operator === 'is_none_of') {
           const values = (Array.isArray(c.value) ? c.value : [c.value]).map(String);
-          const known = new Set(source.options!.map((o) => o.value));
+          const known = new Set(source.options ? source.options.map((o) => o.value) : scaleValues(source.scale!));
           const kept = values.filter((v) => known.has(v));
           if (kept.length === 0 || (strict && kept.length !== values.length)) {
             if (strict) throw fail(`${where}: pick one or more options of "${source.label}" for the condition`);
@@ -264,6 +314,11 @@ export async function readDefinition(raw: unknown, strict: boolean): Promise<For
         } else if (operator === 'is_before' || operator === 'is_after' || operator === 'is_on') {
           if (typeof c.value !== 'string' || !DATE_RE.test(c.value)) throw fail(`${where}: the condition needs a date like 2026-12-31`);
           cond.value = c.value;
+        } else if (operator === 'is_at_most' || operator === 'is_at_least') {
+          const n = Number(c.value);
+          const { min, max } = source.scale!;
+          if (!Number.isInteger(n) || n < min || n > max) throw fail(`${where}: the condition needs a score from ${min} to ${max}`);
+          cond.value = String(n);
         }
         conditions.push(cond);
       }
@@ -283,10 +338,56 @@ export async function readDefinition(raw: unknown, strict: boolean): Promise<For
     }
   }
   if (strict && !fields.some((f) => !f.hidden && !f.from_url)) throw fail('the form needs at least one field it asks');
+  if (survey && !contactFields.some((f) => f.property!.name === 'email')) {
+    throw fail('a survey needs the contact Email field, for people who open it without a personal link (it is skipped when they use one)');
+  }
   return {
     fields,
     submit_label: str(def.submit_label, 100) ?? 'Submit',
-    success_message: str(def.success_message, 1000) ?? 'Thanks, your answers were sent.'
+    success_message: str(def.success_message, 1000) ?? 'Thanks, your answers were sent.',
+    ...(survey ? { survey } : {})
+  };
+}
+
+const scaleValues = (scale: { min: number; max: number }) =>
+  Array.from({ length: scale.max - scale.min + 1 }, (_, i) => String(scale.min + i));
+
+// The scale and look of a survey's score question.
+function ratingAttributes(type: SurveyType, f: Record<string, unknown>): Partial<FormField> {
+  const style = type === 'csat' && RATING_STYLES.includes(f.style as RatingStyle) ? (f.style as RatingStyle) : 'numbers';
+  const ends = type === 'nps' ? ['Not at all likely', 'Extremely likely'] : ['Very dissatisfied', 'Very satisfied'];
+  return {
+    scale: { ...SURVEY_SCALE[type] },
+    style,
+    low_label: str(f.low_label, 60) ?? ends[0],
+    high_label: str(f.high_label, 60) ?? ends[1]
+  };
+}
+
+// ---- surveys --------------------------------------------------------------------
+
+// NPS: promoter 9-10, passive 7-8, detractor 0-6. CSAT: satisfied 4-5,
+// neutral 3, dissatisfied 1-2.
+export type ScoreGroup = 'promoter' | 'passive' | 'detractor' | 'satisfied' | 'neutral' | 'dissatisfied';
+export function scoreGroup(type: SurveyType, score: number): ScoreGroup {
+  if (type === 'nps') return score >= 9 ? 'promoter' : score >= 7 ? 'passive' : 'detractor';
+  return score >= 4 ? 'satisfied' : score === 3 ? 'neutral' : 'dissatisfied';
+}
+
+// A new survey's starting definition: the score question, a comment box, and
+// the contact Email (asked only when the survey is opened without a personal link).
+export function defaultSurveyDefinition(type: SurveyType): Record<string, unknown> {
+  return {
+    survey: { type, resurvey_days: DEFAULT_RESURVEY_DAYS[type] },
+    fields: [
+      type === 'nps'
+        ? { name: 'score', type: 'rating', label: 'How likely are you to recommend us to a friend or colleague?' }
+        : { name: 'score', type: 'rating', label: 'How satisfied were you with our service?', style: 'numbers' },
+      { name: 'comment', type: 'textarea', label: type === 'nps' ? 'What is the main reason for your score?' : 'Anything we could have done better?' },
+      { property: { object: 'contacts', name: 'email' }, label: 'Email', required: true }
+    ],
+    submit_label: 'Send',
+    success_message: 'Thank you for your feedback!'
   };
 }
 
@@ -312,6 +413,8 @@ export function conditionMet(c: Condition, v: unknown): boolean {
     case 'is_not_checked': return v !== true;
     case 'is_any_of': return asList(v).some((x) => (c.value as string[]).includes(x));
     case 'is_none_of': return !asList(v).some((x) => (c.value as string[]).includes(x));
+    case 'is_at_most': return typeof v === 'number' && v <= Number(c.value);
+    case 'is_at_least': return typeof v === 'number' && v >= Number(c.value);
     default: {
       if (empty) return false;
       const day = String(v).slice(0, 10);
@@ -346,6 +449,12 @@ function cleanValue(f: FormField, v: unknown): unknown {
     case 'number': {
       const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v) : NaN;
       if (!Number.isFinite(n)) throw new Error('must be a number');
+      return n;
+    }
+    case 'rating': {
+      const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() ? Number(v) : NaN;
+      const { min, max } = f.scale!;
+      if (!Number.isInteger(n) || n < min || n > max) throw new Error(`must be a score from ${min} to ${max}`);
       return n;
     }
     case 'select': {
@@ -393,11 +502,12 @@ function cleanValue(f: FormField, v: unknown): unknown {
 
 // Checks the visitor's answers: unknown keys are refused, answers to fields
 // that are not shown are dropped, required shown fields must be answered.
-// Hidden fields get their fixed values.
-export function cleanAnswers(def: FormDefinition, input: unknown): Record<string, unknown> {
+// Hidden fields get their fixed values. skip: fields treated as not shown
+// (the contact Email of a survey opened from a personal link).
+export function cleanAnswers(def: FormDefinition, input: unknown, skip: ReadonlySet<string> = new Set()): Record<string, unknown> {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw badRequest('values must be an object');
   const given = input as Record<string, unknown>;
-  const known = new Set(def.fields.filter((f) => !f.hidden).flatMap((f) => (f.can_label ? [f.name, labelKey(f.name)] : [f.name])));
+  const known = new Set(def.fields.filter((f) => !f.hidden && !skip.has(f.name)).flatMap((f) => (f.can_label ? [f.name, labelKey(f.name)] : [f.name])));
   const unknown = Object.keys(given).filter((k) => !known.has(k));
   if (unknown.length) throw badRequest(`unknown fields: ${unknown.join(', ')}`);
 
@@ -409,6 +519,7 @@ export function cleanAnswers(def: FormDefinition, input: unknown): Record<string
       out[f.name] = f.value;
       continue;
     }
+    if (skip.has(f.name)) continue;
     if (!(f.conditions ?? []).every((c) => conditionMet(c, shown.has(c.field) ? out[c.field] : undefined))) continue;
     shown.add(f.name);
     // from_url fields: whatever the page's URL carried, checked like any answer
@@ -476,6 +587,9 @@ export interface SubmissionMeta {
   associations?: { object: string; id: string }[];
   // the browser's page view visitor id (src/page-views.ts): ties its views to the contact
   visitorId?: string | null;
+  // the contact a personal survey link names (survey-links.ts): used instead
+  // of matching by the Email answer
+  contactId?: string | null;
 }
 
 // Stores a submission and applies it: upserts the contact (by email), creates
@@ -496,7 +610,15 @@ export async function applySubmission(
   const plain = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as { value: unknown }).value : v);
 
   let contact: string | null = null;
-  if (def.fields.some((f) => f.property?.object === 'contacts')) {
+  if (meta.contactId) {
+    // a personal link: the contact is known; other contact answers update it
+    contact = meta.contactId;
+    const { email: _email, ...p } = props('contacts');
+    if (Object.keys(p).length) {
+      const contacts = await getObject('contacts');
+      await updateRecord(client, contacts, principal, contact, await upsertProperties(client, contacts, 'email', contact, p));
+    }
+  } else if (def.fields.some((f) => f.property?.object === 'contacts')) {
     const contacts = await getObject('contacts');
     const p = props('contacts');
     contact = await findIdByUnique(client, contacts, 'email', plain(p.email));
@@ -526,6 +648,7 @@ export async function applySubmission(
     ...trackingFromUrl(meta.pageUrl),
     submission_values: JSON.stringify(values),
     summary: JSON.stringify(summarize(def, values)),
+    ...surveyColumns(def, values),
     origin: meta.origin,
     ip_address: meta.ip,
     user_agent: meta.userAgent
@@ -537,6 +660,13 @@ export async function applySubmission(
   ]);
   if (contact && meta.visitorId) await identifyVisitor(client, meta.visitorId, contact);
   return { submission, contact, ticket };
+}
+
+// The submission's survey columns (migration 0193), for survey forms.
+export function surveyColumns(def: FormDefinition, values: Record<string, unknown>): Record<string, unknown> {
+  if (!def.survey || typeof values.score !== 'number') return {};
+  const comment = typeof values.comment === 'string' && def.fields.some((f) => f.name === 'comment') ? values.comment : null;
+  return { survey_type: def.survey.type, score: values.score, score_group: scoreGroup(def.survey.type, values.score), comment };
 }
 
 // ---- custom HTML -----------------------------------------------------------------
@@ -623,10 +753,48 @@ export function checkFormHtml(raw: string, def: FormDefinition): { html: string;
   return { html, problems };
 }
 
+const one = (v: unknown) => (Array.isArray(v) ? v[0] : v);
+const typeOfForm = (v: unknown): 'custom' | SurveyType => {
+  const t = one(v);
+  return t === 'csat' || t === 'nps' ? t : 'custom';
+};
+function definitionSurveyType(raw: unknown): SurveyType | null {
+  try {
+    const def = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    const t = def?.survey?.type;
+    return t === 'csat' || t === 'nps' ? t : null;
+  } catch {
+    return null;
+  }
+}
+
+// A form's type is picked when it is made and never changes (its scores
+// would mix). A new survey without a definition gets the starting one, and a
+// definition must be a survey of the form's own type (or no survey for a
+// custom form).
+async function surveyType(properties: Record<string, unknown>, existing: Record<string, unknown> | null | undefined) {
+  const type = existing ? typeOfForm(existing.form_type) : typeOfForm(properties.form_type);
+  if (existing && 'form_type' in properties && typeOfForm(properties.form_type) !== type) {
+    throw badRequest(`a form's type cannot change (this one is ${type === 'custom' ? 'a custom form' : `a ${type.toUpperCase()} survey`}). Make a new form of the type you want.`);
+  }
+  if (!existing && type !== 'custom' && (properties.definition === undefined || properties.definition === null || properties.definition === '')) {
+    properties = { ...properties, definition: JSON.stringify(await readDefinition(defaultSurveyDefinition(type), true)) };
+  }
+  if (properties.definition !== undefined && properties.definition !== null && properties.definition !== '') {
+    const given = definitionSurveyType(properties.definition);
+    if ((type === 'custom' ? null : type) !== given) {
+      throw badRequest(type === 'custom'
+        ? 'this is a custom form, so its definition cannot be a survey. Make a new form with the type CSAT or NPS.'
+        : `this form is a ${type.toUpperCase()} survey, so its definition needs "survey": {"type": "${type}"} and the score question first`);
+    }
+  }
+  return properties;
+}
+
 // Every write to a form: when the HTML or the definition changes and the form
 // has custom HTML, the HTML must still fit the definition. Stored cleaned.
 onWrite('forms', async (_client, input, existing) => {
-  const properties = cleanSlug(input);
+  const properties = await surveyType(cleanSlug(input), existing);
   if (!('html' in properties) && !('definition' in properties)) return properties;
   const html = 'html' in properties ? properties.html : existing?.html;
   if (typeof html !== 'string' || !html.trim()) return 'html' in properties ? { ...properties, html: null } : properties;

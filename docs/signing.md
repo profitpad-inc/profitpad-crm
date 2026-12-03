@@ -1,0 +1,77 @@
+# Document signing
+
+Send any document made from a document template for signature, with an optional form first. Quotes keep their own signing (`QuoteSigningCard`); this is for everything else (agreements, credit applications, consent forms).
+
+## The pieces
+
+| Object | Code | What it is |
+|---|---|---|
+| Signing flows | `pc_0066` | The recipe: template, optional form, review, signers, where the PDF is saved, email wording. Settings > Signing flows (Super Admins). |
+| Signing requests | `pc_0067` | One document sent for signature. Associated with its contacts, companies, deals, the signed PDF (files) and the emails sent for it. |
+| Signing recipients | `pc_0068` | One signer on one request: their link key, status and evidence. |
+
+Code: `api/src/signing.ts` (engine), `api/src/routes/signing.ts` (routes), `api/src/signing-mcp.ts` (MCP tools), `web/src/public/sign.ts` (the signer's page `/p/sign/#key`), `web/src/components/SigningCards.tsx` (CRM cards), `web/src/pages/SigningFlowSettings.tsx` (settings), migration `db/migrations/0192_document_signing.sql`.
+
+## How a request goes
+
+1. **Send.** On a contact, company or deal, the Signatures card has "Send for signature". Pick a flow, the records, a contact for each outside signer and a user for each CRM signer, and fill any staff prefill fields (each can be locked so the customer sees it but cannot change it). The request is made and each outside signer gets a personal link. "Email link" opens the record page's composer with the flow's subject and body, sent from the user's mailbox; "Copy link" is there without a mailbox.
+2. **Form** (when the flow has one). The signer who fills the form opens the link and fills it. Status `awaiting_form`.
+3. **Review** (when `review_required`). Status `awaiting_review`; the owner gets a Signing notification. On the request page: Approve, Ask for changes (the note shows on the customer's link and the form opens again, status `changes_requested`) or Decline.
+4. **Fix the document.** After approval, or straight after the form without review, the template's published code is copied onto the request (`template_source`, `template_queries`, `template_page`). Later template edits never change a request that has been fixed. Status `awaiting_signatures`.
+5. **Sign.** Signers with the lowest unsigned `order` sign together; higher numbers wait. Outside signers sign on their link; CRM users get a notification and sign from the request page (Sign button). Every signature keeps the name typed, the drawn signature, signing fields, IP address, browser, the consent wording accepted, when the link was first opened and a SHA-256 fingerprint of the document HTML exactly as that signer saw it. If the document changed since the page loaded, signing is refused (409 `document_changed`) and the signer is asked to reload. Any signer declining ends the request (`declined`).
+6. **Complete.** When everyone has signed, the PDF is printed from the copy with every signature plus a certificate of completion page (each signer's evidence and the request id), saved as a file with its own SHA-256, and associated with the request and each record the flow's `save_to` names. Mapped answers are written to their properties. Status `completed`; the owner gets a notification, and every signer can download the PDF from their link. If printing fails, the request page has "Make the signed PDF" to try again.
+7. **Lock.** Database triggers freeze a completed request's answers, document copy, signatures and PDF, and a signer's evidence once signed.
+
+Links expire after the flow's `link_expiry_days` (an hourly sweep sets `expired`). "New link" on the request page replaces a signer's link; the old one stops working. Void withdraws an unfinished request.
+
+## The three usual shapes
+
+| Shape | Form | Review | Signers | Saved on |
+|---|---|---|---|---|
+| Review the answers, then the customer signs | yes | on | customer | contact |
+| Customer signs straight away, we countersign | yes | off | customer (order 1), a CRM user (order 2) | company |
+| Staff start it from a deal, the customer completes and signs | yes, with prefill fields mapped to deal properties | off | customer | deal, company and contact |
+
+A flow without a form is plain "send this document for signature".
+
+## Writing the template
+
+Make a document template for the object **Signing requests** (Settings > Document templates, or the MCP's `create_document_template` with `object: "signing_requests"`), publish it, and pick it on the flow. Besides the usual data (`record`, `company`, `contact`, `associated`, `org`, `today`), it gets:
+
+- `answers`: the form answers by field name (`answers.legal_name`)
+- `signers`: each signer by role key, with `label`, `kind` (external or internal), `order`, `name`, `email`, `status`, `signed` (true or false), `signature` (the drawn signature as an image data URL, once signed), `signed_at` and `fields` (their signing fields by key)
+- `signer_list`: the same signers in signing order
+
+```liquid
+<h1>Credit application</h1>
+<p>Business: {{ answers.legal_name }}<br>Requested limit: {{ answers.credit_limit }}</p>
+
+<h2>Signatures</h2>
+{% for s in signer_list %}
+  <div style="margin-top:24px">
+    {% if s.signed %}
+      <img src="{{ s.signature }}" alt="Signature" style="height:60px">
+      <div>{{ s.name }}, {{ s.label }}, signed {{ s.signed_at | date: "%Y-%m-%d" }}</div>
+    {% else %}
+      <div style="border-bottom:1px solid #000;height:60px;width:280px"></div>
+      <div>{{ s.label }}</div>
+    {% endif %}
+  </div>
+{% endfor %}
+
+{% if signers.customer.fields.title %}<p>Title: {{ signers.customer.fields.title }}</p>{% endif %}
+```
+
+The document is drawn in a sandboxed frame: no scripts run.
+
+## API
+
+Public (the signer's key, no sign in, rate limited): `GET /v1/public/sign/:key`, `POST .../answers`, `.../sign`, `.../decline`, `.../phone`, `GET .../pdf`.
+
+Staff: `GET|POST /v1/signing/flows`, `GET|PUT /v1/signing/flows/:id`, `GET /v1/signing/flows/:id/prepare?object&record_id`, `POST /v1/signing/requests`, `GET /v1/signing/requests?object&record_id`, `GET /v1/signing/requests/:id`, `GET .../document`, `POST .../approve`, `.../request-changes`, `.../decline`, `.../void`, `.../sign`, `.../signers/:signer/new-link`, `.../finish`.
+
+MCP: `list_signing_flows`, `create_signing_flow`, `update_signing_flow`, `prepare_signing_request`, `send_signing_request` (returns the links, never emails), `get_signing_request`, `void_signing_request`.
+
+## Not verified
+
+The evidence follows the usual electronic signature pattern (intent, consent to sign electronically, an audit trail, a tamper-evident fingerprint). Whether that is enough for a given document type and place has not been checked. Have a lawyer review the consent wording, and any document with special rules (personal guarantees, real estate) before customers rely on it.

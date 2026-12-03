@@ -13,6 +13,7 @@ import { EMAIL_ACTOR, insertEmailRecord, markFailed, markSent } from './send.js'
 import { dirtyCampaigns, optOut } from './events.js';
 import { contentProblems, followUpSql, LIVE_STEP, loadSteps, pickDueWinners, startStep, stepProblems, variantCampaign, variantTemplate, type StepRow, type VariantRow } from './steps.js';
 import { listTopics } from './topics.js';
+import { themePrimary, type SurveyFormRow } from '../survey-links.js';
 
 // Email campaigns (pc_0058): marketing email sent to an audience of contacts
 // through Postmark's broadcast stream. A campaign holds one or more emails
@@ -452,6 +453,9 @@ async function sendCampaignBatch(campaignId: string, log: Logger): Promise<numbe
 
   const msgs: PostmarkMessage[] = [];
   const track = (await securitySettings()).campaignTracking;
+  // personal survey links (survey-links.ts): forms looked up once per batch
+  const surveyForms = new Map<string, SurveyFormRow | null>();
+  const surveyColor = await themePrimary();
   const sent: { row: OutboxRow; emailId: string }[] = [];
   const skipped: { id: number; why: string }[] = [];
   await withTx(EMAIL_ACTOR, async (c) => {
@@ -465,7 +469,7 @@ async function sendCampaignBatch(campaignId: string, log: Logger): Promise<numbe
       const unsub = unsubscribeToken(row.contact_id, campaignId);
       let rendered;
       try {
-        rendered = await renderCampaignEmail(d.campaign, d.template, who, s, unsub ? unsubscribePageUrl(unsub) : null);
+        rendered = await renderCampaignEmail(d.campaign, d.template, who, s, unsub ? unsubscribePageUrl(unsub) : null, { contactId: row.contact_id, color: surveyColor, cache: surveyForms });
       } catch (err) {
         skipped.push({ id: row.id, why: `the template failed: ${(err as Error).message}` });
         continue;

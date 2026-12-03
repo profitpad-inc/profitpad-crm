@@ -1,0 +1,54 @@
+/* Survey Results card (SurveyResultsCard.tsx). Polarity colors: good (blue),
+   middle (gray), bad (red); checked with the dataviz palette validator for
+   light (#2a6fdb, #9aa0a6, #d6453d) and dark (#5b93ec, #b4b9bf, #e8685f).
+   Every color sits next to its label and number, never alone. */
+.survey-results { --sv-good: #2a6fdb; --sv-mid: #9aa0a6; --sv-bad: #d6453d; --sv-track: color-mix(in srgb, var(--text, #0b1220) 6%, transparent); }
+[data-mode='dark'] .survey-results { --sv-good: #5b93ec; --sv-mid: #b4b9bf; --sv-bad: #e8685f; }
+.survey-results .card-head { flex-wrap: wrap; }
+.survey-period { margin-left: auto; min-width: 150px; }
+.survey-results .tone-good { background: var(--sv-good); }
+.survey-results .tone-mid { background: var(--sv-mid); }
+.survey-results .tone-bad { background: var(--sv-bad); }
+
+.survey-stats { display: flex; align-items: flex-end; gap: 20px; flex-wrap: wrap; margin: 4px 0 14px; }
+.survey-hero { display: flex; flex-direction: column; margin-right: auto; }
+.survey-hero-num { font-size: 36px; font-weight: 700; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.survey-hero-label, .survey-stat { color: var(--muted-text, #475467); font-size: 13px; }
+.survey-stat { display: flex; flex-direction: column; }
+.survey-stat span { color: var(--text, inherit); font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+/* the split: one row, 2px surface gaps, rounded ends */
+.survey-split { display: flex; gap: 2px; height: 12px; }
+.survey-seg { flex-basis: 0; min-width: 4px; }
+.survey-seg:first-child { border-radius: 4px 0 0 4px; }
+.survey-seg:last-child { border-radius: 0 4px 4px 0; }
+.survey-seg:only-child { border-radius: 4px; }
+.survey-legend { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 14px; padding: 0; margin: 8px 0 4px; font-size: 13px; }
+.survey-legend li { display: flex; align-items: center; gap: 6px; }
+.survey-key { width: 10px; height: 10px; border-radius: 2px; flex: none; }
+
+.survey-sub { font-size: 13px; font-weight: 600; margin: 16px 0 6px; }
+.survey-bars, .survey-trend { display: flex; gap: 2px; align-items: stretch; }
+.survey-bar-col, .survey-trend-col { flex: 1; display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; }
+.survey-bar-track, .survey-trend-track { position: relative; width: 100%; height: 64px; display: flex; align-items: flex-end; }
+.survey-bar { width: 100%; border-radius: 4px 4px 0 0; min-height: 2px; }
+.survey-bar-label { font-size: 11px; color: var(--muted-text, #475467); font-variant-numeric: tabular-nums; }
+.survey-trend-track { background: none; }
+.survey-trend-bar { width: 100%; background: var(--sv-good); border-radius: 4px 4px 0 0; }
+.survey-trend.signed .survey-trend-track { border-bottom: 0; }
+.survey-trend.signed .survey-trend-track::after { content: ''; position: absolute; left: 0; right: 0; top: 50%; border-top: 1px solid var(--border, #cfd6df); }
+.survey-trend.signed .survey-trend-bar { position: absolute; left: 0; }
+.survey-trend.signed .survey-trend-bar.pos { bottom: 50%; }
+.survey-trend.signed .survey-trend-bar.neg { top: 50%; background: var(--sv-bad); border-radius: 0 0 4px 4px; }
+.survey-trend:not(.signed) .survey-trend-track { border-bottom: 1px solid var(--border, #cfd6df); }
+
+.survey-comments { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 10px; }
+.survey-comments li { display: flex; gap: 10px; align-items: flex-start; }
+.survey-comments p { margin: 0 0 2px; white-space: pre-line; overflow-wrap: anywhere; }
+.survey-score { flex: none; min-width: 26px; height: 26px; border-radius: 6px; display: flex; align-items: center; justify-content: center;
+  color: #fff; font-weight: 600; font-size: 13px; font-variant-numeric: tabular-nums; }
+.survey-score.tone-mid { color: #0b1220; }
+
+.survey-followup { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border, #cfd6df); font-size: 13px; }
+.survey-followup p { margin: 0 0 6px; }
+.survey-results .card-empty code, .survey-followup code { font-size: 12px; overflow-wrap: anywhere; }

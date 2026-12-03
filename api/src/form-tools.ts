@@ -4,7 +4,7 @@ import { badRequest, notFound } from './errors.js';
 import { requireObjectPermission, requireScope, type Principal } from './auth.js';
 import { getObject } from './registry.js';
 import { assertAccessible, createRecord, updateRecord } from './records.js';
-import { readDefinition, type FormDefinition } from './forms.js';
+import { defaultSurveyDefinition, readDefinition, type FormDefinition, type SurveyType } from './forms.js';
 
 // Forms and booking pages for the MCP (list_forms, list_booking_pages,
 // create_form, publish_form, archive_form): what a landing page needs to embed them with
@@ -47,13 +47,13 @@ export function formFields(raw: string | null) {
 export async function listForms(p: Principal) {
   requireObjectPermission(p, await getObject('forms'), 'read');
   const { rows } = await pool.query(
-    `select pc_0052_id as id, name, public_name, description, slug, public_key, status[1] as status, definition, html is not null and html <> '' as custom_html, updated_at
+    `select pc_0052_id as id, name, public_name, description, slug, public_key, status[1] as status, form_type[1] as form_type, definition, html is not null and html <> '' as custom_html, updated_at
      from crm.pc_0052 where record_status = 'active' order by lower(name), pc_0052_id`
   );
   return rows.map((r) => formOut(r));
 }
 
-function formOut(r: { id: string; name: string | null; public_name?: string | null; description: string | null; slug: string | null; public_key: string | null; status: string | null; definition: string | null; custom_html?: boolean; updated_at?: Date }) {
+function formOut(r: { id: string; name: string | null; public_name?: string | null; description: string | null; slug: string | null; public_key: string | null; status: string | null; form_type?: string | null; definition: string | null; custom_html?: boolean; updated_at?: Date }) {
   const key = embedKey(r);
   const { fields, problem } = formFields(r.definition);
   return {
@@ -62,6 +62,7 @@ function formOut(r: { id: string; name: string | null; public_name?: string | nu
     public_name: r.public_name ?? null,
     description: r.description,
     status: r.status,
+    form_type: r.form_type ?? 'custom',
     published: r.status === 'published',
     key,
     embed: key ? `<div data-pcrm-form="${key}"></div>` : null,
@@ -105,7 +106,7 @@ export async function listBookingPages(p: Principal) {
 
 async function loadForm(idOrKey: string) {
   const { rows } = await pool.query(
-    `select pc_0052_id as id, name, public_name, description, slug, public_key, status[1] as status, definition from crm.pc_0052
+    `select pc_0052_id as id, name, public_name, description, slug, public_key, status[1] as status, form_type[1] as form_type, definition from crm.pc_0052
      where record_status = 'active' and (pc_0052_id = $1 or lower(slug) = lower($1) or public_key = $1) limit 1`,
     [idOrKey]
   );
@@ -118,6 +119,7 @@ export interface CreateFormInput {
   public_name?: string;
   slug?: string;
   description?: string;
+  form_type?: 'custom' | 'csat' | 'nps';
   definition?: unknown;
 }
 
@@ -125,8 +127,10 @@ export interface CreateFormInput {
 export async function createForm(p: Principal, input: CreateFormInput) {
   requireScope(p, 'write');
   if (typeof input.name !== 'string' || !input.name.trim()) throw badRequest('a form needs a name');
-  if (input.definition === undefined) throw badRequest('definition is required: {"fields": [...], "submit_label": "...", "success_message": "..."}');
-  const definition = await readDefinition(input.definition, true);
+  const type = input.form_type ?? 'custom';
+  if (!['custom', 'csat', 'nps'].includes(type)) throw badRequest('form_type must be custom, csat or nps');
+  if (input.definition === undefined && type === 'custom') throw badRequest('definition is required: {"fields": [...], "submit_label": "...", "success_message": "..."}');
+  const definition = await readDefinition(input.definition ?? defaultSurveyDefinition(type as SurveyType), true);
   const obj = await getObject('forms');
   const id = await withTx({ principal: p, source: p.oauth ? 'mcp' : 'api' }, (c) =>
     createRecord(c, obj, p, {
@@ -135,6 +139,7 @@ export async function createForm(p: Principal, input: CreateFormInput) {
       description: input.description ?? null,
       ...(input.slug ? { slug: input.slug } : { public_key: randomBytes(16).toString('base64url') }),
       definition: JSON.stringify(definition),
+      form_type: type,
       status: 'draft'
     })
   );

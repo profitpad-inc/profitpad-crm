@@ -14,6 +14,8 @@ import { GMAIL_TYPO_MESSAGE, isGmailTypo } from '../email-typo.js';
 import { readVisitorId } from '../page-views.js';
 import { nextInvoiceNumber, splitInvoiceNumber } from '../invoice-number.js';
 import { draftEmbedsForm, pageForFormPreview } from '../landing-pages.js';
+import { personalSkip, personalSurvey, updateSurveySubmission } from '../surveys.js';
+import { editToken, readEditToken } from '../survey-links.js';
 
 // Public pages: customers open quotes (/p/quote/#key) and fill in forms
 // (/p/form/#key, or the embed snippet on an allowed website) without signing
@@ -50,6 +52,16 @@ const PUBLIC_PRINCIPAL: Principal = {
 // 16 for forms (a form key is not secret, it only has to be unguessable).
 export const newQuoteKey = () => randomBytes(32).toString('base64url');
 export const newFormKey = () => randomBytes(16).toString('base64url');
+
+// A survey's one-click score is completed later on the same submission
+// (PATCH .../submissions/:edit_token): only that, nothing else.
+const SURVEY_EDIT_PRINCIPAL: Principal = {
+  ...PUBLIC_PRINCIPAL,
+  permissions: {
+    ...PUBLIC_PRINCIPAL.permissions!,
+    objects: new Map([['pc_0053', { read: true, create: false, edit: true, delete: false, readAll: true, editAll: true, deleteAll: false }]])
+  }
+};
 
 const KEY_RE = /^[A-Za-z0-9_-]{22,64}$/;
 export function checkKey(key: string): string {
@@ -282,7 +294,7 @@ const SIGNATURE_PREFIX = 'data:image/png;base64,';
 const MAX_SIGNATURE = 200 * 1024;
 
 // A drawn signature from the canvas: a PNG data URL, at most 200 KB.
-function readSignature(v: unknown): string {
+export function readSignature(v: unknown): string {
   if (typeof v !== 'string' || !v.startsWith(SIGNATURE_PREFIX)) throw badRequest('signature_png must be a PNG data URL');
   if (v.length > MAX_SIGNATURE) throw badRequest('signature_png is too large');
   const png = Buffer.from(v.slice(SIGNATURE_PREFIX.length), 'base64');
@@ -291,7 +303,7 @@ function readSignature(v: unknown): string {
 }
 
 // The customer's answers to the quote's signing fields.
-function readSignedFields(defs: SigningField[], raw: unknown): Record<string, string> {
+export function readSignedFields(defs: SigningField[], raw: unknown): Record<string, string> {
   if (raw !== undefined && raw !== null && (typeof raw !== 'object' || Array.isArray(raw))) throw badRequest('fields must be an object');
   const given = (raw ?? {}) as Record<string, unknown>;
   const out: Record<string, string> = {};
@@ -612,7 +624,7 @@ export async function publicRoutes(app: FastifyInstance) {
   // preview_page + preview_token: sent by the page shell of a landing page's
   // draft, so a draft form embedded in that draft can be seen (draft: true;
   // it cannot be sent). Without them, or for a published form, as always.
-  app.get<{ Params: { key: string }; Querystring: { preview_page?: string; preview_token?: string } }>('/v1/public/forms/:key', async (req, reply) => {
+  app.get<{ Params: { key: string }; Querystring: { preview_page?: string; preview_token?: string; t?: string } }>('/v1/public/forms/:key', async (req, reply) => {
     rateLimit(req, 'form-read', 120);
     reply.header('cache-control', 'no-store');
     let draft = false;
@@ -623,13 +635,19 @@ export async function publicRoutes(app: FastifyInstance) {
       draft = true;
       return found;
     });
+    // a survey's personal link (survey-links.ts): the page skips the Email
+    // question, greets the contact, or only thanks them inside the re-survey window
+    const personal = draft ? null : await personalSurvey(form, req.query.t);
     return {
       name: form.name, description: form.description, html: form.html || null, definition: publicDefinition(form.definition), theme: await theme(),
-      ...(draft ? { draft: true } : {})
+      ...(draft ? { draft: true } : {}),
+      ...(personal
+        ? { personal: { first_name: personal.firstName, answered_at: personal.answeredAt, skip: [...personalSkip(form.definition)] } }
+        : {})
     };
   });
 
-  app.post<{ Params: { key: string }; Body: { values?: unknown; page_url?: unknown; visitor_id?: unknown; _hp?: unknown; _elapsed?: unknown } }>(
+  app.post<{ Params: { key: string }; Body: { values?: unknown; page_url?: unknown; visitor_id?: unknown; token?: unknown; one_click?: unknown; _hp?: unknown; _elapsed?: unknown } }>(
     '/v1/public/forms/:key/submissions',
     { bodyLimit: 32 * 1024 },
     async (req, reply) => {
@@ -645,24 +663,59 @@ export async function publicRoutes(app: FastifyInstance) {
       const b = req.body ?? {};
       // Bots fill the hidden _hp field or post instantly. They get the same
       // answer as people, but nothing is stored.
+      // A survey's personal link names the contact (and what the survey is
+      // about). Its one-click score (from the buttons in an email) is sent as
+      // soon as the page opens, so it skips the fill time check; the honeypot
+      // and the signed token still apply.
+      const personal = await personalSurvey(form, b.token);
+      const oneClick = b.one_click === true && !!personal;
       const elapsed = Number(b._elapsed);
-      if ((b._hp !== undefined && b._hp !== '') || !Number.isFinite(elapsed) || elapsed < MIN_FILL_MS) {
+      if ((b._hp !== undefined && b._hp !== '') || (!oneClick && (!Number.isFinite(elapsed) || elapsed < MIN_FILL_MS))) {
         reply.code(201);
         return { ok: true, message: form.definition.success_message };
       }
-      const values = cleanAnswers(form.definition, b.values);
+      if (personal?.answeredAt) {
+        reply.code(201);
+        return { ok: true, message: form.definition.success_message, already_answered: personal.answeredAt };
+      }
+      const values = cleanAnswers(form.definition, b.values, personal ? personalSkip(form.definition) : undefined);
       const pageUrl = typeof b.page_url === 'string' && /^https?:\/\//.test(b.page_url) ? b.page_url.slice(0, 2000) : null;
-      await withTx({ actor: PUBLIC_PRINCIPAL.actor, source: 'public_form' }, (client) =>
+      const done = await withTx({ actor: PUBLIC_PRINCIPAL.actor, source: 'public_form' }, (client) =>
         applySubmission(client, PUBLIC_PRINCIPAL, form.definition, values, {
           form: { id: form.id, name: form.name },
           pageUrl,
           origin,
           ip: req.ip,
           userAgent: (req.headers['user-agent'] ?? '').slice(0, 500) || null,
-          visitorId: readVisitorId(b.visitor_id)
+          visitorId: readVisitorId(b.visitor_id),
+          contactId: personal?.claims.contactId ?? null,
+          associations: personal?.about ? [personal.about] : []
         })
       );
       reply.code(201);
+      const edit = personal ? editToken(done.submission) : null;
+      return { ok: true, message: form.definition.success_message, ...(edit ? { edit_token: edit } : {}) };
+    }
+  );
+
+  // After a one-click score, the survey page sends the comment and the other
+  // answers to the same submission (edit token from the POST, 24 hours).
+  app.patch<{ Params: { key: string; edit: string }; Body: { values?: unknown } }>(
+    '/v1/public/forms/:key/submissions/:edit',
+    { bodyLimit: 32 * 1024 },
+    async (req) => {
+      const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+      if (!origin || !(await allowedOrigins()).has(origin)) {
+        throw new ApiError(403, 'this website is not allowed to send this form', 'origin_not_allowed');
+      }
+      rateLimit(req, 'form-submit', 10);
+      const form = await loadPublishedForm(req.params.key);
+      const id = readEditToken(req.params.edit);
+      if (!id || !form.definition.survey) throw new ApiError(410, 'this answer can no longer be changed', 'survey_edit_expired');
+      const ok = await withTx({ actor: PUBLIC_PRINCIPAL.actor, source: 'public_form' }, (client) =>
+        updateSurveySubmission(client, SURVEY_EDIT_PRINCIPAL, form, id, req.body?.values)
+      );
+      if (!ok) throw new ApiError(410, 'this answer can no longer be changed', 'survey_edit_expired');
       return { ok: true, message: form.definition.success_message };
     }
   );

@@ -78,6 +78,11 @@ export interface FormField {
   // an email or phone property: the visitor may label it (work, cell, their
   // own words), sent as the answer "<name>__label"
   can_label?: boolean;
+  // a survey's score question (type rating): its scale and look
+  scale?: { min: number; max: number };
+  style?: 'numbers' | 'stars' | 'faces';
+  low_label?: string;
+  high_label?: string;
 }
 
 export interface PublicForm {
@@ -85,10 +90,14 @@ export interface PublicForm {
   description: string | null;
   // custom markup from the form's HTML property, already cleaned by the API
   html?: string | null;
-  definition: { fields: FormField[]; submit_label: string; success_message: string };
+  definition: { fields: FormField[]; submit_label: string; success_message: string; survey?: { type: 'csat' | 'nps'; resurvey_days: number } };
   theme: Record<string, string>;
   // a draft form shown inside a landing page's draft: drawn, never sent
   draft?: boolean;
+  // a survey opened from a personal link (?t=): who it is for, the fields it
+  // skips (the contact Email), and when they last answered, inside the
+  // form's re-survey window
+  personal?: { first_name: string | null; answered_at: string | null; skip: string[] };
 }
 
 export interface PhoneResult {
@@ -98,6 +107,23 @@ export interface PhoneResult {
   // e.g. CA, for the country picker
   region?: string | null;
   reason: string | null;
+}
+
+// A signing request as one signer sees it (api/src/signing.ts publicView).
+export interface PublicSigning {
+  step: 'form' | 'review' | 'waiting' | 'sign' | 'signed' | 'completed' | 'declined' | 'voided' | 'expired';
+  name: string | null;
+  signer: { name: string | null; email: string | null; role: string | null };
+  waiting_for: string[];
+  review_note: string | null;
+  form: PublicForm['definition'] | null;
+  initial_values: Record<string, unknown>;
+  locked_fields: string[];
+  document_html: string | null;
+  document_sha256: string | null;
+  signing_fields: SigningField[];
+  consent_text: string | null;
+  has_pdf: boolean;
 }
 
 export class PublicApiError extends Error {
@@ -147,7 +173,7 @@ export interface ManagedMeeting {
 
 export function publicApi(base: string) {
   const root = base.replace(/\/$/, '');
-  async function call<T>(method: 'GET' | 'POST', path: string, body?: unknown): Promise<T> {
+  async function call<T>(method: 'GET' | 'POST' | 'PATCH', path: string, body?: unknown): Promise<T> {
     let res: Response;
     try {
       res = await fetch(`${root}/v1/public${path}`, {
@@ -175,12 +201,25 @@ export function publicApi(base: string) {
       call<{ payment: PublicPayment | null }>('POST', `/${object}/${encodeURIComponent(key)}/check-payment`, {}),
     etransferSent: (object: 'quotes' | 'invoices', key: string, body: { name: string; email: string }) =>
       call<{ payment: PublicPayment | null }>('POST', `/${object}/${encodeURIComponent(key)}/etransfer-sent`, body),
-    form: (key: string) => call<PublicForm>('GET', `/forms/${encodeURIComponent(key)}`),
+    // token: a survey's personal link token (?t=)
+    form: (key: string, token?: string | null) =>
+      call<PublicForm>('GET', `/forms/${encodeURIComponent(key)}${token ? `?t=${encodeURIComponent(token)}` : ''}`),
     // phone answers are checked by the API (Google's libphonenumber)
     phone: (key: string, number: string) =>
       call<PhoneResult>('POST', `/forms/${encodeURIComponent(key)}/phone`, { number }),
-    submit: (key: string, body: { values: Record<string, unknown>; page_url: string; visitor_id?: string; _hp: string; _elapsed: number }) =>
-      call<{ ok: true; message: string }>('POST', `/forms/${encodeURIComponent(key)}/submissions`, body),
+    submit: (key: string, body: { values: Record<string, unknown>; page_url: string; visitor_id?: string; token?: string; one_click?: boolean; _hp: string; _elapsed: number }) =>
+      call<{ ok: true; message: string; edit_token?: string; already_answered?: string }>('POST', `/forms/${encodeURIComponent(key)}/submissions`, body),
+    // the rest of a survey answer after its one-click score
+    finishSurvey: (key: string, edit: string, values: Record<string, unknown>) =>
+      call<{ ok: true; message: string }>('PATCH', `/forms/${encodeURIComponent(key)}/submissions/${encodeURIComponent(edit)}`, { values }),
+    signing: (key: string) => call<{ signing: PublicSigning; theme: Record<string, string> }>('GET', `/sign/${encodeURIComponent(key)}`),
+    signingAnswers: (key: string, values: Record<string, unknown>) =>
+      call<{ signing: PublicSigning }>('POST', `/sign/${encodeURIComponent(key)}/answers`, { values }),
+    signingSign: (key: string, body: { name: string; signature_png: string; fields: Record<string, string>; consent: boolean; document_sha256: string }) =>
+      call<{ signing: PublicSigning }>('POST', `/sign/${encodeURIComponent(key)}/sign`, body),
+    signingDecline: (key: string, reason: string) => call<{ signing: PublicSigning }>('POST', `/sign/${encodeURIComponent(key)}/decline`, { reason }),
+    signingPhone: (key: string, number: string) => call<PhoneResult>('POST', `/sign/${encodeURIComponent(key)}/phone`, { number }),
+    signingPdfUrl: (key: string) => `${root}/v1/public/sign/${encodeURIComponent(key)}/pdf`,
     booking: (key: string) => call<PublicBookingPage>('GET', `/booking/${encodeURIComponent(key)}`),
     bookingSlots: (key: string, from: Date, to: Date, duration: number) =>
       call<{ slots: string[]; duration_minutes: number }>('GET',

@@ -30,7 +30,7 @@ import { hostAllowed, STRICT_MODE } from './strict-mode.js';
 // Only admins write templates: their queries see every record (no viewer, no
 // row-level security) and what they show goes to customers.
 
-export const TEMPLATE_OBJECTS = ['quotes'] as const;
+export const TEMPLATE_OBJECTS = ['quotes', 'signing_requests'] as const;
 const MAX_SOURCE = 300_000;
 const MAX_HTML = 12 * 1024 * 1024;
 const RENDER_TIMEOUT = 15_000;
@@ -351,8 +351,9 @@ export async function setDefaultTemplate(p: Principal, id: string, on: boolean):
 
 // ---- the data a template gets ------------------------------------------------------
 
-// Never handed to templates: the quote's secret key and the customer's IP.
-const HIDDEN = new Set(['public_key', 'customer_ip']);
+// Never handed to templates: the quote's secret key and the customer's IP,
+// and a signing request's own workings (its signers come as `signers`).
+const HIDDEN = new Set(['public_key', 'customer_ip', 'flow_config', 'prefill', 'template_source', 'template_queries', 'template_page']);
 
 type Row = Record<string, unknown>;
 
@@ -483,6 +484,8 @@ export async function templateData(t: TemplateRow, recordId: string, draft: bool
     now: new Date().toISOString()
   };
 
+  if (obj.api_name === 'signing_requests') Object.assign(data, await signingData(rows[0], recordId));
+
   for (const [name, a] of Object.entries(sources.automations)) {
     try {
       const input = await fillStrings(a.input, data);
@@ -494,6 +497,47 @@ export async function templateData(t: TemplateRow, recordId: string, draft: bool
     }
   }
   return { data, warnings };
+}
+
+// A signing request also gets its form answers and its signers, by role key
+// and as a list in signing order: {{ answers.legal_name }},
+// <img src="{{ signers.customer.signature }}">, {{ signers.customer.signed_at }}.
+// A signer who has not signed yet has a null signature.
+async function signingData(row: Row, requestId: string): Promise<TemplateData> {
+  let answers: unknown = {};
+  try {
+    answers = typeof row.answers === 'string' && row.answers ? JSON.parse(row.answers) : {};
+  } catch {
+    answers = {};
+  }
+  const { rows } = await pool.query(
+    `select role, role_label, kind[1] as kind, signing_order, name, signer_email, status[1] as status, signature, signed_name,
+            signed_fields, signed_at
+     from crm.pc_0068 where request_id = $1 and record_status = 'active' order by signing_order, pc_0068_id`,
+    [requestId]
+  );
+  const list = rows.map((r) => {
+    let fields: unknown = {};
+    try {
+      fields = typeof r.signed_fields === 'string' && r.signed_fields ? JSON.parse(r.signed_fields) : {};
+    } catch {
+      fields = {};
+    }
+    return {
+      role: r.role as string,
+      label: r.role_label as string | null,
+      kind: r.kind as string | null,
+      order: r.signing_order === null ? null : Number(r.signing_order),
+      name: (r.signed_name ?? r.name) as string | null,
+      email: r.signer_email as string | null,
+      status: r.status as string | null,
+      signed: r.status === 'signed',
+      signature: r.status === 'signed' ? (r.signature as string | null) : null,
+      signed_at: r.signed_at ? new Date(r.signed_at).toISOString() : null,
+      fields
+    };
+  });
+  return { answers, signers: Object.fromEntries(list.map((s) => [s.role, s])), signer_list: list };
 }
 
 // Liquid in the string values of an automation source's input

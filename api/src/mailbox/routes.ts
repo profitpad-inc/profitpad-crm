@@ -8,6 +8,7 @@ import { getObject } from '../registry.js';
 import { assertAccessible } from '../records.js';
 import { seal, secretBoxReady } from '../secret-box.js';
 import { renderSnippet } from '../snippets.js';
+import { fillSurveyTags, surveyLiquid, surveyRefs, surveyTarget, themePrimary } from '../survey-links.js';
 import {
   forgetProvider, GOOGLE_READ_SCOPES, GOOGLE_SCOPES, listAliases, loadProviders, MAIL_PROVIDERS, MICROSOFT_PERMISSIONS,
   MICROSOFT_READ_PERMISSIONS, parseGoogleKey, providerFor, providerReady, type MailProvider, type ProviderRow
@@ -575,8 +576,21 @@ export async function mailboxRoutes(app: FastifyInstance) {
     );
     const object = typeof req.body?.object === 'string' ? req.body.object : undefined;
     const recordId = typeof req.body?.record_id === 'string' ? req.body.record_id : undefined;
-    const subject = await renderSnippet(p, String(rows[0]?.subject ?? ''), object, recordId);
-    const body = await renderSnippet(p, String(rows[0]?.body ?? ''), object, recordId);
+    let subject = await renderSnippet(p, String(rows[0]?.subject ?? ''), object, recordId);
+    let body = await renderSnippet(p, String(rows[0]?.body ?? ''), object, recordId);
+    // survey links (survey-links.ts): personal to the record's contact, about the record
+    if (surveyRefs(subject, body).length) {
+      const target = await surveyTarget(object, recordId);
+      if (target.contactId) await assertAccessible(pool, await getObject('contacts'), p, [target.contactId]);
+      let filled;
+      try {
+        filled = await surveyLiquid([subject, body], target.contactId, target.about, await themePrimary());
+      } catch (err) {
+        throw badRequest((err as Error).message);
+      }
+      subject = fillSurveyTags(subject, filled);
+      body = fillSurveyTags(body, filled);
+    }
     return { subject: subject.replace(/[\r\n]+/g, ' ').trim(), body_html: cleanEmailHtml(body) };
   });
 }

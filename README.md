@@ -233,7 +233,17 @@ To try local changes in the full setup, build the images yourself (`docker build
 - [docs/RULES.md](docs/RULES.md): rules for changing a tenant (naming, codes, calculations, reporting, destructive actions)
 - [docs/property-types.md](docs/property-types.md): property types and their options
 - [HANDOFF.md](HANDOFF.md): current state and what's next, written for whoever picks up the work next, human or AI
+- [CREDITS.md](CREDITS.md): the people (and the AI) who helped build ProfitPad CRM
 
 ## License
 
 [MIT](LICENSE)
+
+## Thanks
+
+- **Matthew Parsons**, for the Base44 app the Defense CRM package is modeled on
+- **Vitaly**, for reviewing the CRM and suggesting changes
+- **Matthew Becher**, for the conversations about how people aren't going to want to pay for SaaS anymore
+- **Claude**, for building everything 💯
+
+More in [CREDITS.md](CREDITS.md).

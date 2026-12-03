@@ -6,6 +6,7 @@ import { liquidRecord, renderLiquid } from '../templates.js';
 import { primaryValue } from '../multi-values.js';
 import type { EmailSettings } from './settings.js';
 import { htmlToText } from '../mailbox/html.js';
+import { surveyLiquid, type SurveyFormRow } from '../survey-links.js';
 
 // A campaign's email for one contact: the campaign's email template (subject
 // and HTML body, both Liquid) filled in with the contact, their first
@@ -19,6 +20,10 @@ import { htmlToText } from '../mailbox/html.js';
 //   {{ company.name }}, {{ owner.first_name }}, {{ owner.email }}
 //   {{ campaign.name }}, {{ campaign.subscription_type }} (its label),
 //   {{ unsubscribe_url }}, {{ mailing_address }}, {{ today }}
+//   {{ survey.<form>.url }}, {{ survey.<form>.buttons }}, {{ survey.<form>.due }}
+//     for a CSAT or NPS form by page address or key (survey-links.ts): the
+//     contact's personal link, one-click score buttons, and whether they are
+//     outside the form's re-survey window. Previews and tests get plain links.
 
 export interface CampaignRow {
   id: string;
@@ -176,12 +181,23 @@ export interface RenderedEmail {
   html: string;
 }
 
+// survey: the recipient's contact id for personal survey links (a real send),
+// with a cache of forms shared across a batch; left out for previews and tests.
 export async function renderCampaignEmail(
-  campaign: CampaignRow, template: TemplateParts, who: ContactData, settings: EmailSettings, unsubscribeUrl: string | null
+  campaign: CampaignRow, template: TemplateParts, who: ContactData, settings: EmailSettings, unsubscribeUrl: string | null,
+  survey?: { contactId: string; color?: string; cache?: Map<string, SurveyFormRow | null> }
 ): Promise<RenderedEmail> {
   const source = template.body ?? '';
   if (!source.trim()) throw badRequest('The email template has no body.');
+  const subjectSource = campaign.subject || template.subject || '';
+  let surveys;
+  try {
+    surveys = await surveyLiquid([source, subjectSource], survey?.contactId ?? null, null, survey?.color, survey?.cache);
+  } catch (err) {
+    throw badRequest((err as Error).message);
+  }
   const data = {
+    survey: surveys.data,
     contact: who.contact,
     company: who.company,
     owner: who.owner,
@@ -191,13 +207,12 @@ export async function renderCampaignEmail(
     today: new Date().toISOString().slice(0, 10),
     now: new Date().toISOString()
   };
-  const subjectSource = campaign.subject || template.subject || '';
   if (!subjectSource.trim()) throw badRequest('The campaign needs a subject (on the campaign or its template).');
   // subjects are plain text: Liquid's HTML escaping is undone
   const subject = (await renderLiquid(subjectSource, data))
     .replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'")
     .replace(/\s+/g, ' ').trim();
-  const body = await renderLiquid(source, data);
+  const body = surveys.finish(await renderLiquid(source, data));
   const placesLink = /unsubscribe_url/.test(source);
   const html = placeBody(
     body,

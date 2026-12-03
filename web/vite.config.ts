@@ -6,7 +6,7 @@ import react from '@vitejs/plugin-react';
 // server proxies /v1 to it.
 //
 // The CRM app (index.html) and the public quote, invoice, form, booking and
-// landing pages (p/quote/, p/invoice/, p/form/, p/book/, p/page/), which import nothing from the app so customers only
+// landing pages (p/quote/, p/sign/, p/invoice/, p/form/, p/book/, p/page/), which import nothing from the app so customers only
 // download the public code. embed.js is built separately (vite.embed.config.ts).
 const page = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 
@@ -64,6 +64,7 @@ export default defineConfig(({ mode }) => ({
       input: {
         app: page('index.html'),
         quote: page('p/quote/index.html'),
+        sign: page('p/sign/index.html'),
         invoice: page('p/invoice/index.html'),
         form: page('p/form/index.html'),
         book: page('p/book/index.html'),
