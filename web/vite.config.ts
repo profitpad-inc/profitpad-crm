@@ -17,6 +17,10 @@ const page = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 // come from any https site (custom form HTML). frame-ancestors cannot be set
 // from a meta tag. Frames only from the site itself: the custom view frame
 // (public/view-frame, built by vite.frame.config.ts).
+// The CRM app alone (index.html) may also load Google Maps, for the territory
+// map (Settings > Territories > Map): Google's script, its workers (blob:),
+// tiles and fonts. The public pages never load it; their address suggestions
+// go through the API.
 function csp(apiUrl: string): Plugin {
   const api = apiUrl ? new URL(apiUrl).origin : '';
   const policy = [
@@ -34,12 +38,25 @@ function csp(apiUrl: string): Plugin {
   // The landing page shell (p/page/) frames the page's HTML, which may come
   // from another host (PAGES_URL on the API), so any https frame there.
   const pagePolicy = policy.replace("frame-src 'self'", "frame-src 'self' https:");
+  const google = 'https://*.googleapis.com https://*.gstatic.com https://*.google.com';
+  const appPolicy = policy
+    .replace("script-src 'self'", `script-src 'self' ${google} https://*.ggpht.com https://*.googleusercontent.com blob:`)
+    .replace("style-src 'self' 'unsafe-inline'", "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com")
+    .replace("font-src 'self' data:", "font-src 'self' data: https://fonts.gstatic.com")
+    .replace("connect-src 'self'", `connect-src 'self' ${google} data: blob:`)
+    .replace("frame-src 'self'", "frame-src 'self' https://*.google.com")
+    + "; worker-src 'self' blob:";
+  const policyFor = (path: string) => {
+    const p = path.replace(/\\/g, '/');
+    if (/(^|\/)p\/page\/index\.html$/.test(p)) return pagePolicy;
+    return /^\/?index\.html$/.test(p) ? appPolicy : policy;
+  };
   return {
     name: 'pcrm-csp',
     apply: 'build',
     transformIndexHtml: (_html, ctx) => [{
       tag: 'meta',
-      attrs: { 'http-equiv': 'Content-Security-Policy', content: /(^|\/)p\/page\/index\.html$/.test(ctx.path.replace(/\\/g, '/')) ? pagePolicy : policy },
+      attrs: { 'http-equiv': 'Content-Security-Policy', content: policyFor(ctx.path) },
       injectTo: 'head-prepend'
     }]
   };
