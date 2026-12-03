@@ -30,6 +30,11 @@ interface Geo { zips: GeoZip[]; shapes: GeoShape[]; unlocated: number; reference
 export interface MapTerritory { id: number; name: string; color: string | null; counties: { county_fips: string; name: string | null; state: string | null }[] }
 type Mode = 'zips' | 'counties' | 'draw';
 
+// Outlines of every zip or county in view are only drawn from these zoom levels in: the whole
+// country is some 33,000 zips, which drags. Zips a territory holds are coloured at any zoom.
+const ZIP_ZOOM = 8;
+const COUNTY_ZOOM = 6;
+
 const PALETTE = ['#2563eb', '#dc2626', '#16a34a', '#d97706', '#7c3aed', '#0891b2', '#db2777', '#65a30d', '#ea580c', '#4f46e5', '#0d9488', '#b91c1c'];
 export const territoryColor = (t: { color: string | null }, index: number) => t.color || PALETTE[index % PALETTE.length];
 
@@ -68,6 +73,7 @@ export function TerritoryMap({ mapId, territories, canEdit = true, onChanged }: 
   const [points, setPoints] = useState<{ lat: number; lng: number }[]>([]);
   const [busy, setBusy] = useState(false);
   const [finding, setFinding] = useState<string | null>(null);
+  const [zoom, setZoom] = useState(4);
   const holder = useRef<HTMLDivElement>(null);
   // the Google objects, and the latest state for listeners added once
   const g = useRef<{ google: G; map: G; zipLayer: G; countyLayer: G; shapes: G[]; draft: G | null; fitted: boolean } | null>(null);
@@ -166,6 +172,7 @@ export function TerritoryMap({ mapId, territories, canEdit = true, onChanged }: 
       const countyLayer = map.getFeatureLayer(google.maps.FeatureType.ADMINISTRATIVE_AREA_LEVEL_2);
       g.current = { google, map, zipLayer, countyLayer, shapes: [], draft: null, fitted: false };
       const addPoint = (latLng: G) => { if (latLng) setPoints((p) => [...p, { lat: latLng.lat(), lng: latLng.lng() }]); };
+      map.addListener('zoom_changed', () => setZoom(Math.floor(map.getZoom() ?? 4)));
       map.addListener('click', (e: G) => { if (live.current.mode === 'draw') addPoint(e.latLng); });
       zipLayer.addListener('click', (e: G) => {
         if (live.current.busy) return;
@@ -193,13 +200,14 @@ export function TerritoryMap({ mapId, territories, canEdit = true, onChanged }: 
   useEffect(() => {
     const x = g.current;
     if (!x || !geo) return;
+    const zipLines = zoom >= ZIP_ZOOM, countyLines = zoom >= COUNTY_ZOOM;
     const byPlace = new Map(geo.zips.filter((z) => z.place_id).map((z) => [z.place_id!, z]));
     x.zipLayer.style = (o: G) => {
       const z = byPlace.get(o.feature.placeId);
       if (z) return { fillColor: colorOf(z.territory_id), fillOpacity: String(z.territory_id) === active ? 0.6 : 0.35, strokeColor: colorOf(z.territory_id), strokeWeight: 1, strokeOpacity: 0.9 };
-      return mode === 'zips' ? { fillColor: '#000000', fillOpacity: 0.01, strokeColor: '#6b7280', strokeWeight: 0.5, strokeOpacity: 0.5 } : null;
+      return mode === 'zips' && zipLines ? { fillColor: '#000000', fillOpacity: 0.01, strokeColor: '#6b7280', strokeWeight: 0.5, strokeOpacity: 0.5 } : null;
     };
-    x.countyLayer.style = mode === 'counties' ? { fillColor: '#000000', fillOpacity: 0.01, strokeColor: '#374151', strokeWeight: 1.2, strokeOpacity: 0.8 } : null;
+    x.countyLayer.style = mode === 'counties' && countyLines ? { fillColor: '#000000', fillOpacity: 0.01, strokeColor: '#374151', strokeWeight: 1.2, strokeOpacity: 0.8 } : null;
     for (const s of x.shapes) s.setMap(null);
     x.shapes = geo.shapes.map((s) => {
       const poly = new x.google.maps.Polygon({
@@ -227,7 +235,7 @@ export function TerritoryMap({ mapId, territories, canEdit = true, onChanged }: 
       for (const s of geo.shapes) for (const ring of ringsOf(s.geojson)) for (const [lng, lat] of ring) { bounds.extend({ lat, lng }); n++; }
       if (n) { x.map.fitBounds(bounds, 40); x.fitted = true; }
     }
-  }, [geo, active, mode, version, territories, colorOf, canEdit, mapId, loadGeo, onChanged]);
+  }, [geo, active, mode, version, territories, colorOf, canEdit, mapId, loadGeo, onChanged, zoom >= ZIP_ZOOM, zoom >= COUNTY_ZOOM]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // the shape being drawn
   useEffect(() => {
@@ -347,6 +355,8 @@ export function TerritoryMap({ mapId, territories, canEdit = true, onChanged }: 
           ? (active ? 'Click the map to place each corner of the shape, then Finish shape.' : 'Pick a territory, then click the map to place each corner of the shape.')
           : mode === 'counties' ? 'Click a county to add it to the picked territory, or to take it out.'
             : 'Click a zip to add it to the picked territory. Click one the territory already lists to take it off the map.')}
+        {!notice && mode === 'zips' && zoom < ZIP_ZOOM && ' Zoom in to see zip outlines.'}
+        {!notice && mode === 'counties' && zoom < COUNTY_ZOOM && ' Zoom in to see county outlines.'}
         {uncoloured > 0 && ` ${uncoloured.toLocaleString()} zips are on the map but not coloured yet, because Google's name for their outline is not known.`}
       </p>
       <div ref={holder} className="territory-map" style={{ height: 'min(70vh, 640px)', minHeight: 360, borderRadius: 8, border: '1px solid var(--border)' }} />

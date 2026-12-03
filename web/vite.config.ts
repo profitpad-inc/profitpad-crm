@@ -19,7 +19,8 @@ const page = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 // (public/view-frame, built by vite.frame.config.ts).
 // The CRM app alone (index.html) may also load Google Maps, for the territory
 // map (Settings > Territories > Map): Google's script, its workers (blob:),
-// tiles and fonts. The public pages never load it; their address suggestions
+// tiles and fonts. 'wasm-unsafe-eval' lets its label worker compile WebAssembly (without it the
+// map draws with no place names); it does not allow eval(). The public pages never load it; their address suggestions
 // go through the API.
 function csp(apiUrl: string): Plugin {
   const api = apiUrl ? new URL(apiUrl).origin : '';
@@ -40,7 +41,7 @@ function csp(apiUrl: string): Plugin {
   const pagePolicy = policy.replace("frame-src 'self'", "frame-src 'self' https:");
   const google = 'https://*.googleapis.com https://*.gstatic.com https://*.google.com';
   const appPolicy = policy
-    .replace("script-src 'self'", `script-src 'self' ${google} https://*.ggpht.com https://*.googleusercontent.com blob:`)
+    .replace("script-src 'self'", `script-src 'self' ${google} https://*.ggpht.com https://*.googleusercontent.com blob: 'wasm-unsafe-eval'`)
     .replace("style-src 'self' 'unsafe-inline'", "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com")
     .replace("font-src 'self' data:", "font-src 'self' data: https://fonts.gstatic.com")
     .replace("connect-src 'self'", `connect-src 'self' ${google} data: blob:`)

@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { AlertTriangle, MapPinned, Pencil, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
-import { api, getSchema, type SearchResult } from '../lib/api';
+import { api, getSchema, type Property, type SearchResult } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { norm } from '../lib/use-dirty';
 import { useUrlSearch } from '../lib/use-url-search';
 import { CopyField, EditPanel, EmptyState, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
 import { Select } from '../components/Select';
+import { ColorPicker } from '../components/ColorPicker';
 import { Loading } from '../components/Loading';
 import { alertDialog, confirmDialog } from '../components/confirm';
 import { TerritoryMap } from './TerritoryMap';
@@ -74,8 +75,8 @@ function csvCells(line: string): string[] {
 // its columns (zip, territory, city, county, state, ...).
 const COLUMNS: Record<string, string> = {
   zip: 'zip', zipcode: 'zip', zip_code: 'zip', postal_code: 'zip', postalcode: 'zip',
-  territory: 'territory', region: 'territory', city: 'city', primary_city: 'city', county: 'county', primary_county: 'county',
-  county_fips: 'county_fips', fips: 'county_fips', state: 'state', state_code: 'state', kind: 'kind', type: 'kind',
+  territory: 'territory', region: 'territory', city: 'city', primary_city: 'city', county: 'county', primary_county: 'county', county_name: 'county',
+  county_fips: 'county_fips', fips: 'county_fips', state: 'state', state_code: 'state', state_id: 'state', kind: 'kind', type: 'kind',
   lat: 'lat', latitude: 'lat', lng: 'lng', lon: 'lng', longitude: 'lng'
 };
 function parseZips(text: string): Record<string, string>[] {
@@ -219,7 +220,9 @@ export function TerritorySettings() {
 
 // ---- Territories ----------------------------------------------------------------------
 
-interface Pickers { users: Option[]; rotations: Option[]; pages: Option[]; properties: { api_name: string; label: string }[] }
+// choices: a dropdown property's active options, so a stamp is picked rather than typed
+interface StampProperty { api_name: string; label: string; choices: { value: string; label: string }[] | null }
+interface Pickers { users: Option[]; rotations: Option[]; pages: Option[]; properties: StampProperty[] }
 
 function usePickers(object: string): Pickers | null {
   const [p, setP] = useState<Pickers | null>(null);
@@ -229,7 +232,7 @@ function usePickers(object: string): Pickers | null {
     const email = (v: unknown) => (Array.isArray(v) ? text((v[0] as { value?: unknown } | undefined)?.value) : text(v));
     const names = (res: SearchResult, fallback: string) => res.results.map((r) => ({
       id: r.id,
-      name: text(r.properties.public_name) || text(r.properties.name) || [text(r.properties.first_name), text(r.properties.last_name)].filter(Boolean).join(' ') || email(r.properties.email) || `${fallback} ${r.id}`
+      name: text(r.properties.name) || [text(r.properties.first_name), text(r.properties.last_name)].filter(Boolean).join(' ') || email(r.properties.email) || `${fallback} ${r.id}`
     }));
     Promise.all([
       api<SearchResult>('QUERY', '/v1/objects/users/search', { limit: 200, properties: ['name', 'first_name', 'last_name', 'email'], sorts: [{ property: 'name', direction: 'asc' }] }),
@@ -237,8 +240,18 @@ function usePickers(object: string): Pickers | null {
       api<SearchResult>('QUERY', '/v1/objects/booking_pages/search', { limit: 200, properties: ['name', 'public_name'], sorts: [{ property: 'name', direction: 'asc' }] }),
       getSchema(object)
     ]).then(([users, rotations, pages, schema]) => setP({
-      users: names(users, 'User'), rotations: rotations.results, pages: names(pages, 'Booking page'),
-      properties: (schema as unknown as { properties: { api_name: string; label: string }[] }).properties.map((x) => ({ api_name: x.api_name, label: x.label }))
+      users: names(users, 'User'), rotations: rotations.results,
+      // the internal name, then the public name visitors see, since several pages can share one
+      pages: pages.results.map((r) => {
+        const name = text(r.properties.name), shown = text(r.properties.public_name);
+        return { id: r.id, name: name && shown && name !== shown ? `${name} (${shown})` : name || shown || `Booking page ${r.id}` };
+      }),
+      properties: (schema as unknown as { properties: Property[] }).properties.map((x) => ({
+        api_name: x.api_name, label: x.label,
+        choices: x.type === 'dropdown'
+          ? (x.dropdown_options ?? []).filter((o) => o.record_status === 'active').sort((a, b) => a.display_order - b.display_order).map((o) => ({ value: o.api_value, label: o.label }))
+          : null
+      }))
     })).catch(() => setP({ users: [], rotations: [], pages: [], properties: [] }));
   }, [object]);
   return p;
@@ -313,7 +326,7 @@ function Territories({ m, busy, run, onChange }: { m: TMap; busy: boolean; run: 
                 {m.tracks.map((tr) => <FragmentCell key={tr.key}>{cell(t.routes.find((r) => r.track === tr.key))}</FragmentCell>)}
                 <td className="rot-actions">
                   <button className="btn small" disabled={busy} onClick={() => setEditing(t.id)}><Pencil size={13} /> Edit</button>
-                  <button className="btn small" disabled={busy} aria-label={`Remove ${t.name}`} onClick={() => remove(t)}><Trash2 size={13} /></button>
+                  <button className="btn small ghost danger-text" disabled={busy} aria-label={`Remove ${t.name}`} title="Remove" onClick={() => remove(t)}><Trash2 size={14} /></button>
                 </td>
               </tr>
             ))}
@@ -399,6 +412,7 @@ function TerritoryEditor({ m, target, pickers, busy, run, onDone }: {
   ];
   const pageOptions = [{ value: '', label: 'No booking page' }, ...pickers.pages.map((p) => ({ value: p.id, label: p.name }))];
   const used = new Set(v.stamps.map((s) => s.property));
+  const choicesOf = (apiName: string) => pickers.properties.find((p) => p.api_name === apiName)?.choices ?? null;
   const stampable = pickers.properties.filter((p) => p.api_name !== 'owner' && p.api_name !== m.key_property);
 
   return (
@@ -413,7 +427,9 @@ function TerritoryEditor({ m, target, pickers, busy, run, onDone }: {
       {!isFallback && (
         <>
           <label>Name<input value={v.name} autoFocus required maxLength={120} placeholder="East Bay" onChange={(e) => setV({ ...v, name: e.target.value })} /></label>
-          <label>Color on the map<input type="color" style={{ width: 56, height: 32, padding: 2 }} value={v.color || '#3366cc'} onChange={(e) => setV({ ...v, color: e.target.value })} /></label>
+          <SettingRow label="Color on the map" hint="No color gives the territory one of the map's own colors.">
+            <ColorPicker label="Color on the map" value={v.color || null} onChange={(c) => setV({ ...v, color: c ?? '' })} />
+          </SettingRow>
         </>
       )}
       {m.tracks.map((tr) => (
@@ -431,9 +447,13 @@ function TerritoryEditor({ m, target, pickers, busy, run, onDone }: {
               <div key={i} className="field-row">
                 <Select aria-label="Property" value={s.property} search placeholder="Property"
                   options={stampable.filter((p) => p.api_name === s.property || !used.has(p.api_name)).map((p) => ({ value: p.api_name, label: p.label }))}
-                  onChange={(x) => setV({ ...v, stamps: v.stamps.map((y, j) => (j === i ? { ...y, property: x } : y)) })} />
-                <input aria-label="Value" value={s.value} maxLength={500} placeholder="Value" onChange={(e) => setV({ ...v, stamps: v.stamps.map((y, j) => (j === i ? { ...y, value: e.target.value } : y)) })} />
-                <button className="btn small" type="button" aria-label="Remove stamp" onClick={() => setV({ ...v, stamps: v.stamps.filter((_, j) => j !== i) })}><Trash2 size={13} /></button>
+                  onChange={(x) => setV({ ...v, stamps: v.stamps.map((y, j) => (j === i ? { property: x, value: '' } : y)) })} />
+                {choicesOf(s.property)
+                  ? <Select aria-label="Value" value={s.value} search placeholder="Value"
+                      options={[...choicesOf(s.property)!, ...(s.value && !choicesOf(s.property)!.some((o) => o.value === s.value) ? [{ value: s.value, label: s.value }] : [])]}
+                      onChange={(x) => setV({ ...v, stamps: v.stamps.map((y, j) => (j === i ? { ...y, value: x } : y)) })} />
+                  : <input aria-label="Value" value={s.value} maxLength={500} placeholder="Value" onChange={(e) => setV({ ...v, stamps: v.stamps.map((y, j) => (j === i ? { ...y, value: e.target.value } : y)) })} />}
+                <button className="btn small ghost danger-text" type="button" aria-label="Remove stamp" title="Remove" onClick={() => setV({ ...v, stamps: v.stamps.filter((_, j) => j !== i) })}><Trash2 size={14} /></button>
               </div>
             ))}
             <button className="btn small" type="button" onClick={() => setV({ ...v, stamps: [...v.stamps, { property: '', value: '' }] })}><Plus size={13} /> Add stamp</button>
@@ -846,7 +866,7 @@ function MapSettings({ m, busy, run, onChange, onArchived }: { m: TMap; busy: bo
             {v.tracks.map((t, i) => (
               <div key={t.key} className="field-row">
                 <input aria-label="Track name" value={t.label} maxLength={60} required onChange={(e) => setV({ ...v, tracks: v.tracks.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)) })} />
-                {v.tracks.length > 1 && <button className="btn small" type="button" aria-label={`Remove ${t.label}`} onClick={() => setV({ ...v, tracks: v.tracks.filter((_, j) => j !== i), rules: v.rules.filter((r) => r.track !== t.key) })}><Trash2 size={13} /></button>}
+                {v.tracks.length > 1 && <button className="btn small ghost danger-text" type="button" aria-label={`Remove ${t.label}`} title="Remove" onClick={() => setV({ ...v, tracks: v.tracks.filter((_, j) => j !== i), rules: v.rules.filter((r) => r.track !== t.key) })}><Trash2 size={14} /></button>}
               </div>
             ))}
             {v.tracks.length < 10 && <button className="btn small" type="button" onClick={() => setV({ ...v, tracks: [...v.tracks, { key: keyFor(`track ${v.tracks.length + 1}`, v.tracks.map((t) => t.key)), label: '' }] })}><Plus size={13} /> Add track</button>}
@@ -864,7 +884,7 @@ function MapSettings({ m, busy, run, onChange, onArchived }: { m: TMap; busy: bo
                       <input aria-label="Value" value={r.value} maxLength={200} placeholder="Professional" onChange={(e) => setV({ ...v, rules: v.rules.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)) })} />
                       <Select aria-label="Track" value={r.track} onChange={(x) => setV({ ...v, rules: v.rules.map((y, j) => (j === i ? { ...y, track: x } : y)) })}
                         options={v.tracks.map((t) => ({ value: t.key, label: t.label || 'New track' }))} />
-                      <button className="btn small" type="button" aria-label="Remove value" onClick={() => setV({ ...v, rules: v.rules.filter((_, j) => j !== i) })}><Trash2 size={13} /></button>
+                      <button className="btn small ghost danger-text" type="button" aria-label="Remove value" title="Remove" onClick={() => setV({ ...v, rules: v.rules.filter((_, j) => j !== i) })}><Trash2 size={14} /></button>
                     </div>
                   ))}
                   <button className="btn small" type="button" onClick={() => setV({ ...v, rules: [...v.rules, { value: '', track: v.tracks[v.tracks.length - 1].key }] })}><Plus size={13} /> Add value</button>
