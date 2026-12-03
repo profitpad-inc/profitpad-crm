@@ -42,6 +42,7 @@ import { findIcons, ICON_NAMES } from './icons.js';
 import { createOptionList, deleteOptionList, linkDropdown, listOptionLists, unlinkDropdown, updateOptionList } from './option-lists.js';
 import { registerEmailTools } from './email/mcp-tools.js';
 import { registerListTools } from './lists/mcp-tools.js';
+import { registerTerritoryTools } from './territories/mcp-tools.js';
 import { registerAutomationTools } from './automations/mcp-tools.js';
 import { registerDisplayTools } from './display/mcp-tools.js';
 import { setupStatus } from './setup.js';
@@ -729,6 +730,7 @@ export function buildServer(p: Principal, icons: { src: string; mimeType: string
 
   registerEmailTools(server, p);
   registerListTools(server, p);
+  registerTerritoryTools(server, p);
   // automations: anyone whose roles can view them (pc_0065, migration 0179)
   if (!p.permissions || p.permissions.objects.get('pc_0065')?.read) registerAutomationTools(server, p);
   // document signing: anyone whose roles can view signing requests (pc_0067, migration 0192)

@@ -19,6 +19,7 @@ import { allowedOrigins, publicRoutes } from './routes/public.js';
 import { phoneRoutes } from './routes/phone.js';
 import { bookingRoutes } from './routes/booking.js';
 import { rotationRoutes } from './rotations/routes.js';
+import { territoryRoutes } from './territories/routes.js';
 import { calendarRoutes } from './calendar/connect.js';
 import { meetingAdminRoutes } from './calendar/admin.js';
 import { startCalendarWorker } from './calendar/meetings.js';
@@ -269,6 +270,7 @@ export async function buildApp() {
   await app.register(phoneRoutes);
   await app.register(bookingRoutes);
   await app.register(rotationRoutes);
+  await app.register(territoryRoutes);
   await app.register(calendarRoutes);
   await app.register(meetingAdminRoutes);
   await app.register(paymentRoutes);

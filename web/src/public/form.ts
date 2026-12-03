@@ -3,9 +3,11 @@ import '@fontsource/inter/500.css';
 import '@fontsource/inter/600.css';
 import '@fontsource/montserrat/700.css';
 import './public.css';
+import './book.css';
 import { applyTheme } from '../lib/theme';
 import { el, keyFromHash, publicApi, queryParamsFromLocation } from './public-api';
 import { injectFormCss, renderForm } from './form-renderer';
+import { mountBooking } from './book-app';
 
 // Hosted form page: /p/form/#<form key>. Embedded forms use embed.js instead.
 
@@ -39,7 +41,15 @@ async function load(): Promise<void> {
         personal?.first_name && !already ? el('p', { class: 'pp-intro' }, `Hi ${personal.first_name},`) : null,
         form.description && !already ? el('p', { class: 'pp-muted pp-intro' }, form.description) : null,
         el('div', { class: 'pp-form-body' }, already ?? holder))));
-    if (!already) renderForm(holder, { apiBase: API_BASE, key, form, token });
+    if (!already) {
+      renderForm(holder, {
+        apiBase: API_BASE, key, form, token,
+        // a form with territory routing: the lead's booking page, under the thank-you message
+        onNext: (next, nextHolder, prefill) => mountBooking(nextHolder, {
+          apiBase: API_BASE, key: next.booking_key, embedded: true, styleTarget: document, onTheme: () => undefined, prefill
+        })
+      });
+    }
   } catch (err) {
     const status = (err as { status?: number }).status;
     message(status === 404 ? 'This form is not available.' : (err as Error).message);

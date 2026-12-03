@@ -141,7 +141,7 @@ async function loadBuiltIns(): Promise<BuiltIn[]> {
   if (addr.status === 'fulfilled') {
     const a = addr.value;
     out.push({
-      name: 'Address autocomplete (Google Maps)', usedFor: 'Address suggestions', to: '/settings/address-autocomplete', page: 'Address autocomplete',
+      name: 'Google Maps', usedFor: 'Address suggestions and the territory map', to: '/settings/address-autocomplete', page: 'Google Maps',
       ...(!a.has_key ? { tone: 'off', status: 'Not set up' }
         : a.enabled ? { tone: 'on', status: `Saved${hint(a.key_hint)}` }
         : { tone: 'pending', status: `Turned off${hint(a.key_hint)}` })

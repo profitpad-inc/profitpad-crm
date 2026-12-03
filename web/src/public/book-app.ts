@@ -31,6 +31,9 @@ export interface BookingMountOptions {
   // where the form styles go: the page, or the embed's shadow root
   styleTarget: Document | ShadowRoot;
   onTheme: (theme: Record<string, string>) => void;
+  // answers to start the page's forms with, by field name, instead of the
+  // page's query parameters (shown after a form that routed the lead here)
+  prefill?: URLSearchParams;
 }
 
 export function mountBooking(root: HTMLElement, opts: BookingMountOptions): void {
@@ -172,6 +175,7 @@ export function mountBooking(root: HTMLElement, opts: BookingMountOptions): void
       apiBase: opts.apiBase,
       key,
       form: formFor('before'),
+      ...(opts.prefill ? { params: opts.prefill } : {}),
       checkPhone: (n) => api.bookingPhone(key, n),
       submitLabel: 'Next',
       initialValues: beforeValues ?? undefined,
@@ -503,6 +507,7 @@ export function mountBooking(root: HTMLElement, opts: BookingMountOptions): void
       apiBase: opts.apiBase,
       key,
       form: formFor('after'),
+      ...(opts.prefill ? { params: opts.prefill } : {}),
       checkPhone: (n) => api.bookingPhone(key, n),
       submitLabel: 'Book',
       initialValues: afterValues ?? undefined,

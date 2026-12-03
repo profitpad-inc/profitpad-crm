@@ -187,7 +187,7 @@ export async function setupStatus(p: Principal, req: FastifyRequest | undefined)
     state: addressOn ? 'done' : 'not_set_up',
     detail: addressOn ? `On, key ending ${address.key_hint ?? '?'}, countries ${address.countries.join(', ') || 'any'}.`
       : address.key ? 'A key is saved but suggestions are turned off.' : 'No Google Maps key.',
-    next_step: addressOn ? null : 'Create a Google Maps Platform API key with Places API (New) turned on, restricted to that API, and paste it in Settings > Address autocomplete.',
+    next_step: addressOn ? null : 'Create a Google Maps Platform API key with Places API (New) turned on, restricted to that API, and paste it in Settings > Google Maps.',
     settings_url: page('address-autocomplete'),
     ...(await locked('google_maps') ? { locked_by_strict_mode: true } : {})
   });

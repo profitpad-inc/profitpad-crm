@@ -61,7 +61,13 @@ interface Definition {
   submit_label: string;
   success_message: string;
   survey?: { type: SurveyType; resurvey_days: number };
+  // territory routing (Settings > Territories): the map that gives the contact
+  // its owner, and whether the lead's booking page is shown after sending
+  routing?: { map_id: string; track?: string; booking: 'always' | 'never' | { field: string; values: string[] } };
+  // the street box suggests addresses from Google Maps (Settings > Google Maps)
+  address_lookup?: boolean;
 }
+interface MapOption { id: string; name: string; tracks: { key: string; label: string }[] }
 
 const SURVEY_LABEL: Record<SurveyType, string> = { csat: 'CSAT survey', nps: 'NPS survey' };
 // the score that splits low from the rest: a condition's starting value
@@ -95,7 +101,9 @@ function parse(raw: unknown): Definition {
             : f),
         submit_label: d.submit_label ?? 'Submit',
         success_message: d.success_message ?? 'Thanks, your answers were sent.',
-        ...(d.survey && (d.survey.type === 'csat' || d.survey.type === 'nps') ? { survey: { type: d.survey.type, resurvey_days: Number(d.survey.resurvey_days ?? 0) || 0 } } : {})
+        ...(d.survey && (d.survey.type === 'csat' || d.survey.type === 'nps') ? { survey: { type: d.survey.type, resurvey_days: Number(d.survey.resurvey_days ?? 0) || 0 } } : {}),
+        ...(d.routing && typeof d.routing === 'object' && d.routing.map_id ? { routing: d.routing as Definition['routing'] } : {}),
+        ...(d.address_lookup === true ? { address_lookup: true } : {})
       };
     }
   } catch {
@@ -170,6 +178,13 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
     Promise.all([getSchema('contacts'), getSchema('tickets')])
       .then(([contacts, tickets]) => setSchemas({ contacts, tickets }))
       .catch((err) => setError((err as Error).message));
+  }, []);
+
+  // the form asks for a street address (the first part of an address group)
+  const hasStreet = def.address_lookup === true || def.fields.some((f) => !f.hidden && f.property && /street_1$/.test(f.property.name));
+  const [maps, setMaps] = useState<MapOption[]>([]);
+  useEffect(() => {
+    api<{ results: MapOption[] }>('GET', '/v1/territory-maps/options').then((r) => setMaps(r.results)).catch(() => setMaps([]));
   }, []);
 
   useEffect(() => {
@@ -525,9 +540,119 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
               </div>
             </div>
           </section>
+
+          {hasStreet && (
+            <section className="ed-section">
+              <div className="ed-section-head">
+                <h3>Addresses</h3>
+              </div>
+              <div className="ed-rows">
+                <div className="ed-row">
+                  <span className="ed-row-label">Suggest addresses</span>
+                  <div className="ed-row-control">
+                    <label>
+                      <input type="checkbox" role="switch" checked={def.address_lookup === true}
+                        onChange={(e) => { const { address_lookup: _a, ...rest } = def; change(e.target.checked ? { ...rest, address_lookup: true } : rest); }} />
+                      {' '}{def.address_lookup ? 'On' : 'Off'}
+                    </label>
+                    <p className="muted small">The Street 1 box suggests addresses from Google Maps as the visitor types, and a picked address fills the city, state, zip and country questions on this form. It works once a Google Maps key is saved in Settings &gt; Google Maps, and each search is billed to that Google account. A territory map that routes by address places leads more reliably with it on.</p>
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
+
+          {(maps.length > 0 || def.routing) && <RoutingSection def={def} maps={maps} onChange={change} />}
         </>
       )}
     </div>
+  );
+}
+
+// Territory routing: the map that picks the contact's owner from the zip on
+// the form, and when the lead's booking page is shown after sending.
+function RoutingSection({ def, maps, onChange }: { def: Definition; maps: MapOption[]; onChange: (next: Definition) => void }) {
+  const r = def.routing;
+  const map = maps.find((m) => m.id === r?.map_id);
+  const dropdowns = def.fields.filter((f) => (f.type === 'select' || f.type === 'multiselect') && !f.hidden && (f.options?.length ?? 0) > 0);
+  const when = !r ? 'always' : typeof r.booking === 'string' ? r.booking : 'answer';
+  const answer = r && typeof r.booking === 'object' ? r.booking : null;
+  const answerField = dropdowns.find((f) => f.name === answer?.field);
+  const set = (next: Definition['routing']) => {
+    const { routing: _old, ...rest } = def;
+    onChange(next ? { ...rest, routing: next } : rest);
+  };
+  return (
+    <section className="ed-section">
+      <div className="ed-section-head">
+        <h3>Routing</h3>
+      </div>
+      <p className="muted small">A territory map gives the contact an owner from the zip on this form, and can show the lead's booking page under the message after sending. Maps are kept in Settings &gt; Territories. The form needs the contact field the map reads the zip from.</p>
+      <div className="ed-rows">
+        <div className="ed-row">
+          <span className="ed-row-label">Territory map</span>
+          <div className="ed-row-control">
+            <Select value={r?.map_id ?? ''} aria-label="Territory map" onChange={(v) => set(v ? { map_id: v, booking: 'always' } : undefined)}>
+              <option value="">None</option>
+              {r && !map && <option value={r.map_id}>A map that was archived</option>}
+              {maps.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+            </Select>
+          </div>
+        </div>
+        {r && map && map.tracks.length > 1 && (
+          <div className="ed-row">
+            <span className="ed-row-label">Track</span>
+            <div className="ed-row-control">
+              <Select value={r.track ?? ''} aria-label="Track" onChange={(v) => { const { track: _t, ...rest } = r; set(v ? { ...rest, track: v } : rest); }}>
+                <option value="">Decided by the map</option>
+                {map.tracks.map((t) => <option key={t.key} value={t.key}>Always {t.label}</option>)}
+              </Select>
+            </div>
+          </div>
+        )}
+        {r && (
+          <div className="ed-row">
+            <span className="ed-row-label">Booking page after sending</span>
+            <div className="ed-row-control">
+              <Select value={when} aria-label="Booking page after sending" onChange={(v) => {
+                if (v === 'always' || v === 'never') set({ ...r, booking: v });
+                else if (dropdowns[0]) set({ ...r, booking: { field: dropdowns[0].name, values: [] } });
+              }}>
+                <option value="always">Always, when the territory has one</option>
+                <option value="never">Never: only set the owner</option>
+                {(dropdowns.length > 0 || when === 'answer') && <option value="answer">Only for some answers</option>}
+              </Select>
+            </div>
+          </div>
+        )}
+        {r && answer && (
+          <>
+            <div className="ed-row">
+              <span className="ed-row-label">Question</span>
+              <div className="ed-row-control">
+                <Select value={answer.field} aria-label="Question" onChange={(v) => set({ ...r, booking: { field: v, values: [] } })}>
+                  {!answerField && <option value={answer.field}>A question that was removed</option>}
+                  {dropdowns.map((f) => <option key={f.name} value={f.name}>{f.label}</option>)}
+                </Select>
+              </div>
+            </div>
+            <div className="ed-row">
+              <span className="ed-row-label">Show it when the answer is</span>
+              <div className="ed-row-control">
+                {(answerField?.options ?? []).map((o) => (
+                  <label key={o.value} className="check">
+                    <input type="checkbox" checked={answer.values.includes(o.value)}
+                      onChange={(e) => set({ ...r, booking: { field: answer.field, values: e.target.checked ? [...answer.values, o.value] : answer.values.filter((x) => x !== o.value) } })} />
+                    {o.label}
+                  </label>
+                ))}
+                {answer.values.length === 0 && <span className="muted small">Pick at least one answer.</span>}
+              </div>
+            </div>
+          </>
+        )}
+      </div>
+    </section>
   );
 }
 

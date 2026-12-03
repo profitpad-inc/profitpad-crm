@@ -14,7 +14,8 @@ import { getObject, type ObjectDef } from '../registry.js';
 import { updateRecord } from '../records.js';
 import { pickMember, type MemberState, type Pick, type RotationState } from './pick.js';
 
-export type Source = 'booking_page' | 'api' | 'mcp' | 'ui';
+// 'territory': a territory route that points at this rotation (territories/service.ts)
+export type Source = 'booking_page' | 'api' | 'mcp' | 'ui' | 'territory';
 
 export interface Rotation extends RotationState {
   id: number;

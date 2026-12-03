@@ -1,4 +1,4 @@
-import { el, publicApi, PublicApiError, pageUrlWith, queryParamsFromLocation, type FormField, type PhoneResult, type PublicForm } from './public-api';
+import { el, publicApi, PublicApiError, pageUrlWith, queryParamsFromLocation, type AddressSuggestion, type FormField, type PhoneResult, type PickedAddress, type PublicForm } from './public-api';
 import { visibleFields } from './conditions';
 import { CARET, composePhone, loadPhoneRegions, regionForNumber, regionLabel, regionShort, type PhoneRegion } from './phone-regions';
 import { DROPDOWN_CSS, enhanceSelect, type Dropdown } from './dropdown';
@@ -73,6 +73,12 @@ export const FORM_CSS = `
 .pcrm-form button:focus-visible { outline: 2px solid var(--pcrm-primary); outline-offset: 2px; }
 .pcrm-form button:disabled { opacity: .6; cursor: default; }
 .pcrm-form .pcrm-hp { position: absolute !important; left: -10000px !important; width: 1px; height: 1px; overflow: hidden; }
+.pcrm-form .pcrm-next { margin-top: 20px; }
+.pcrm-form .pcrm-address { position: relative; }
+.pcrm-form .pcrm-address-list { position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 4px); margin: 0; padding: 4px; list-style: none; max-height: 260px; overflow-y: auto; background: var(--pcrm-bg, #fff); color: var(--pcrm-text, #111); border: 1px solid var(--pcrm-border, #d1d5db); border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.12); }
+.pcrm-form .pcrm-address-list li { padding: 8px 10px; border-radius: 6px; cursor: pointer; font-size: 15px; line-height: 1.3; }
+.pcrm-form .pcrm-address-list li[aria-selected='true'], .pcrm-form .pcrm-address-list li:hover { background: color-mix(in srgb, var(--pcrm-text, #111) 8%, transparent); }
+.pcrm-form .pcrm-address-list small { display: block; opacity: 0.7; font-size: 13px; }
 .pcrm-form .pcrm-done { padding: 16px 18px; border-radius: 8px; background: #ecfdf3; border-left: 3px solid #17b26a; color: #05603a; white-space: pre-line; }
 .pcrm-form .pcrm-muted { color: var(--pcrm-muted); }
 .pcrm-form .pcrm-rating { display: flex; flex-wrap: wrap; gap: 6px; }
@@ -189,6 +195,13 @@ export function formHtml(def: PublicForm['definition']): string {
 // The answer key that carries a labelable field's label (api/src/forms.ts).
 const labelKey = (name: string) => `${name}__label`;
 
+// one token per address search, so Google bills the typing and the pick together
+function newAddressSession(): string {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
 const controlsNamed = (form: HTMLFormElement, name: string) =>
   [...form.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>('input, select, textarea')].filter((c) => c.name === name);
 
@@ -287,6 +300,11 @@ export function renderForm(container: HTMLElement, opts: {
   // ?score= in the link, that score is sent as soon as the form opens and the
   // rest of the answers complete it
   token?: string | null;
+  // a form with territory routing: after the answers are sent, the API names
+  // the booking page for this lead. The caller draws it in `holder`, under the
+  // thank-you message; `prefill` carries the answers by field name, so the
+  // booking page does not ask for the name and email again.
+  onNext?: (next: { booking_key: string }, holder: HTMLElement, prefill: URLSearchParams) => void;
 }): void {
   const definition = opts.form.definition;
   const skip = new Set(opts.form.personal?.skip ?? []);
@@ -378,6 +396,120 @@ export function renderForm(container: HTMLElement, opts: {
     }
   }
   for (const d of dropdowns) d.refresh();
+
+  // Address lookup (the form's own switch, Settings > Google Maps): the street
+  // box of an address suggests addresses as the visitor types, and a picked
+  // one fills the address's other questions on the form. Typing on without
+  // picking is always allowed.
+  const addressParts = opts.preview ? undefined : opts.form.address_fields;
+  if (addressParts) {
+    const set = (f: FormField, value: string) => {
+      const c = controlsNamed(form, f.name)[0];
+      if (!c) return;
+      if (c instanceof HTMLSelectElement) {
+        const want = value.toLowerCase();
+        const option = [...c.options].find((o) => o.value.toLowerCase() === want) ?? [...c.options].find((o) => o.text.trim().toLowerCase() === want);
+        if (!option) return;
+        c.value = option.value;
+      } else {
+        c.value = value;
+      }
+      c.dispatchEvent(new Event('input', { bubbles: true }));
+      c.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    const fill = (group: number, a: PickedAddress) => {
+      for (const f of asked) {
+        const p = addressParts[f.name];
+        if (!p || p.group !== group) continue;
+        const isSelect = controlsNamed(form, f.name)[0] instanceof HTMLSelectElement;
+        if (p.part === 'street_1') set(f, a.street_1);
+        else if (p.part === 'street_2') set(f, a.street_2);
+        else if (p.part === 'city') set(f, a.city);
+        else if (p.part === 'postal_code') set(f, a.postal_code);
+        else if (p.part === 'province') { set(f, a.province_code); if (isSelect) set(f, a.province_name); }
+        else if (p.part === 'country') { if (isSelect) set(f, a.country_code); set(f, a.country_name); }
+      }
+      for (const d of dropdowns) d.refresh();
+    };
+    for (const f of asked) {
+      const part = addressParts[f.name];
+      const input = controlsNamed(form, f.name)[0];
+      if (part?.part !== 'street_1' || !(input instanceof HTMLInputElement) || input.readOnly) continue;
+      const holder = el('div', { class: 'pcrm-address' });
+      input.replaceWith(holder);
+      holder.append(input);
+      input.setAttribute('autocomplete', 'off');
+      input.setAttribute('role', 'combobox');
+      input.setAttribute('aria-autocomplete', 'list');
+      input.setAttribute('aria-expanded', 'false');
+      const list = el('ul', { class: 'pcrm-address-list', role: 'listbox', id: `${prefix}-address-${f.name}` });
+      input.setAttribute('aria-controls', list.id);
+      let session = newAddressSession();
+      let shown: AddressSuggestion[] = [];
+      let active = -1;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      let asked_ = 0;
+      let off = false; // the lookup is not available: the box stays a plain box
+      const close = () => { shown = []; active = -1; list.remove(); input.setAttribute('aria-expanded', 'false'); };
+      const draw = () => {
+        list.replaceChildren(...shown.map((s, i) => {
+          const li = el('li', { role: 'option', 'aria-selected': String(i === active) }, s.main || s.label);
+          if (s.secondary) li.append(el('small', {}, s.secondary));
+          // mousedown: before the box loses focus
+          li.addEventListener('mousedown', (e) => { e.preventDefault(); void pick(s); });
+          return li;
+        }));
+        if (shown.length) { holder.append(list); input.setAttribute('aria-expanded', 'true'); } else close();
+      };
+      const pick = async (s: AddressSuggestion) => {
+        close();
+        try {
+          const { address } = await api.addressDetails(opts.key, s.place_id, session);
+          fill(part.group, address);
+        } catch {
+          input.value = s.main || s.label; // the rest is typed by hand
+        }
+        session = newAddressSession();
+      };
+      input.addEventListener('input', (e) => {
+        // (filling the box from a picked address also fires input)
+        if (!e.isTrusted || off) return;
+        clearTimeout(timer);
+        const query = input.value.trim();
+        if (query.length < 4) return close();
+        timer = setTimeout(async () => {
+          const mine = ++asked_;
+          try {
+            const { suggestions } = await api.addressSuggest(opts.key, query, session);
+            if (mine !== asked_) return;
+            shown = suggestions.slice(0, 6);
+            active = -1;
+            draw();
+          } catch (err) {
+            // not set up, not allowed here, or too many requests: stop asking
+            if (err instanceof PublicApiError && err.status !== 502) off = true;
+            close();
+          }
+        }, 280);
+      });
+      input.addEventListener('keydown', (e) => {
+        if (!shown.length) return;
+        if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+          e.preventDefault();
+          active = (active + (e.key === 'ArrowDown' ? 1 : -1) + shown.length) % shown.length;
+          draw();
+        } else if (e.key === 'Enter' && active >= 0) {
+          e.preventDefault();
+          e.stopPropagation();
+          void pick(shown[active]);
+        } else if (e.key === 'Escape') {
+          e.stopPropagation();
+          close();
+        }
+      }, true);
+      input.addEventListener('blur', () => setTimeout(close, 120));
+    }
+  }
   const urlValues = Object.fromEntries(fromUrl.map((f) => [f.name, fromParams(params, f)]).filter(([, v]) => !isEmpty(v)));
 
   // Country pickers in front of phone inputs (added once the region list
@@ -612,7 +744,21 @@ export function renderForm(container: HTMLElement, opts: {
           _hp: hp.value,
           _elapsed: Date.now() - shownAt
         });
-      container.replaceChildren(el('div', { class: 'pcrm-done', role: 'status' }, res.message));
+      const done = el('div', { class: 'pcrm-done', role: 'status' }, res.message);
+      const next = (res as { next?: { booking_key: string } }).next;
+      if (next?.booking_key && opts.onNext) {
+        const prefill = new URLSearchParams();
+        for (const [k, v] of Object.entries(values)) {
+          for (const one of Array.isArray(v) ? v : [v]) {
+            if (typeof one === 'string' || typeof one === 'number') prefill.append(k, String(one));
+          }
+        }
+        const holder = el('div', { class: 'pcrm-next' });
+        container.replaceChildren(done, holder);
+        opts.onNext(next, holder, prefill);
+      } else {
+        container.replaceChildren(done);
+      }
     } catch (err) {
       const e2 = err as PublicApiError;
       if (e2.field && errors.has(e2.field)) {

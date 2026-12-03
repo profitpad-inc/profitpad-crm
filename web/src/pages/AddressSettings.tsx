@@ -8,7 +8,9 @@ import { Select } from '../components/Select';
 import { reloadAddressConfig, type AddressGroup } from '../components/AddressInput';
 import '../settings-access.css';
 
-// Settings → Address autocomplete (admins): the Google Maps API key and the
+// Settings → Google Maps (admins; the page's address is still
+// /settings/address-autocomplete): the Google Maps API key, the territory
+// map's browser key and Map ID, and the
 // address groups whose street box suggests addresses (api/src/address.ts).
 // The key is stored sealed and never shown again, only its last four
 // characters.
@@ -23,9 +25,11 @@ interface State {
   using_defaults: boolean;
   default_groups: AddressGroup[];
   can_store_secrets: boolean;
+  maps_browser_key: string | null;
+  maps_map_id: string | null;
 }
 
-interface Draft { enabled: boolean; countries: string; groups: AddressGroup[]; defaults: boolean }
+interface Draft { enabled: boolean; countries: string; groups: AddressGroup[]; defaults: boolean; mapsKey: string; mapId: string }
 
 const PARTS: { key: keyof Omit<AddressGroup, 'object'>; label: string; choice?: boolean }[] = [
   { key: 'street_1', label: 'Street (suggests addresses)' },
@@ -36,7 +40,7 @@ const PARTS: { key: keyof Omit<AddressGroup, 'object'>; label: string; choice?: 
   { key: 'country', label: 'Country', choice: true }
 ];
 
-const draftOf = (s: State): Draft => ({ enabled: s.enabled, countries: s.countries.join(', '), groups: s.groups, defaults: s.using_defaults });
+const draftOf = (s: State): Draft => ({ enabled: s.enabled, countries: s.countries.join(', '), groups: s.groups, defaults: s.using_defaults, mapsKey: s.maps_browser_key ?? '', mapId: s.maps_map_id ?? '' });
 const countryList = (text: string) => text.split(/[\s,;]+/).map((c) => c.trim().toUpperCase()).filter(Boolean);
 const sameGroups = (a: AddressGroup[], b: AddressGroup[]) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -96,23 +100,27 @@ export function AddressSettings() {
 
   const description = 'Address boxes suggest places from Google Maps as people type. Picking a street fills in the rest of the address. The city, state or province, postal code and country boxes suggest places of their own kind, or any address when you type one. Picking a place fills in what it knows at its level and broader: an address fills everything, a postal code the state or province and the country. Street 2 stays a plain box.';
   if (!state || !draft) {
-    return <SettingsPage title="Address autocomplete" description={description}>{error ? <div className="error">{error}</div> : <TableSkeleton rows={3} />}</SettingsPage>;
+    return <SettingsPage title="Google Maps" description={description}>{error ? <div className="error">{error}</div> : <TableSkeleton rows={3} />}</SettingsPage>;
   }
 
   const dirty = draft.enabled !== state.enabled
     || countryList(draft.countries).join(',') !== state.countries.join(',')
     || draft.defaults !== state.using_defaults
+    || draft.mapsKey.trim() !== (state.maps_browser_key ?? '')
+    || draft.mapId.trim() !== (state.maps_map_id ?? '')
     || (!draft.defaults && !sameGroups(draft.groups, state.groups));
 
   const setGroup = (i: number, g: AddressGroup) => setDraft({ ...draft, defaults: false, groups: draft.groups.map((x, j) => (j === i ? g : x)) });
   const save = () => put({
     enabled: draft.enabled,
     countries: countryList(draft.countries),
-    groups: draft.defaults ? null : draft.groups
-  }, 'Address autocomplete settings saved.');
+    groups: draft.defaults ? null : draft.groups,
+    maps_browser_key: draft.mapsKey.trim(),
+    maps_map_id: draft.mapId.trim()
+  }, 'Google Maps settings saved.');
 
   return (
-    <SettingsPage title="Address autocomplete" description={description}>
+    <SettingsPage title="Google Maps" description={description}>
       <SettingsSection title="Google Maps" description="Suggestions come from Google Places, billed to your own Google Cloud account. Create a key in the Google Cloud console with Places API (New) turned on. The key is used from this CRM's server, so restrict it by API (Places API (New)) rather than by website.">
         <SettingRow
           label="Google Maps API key"
@@ -239,6 +247,18 @@ export function AddressSettings() {
             })}
           </div>
         )}
+      </SettingsSection>
+
+      <SettingsSection
+        title="Territory map"
+        description="Settings > Territories > Map draws zip codes and counties on a Google map. That needs a second key, one the browser loads the map with: turn on Maps JavaScript API for it and restrict it to this CRM's web address (HTTP referrers). It also needs a Map ID (Google Cloud > Map Management, type JavaScript, Vector) whose map style has the Postal code and Administrative area level 2 boundary layers switched on. Finding where zips are uses the API key above, which needs Geocoding API turned on."
+      >
+        <SettingRow label="Browser key" htmlFor="maps-browser-key" hint="Restricted by website, so it is not a secret: every browser that opens the map sees it.">
+          <input id="maps-browser-key" className="mono" autoComplete="off" value={draft.mapsKey} placeholder="AIza..." onChange={(e) => setDraft({ ...draft, mapsKey: e.target.value })} />
+        </SettingRow>
+        <SettingRow label="Map ID" htmlFor="maps-map-id">
+          <input id="maps-map-id" className="mono" autoComplete="off" value={draft.mapId} onChange={(e) => setDraft({ ...draft, mapId: e.target.value })} />
+        </SettingRow>
       </SettingsSection>
 
       <SaveBar dirty={dirty} error={error}>

@@ -85,6 +85,12 @@ export interface FormField {
   high_label?: string;
 }
 
+export interface AddressSuggestion { place_id: string; main: string; secondary: string; label: string }
+export interface PickedAddress {
+  street_1: string; street_2: string; city: string; province_code: string; province_name: string;
+  postal_code: string; country_code: string; country_name: string; formatted: string;
+}
+
 export interface PublicForm {
   name: string | null;
   description: string | null;
@@ -94,6 +100,10 @@ export interface PublicForm {
   theme: Record<string, string>;
   // a draft form shown inside a landing page's draft: drawn, never sent
   draft?: boolean;
+  // a form with address lookup: the questions that are parts of one address
+  // (by question name). The street box suggests addresses from Google Maps
+  // and a picked one fills the others.
+  address_fields?: Record<string, { group: number; part: 'street_1' | 'street_2' | 'city' | 'province' | 'postal_code' | 'country' }>;
   // a survey opened from a personal link (?t=): who it is for, the fields it
   // skips (the contact Email), and when they last answered, inside the
   // form's re-survey window
@@ -207,8 +217,14 @@ export function publicApi(base: string) {
     // phone answers are checked by the API (Google's libphonenumber)
     phone: (key: string, number: string) =>
       call<PhoneResult>('POST', `/forms/${encodeURIComponent(key)}/phone`, { number }),
+    // a form with address lookup: suggestions for the street box, then the picked address
+    addressSuggest: (key: string, query: string, session: string) =>
+      call<{ suggestions: AddressSuggestion[] }>('POST', `/forms/${encodeURIComponent(key)}/address/autocomplete`, { query, session }),
+    addressDetails: (key: string, placeId: string, session: string) =>
+      call<{ address: PickedAddress }>('POST', `/forms/${encodeURIComponent(key)}/address/details`, { place_id: placeId, session }),
     submit: (key: string, body: { values: Record<string, unknown>; page_url: string; visitor_id?: string; token?: string; one_click?: boolean; _hp: string; _elapsed: number }) =>
-      call<{ ok: true; message: string; edit_token?: string; already_answered?: string }>('POST', `/forms/${encodeURIComponent(key)}/submissions`, body),
+      // next: a form with territory routing names the booking page to show after it
+      call<{ ok: true; message: string; edit_token?: string; already_answered?: string; next?: { booking_key: string } }>('POST', `/forms/${encodeURIComponent(key)}/submissions`, body),
     // the rest of a survey answer after its one-click score
     finishSurvey: (key: string, edit: string, values: Record<string, unknown>) =>
       call<{ ok: true; message: string }>('PATCH', `/forms/${encodeURIComponent(key)}/submissions/${encodeURIComponent(edit)}`, { values }),

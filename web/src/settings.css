@@ -609,3 +609,8 @@
 @media (max-width: 640px) {
   .scan-extra-fields { grid-template-columns: 1fr; }
 }
+
+/* Settings → Territories: picking zip rows keeps real checkboxes, like table rows (table.css) */
+.rot-table .pick-cell { width: 32px; }
+.rot-table .pick-cell input[type='checkbox'] { appearance: auto; -webkit-appearance: checkbox; display: block; width: 15px; min-width: 15px; height: 15px; margin: 0; border-radius: 0; background: none; accent-color: var(--primary); }
+.rot-table .pick-cell input[type='checkbox']::before { content: none; }

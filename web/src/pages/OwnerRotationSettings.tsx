@@ -60,7 +60,7 @@ type Status = 'assigned' | 'kept_existing' | 'paused' | 'no_members' | 'error';
 interface LogRow {
   id: number;
   created_at: string;
-  source: 'booking_page' | 'api' | 'mcp' | 'ui';
+  source: 'booking_page' | 'api' | 'mcp' | 'ui' | 'territory';
   source_id: string | null;
   object: string;
   object_label: string;
@@ -91,7 +91,7 @@ const STATUS_LABEL: Record<Status, string> = {
 const STATUS_TONE: Record<Status, 'on' | 'off' | 'failed' | 'pending' | 'warn' | 'info'> = {
   assigned: 'on', kept_existing: 'info', paused: 'pending', no_members: 'warn', error: 'failed'
 };
-const SOURCE_LABEL: Record<LogRow['source'], string> = { booking_page: 'Booking page', api: 'API / n8n', mcp: 'Claude (MCP)', ui: 'CRM' };
+const SOURCE_LABEL: Record<LogRow['source'], string> = { booking_page: 'Booking page', api: 'API / n8n', mcp: 'Claude (MCP)', ui: 'CRM', territory: 'Territory' };
 const WHY_LABEL = { off: 'switched off', away: 'time off', busy: 'not free', no_share: 'no share' } as const;
 
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');

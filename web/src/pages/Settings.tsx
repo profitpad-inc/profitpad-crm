@@ -37,7 +37,7 @@ import { OptionListSettings } from './OptionListSettings';
 import { AssociationLabelSettings } from './AssociationLabelSettings';
 import { AddressSettings } from './AddressSettings';
 import { EmailSettings } from './EmailSettings';
-import { BookOpen, Calculator, History, Inbox, Keyboard, ListChecks, Lock, PlugZap, Repeat, Send, Signature, Tags, Video, Workflow } from 'lucide-react';
+import { BookOpen, Calculator, History, Inbox, Keyboard, ListChecks, Lock, MapPinned, PlugZap, Repeat, Send, Signature, Tags, Video, Workflow } from 'lucide-react';
 import { SigningFlowSettings } from './SigningFlowSettings';
 import { AutomationSettings } from './AutomationSettings';
 import { ConnectionSettings } from './ConnectionSettings';
@@ -48,6 +48,7 @@ import { KnowledgeSettings } from './KnowledgeSettings';
 import { MailboxSettings } from './MailboxSettings';
 import { MeetingSettings } from './MeetingSettings';
 import { OwnerRotationSettings } from './OwnerRotationSettings';
+import { TerritorySettings } from './TerritorySettings';
 import { NotificationEmailSettings } from './NotificationEmailSettings';
 import { Select } from '../components/Select';
 import { Modal } from '../components/ui';
@@ -88,7 +89,8 @@ const GROUPS: { label: string; links: SettingsLink[] }[] = [
   { label: 'People and access', links: [
     { path: 'users', label: 'Users', icon: <Users size={16} />, gate: ['users', 'roles'], element: <UserSettings /> },
     { path: 'roles', label: 'Roles', icon: <ShieldCheck size={16} />, gate: ['roles'], element: <RoleSettings /> },
-    { path: 'owner-rotations', label: 'Owner rotations', icon: <Repeat size={16} />, gate: ['owner_rotations'], element: <OwnerRotationSettings /> }
+    { path: 'owner-rotations', label: 'Owner rotations', icon: <Repeat size={16} />, gate: ['owner_rotations'], element: <OwnerRotationSettings /> },
+    { path: 'territories', label: 'Territories', icon: <MapPinned size={16} />, gate: ['owner_rotations'], element: <TerritorySettings /> }
   ] },
   { label: 'Integrations', links: [
     { path: 'connections', label: 'Connections', icon: <PlugZap size={16} />, gate: ['integrations'], element: <ConnectionSettings /> },
@@ -101,7 +103,7 @@ const GROUPS: { label: string; links: SettingsLink[] }[] = [
     { path: 'webhooks', label: 'Webhooks', icon: <Webhook size={16} />, gate: ['integrations'], element: <WebhookSettings /> },
     { path: 'inbound-webhooks', label: 'Inbound webhooks', icon: <Inbox size={16} />, gate: ['integrations'], element: <InboundWebhookSettings /> },
     { path: 'card-scanner', label: 'Card scanner', icon: <IdCard size={16} />, gate: ['integrations'], element: <CardScannerSettings /> },
-    { path: 'address-autocomplete', label: 'Address autocomplete', icon: <MapPin size={16} />, gate: ['integrations'], element: <AddressSettings /> }
+    { path: 'address-autocomplete', label: 'Google Maps', icon: <MapPin size={16} />, gate: ['integrations'], element: <AddressSettings /> }
   ] },
   { label: 'Security', links: [
     { path: 'security', label: 'Security', icon: <Lock size={16} />, gate: ['security_log'], element: <StrictModeSettings /> },

@@ -200,8 +200,15 @@ Street address boxes can suggest addresses as people type, from Google Maps. Usa
 
 1. In the same Google Cloud project: APIs & Services > Library > **Places API (New)** > Enable. (The older "Places API" is a different one.)
 2. APIs & Services > Credentials > Create credentials > API key. Edit the key: under API restrictions, restrict it to **Places API (New)**. Do not restrict it by website: the CRM's server calls Google, not the browser.
-3. They paste the key in Settings > Address autocomplete (the CRM checks it with Google before saving), pick the countries addresses come from, and save.
+3. They paste the key in Settings > Google Maps (the CRM checks it with Google before saving), pick the countries addresses come from, and save.
 4. `get_setup_status` confirms it. Then have them open any contact, start typing a street address, and see suggestions.
+
+Only if they route leads by zip code and want the territory map (Settings > Territories > Map); territories work without it:
+
+5. Library > **Geocoding API** > Enable, and add it to the API restrictions of the key from step 2.
+6. Library > **Maps JavaScript API** > Enable. Create a second API key for the browser: restrict it to Maps JavaScript API, and under Application restrictions choose Websites and add the CRM's address (`https://<their domain>/*`).
+7. Google Maps Platform > Map Management > Create Map ID: type JavaScript, Vector. Then Map Styles: create a style, switch on the boundary layers **Postal code** and **Administrative area level 2**, and associate the style with the Map ID.
+8. They paste the browser key and the Map ID under Territory map in Settings > Google Maps and save.
 
 ### Phase 12: Teach the CRM about the business
 

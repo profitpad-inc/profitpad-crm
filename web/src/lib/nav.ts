@@ -88,6 +88,7 @@ export const SETTINGS_PAGES: SettingsPageLink[] = [
   { path: 'users', label: 'Users', gate: ['users', 'roles'], keywords: 'people team invite' },
   { path: 'roles', label: 'Roles', gate: ['roles'], keywords: 'permissions access' },
   { path: 'owner-rotations', label: 'Owner rotations', gate: ['owner_rotations'], keywords: 'round robin assign' },
+  { path: 'territories', label: 'Territories', gate: ['owner_rotations'], keywords: 'zip postal code region routing map county' },
   { path: 'connections', label: 'Connections', gate: ['integrations'], keywords: 'integrations' },
   { path: 'email', label: 'Sending email', gate: ['integrations'], keywords: 'postmark smtp' },
   { path: 'notification-emails', label: 'Notification emails', gate: ['integrations'] },
@@ -98,7 +99,7 @@ export const SETTINGS_PAGES: SettingsPageLink[] = [
   { path: 'webhooks', label: 'Webhooks', gate: ['integrations'] },
   { path: 'inbound-webhooks', label: 'Inbound webhooks', gate: ['integrations'] },
   { path: 'card-scanner', label: 'Card scanner settings', gate: ['integrations'], keywords: 'business card' },
-  { path: 'address-autocomplete', label: 'Address autocomplete', gate: ['integrations'] },
+  { path: 'address-autocomplete', label: 'Google Maps', gate: ['integrations'], keywords: 'address autocomplete places geocoding territory map' },
   { path: 'security', label: 'Security', gate: ['security_log'], keywords: 'strict mode backups' },
   { path: 'api-keys', label: 'API keys', gate: ['api_keys'], keywords: 'tokens' },
   { path: 'security-log', label: 'Security log', gate: ['security_log'], keywords: 'audit' }

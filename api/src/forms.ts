@@ -10,6 +10,9 @@ import { identifyVisitor } from './page-views.js';
 import { DomUtils, parseDocument } from 'htmlparser2';
 import { isGmailTypo } from './email-typo.js';
 import { MULTI_LABELS, MultiValueError, isMultiType, normalizeLabel } from './multi-values.js';
+import { pool } from './db.js';
+import { bookingKey, loadMap, routeRecord, withoutAutoRouting, type RouteResult } from './territories/service.js';
+import { activeAddressGroups } from './address.js';
 
 // Forms (crm.pc_0052): the `definition` property holds the form as JSON.
 //
@@ -84,11 +87,28 @@ export interface SurveySettings {
   resurvey_days: number;
 }
 
+// Territory routing (Settings > Territories, migration 0194): on submit the
+// contact is routed through the map by the zip the form filled in, and the
+// visitor is shown the route's booking page in place of the thank-you message.
+//   track: fixes the track (a form for referrers); without it the map reads
+//     the track from the contact.
+//   booking: "always", "never", or only when a dropdown answer is one of the
+//     values ("Book a time", not "Have someone call you").
+export interface FormRouting {
+  map_id: string;
+  track?: string;
+  booking: 'always' | 'never' | { field: string; values: string[] };
+}
+
 export interface FormDefinition {
   fields: FormField[];
   submit_label: string;
   success_message: string;
   survey?: SurveySettings;
+  routing?: FormRouting;
+  // the street box of an address suggests addresses from Google Maps, and a
+  // picked one fills the address's other questions (Settings > Google Maps)
+  address_lookup?: boolean;
 }
 
 export const FORM_OBJECTS: FormObject[] = ['contacts', 'tickets'];
@@ -341,12 +361,54 @@ export async function readDefinition(raw: unknown, strict: boolean): Promise<For
   if (survey && !contactFields.some((f) => f.property!.name === 'email')) {
     throw fail('a survey needs the contact Email field, for people who open it without a personal link (it is skipped when they use one)');
   }
+  const routing = await readRouting(def.routing, fields, strict, fail);
   return {
     fields,
     submit_label: str(def.submit_label, 100) ?? 'Submit',
     success_message: str(def.success_message, 1000) ?? 'Thanks, your answers were sent.',
-    ...(survey ? { survey } : {})
+    ...(survey ? { survey } : {}),
+    ...(def.address_lookup === true ? { address_lookup: true } : {}),
+    ...(routing ? { routing } : {})
   };
+}
+
+// The routing block. Saving: every problem is an error. Serving: a block that
+// no longer fits (the map was archived, a field was removed) is dropped, so
+// the form still takes answers and shows its thank-you message.
+async function readRouting(raw: unknown, fields: FormField[], strict: boolean, fail: (why: string) => ApiError): Promise<FormRouting | undefined> {
+  if (raw === undefined || raw === null) return undefined;
+  const problem = (why: string): undefined => {
+    if (strict) throw fail(`routing: ${why}`);
+    return undefined;
+  };
+  if (typeof raw !== 'object' || Array.isArray(raw)) return problem('must be an object');
+  const r = raw as Record<string, unknown>;
+  const mapId = String(r.map_id ?? '');
+  if (!/^\d{1,18}$/.test(mapId)) return problem('map_id must be a territory map id');
+  const map = await loadMap(pool, mapId).catch(() => null);
+  if (!map) return problem('the territory map was not found (it may have been archived)');
+  const contacts = await getObject('contacts');
+  if (map.objectTypeId !== contacts.object_type_id) return problem('the territory map does not route contacts');
+  if (!fields.some((f) => f.property?.object === 'contacts' && f.property.name === map.keyProperty)) {
+    const label = contacts.byName.get(map.keyProperty)?.label ?? map.keyProperty;
+    return problem(`the form needs the contact field "${label}", which the map reads the zip from`);
+  }
+  let track: string | undefined;
+  if (r.track !== undefined && r.track !== null && r.track !== '') {
+    if (typeof r.track !== 'string' || !map.tracks.some((t) => t.key === r.track)) return problem('track must be one of the map\'s tracks');
+    track = r.track;
+  }
+  let booking: FormRouting['booking'] = 'always';
+  if (r.booking === 'never' || r.booking === 'always') booking = r.booking;
+  else if (r.booking !== undefined && r.booking !== null) {
+    const b = r.booking as Record<string, unknown>;
+    const field = fields.find((f) => f.name === b?.field);
+    if (!field || !['select', 'multiselect'].includes(field.type) || field.hidden) return problem('booking.field must be a dropdown question on the form');
+    const values = Array.isArray(b.values) ? b.values.filter((v): v is string => typeof v === 'string' && v !== '') : [];
+    if (!values.length || values.length > 50) return problem('booking.values must list 1 to 50 of that question\'s choices');
+    booking = { field: field.name, values };
+  }
+  return { map_id: mapId, ...(track ? { track } : {}), booking };
 }
 
 const scaleValues = (scale: { min: number; max: number }) =>
@@ -393,7 +455,27 @@ export function defaultSurveyDefinition(type: SurveyType): Record<string, unknow
 
 // What the browser gets: no hidden fields (their values may be internal, like
 // an owner) and no property names.
-export function publicDefinition(def: FormDefinition) {
+// For a form with address lookup: which of its questions are parts of one
+// address (by question name: the address group's number and the part), when
+// the form asks for that address's street and suggestions are set up. The
+// form page suggests addresses in the street box and fills the rest.
+export async function addressFields(def: FormDefinition): Promise<Record<string, { group: number; part: string }> | null> {
+  if (!def.address_lookup) return null;
+  const groups = await activeAddressGroups();
+  const out: Record<string, { group: number; part: string }> = {};
+  groups.forEach((g, i) => {
+    const found: [string, string][] = [];
+    for (const f of def.fields) {
+      if (f.hidden || f.from_url || !f.property || f.property.object !== g.object) continue;
+      const part = (['street_1', 'street_2', 'city', 'province', 'postal_code', 'country'] as const).find((p) => g[p] === f.property!.name);
+      if (part) found.push([f.name, part]);
+    }
+    if (found.some(([, part]) => part === 'street_1')) for (const [name, part] of found) out[name] = { group: i, part };
+  });
+  return Object.keys(out).length ? out : null;
+}
+
+export function publicDefinition({ routing: _routing, address_lookup: _lookup, ...def }: FormDefinition) {
   return {
     ...def,
     fields: def.fields.filter((f) => !f.hidden).map(({ property: _p, hidden: _h, value: _v, ...f }) => f)
@@ -596,7 +678,7 @@ export interface SubmissionMeta {
 // the ticket, and associates submission, form, contact and ticket. One transaction.
 export async function applySubmission(
   client: pg.PoolClient, principal: Principal, def: FormDefinition, values: Record<string, unknown>, meta: SubmissionMeta
-): Promise<{ submission: string; contact: string | null; ticket: string | null }> {
+): Promise<{ submission: string; contact: string | null; ticket: string | null; routed: RouteResult | null; bookingKey: string | null }> {
   const props = (object: FormObject) => {
     const out: Record<string, unknown> = {};
     for (const f of def.fields) {
@@ -610,6 +692,9 @@ export async function applySubmission(
   const plain = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as { value: unknown }).value : v);
 
   let contact: string | null = null;
+  // a form with routing routes its own contact below, with its own track
+  const upsertContact = (fn: () => Promise<void>) => (def.routing ? withoutAutoRouting(client, fn) : fn());
+  await upsertContact(async () => {
   if (meta.contactId) {
     // a personal link: the contact is known; other contact answers update it
     contact = meta.contactId;
@@ -627,6 +712,16 @@ export async function applySubmission(
     } else {
       contact = await createRecord(client, contacts, principal, p);
     }
+  }
+  });
+
+  let routed: RouteResult | null = null;
+  let booking: string | null = null;
+  if (def.routing && contact) {
+    routed = await routeRecord(client, principal, def.routing.map_id, contact, 'form', { track: def.routing.track ?? null, sourceId: meta.form.id });
+    const want = def.routing.booking;
+    const offer = want === 'always' || (want !== 'never' && asList(values[want.field]).some((v) => want.values.includes(v)));
+    if (offer) booking = await bookingKey(client, routed.booking_page_id);
   }
 
   let ticket: string | null = null;
@@ -659,7 +754,7 @@ export async function applySubmission(
     ...(meta.associations ?? [])
   ]);
   if (contact && meta.visitorId) await identifyVisitor(client, meta.visitorId, contact);
-  return { submission, contact, ticket };
+  return { submission, contact, ticket, routed, bookingKey: booking };
 }
 
 // The submission's survey columns (migration 0193), for survey forms.

@@ -50,13 +50,16 @@ export interface Settings {
   key_hint: string | null;
   countries: string[];
   groups: AddressGroup[] | null; // null: DEFAULT_GROUPS
+  // the territory map: a browser key (restricted by website) and a Map ID
+  mapsBrowserKey: string | null;
+  mapsMapId: string | null;
 }
 
 let cached: { at: number; value: Settings } | null = null;
 
 export async function loadSettings(): Promise<Settings> {
   if (cached && Date.now() - cached.at < 30_000) return cached.value;
-  const { rows } = await pool.query('select enabled, google_key, key_hint, countries, groups from auth.address_settings');
+  const { rows } = await pool.query('select enabled, google_key, key_hint, countries, groups, maps_browser_key, maps_map_id from auth.address_settings');
   const r = rows[0];
   let key: string | null = null;
   if (r?.google_key && secretBoxReady()) {
@@ -67,8 +70,9 @@ export async function loadSettings(): Promise<Settings> {
     }
   }
   const value: Settings = r
-    ? { enabled: r.enabled, key, key_hint: r.key_hint, countries: r.countries ?? [], groups: r.groups ?? null }
-    : { enabled: true, key: null, key_hint: null, countries: ['CA', 'US'], groups: null };
+    ? { enabled: r.enabled, key, key_hint: r.key_hint, countries: r.countries ?? [], groups: r.groups ?? null,
+      mapsBrowserKey: r.maps_browser_key ?? null, mapsMapId: r.maps_map_id ?? null }
+    : { enabled: true, key: null, key_hint: null, countries: ['CA', 'US'], groups: null, mapsBrowserKey: null, mapsMapId: null };
   cached = { at: Date.now(), value };
   return value;
 }
@@ -275,11 +279,145 @@ function settingsOut(s: Settings, groups: AddressGroup[]) {
     groups,
     using_defaults: s.groups === null,
     default_groups: DEFAULT_GROUPS,
-    can_store_secrets: secretBoxReady()
+    can_store_secrets: secretBoxReady(),
+    maps_browser_key: s.mapsBrowserKey,
+    maps_map_id: s.mapsMapId
+  };
+}
+
+// ---- Geocoding (the territory map) ----
+
+export interface ZipPlace {
+  zip: string; place_id: string | null; lat: number | null; lng: number | null;
+  city: string | null; county: string | null; state: string | null; country: string | null;
+}
+
+// Where a postal code is, from the Geocoding API with the server key (Google
+// refuses website-restricted keys for this web service, so the browser never
+// calls it). null: Google does not know the code. The key needs Geocoding API
+// turned on.
+export async function geocodeZip(zip: string, country = 'US'): Promise<ZipPlace | null> {
+  const s = await loadSettings();
+  if (!s.key) throw new ApiError(503, 'Add a Google Maps API key in Settings > Google Maps first.', 'google_maps_off');
+  await requireVendor('google_maps');
+  const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
+  url.searchParams.set('components', `postal_code:${zip}|country:${country}`);
+  url.searchParams.set('key', s.key);
+  let json: any;
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+    json = await res.json();
+  } catch {
+    throw new ApiError(502, 'Google Geocoding did not answer. Try again.', 'geocoding_failed');
+  }
+  if (json?.status === 'ZERO_RESULTS') return null;
+  if (json?.status !== 'OK') {
+    throw new ApiError(502, `Google Geocoding refused the request: ${json?.error_message || json?.status || 'no reason given'}. The server key needs Geocoding API turned on.`, 'geocoding_failed');
+  }
+  return zipPlaceFrom(zip, json.results?.[0]);
+}
+
+export interface AddressPoint { lat: number; lng: number; precise: boolean; formatted: string | null }
+
+const pointCache = new Map<string, AddressPoint | null>();
+
+// Where a street address is (Geocoding, the server key). precise: Google
+// placed the street address itself (a rooftop or a point along the street),
+// not just its town or postal code. null: Google does not know it.
+export async function geocodeAddress(address: string): Promise<AddressPoint | null> {
+  const key = address.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!key) return null;
+  if (pointCache.has(key)) return pointCache.get(key)!;
+  const s = await loadSettings();
+  if (!s.key) throw new ApiError(503, 'Add a Google Maps API key in Settings > Google Maps first.', 'google_maps_off');
+  await requireVendor('google_maps');
+  const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
+  url.searchParams.set('address', address.slice(0, 500));
+  url.searchParams.set('key', s.key);
+  let json: any;
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+    json = await res.json();
+  } catch {
+    throw new ApiError(502, 'Google Geocoding did not answer. Try again.', 'geocoding_failed');
+  }
+  if (json?.status !== 'OK' && json?.status !== 'ZERO_RESULTS') {
+    throw new ApiError(502, `Google Geocoding refused the request: ${json?.error_message || json?.status || 'no reason given'}. The server key needs Geocoding API turned on.`, 'geocoding_failed');
+  }
+  const point = json.status === 'OK' ? addressPointFrom(json.results?.[0]) : null;
+  if (pointCache.size >= 2000) pointCache.delete(pointCache.keys().next().value as string);
+  pointCache.set(key, point);
+  return point;
+}
+
+export function addressPointFrom(result: any): AddressPoint | null {
+  const loc = result?.geometry?.location;
+  if (typeof loc?.lat !== 'number' || typeof loc?.lng !== 'number') return null;
+  const type = result.geometry.location_type;
+  return {
+    lat: loc.lat, lng: loc.lng,
+    precise: type === 'ROOFTOP' || type === 'RANGE_INTERPOLATED',
+    formatted: typeof result.formatted_address === 'string' ? result.formatted_address.slice(0, 500) : null
+  };
+}
+
+export function zipPlaceFrom(zip: string, result: any): ZipPlace | null {
+  if (!result) return null;
+  const part = (type: string, short = false): string | null => {
+    const c = (result.address_components ?? []).find((x: any) => Array.isArray(x?.types) && x.types.includes(type));
+    const v = c ? (short ? c.short_name : c.long_name) : null;
+    return typeof v === 'string' && v ? v.slice(0, 120) : null;
+  };
+  const loc = result.geometry?.location;
+  const state = part('administrative_area_level_1', true);
+  return {
+    zip,
+    place_id: typeof result.place_id === 'string' ? result.place_id : null,
+    lat: typeof loc?.lat === 'number' ? loc.lat : null,
+    lng: typeof loc?.lng === 'number' ? loc.lng : null,
+    city: part('locality') ?? part('postal_town') ?? part('sublocality') ?? part('neighborhood'),
+    county: part('administrative_area_level_2'),
+    state: state && state.length <= 3 ? state : null,
+    country: part('country', true)
   };
 }
 
 // ---- routes -------------------------------------------------------------------
+
+// Suggestions for what is typed in one address box, and the full address of
+// a picked suggestion: shared by the staff routes below and the public form
+// routes (routes/public.ts).
+export async function suggestAddresses(query: string, session: unknown, part: SearchPart): Promise<Suggestion[]> {
+  const s = await loadSettings();
+  if (!s.enabled || !s.key) throw new ApiError(503, 'Address autocomplete is not set up.', 'address_autocomplete_off');
+  try {
+    return suggestionsFrom(await google(s.key, '/places:autocomplete', { method: 'POST', body: autocompleteBody(query, s.countries, cleanSession(session), part) }));
+  } catch (err) {
+    if (err instanceof GoogleError) throw new ApiError(502, `Google Places: ${err.message}`, 'google_places_error');
+    throw err;
+  }
+}
+
+export async function placeAddress(placeId: string, rawSession: unknown): Promise<PlaceAddress> {
+  if (!/^[A-Za-z0-9_-]{10,400}$/.test(placeId)) throw badRequest('place_id must be a suggestion\'s place_id');
+  const s = await loadSettings();
+  if (!s.enabled || !s.key) throw new ApiError(503, 'Address autocomplete is not set up.', 'address_autocomplete_off');
+  const session = cleanSession(rawSession);
+  try {
+    return addressFrom(await google(s.key, `/places/${encodeURIComponent(placeId)}${session ? `?sessionToken=${session}` : ''}`, {
+      method: 'GET', fieldMask: 'addressComponents,formattedAddress'
+    }));
+  } catch (err) {
+    if (err instanceof GoogleError) throw new ApiError(502, `Google Places: ${err.message}`, 'google_places_error');
+    throw err;
+  }
+}
+
+// The address groups in use, or none while suggestions are off.
+export async function activeAddressGroups(): Promise<AddressGroup[]> {
+  const s = await loadSettings();
+  return s.enabled && s.key ? liveGroups(s.groups ?? DEFAULT_GROUPS) : [];
+}
 
 export async function addressRoutes(app: FastifyInstance) {
   // For every signed-in page: whether street boxes suggest addresses, and
@@ -292,6 +430,18 @@ export async function addressRoutes(app: FastifyInstance) {
     return { enabled: s.enabled && !!s.key, groups: await liveGroups(s.groups ?? DEFAULT_GROUPS) };
   });
 
+  // The territory map (Settings > Territories > Map): what the browser loads
+  // Maps JavaScript with. The browser key is restricted by website, not secret.
+  app.get('/v1/address/maps-config', async (req) => {
+    const p = req.principal!;
+    requireScope(p, 'read');
+    if (!hasPermission(p, 'owner_rotations', { write: false }) && !hasPermission(p, 'integrations', { write: false })) {
+      throw forbidden('the territory map needs the Owner rotations permission');
+    }
+    const s = await loadSettings();
+    return { browser_key: s.mapsBrowserKey, map_id: s.mapsMapId, geocoding: !!s.key };
+  });
+
   // part: the box being typed in (street_1, city, province, postal_code,
   // country); street_1 when left out.
   app.post<{ Body: { query?: unknown; session?: unknown; part?: unknown } }>('/v1/address/autocomplete', async (req) => {
@@ -300,15 +450,7 @@ export async function addressRoutes(app: FastifyInstance) {
     const part = searchPart(req.body?.part);
     const query = typeof req.body?.query === 'string' ? req.body.query.trim().slice(0, 200) : '';
     if (query.length < (part === 'province' || part === 'country' ? 2 : 3)) return { suggestions: [] };
-    const s = await loadSettings();
-    if (!s.enabled || !s.key) throw new ApiError(503, 'Address autocomplete is not set up.', 'address_autocomplete_off');
-    try {
-      const res = await google(s.key, '/places:autocomplete', { method: 'POST', body: autocompleteBody(query, s.countries, cleanSession(req.body?.session), part) });
-      return { suggestions: suggestionsFrom(res) };
-    } catch (err) {
-      if (err instanceof GoogleError) throw new ApiError(502, `Google Places: ${err.message}`, 'google_places_error');
-      throw err;
-    }
+    return { suggestions: await suggestAddresses(query, req.body?.session, part) };
   });
 
   app.post<{ Body: { place_id?: unknown; session?: unknown } }>('/v1/address/details', async (req) => {
@@ -316,18 +458,7 @@ export async function addressRoutes(app: FastifyInstance) {
     requireScope(p, 'write');
     const placeId = typeof req.body?.place_id === 'string' ? req.body.place_id : '';
     if (!/^[A-Za-z0-9_-]{10,400}$/.test(placeId)) throw badRequest('place_id must be a suggestion\'s place_id');
-    const s = await loadSettings();
-    if (!s.enabled || !s.key) throw new ApiError(503, 'Address autocomplete is not set up.', 'address_autocomplete_off');
-    const session = cleanSession(req.body?.session);
-    try {
-      const res = await google(s.key, `/places/${encodeURIComponent(placeId)}${session ? `?sessionToken=${session}` : ''}`, {
-        method: 'GET', fieldMask: 'addressComponents,formattedAddress'
-      });
-      return { address: addressFrom(res) };
-    } catch (err) {
-      if (err instanceof GoogleError) throw new ApiError(502, `Google Places: ${err.message}`, 'google_places_error');
-      throw err;
-    }
+    return { address: await placeAddress(placeId, req.body?.session) };
   });
 
   // ---- admin: Settings → Address autocomplete ----
@@ -341,13 +472,23 @@ export async function addressRoutes(app: FastifyInstance) {
 
   // google_key: a new key (checked with Google before it is stored), or null
   // to remove it. groups: a list, or null to go back to the defaults.
-  app.put<{ Body: { enabled?: unknown; google_key?: unknown; countries?: unknown; groups?: unknown } }>('/v1/address/settings', async (req) => {
+  app.put<{ Body: { enabled?: unknown; google_key?: unknown; countries?: unknown; groups?: unknown; maps_browser_key?: unknown; maps_map_id?: unknown } }>('/v1/address/settings', async (req) => {
     const p = req.principal!;
     if (!hasPermission(p, 'integrations')) throw forbidden('address autocomplete settings need the Integrations permission');
     requireRecentSignIn(p);
     const b = req.body ?? {};
     const cur = await loadSettings();
-    const next = { enabled: cur.enabled, countries: cur.countries, groups: cur.groups };
+    const next = { enabled: cur.enabled, countries: cur.countries, groups: cur.groups, mapsBrowserKey: cur.mapsBrowserKey, mapsMapId: cur.mapsMapId };
+    if (b.maps_browser_key !== undefined) {
+      const k = typeof b.maps_browser_key === 'string' ? b.maps_browser_key.trim() : '';
+      if (k && !/^AIza[0-9A-Za-z_-]{30,60}$/.test(k)) throw badRequest('That does not look like a Google Maps API key (they start with AIza).', { field: 'maps_browser_key' });
+      next.mapsBrowserKey = k || null;
+    }
+    if (b.maps_map_id !== undefined) {
+      const m = typeof b.maps_map_id === 'string' ? b.maps_map_id.trim() : '';
+      if (m && !/^[0-9A-Za-z_-]{4,64}$/.test(m)) throw badRequest('That does not look like a Map ID (letters and digits, from Google Cloud > Map Management).', { field: 'maps_map_id' });
+      next.mapsMapId = m || null;
+    }
     if (b.enabled !== undefined) {
       if (typeof b.enabled !== 'boolean') throw badRequest('enabled must be true or false');
       next.enabled = b.enabled;
@@ -375,6 +516,7 @@ export async function addressRoutes(app: FastifyInstance) {
       next.enabled, keyChange?.sealed ?? null, keyChange?.hint ?? null, next.countries,
       next.groups === null ? null : JSON.stringify(next.groups), p.actor, keyChange !== undefined
     ];
+    const mapParams = [next.mapsBrowserKey, next.mapsMapId];
     const { rowCount } = await pool.query(
       `update auth.address_settings set enabled = $1,
          google_key = case when $7 then $2 else google_key end,
@@ -390,11 +532,13 @@ export async function addressRoutes(app: FastifyInstance) {
         params.slice(0, 6)
       );
     }
+    await pool.query('update auth.address_settings set maps_browser_key = $1, maps_map_id = $2 where id', mapParams);
     cached = null;
     await logEvent(req, 'settings.updated', {
       target: { type: 'setting', id: 'address_autocomplete' },
       details: {
         enabled: next.enabled, countries: next.countries, groups: next.groups === null ? 'default' : next.groups.length,
+        maps_browser_key: next.mapsBrowserKey ? 'set' : 'none', maps_map_id: next.mapsMapId,
         ...(keyChange ? { google_key: keyChange.sealed ? 'replaced' : 'removed' } : {})
       }
     });

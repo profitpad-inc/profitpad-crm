@@ -43,7 +43,9 @@ const BOOKING_CSS = `
 ${publicCss}
 ${bookCss}`;
 
-function mountBooking(container: HTMLElement): void {
+// prefill: the answers of the form that sent the visitor here (a form with
+// territory routing shows the lead's booking page under its thank-you message)
+function mountBooking(container: HTMLElement, prefill?: URLSearchParams): void {
   if (container.dataset.pcrmMounted) return;
   container.dataset.pcrmMounted = 'true';
   const shadow = container.attachShadow({ mode: 'open' });
@@ -58,7 +60,8 @@ function mountBooking(container: HTMLElement): void {
     key: container.dataset.pcrmBooking ?? '',
     embedded: true,
     styleTarget: shadow,
-    onTheme: (theme) => applyTheme(theme, box)
+    onTheme: (theme) => applyTheme(theme, box),
+    ...(prefill ? { prefill } : {})
   });
 }
 
@@ -68,7 +71,13 @@ async function mount(container: HTMLElement): Promise<void> {
   const key = container.dataset.pcrmForm ?? '';
   try {
     const form = await publicApi(API_BASE).form(key);
-    renderForm(container, { apiBase: API_BASE, key, form });
+    renderForm(container, {
+      apiBase: API_BASE, key, form,
+      onNext: (next, holder, prefill) => {
+        holder.dataset.pcrmBooking = next.booking_key;
+        mountBooking(holder, prefill);
+      }
+    });
   } catch {
     container.classList.add('pcrm-form');
     container.replaceChildren(el('p', { class: 'pcrm-muted' }, 'This form is not available right now.'));
@@ -78,7 +87,7 @@ async function mount(container: HTMLElement): Promise<void> {
 function mountAll(): void {
   injectFormCss();
   document.querySelectorAll<HTMLElement>('[data-pcrm-form]').forEach((c) => void mount(c));
-  document.querySelectorAll<HTMLElement>('[data-pcrm-booking]').forEach(mountBooking);
+  document.querySelectorAll<HTMLElement>('[data-pcrm-booking]').forEach((c) => mountBooking(c));
 }
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', mountAll);

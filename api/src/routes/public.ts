@@ -7,7 +7,8 @@ import { browserOrigins, propertyAccess, requireScope, type Principal } from '..
 import { getObject } from '../registry.js';
 import { cleanSlug, onWrite, SLUG_RE, updateRecord, type CreateContext } from '../records.js';
 import { checkPhone } from '../phone.js';
-import { applySubmission, cleanAnswers, publicDefinition, readDefinition, type FormDefinition } from '../forms.js';
+import { addressFields, applySubmission, cleanAnswers, publicDefinition, readDefinition, type FormDefinition } from '../forms.js';
+import { placeAddress, suggestAddresses } from '../address.js';
 import { renderPdf, renderTemplate, templateFor, type TemplateRow } from '../templates.js';
 import { invoicePayable, publicPayment, quotePayable, type PublicPayment } from '../payments/state.js';
 import { GMAIL_TYPO_MESSAGE, isGmailTypo } from '../email-typo.js';
@@ -638,8 +639,10 @@ export async function publicRoutes(app: FastifyInstance) {
     // a survey's personal link (survey-links.ts): the page skips the Email
     // question, greets the contact, or only thanks them inside the re-survey window
     const personal = draft ? null : await personalSurvey(form, req.query.t);
+    const addressParts = draft ? null : await addressFields(form.definition).catch(() => null);
     return {
       name: form.name, description: form.description, html: form.html || null, definition: publicDefinition(form.definition), theme: await theme(),
+      ...(addressParts ? { address_fields: addressParts } : {}),
       ...(draft ? { draft: true } : {}),
       ...(personal
         ? { personal: { first_name: personal.firstName, answered_at: personal.answeredAt, skip: [...personalSkip(form.definition)] } }
@@ -694,7 +697,9 @@ export async function publicRoutes(app: FastifyInstance) {
       );
       reply.code(201);
       const edit = personal ? editToken(done.submission) : null;
-      return { ok: true, message: form.definition.success_message, ...(edit ? { edit_token: edit } : {}) };
+      // a form with territory routing: the booking page to show next (forms.ts FormRouting)
+      const next = done.bookingKey ? { next: { booking_key: done.bookingKey } } : {};
+      return { ok: true, message: form.definition.success_message, ...(edit ? { edit_token: edit } : {}), ...next };
     }
   );
 
@@ -739,6 +744,34 @@ export async function publicRoutes(app: FastifyInstance) {
       return { valid: phone.valid, display: phone.display, region: phone.region, reason: phone.reason };
     }
   );
+
+  // A form with address lookup: suggestions for its street box, and the full
+  // address of the one the visitor picks, from Google Places with the CRM's
+  // own key. Same origin rule as submissions, and only for a published form
+  // that has the lookup switched on.
+  const addressForm = async (req: FastifyRequest<{ Params: { key: string } }>, bucket: string, max: number) => {
+    const origin = typeof req.headers.origin === 'string' ? req.headers.origin : '';
+    if (!origin || !(await allowedOrigins()).has(origin)) {
+      throw new ApiError(403, 'this website is not allowed to use this form', 'origin_not_allowed');
+    }
+    rateLimit(req, bucket, max);
+    const form = await loadPublishedForm(req.params.key);
+    if (!(await addressFields(form.definition))) throw notFound('this form does not look up addresses');
+  };
+  app.post<{ Params: { key: string }; Body: { query?: unknown; session?: unknown } }>(
+    '/v1/public/forms/:key/address/autocomplete', { bodyLimit: 4 * 1024 }, async (req, reply) => {
+      await addressForm(req, 'form-address', 90);
+      reply.header('cache-control', 'no-store');
+      const query = typeof req.body?.query === 'string' ? req.body.query.trim().slice(0, 200) : '';
+      if (query.length < 4) return { suggestions: [] };
+      return { suggestions: await suggestAddresses(query, req.body?.session, 'street_1') };
+    });
+  app.post<{ Params: { key: string }; Body: { place_id?: unknown; session?: unknown } }>(
+    '/v1/public/forms/:key/address/details', { bodyLimit: 4 * 1024 }, async (req, reply) => {
+      await addressForm(req, 'form-address-pick', 15);
+      reply.header('cache-control', 'no-store');
+      return { address: await placeAddress(typeof req.body?.place_id === 'string' ? req.body.place_id : '', req.body?.session) };
+    });
 
   // Staff: create or regenerate a record's public key (signed in, needs edit
   // access to the record). Regenerating a quote key revokes the old link.

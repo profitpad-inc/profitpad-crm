@@ -459,6 +459,19 @@ export function onWrite(objectApiName: string, hook: WriteHook): void {
   writeHooks.set(objectApiName, hook);
 }
 
+// Listeners told about every record after it is created or updated, in the
+// same transaction: the columns that were written and the row as it was
+// before (null on create). Territories route a record whose zip was written
+// this way (territories/service.ts). A listener that throws undoes the write.
+type AfterWrite = (
+  client: pg.PoolClient, obj: ObjectDef, principal: Principal, id: string, written: string[], existing: Record<string, unknown> | null
+) => Promise<void>;
+const afterWriteListeners: AfterWrite[] = [];
+
+export function afterWrite(listener: AfterWrite): void {
+  afterWriteListeners.push(listener);
+}
+
 // Create-only inputs that are not columns (a new user's role): taken out of
 // the properties before the write and handed to run after the insert, in the
 // same transaction, so a failure there undoes the create.
@@ -509,6 +522,7 @@ export async function createRecord(
     await client.query('select meta.associate($1, $2, $3, $4, $5)', [obj.object_type_id, id, a.object, a.id, a.label_id ?? null]);
   }
   if (extra) await extra.run(client, principal, id, extraValues);
+  for (const l of afterWriteListeners) await l(client, obj, principal, id, plan.columns, null);
   return id;
 }
 
@@ -538,6 +552,7 @@ export async function updateRecord(
   if (plan.columns.length === 0) return;
   const sets = plan.columns.map((c, i) => `${quoteIdent(c)} = $${i + 2}`).join(', ');
   await client.query(`update crm.${quoteIdent(obj.object_type_id)} set ${sets} where ${quoteIdent(obj.id_column)} = $1`, [id, ...plan.values]);
+  for (const l of afterWriteListeners) await l(client, obj, principal, id, plan.columns, rows[0]);
 }
 
 export type MultiMode = 'append' | 'remove' | 'replace';
