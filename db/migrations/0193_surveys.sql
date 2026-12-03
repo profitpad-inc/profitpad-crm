@@ -14,12 +14,16 @@
 
 select meta.create_property(
   p_object => 'forms', p_api_name => 'form_type', p_label => 'Form type', p_type => 'dropdown',
-  p_options => '{"single_value": true, "default_value": "custom"}',
+  p_options => '{"single_value": true}',
   p_dropdown_options => '[{"api_value": "custom", "label": "Custom form"}, {"api_value": "csat", "label": "CSAT survey"}, {"api_value": "nps", "label": "NPS survey"}]',
   p_description => 'Custom form, CSAT survey (1 to 5 satisfaction) or NPS survey (0 to 10 likely to recommend). Picked when the form is made; it cannot change later.',
   p_is_native => true);
 
+-- existing forms are custom forms; the default (which also makes the type
+-- required) is set only after they have one
 update crm.pc_0052 set form_type = '{custom}' where form_type is null;
+select meta.update_property(p_object => 'forms', p_api_name => 'form_type',
+  p_options => '{"single_value": true, "default_value": "custom"}');
 
 -- ---- form submissions (pc_0053) ----------------------------------------------------
 
