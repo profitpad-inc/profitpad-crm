@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { chooseRoute, keepsOwner, normalizeZip, plainValue, resolveTrack, type Route, type Track, type TrackRule } from './resolve.js';
+import { chooseRoute, countyKey, keepsOwner, stateKey, normalizeZip, plainValue, resolveTrack, type Route, type Track, type TrackRule } from './resolve.js';
 
 // Run with: npm test (tsx --test)
 
@@ -114,7 +114,17 @@ test('geocoding: a zip result gives its place, point, city, county and state', a
 test('geocoding: only a rooftop or street-range result counts as placing an address', async () => {
   const { addressPointFrom } = await import('../address.js');
   const at = (type: string) => addressPointFrom({ formatted_address: '1 Main St', geometry: { location: { lat: 37.7, lng: -122.4 }, location_type: type } });
-  assert.deepEqual(at('ROOFTOP'), { lat: 37.7, lng: -122.4, precise: true, formatted: '1 Main St' });
+  assert.deepEqual(at('ROOFTOP'), { lat: 37.7, lng: -122.4, precise: true, formatted: '1 Main St', county: null, state: null, zip: null });
+  // the county, state and zip Google names for the address
+  const full = addressPointFrom({
+    formatted_address: '1 Main St', geometry: { location: { lat: 37.7, lng: -122.4 }, location_type: 'ROOFTOP' },
+    address_components: [
+      { long_name: 'Alameda County', short_name: 'Alameda County', types: ['administrative_area_level_2', 'political'] },
+      { long_name: 'California', short_name: 'CA', types: ['administrative_area_level_1', 'political'] },
+      { long_name: '94601', short_name: '94601', types: ['postal_code'] }
+    ]
+  });
+  assert.deepEqual([full?.county, full?.state, full?.zip], ['Alameda County', 'CA', '94601']);
   assert.equal(at('RANGE_INTERPOLATED')?.precise, true);
   assert.equal(at('GEOMETRIC_CENTER')?.precise, false);
   assert.equal(at('APPROXIMATE')?.precise, false);
@@ -127,4 +137,22 @@ test('address line: needs a street; the other parts are added when present', asy
   assert.equal(addressLine(group, { s1: '1 Main St', city: 'Oakland', prov: ['CA'], zip: '94601', country: null }), '1 Main St, Oakland, CA, 94601');
   assert.equal(addressLine(group, { s1: '  ', city: 'Oakland', zip: '94601' }), null);
   assert.equal(addressLine(group, { city: 'Oakland' }), null);
+});
+
+test('county: matched by its name without the kind of county, any case', () => {
+  assert.equal(countyKey('Alameda County'), 'alameda');
+  assert.equal(countyKey('  alameda  '), 'alameda');
+  assert.equal(countyKey('Orleans Parish'), 'orleans');
+  assert.equal(countyKey('Juneau City and Borough'), 'juneau');
+  assert.equal(countyKey('St. Louis County'), 'st. louis');
+  assert.equal(countyKey('County Line'), 'county line');
+  assert.equal(countyKey(''), null);
+  assert.equal(countyKey(null), null);
+});
+
+test('state: a code, upper case', () => {
+  assert.equal(stateKey('ca'), 'CA');
+  assert.equal(stateKey(' CA '), 'CA');
+  assert.equal(stateKey('California'), null);
+  assert.equal(stateKey(null), null);
 });

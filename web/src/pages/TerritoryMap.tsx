@@ -1,42 +1,51 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { LocateFixed, MapPinned, RefreshCw } from 'lucide-react';
+import { Lasso, LocateFixed, MapPinned } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../lib/app-context';
-import { EmptyState, SettingsSection } from '../components/settings';
-import { Select } from '../components/Select';
+import { EmptyState } from '../components/settings';
 import { Loading } from '../components/Loading';
-import { alertDialog, confirmDialog } from '../components/confirm';
+import { confirmDialog } from '../components/confirm';
 
-// Settings -> Territories -> Map: the region builder. A Google vector map
-// with Google's own zip and county outlines (boundary feature layers, which
-// need the Map ID from Settings -> Google Maps). Zips on the map are filled
-// with their territory's colour. With a territory picked:
-//   Zips: click a zip to add it to the territory, or to take it off.
-//   Counties: click a county to add it (the CRM must know its county code).
-//   Draw: click corners, then Finish, to save a shape.
-// Counties and shapes become zips when the map is compiled. Google names a
-// clicked zip by place id, so every click also teaches the CRM that zip's
-// place id (auth.zip_reference), which is what colours it next time; "Find
-// zips" asks Geocoding for the rest.
+// Settings -> Territories -> Map. A Google vector map with Google's own zip
+// or county outlines (boundary feature layers, which need the Map ID from
+// Settings -> Google Maps). A map is made of zips or of counties, never both
+// (its unit). Every zip or county on the map is filled with its territory's
+// colour, and the territory picked in the list beside the map is the brush:
+//   click an empty zip or county: it joins the picked territory;
+//   click one the picked territory holds: it comes off the map;
+//   click one another territory holds: asks, then moves it.
+// On a zip map the lasso picks every zip whose centre is inside a loop drawn
+// with the mouse; the loop itself is never saved. Every change can be undone
+// from its toast.
+//
+// Google names a clicked outline by place id, so the first click on a zip
+// also teaches the CRM that zip's place id (auth.zip_reference), which is
+// what colours it. Zips the CRM has a point for but no place id show as dots.
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type G = any;
 
 interface MapConfig { browser_key: string | null; map_id: string | null; geocoding: boolean }
-interface GeoZip { zip: string; territory_id: number; source: string; place_id: string | null; lat: number | null; lng: number | null }
-interface GeoShape { id: number; territory_id: number; name: string | null; geojson: { type: 'Polygon' | 'MultiPolygon'; coordinates: any } }
-interface Geo { zips: GeoZip[]; shapes: GeoShape[]; unlocated: number; reference: { zips: number; with_county: number } }
-export interface MapTerritory { id: number; name: string; color: string | null; counties: { county_fips: string; name: string | null; state: string | null }[] }
-type Mode = 'zips' | 'counties' | 'draw';
+interface GeoZip { zip: string; territory_id: number; place_id: string | null; lat: number | null; lng: number | null; city: string | null; state: string | null }
+interface GeoCounty { name: string; state: string; territory_id: number; place_id: string | null; lat: number | null; lng: number | null }
+interface Geo { unit: 'zip' | 'county'; zips: GeoZip[]; counties: GeoCounty[]; unlocated: number; zip_points: number }
+interface LassoZip { zip: string; lat: number; lng: number; place_id: string | null; territory_id: number | null }
+// owner: who gets the territory's leads, in a few words, for the hover card
+export interface MapTerritory { id: number; name: string; color: string | null; owner: string | null }
 
 // Outlines of every zip or county in view are only drawn from these zoom levels in: the whole
-// country is some 33,000 zips, which drags. Zips a territory holds are coloured at any zoom.
+// country is some 33,000 zips, which drags. Ones a territory holds are coloured at any zoom.
 const ZIP_ZOOM = 8;
-const COUNTY_ZOOM = 6;
+const COUNTY_ZOOM = 5;
+// zips without an outline are drawn as dots, up to this many
+const MAX_DOTS = 3000;
 
 const PALETTE = ['#2563eb', '#dc2626', '#16a34a', '#d97706', '#7c3aed', '#0891b2', '#db2777', '#65a30d', '#ea580c', '#4f46e5', '#0d9488', '#b91c1c'];
 export const territoryColor = (t: { color: string | null }, index: number) => t.color || PALETTE[index % PALETTE.length];
+
+// a county's name as the server matches it (api/src/territories/resolve.ts countyKey)
+const countyKey = (name: string) => name.trim().replace(/\s+/g, ' ').replace(/\s+(county|parish|borough|census area|municipality|city and borough|municipio)$/i, '').toLowerCase();
 
 let loading: Promise<G> | null = null;
 let loadedKey = '';
@@ -58,27 +67,36 @@ function loadGoogle(key: string): Promise<G> {
   return loading;
 }
 
-const ringsOf = (g: GeoShape['geojson']): number[][][] => (g.type === 'Polygon' ? g.coordinates : (g.coordinates as number[][][][]).flat());
+const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
-export function TerritoryMap({ mapId, territories, canEdit = true, onChanged }: {
-  mapId: number; territories: MapTerritory[]; canEdit?: boolean; onChanged: () => void;
+export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = true, onChanged }: {
+  mapId: number; unit: 'zip' | 'county'; territories: MapTerritory[];
+  // the territory picked in the list ('' for none): what a click adds to
+  active: string;
+  // a point to mark, from the "Try a zip or address" box
+  pin?: { lat: number; lng: number } | null;
+  canEdit?: boolean; onChanged: () => void;
 }) {
   const { toast } = useApp();
   const [config, setConfig] = useState<MapConfig | null>(null);
   const [geo, setGeo] = useState<Geo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [active, setActive] = useState('');
-  const [mode, setMode] = useState<Mode>('zips');
-  const [points, setPoints] = useState<{ lat: number; lng: number }[]>([]);
   const [busy, setBusy] = useState(false);
   const [finding, setFinding] = useState<string | null>(null);
   const [zoom, setZoom] = useState(4);
+  const [version, setVersion] = useState(0);
+  // the lasso: on, the loop being dragged (pixels in the map box), and what it caught
+  const [lasso, setLasso] = useState(false);
+  const [trail, setTrail] = useState<{ x: number; y: number }[]>([]);
+  const [caught, setCaught] = useState<{ zips: LassoZip[]; zipPoints: number; ring: { lat: number; lng: number }[] } | null>(null);
   const holder = useRef<HTMLDivElement>(null);
+  const card = useRef<HTMLDivElement>(null);
+  const dragging = useRef(false);
   // the Google objects, and the latest state for listeners added once
-  const g = useRef<{ google: G; map: G; zipLayer: G; countyLayer: G; shapes: G[]; draft: G | null; fitted: boolean } | null>(null);
-  const live = useRef({ geo, active, mode, territories, busy });
-  live.current = { geo, active, mode, territories, busy };
+  const g = useRef<{ google: G; map: G; zipLayer: G; countyLayer: G; overlay: G; dots: G[]; loop: G | null; pin: G | null; fitted: boolean } | null>(null);
+  const live = useRef({ geo, active, territories, busy, canEdit });
+  live.current = { geo, active, territories, busy, canEdit };
 
   const loadGeo = useCallback(() => api<Geo>('GET', `/v1/territory-maps/${mapId}/geo`).then((x) => { setGeo(x); return x; }), [mapId]);
   useEffect(() => {
@@ -91,69 +109,177 @@ export function TerritoryMap({ mapId, territories, canEdit = true, onChanged }: 
     const i = live.current.territories.findIndex((t) => t.id === territoryId);
     return i < 0 ? '#6b7280' : territoryColor(live.current.territories[i], i);
   }, []);
+  const nameOf = (id: number | string | null) => live.current.territories.find((t) => String(t.id) === String(id))?.name ?? 'another territory';
 
-  // ---- clicks ----
+  const changed = useCallback(async () => {
+    await loadGeo();
+    onChanged();
+  }, [loadGeo, onChanged]);
+
+  // one change with its way back, said in a toast with Undo
+  const act = useCallback(async (run: () => Promise<unknown>, said: string, undo: () => Promise<unknown>) => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await run();
+      await changed();
+      toast(said, {
+        action: {
+          label: 'Undo',
+          run: () => { void undo().then(changed).then(() => toast('Undone')).catch((e) => setError((e as Error).message)); }
+        }
+      });
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }, [changed, toast]);
+
+  // ---- zips ----
+
+  const putZips = useCallback((zips: string[], territoryId: number) => (zips.length
+    ? api('POST', `/v1/territory-maps/${mapId}/zips`, { rows: zips.map((zip) => ({ zip })), territory_id: territoryId })
+    : Promise.resolve(null)), [mapId]);
+  const dropZips = useCallback((zips: string[]) => (zips.length ? api('POST', `/v1/territory-maps/${mapId}/zips/remove`, { zips }) : Promise.resolve(null)), [mapId]);
+  // puts zips back where they were: each in its old territory, or off the map
+  const restoreZips = useCallback(async (before: { zip: string; territory_id: number | null }[]) => {
+    await dropZips(before.filter((z) => z.territory_id === null).map((z) => z.zip));
+    for (const tid of new Set(before.map((z) => z.territory_id).filter((x): x is number => x !== null))) {
+      await putZips(before.filter((z) => z.territory_id === tid).map((z) => z.zip), tid);
+    }
+  }, [dropZips, putZips]);
 
   const onZip = useCallback(async (feature: G, latLng: G) => {
     const { geo: now, active: tid } = live.current;
-    if (!now) return;
-    if (!tid) return setNotice('Pick a territory first, then click its zips.');
+    if (!now || !live.current.canEdit) return;
+    if (!tid) return setNotice('Pick a territory in the list, then click the zips it covers.');
     const placeId: string = feature.placeId;
-    let zip = now.zips.find((z) => z.place_id === placeId)?.zip ?? null;
-    setBusy(true);
-    try {
-      if (!zip) {
+    let have = now.zips.find((z) => z.place_id === placeId) ?? null;
+    let zip = have?.zip ?? null;
+    if (!zip) {
+      // the first click on this outline: ask Google which zip it is, and remember
+      setBusy(true);
+      try {
         const place = await feature.fetchPlace();
-        zip = typeof place?.displayName === 'string' ? place.displayName.trim() : null;
-        if (!zip || !/^[0-9A-Za-z][0-9A-Za-z -]{1,11}$/.test(zip)) throw new Error('Google did not name a zip code for that area.');
+        zip = typeof place?.displayName === 'string' ? place.displayName.trim().toUpperCase() : null;
+        if (!zip || !/^[0-9A-Z][0-9A-Z -]{1,11}$/.test(zip)) throw new Error('Google did not name a zip code for that area.');
         await api('POST', '/v1/zip-reference/learn', { zip, place_id: placeId, lat: latLng?.lat(), lng: latLng?.lng() });
+      } catch (e) {
+        setBusy(false);
+        return setError((e as Error).message);
       }
-      const have = now.zips.find((z) => z.zip === zip);
-      if (have && have.territory_id === Number(tid) && have.source === 'manual') {
-        await api('POST', `/v1/territory-maps/${mapId}/zips/remove`, { zips: [zip] });
-        setNotice(`${zip} taken off the map.`);
-      } else {
-        await api('POST', `/v1/territory-maps/${mapId}/zips`, { rows: [{ zip }], territory_id: Number(tid) });
-        const name = live.current.territories.find((t) => String(t.id) === tid)?.name ?? 'the territory';
-        setNotice(have ? `${zip} moved to ${name}.` : `${zip} added to ${name}.`);
-      }
-      await loadGeo();
-      onChanged();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
       setBusy(false);
+      have = now.zips.find((z) => z.zip === zip) ?? null;
+      if (have) {
+        // it was on the map already, only never coloured: now it is, and nothing else changes
+        await loadGeo();
+        return setNotice(`${zip} is in ${nameOf(have.territory_id)}.`);
+      }
     }
-  }, [mapId, loadGeo, onChanged]);
+    const to = Number(tid);
+    const z = zip;
+    if (have && have.territory_id === to) {
+      return act(() => dropZips([z]), `${z} removed from ${nameOf(to)}`, () => putZips([z], to));
+    }
+    if (have) {
+      const from = have.territory_id;
+      const ok = await confirmDialog(`${z} is in ${nameOf(from)}. A zip belongs to one territory, so adding it to ${nameOf(to)} takes it out of ${nameOf(from)}.`,
+        { title: `Move ${z} to ${nameOf(to)}?`, confirmLabel: 'Move' });
+      if (!ok) return;
+      return act(() => putZips([z], to), `${z} moved to ${nameOf(to)}`, () => putZips([z], from));
+    }
+    return act(() => putZips([z], to), `${z} added to ${nameOf(to)}`, () => dropZips([z]));
+  }, [act, dropZips, putZips, loadGeo]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const onCounty = useCallback(async (feature: G) => {
-    const tid = live.current.active;
-    if (!tid) return setNotice('Pick a territory first, then click its counties.');
-    const t = live.current.territories.find((x) => String(x.id) === tid);
-    if (!t) return;
-    setBusy(true);
-    try {
-      const place = await feature.fetchPlace();
-      const name = typeof place?.displayName === 'string' ? place.displayName : '';
-      // "Alameda County, CA, USA"
-      const state = (typeof place?.formattedAddress === 'string' ? place.formattedAddress : '').split(',').map((x: string) => x.trim()).find((x: string) => /^[A-Z]{2}$/.test(x)) ?? '';
-      if (!name || !state) throw new Error('Google did not name that county.');
-      const found = await api<{ county_fips: string | null; name: string; state: string; zips: number }>('GET', `/v1/zip-reference/county?name=${encodeURIComponent(name)}&state=${state}`);
-      if (!found.county_fips) {
-        await alertDialog(`The CRM does not know the county code for ${name}, ${state} yet, so it cannot tell which zips are in it. Import a zip reference with county codes (Territories > Settings), or type the county's five digit code on the territory.`, { title: 'County not known' });
+  // ---- counties ----
+
+  const putCounties = useCallback((counties: Partial<GeoCounty>[], territoryId: number) =>
+    api('POST', `/v1/territory-maps/${mapId}/counties`, { counties, territory_id: territoryId }), [mapId]);
+  const dropCounties = useCallback((counties: Partial<GeoCounty>[]) => api('POST', `/v1/territory-maps/${mapId}/counties/remove`, { counties }), [mapId]);
+
+  const onCounty = useCallback(async (feature: G, latLng: G) => {
+    const { geo: now, active: tid } = live.current;
+    if (!now || !live.current.canEdit) return;
+    if (!tid) return setNotice('Pick a territory in the list, then click the counties it covers.');
+    const placeId: string = feature.placeId;
+    let have = now.counties.find((c) => c.place_id === placeId) ?? null;
+    let county = have ? { name: have.name, state: have.state, place_id: placeId } : null;
+    if (!county) {
+      setBusy(true);
+      try {
+        const place = await feature.fetchPlace();
+        const name = typeof place?.displayName === 'string' ? place.displayName.trim() : '';
+        // "Alameda County, CA, USA"
+        const state = (typeof place?.formattedAddress === 'string' ? place.formattedAddress : '').split(',').map((x: string) => x.trim()).find((x: string) => /^[A-Z]{2}$/.test(x)) ?? '';
+        if (!name || !state) throw new Error('Google did not name that county.');
+        county = { name, state, place_id: placeId };
+      } catch (e) {
+        setBusy(false);
+        return setError((e as Error).message);
+      }
+      setBusy(false);
+      const named = county;
+      have = now.counties.find((c) => c.state === named.state && countyKey(c.name) === countyKey(named.name)) ?? null;
+      if (have) {
+        // on the map already (added by name), only never coloured: remember its outline
+        try {
+          await putCounties([named], have.territory_id);
+          await loadGeo();
+          setNotice(`${named.name}, ${named.state} is in ${nameOf(have.territory_id)}.`);
+        } catch (e) {
+          setError((e as Error).message);
+        }
         return;
       }
-      const has = t.counties.some((c) => c.county_fips === found.county_fips);
-      const counties = has ? t.counties.filter((c) => c.county_fips !== found.county_fips) : [...t.counties, { county_fips: found.county_fips, name, state }];
-      await api('PUT', `/v1/territory-maps/${mapId}/territories/${t.id}/counties`, { counties });
-      setNotice(has ? `${name} taken out of ${t.name}. Compile to update its zips.` : `${name} added to ${t.name} (${found.zips} known zips). Compile to turn it into zips.`);
-      onChanged();
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
     }
-  }, [mapId, onChanged]);
+    const to = Number(tid);
+    const row = { ...county, lat: latLng?.lat(), lng: latLng?.lng() };
+    const label = `${county.name}, ${county.state}`;
+    if (have && have.territory_id === to) {
+      return act(() => dropCounties([row]), `${label} removed from ${nameOf(to)}`, () => putCounties([row], to));
+    }
+    if (have) {
+      const from = have.territory_id;
+      const ok = await confirmDialog(`${label} is in ${nameOf(from)}. A county belongs to one territory, so adding it to ${nameOf(to)} takes it out of ${nameOf(from)}.`,
+        { title: `Move ${county.name} to ${nameOf(to)}?`, confirmLabel: 'Move' });
+      if (!ok) return;
+      return act(() => putCounties([row], to), `${label} moved to ${nameOf(to)}`, () => putCounties([row], from));
+    }
+    return act(() => putCounties([row], to), `${label} added to ${nameOf(to)}`, () => dropCounties([row]));
+  }, [act, dropCounties, putCounties, loadGeo]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---- the hover card: what is under the pointer, and what a click would do ----
+
+  const showCard = useCallback((feature: G, e: G) => {
+    const el = card.current, box = holder.current?.getBoundingClientRect();
+    const now = live.current.geo;
+    const dom: MouseEvent | undefined = e?.domEvent;
+    if (!el || !box || !now || !dom || dragging.current) return;
+    const tid = live.current.active;
+    const zip = now.unit === 'zip' ? now.zips.find((z) => z.place_id === feature.placeId) : null;
+    const county = now.unit === 'county' ? now.counties.find((c) => c.place_id === feature.placeId) : null;
+    const held = zip ?? county;
+    const t = held ? live.current.territories.find((x) => x.id === held.territory_id) : null;
+    const what = now.unit === 'zip' ? 'zip' : 'county';
+    const title = zip ? [zip.zip, [zip.city, zip.state].filter(Boolean).join(', ')].filter(Boolean).join(' · ') : county ? `${county.name}, ${county.state}` : `This ${what} is not in a territory`;
+    const where = t ? `${t.name}${t.owner ? `: leads go to ${t.owner}` : ': nobody gets its leads yet'}` : '';
+    const does = !live.current.canEdit ? ''
+      : !tid ? 'Pick a territory in the list to change it'
+        : held && String(held.territory_id) === tid ? `Click to remove it from ${nameOf(tid)}`
+          : held ? `Click to move it to ${nameOf(tid)}` : `Click to add it to ${nameOf(tid)}`;
+    (el.children[0] as HTMLElement).textContent = title;
+    (el.children[1] as HTMLElement).textContent = where;
+    (el.children[1] as HTMLElement).hidden = !where;
+    (el.children[2] as HTMLElement).textContent = does;
+    (el.children[2] as HTMLElement).hidden = !does;
+    const x = dom.clientX - box.left, y = dom.clientY - box.top;
+    el.style.left = `${Math.min(x + 14, box.width - 250)}px`;
+    el.style.top = `${Math.min(y + 14, box.height - 90)}px`;
+    el.hidden = false;
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  const hideCard = () => { if (card.current) card.current.hidden = true; };
 
   // ---- the map ----
 
@@ -170,124 +296,170 @@ export function TerritoryMap({ mapId, territories, canEdit = true, onChanged }: 
       });
       const zipLayer = map.getFeatureLayer(google.maps.FeatureType.POSTAL_CODE);
       const countyLayer = map.getFeatureLayer(google.maps.FeatureType.ADMINISTRATIVE_AREA_LEVEL_2);
-      g.current = { google, map, zipLayer, countyLayer, shapes: [], draft: null, fitted: false };
-      const addPoint = (latLng: G) => { if (latLng) setPoints((p) => [...p, { lat: latLng.lat(), lng: latLng.lng() }]); };
+      // only here to turn a pixel in the map box into a place, for the lasso
+      const overlay = new google.maps.OverlayView();
+      overlay.onAdd = () => undefined;
+      overlay.draw = () => undefined;
+      overlay.onRemove = () => undefined;
+      overlay.setMap(map);
+      g.current = { google, map, zipLayer, countyLayer, overlay, dots: [], loop: null, pin: null, fitted: false };
       map.addListener('zoom_changed', () => setZoom(Math.floor(map.getZoom() ?? 4)));
-      map.addListener('click', (e: G) => { if (live.current.mode === 'draw') addPoint(e.latLng); });
-      zipLayer.addListener('click', (e: G) => {
-        if (live.current.busy) return;
-        if (live.current.mode === 'draw') addPoint(e.latLng);
-        else if (live.current.mode === 'zips' && e.features?.[0]) void onZip(e.features[0], e.latLng);
-      });
-      countyLayer.addListener('click', (e: G) => {
-        if (live.current.busy) return;
-        if (live.current.mode === 'draw') addPoint(e.latLng);
-        else if (live.current.mode === 'counties' && e.features?.[0]) void onCounty(e.features[0]);
-      });
+      map.addListener('dragstart', () => { dragging.current = true; hideCard(); });
+      map.addListener('dragend', () => { dragging.current = false; });
+      const wire = (layer: G, mine: 'zip' | 'county', click: (f: G, at: G) => void) => {
+        layer.addListener('click', (e: G) => {
+          if (live.current.busy || live.current.geo?.unit !== mine || !e.features?.[0]) return;
+          hideCard();
+          click(e.features[0], e.latLng);
+        });
+        layer.addListener('mousemove', (e: G) => {
+          if (live.current.geo?.unit === mine && e.features?.[0]) showCard(e.features[0], e);
+        });
+      };
+      wire(zipLayer, 'zip', (f, at) => void onZip(f, at));
+      wire(countyLayer, 'county', (f, at) => void onCounty(f, at));
       google.maps.event.addListenerOnce(map, 'idle', () => {
-        if (!zipLayer.isAvailable || !countyLayer.isAvailable) {
-          setError('This Map ID does not have the Postal code and Administrative area level 2 boundary layers switched on. Turn them on in its map style (Google Cloud > Map Styles > Boundaries).');
+        const need = unit === 'zip' ? zipLayer : countyLayer;
+        if (!need.isAvailable) {
+          setError(`This Map ID does not have the ${unit === 'zip' ? 'Postal code' : 'Administrative area level 2'} boundary layer switched on. Turn it on in its map style (Google Cloud > Map Styles > Boundaries).`);
         }
       });
-      setNotice(null);
       setVersion((v) => v + 1);
     }).catch((e) => setError((e as Error).message));
     return () => { gone = true; };
   }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps
-  const [version, setVersion] = useState(0);
 
-  // colours, shapes and the first view, whenever the data or the mode changes
+  // colours, dots and the first view, whenever the data, the picked territory or the zoom changes
+  const zipLines = zoom >= ZIP_ZOOM, countyLines = zoom >= COUNTY_ZOOM;
   useEffect(() => {
     const x = g.current;
     if (!x || !geo) return;
-    const zipLines = zoom >= ZIP_ZOOM, countyLines = zoom >= COUNTY_ZOOM;
-    const byPlace = new Map(geo.zips.filter((z) => z.place_id).map((z) => [z.place_id!, z]));
-    x.zipLayer.style = (o: G) => {
-      const z = byPlace.get(o.feature.placeId);
-      if (z) return { fillColor: colorOf(z.territory_id), fillOpacity: String(z.territory_id) === active ? 0.6 : 0.35, strokeColor: colorOf(z.territory_id), strokeWeight: 1, strokeOpacity: 0.9 };
-      return mode === 'zips' && zipLines ? { fillColor: '#000000', fillOpacity: 0.01, strokeColor: '#6b7280', strokeWeight: 0.5, strokeOpacity: 0.5 } : null;
+    const held = new Map<string, number>();
+    for (const z of geo.unit === 'zip' ? geo.zips : geo.counties) if (z.place_id) held.set(z.place_id, z.territory_id);
+    const inLoop = new Set((caught?.zips ?? []).map((z) => z.place_id).filter(Boolean));
+    const style = (lines: boolean) => (o: G) => {
+      const tid = held.get(o.feature.placeId);
+      const picked = inLoop.has(o.feature.placeId);
+      if (tid !== undefined) {
+        const c = colorOf(tid);
+        return { fillColor: c, fillOpacity: String(tid) === active ? 0.6 : 0.32, strokeColor: picked ? '#111827' : c, strokeWeight: picked ? 2 : 1, strokeOpacity: 0.9 };
+      }
+      if (picked) return { fillColor: '#111827', fillOpacity: 0.12, strokeColor: '#111827', strokeWeight: 2, strokeOpacity: 0.9 };
+      return lines ? { fillColor: '#000000', fillOpacity: 0.01, strokeColor: '#6b7280', strokeWeight: 0.6, strokeOpacity: 0.55 } : null;
     };
-    x.countyLayer.style = mode === 'counties' && countyLines ? { fillColor: '#000000', fillOpacity: 0.01, strokeColor: '#374151', strokeWeight: 1.2, strokeOpacity: 0.8 } : null;
-    for (const s of x.shapes) s.setMap(null);
-    x.shapes = geo.shapes.map((s) => {
-      const poly = new x.google.maps.Polygon({
-        map: x.map, clickable: mode !== 'draw', paths: ringsOf(s.geojson).map((ring) => ring.map(([lng, lat]) => ({ lat, lng }))),
-        strokeColor: colorOf(s.territory_id), strokeWeight: 2, fillColor: colorOf(s.territory_id), fillOpacity: 0.08
-      });
-      poly.addListener('click', async () => {
-        if (!canEdit) return;
-        const name = live.current.territories.find((t) => t.id === s.territory_id)?.name ?? 'its territory';
-        if (!(await confirmDialog(`This shape belongs to ${name}. Its zips leave the territory the next time the map is compiled.`, { title: 'Remove this shape?', confirmLabel: 'Remove', danger: true }))) return;
-        try {
-          await api('DELETE', `/v1/territory-maps/${mapId}/shapes/${s.id}`);
-          await loadGeo();
-          onChanged();
-        } catch (e) {
-          setError((e as Error).message);
-        }
-      });
-      return poly;
-    });
+    x.zipLayer.style = geo.unit === 'zip' ? style(zipLines) : null;
+    x.countyLayer.style = geo.unit === 'county' ? style(countyLines) : null;
+
+    for (const d of x.dots) d.setMap(null);
+    x.dots = geo.unit !== 'zip' ? [] : geo.zips.filter((z) => !z.place_id && z.lat !== null && z.lng !== null).slice(0, MAX_DOTS).map((z) => new x.google.maps.Marker({
+      map: x.map, position: { lat: z.lat, lng: z.lng }, clickable: false, title: z.zip,
+      icon: { path: x.google.maps.SymbolPath.CIRCLE, scale: String(z.territory_id) === active ? 6 : 5, fillColor: colorOf(z.territory_id), fillOpacity: 0.95, strokeColor: '#ffffff', strokeWeight: 1.5 }
+    }));
+
     if (!x.fitted) {
       const bounds = new x.google.maps.LatLngBounds();
       let n = 0;
-      for (const z of geo.zips) if (z.lat !== null && z.lng !== null) { bounds.extend({ lat: z.lat, lng: z.lng }); n++; }
-      for (const s of geo.shapes) for (const ring of ringsOf(s.geojson)) for (const [lng, lat] of ring) { bounds.extend({ lat, lng }); n++; }
-      if (n) { x.map.fitBounds(bounds, 40); x.fitted = true; }
+      for (const z of [...geo.zips, ...geo.counties]) if (z.lat !== null && z.lng !== null) { bounds.extend({ lat: z.lat, lng: z.lng }); n++; }
+      if (n) { x.map.fitBounds(bounds, 48); x.fitted = true; }
     }
-  }, [geo, active, mode, version, territories, colorOf, canEdit, mapId, loadGeo, onChanged, zoom >= ZIP_ZOOM, zoom >= COUNTY_ZOOM]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [geo, active, version, territories, colorOf, caught, zipLines, countyLines]);
 
-  // the shape being drawn
+  // the loop the lasso drew, kept on the map while its zips are being decided on
   useEffect(() => {
     const x = g.current;
     if (!x) return;
-    x.draft?.setMap(null);
-    x.draft = points.length
-      ? new x.google.maps.Polygon({ map: x.map, paths: points, clickable: false, strokeColor: '#111827', strokeWeight: 2, fillColor: '#111827', fillOpacity: 0.1 })
+    x.loop?.setMap(null);
+    x.loop = caught
+      ? new x.google.maps.Polygon({ map: x.map, paths: caught.ring, clickable: false, strokeColor: '#111827', strokeWeight: 2, strokeOpacity: 0.9, fillColor: '#111827', fillOpacity: 0.05 })
       : null;
-  }, [points, version]);
-  useEffect(() => { if (mode !== 'draw') setPoints([]); }, [mode]);
+  }, [caught, version]);
 
-  async function finishShape() {
-    const t = territories.find((x) => String(x.id) === active);
-    if (!t || points.length < 3) return;
-    const ring = [...points, points[0]].map((p) => [p.lng, p.lat]);
+  // the pin from "Try a zip or address"
+  useEffect(() => {
+    const x = g.current;
+    if (!x) return;
+    x.pin?.setMap(null);
+    x.pin = null;
+    if (!pin) return;
+    x.pin = new x.google.maps.Marker({ map: x.map, position: pin, clickable: false, zIndex: 10 });
+    x.map.panTo(pin);
+    if ((x.map.getZoom() ?? 4) < 9) x.map.setZoom(unit === 'zip' ? 11 : 8);
+  }, [pin?.lat, pin?.lng, version]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // ---- the lasso ----
+
+  const stopLasso = useCallback(() => { setLasso(false); setTrail([]); setCaught(null); }, []);
+  useEffect(() => {
+    if (!lasso) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') stopLasso(); };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [lasso, stopLasso]);
+  useEffect(() => { if (unit !== 'zip') stopLasso(); }, [unit, stopLasso]);
+
+  const at = (e: React.PointerEvent) => {
+    const box = e.currentTarget.getBoundingClientRect();
+    return { x: e.clientX - box.left, y: e.clientY - box.top };
+  };
+  const lassoDown = (e: React.PointerEvent) => {
+    if (busy) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setCaught(null);
+    setTrail([at(e)]);
+  };
+  const lassoMove = (e: React.PointerEvent) => {
+    if (!trail.length || caught) return;
+    const p = at(e), last = trail[trail.length - 1];
+    if (Math.hypot(p.x - last.x, p.y - last.y) >= 5) setTrail([...trail, p]);
+  };
+  const lassoUp = async () => {
+    const x = g.current;
+    const pts = trail;
+    setTrail([]);
+    if (!x || pts.length < 3 || caught) return;
+    const projection = x.overlay.getProjection();
+    if (!projection) return;
+    // at most some 300 corners, however long the drag was
+    const step = Math.max(1, Math.ceil(pts.length / 300));
+    const ring = pts.filter((_, i) => i % step === 0).map((p) => {
+      const ll = projection.fromContainerPixelToLatLng(new x.google.maps.Point(p.x, p.y));
+      return { lat: ll.lat() as number, lng: ll.lng() as number };
+    });
+    if (ring.length < 3) return;
     setBusy(true);
     setError(null);
     try {
-      await api('POST', `/v1/territory-maps/${mapId}/territories/${t.id}/shapes`, { geojson: { type: 'Polygon', coordinates: [ring] } });
-      setPoints([]);
-      await loadGeo();
-      onChanged();
-      setNotice(`Shape saved for ${t.name}. Compile to turn it into zips.`);
+      const out = await api<{ zips: LassoZip[]; zip_points: number }>('POST', `/v1/territory-maps/${mapId}/within`,
+        { geojson: { type: 'Polygon', coordinates: [[...ring, ring[0]].map((p) => [p.lng, p.lat])] } });
+      setCaught({ zips: out.zips, zipPoints: out.zip_points, ring });
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setBusy(false);
     }
+  };
+
+  const to = active ? Number(active) : null;
+  const free = caught?.zips.filter((z) => z.territory_id === null) ?? [];
+  const mine = caught?.zips.filter((z) => z.territory_id !== null && z.territory_id === to) ?? [];
+  const others = caught?.zips.filter((z) => z.territory_id !== null && z.territory_id !== to) ?? [];
+  const otherNames = [...new Set(others.map((z) => z.territory_id))].map((id) => `${others.filter((z) => z.territory_id === id).length.toLocaleString()} in ${nameOf(id)}`);
+
+  async function addCaught(list: LassoZip[]) {
+    if (to === null || !list.length) return;
+    const before = list.map((z) => ({ zip: z.zip, territory_id: z.territory_id }));
+    stopLasso();
+    await act(() => putZips(list.map((z) => z.zip), to), `${plural(list.length, 'zip')} added to ${nameOf(to)}`, () => restoreZips(before));
+  }
+  async function removeCaught() {
+    const list = [...mine, ...others];
+    const before = list.map((z) => ({ zip: z.zip, territory_id: z.territory_id }));
+    stopLasso();
+    await act(() => dropZips(list.map((z) => z.zip)), `${plural(list.length, 'zip')} removed from the map`, () => restoreZips(before));
   }
 
-  async function compile() {
-    setBusy(true);
-    setError(null);
-    try {
-      const out = await api<{ applied: boolean; compiled: number; conflict_count: number; conflicts: { zip: string }[] }>('POST', `/v1/territory-maps/${mapId}/compile`, {});
-      if (!out.applied) {
-        await alertDialog(`${out.conflict_count} zip codes are claimed by more than one territory (${out.conflicts.slice(0, 8).map((c) => c.zip).join(', ')}${out.conflict_count > 8 ? ', ...' : ''}). Nothing was changed. Take the overlap out of one territory, then compile again.`, { title: 'Territories overlap' });
-        return;
-      }
-      await loadGeo();
-      onChanged();
-      toast(`${out.compiled.toLocaleString()} zip codes from counties and shapes`);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  // Geocoding, a batch at a time, until every zip on the map has a place
-  async function findZips() {
+  // Google's outline for each zip that has none yet, a batch at a time
+  async function findOutlines() {
     setError(null);
     setBusy(true);
     try {
@@ -295,11 +467,11 @@ export function TerritoryMap({ mapId, territories, canEdit = true, onChanged }: 
       for (let i = 0; i < 500; i++) {
         const out = await api<{ located: number; unknown: string[]; remaining: number }>('POST', `/v1/territory-maps/${mapId}/locate`, {});
         unknown += out.unknown.length;
-        setFinding(`${out.remaining.toLocaleString()} zips left`);
+        setFinding(`${out.remaining.toLocaleString()} left`);
         if (!out.remaining || out.located + out.unknown.length === 0) break;
       }
       await loadGeo();
-      toast(unknown ? `Done. Google does not know ${unknown} of the zips.` : 'Done');
+      toast(unknown ? `Done. Google does not know ${plural(unknown, 'zip')}.` : 'Done');
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -312,59 +484,93 @@ export function TerritoryMap({ mapId, territories, canEdit = true, onChanged }: 
   if (config && !ready) {
     return (
       <EmptyState icon={<MapPinned size={18} />} title="The map is not set up yet" action={<Link className="btn primary" to="/settings/address-autocomplete">Open Settings &gt; Google Maps</Link>}>
-        The map needs a Google Maps browser key and a Map ID. Territories work without it: add zips on the Zip codes tab.
+        The map needs a Google Maps browser key and a Map ID. Territories work without it: switch to List to add {unit === 'zip' ? 'zips' : 'counties'} by hand.
       </EmptyState>
     );
   }
-  const hasParts = (geo?.shapes.length ?? 0) > 0 || territories.some((t) => t.counties.length > 0);
-  const uncoloured = geo ? geo.zips.filter((z) => !z.place_id).length : 0;
+
+  const what = unit === 'zip' ? 'zip' : 'county';
+  const many = unit === 'zip' ? 'zips' : 'counties';
+  const activeName = active ? nameOf(active) : null;
+  const tooFar = unit === 'zip' ? !zipLines : !countyLines;
+  const hint = notice
+    ?? (!canEdit ? `Each colour is a territory. Hover a ${what} to see who gets its leads.`
+      : lasso ? 'Drag a loop around an area to pick every zip inside it. Press Esc to stop.'
+        : !activeName ? `Pick a territory in the list, then click the ${many} it covers.`
+          : `Click a ${what} to add it to ${activeName}. Click one it already has to remove it.${tooFar ? ` Zoom in to see ${what} outlines.` : ''}`);
 
   return (
-    <SettingsSection
-      title="Map"
-      description="Zips on the map are filled with their territory's colour. Pick a territory, then click zips or counties to add them, or draw a shape around an area. Counties and shapes become zips when you compile."
-      actions={<>
-        {canEdit && config?.geocoding && (geo?.unlocated ?? 0) > 0 && (
-          <button className="btn" disabled={busy} onClick={findZips} title="Looks up where each zip is with Google Geocoding, so it can be coloured and so shapes can claim it">
-            <LocateFixed size={14} /> {finding ?? `Find ${geo!.unlocated.toLocaleString()} zips`}
+    <div className="terr-map">
+      {error && <div className="error">{error}</div>}
+      <div className="terr-map-bar">
+        <p className="terr-hint" aria-live="polite">{hint}</p>
+        {canEdit && unit === 'zip' && (
+          <button className="btn" type="button" aria-pressed={lasso} disabled={busy} onClick={() => (lasso ? stopLasso() : (setNotice(null), setLasso(true)))}
+            title="Pick every zip inside a loop you draw">
+            <Lasso size={14} /> {lasso ? 'Stop lasso' : 'Lasso'}
           </button>
         )}
-        {canEdit && hasParts && <button className="btn" disabled={busy} onClick={compile}><RefreshCw size={14} /> Compile counties and shapes</button>}
-      </>}
-    >
-      {error && <div className="error">{error}</div>}
-      {canEdit && (
-        <div className="settings-toolbar">
-          <Select aria-label="Territory" value={active} search onChange={setActive}
-            options={[{ value: '', label: 'Choose a territory' }, ...territories.map((t) => ({ value: String(t.id), label: t.name }))]} />
-          <div className="segmented" role="group" aria-label="What a click does">
-            {(['zips', 'counties', 'draw'] as Mode[]).map((m) => (
-              <button key={m} type="button" aria-pressed={mode === m} onClick={() => setMode(m)}>{m === 'zips' ? 'Zips' : m === 'counties' ? 'Counties' : 'Draw a shape'}</button>
-            ))}
-          </div>
-          {mode === 'draw' && (
-            <>
-              <button className="btn" type="button" disabled={!points.length} onClick={() => setPoints((p) => p.slice(0, -1))}>Undo corner</button>
-              <button className="btn primary" type="button" disabled={busy || points.length < 3 || !active} onClick={finishShape}>Finish shape</button>
-            </>
+      </div>
+
+      {caught && (
+        <div className="terr-caught" role="group" aria-label="Zips in the loop">
+          {caught.zips.length === 0 ? (
+            <p>
+              {caught.zipPoints === 0
+                ? 'The CRM has no zip data yet, so the lasso has nothing to pick from. Upload a zip table under Settings > Zip data. Clicking zips one at a time works without it.'
+                : 'The CRM knows no zips inside that loop. Its zip data may not cover this area (Settings > Zip data), or the loop is too small.'}
+            </p>
+          ) : (
+            <p>
+              <strong>{plural(caught.zips.length, 'zip')} in the loop.</strong>{' '}
+              {[free.length ? `${free.length.toLocaleString()} not in a territory` : '', ...otherNames, mine.length && activeName ? `${mine.length.toLocaleString()} already in ${activeName}` : '']
+                .filter(Boolean).join(', ')}.
+              {!activeName && ' Pick a territory in the list to add them to.'}
+            </p>
           )}
+          <div className="terr-caught-actions">
+            {activeName && free.length + others.length > 0 && (
+              <button className="btn primary" type="button" disabled={busy} onClick={() => addCaught([...free, ...others])}>
+                {others.length ? `Add all ${(free.length + others.length).toLocaleString()} to ${activeName}` : `Add ${free.length.toLocaleString()} to ${activeName}`}
+              </button>
+            )}
+            {activeName && others.length > 0 && free.length > 0 && (
+              <button className="btn" type="button" disabled={busy} onClick={() => addCaught(free)} title="Leaves the zips other territories hold where they are">
+                Add only the {free.length.toLocaleString()} free
+              </button>
+            )}
+            {mine.length + others.length > 0 && (
+              <button className="btn ghost danger-text" type="button" disabled={busy} onClick={removeCaught}>
+                Remove {(mine.length + others.length).toLocaleString()} from the map
+              </button>
+            )}
+            <button className="btn" type="button" onClick={() => setCaught(null)}>{caught.zips.length ? 'Cancel' : 'Draw again'}</button>
+          </div>
         </div>
       )}
-      <p className="muted small" aria-live="polite">
-        {notice ?? (mode === 'draw'
-          ? (active ? 'Click the map to place each corner of the shape, then Finish shape.' : 'Pick a territory, then click the map to place each corner of the shape.')
-          : mode === 'counties' ? 'Click a county to add it to the picked territory, or to take it out.'
-            : 'Click a zip to add it to the picked territory. Click one the territory already lists to take it off the map.')}
-        {!notice && mode === 'zips' && zoom < ZIP_ZOOM && ' Zoom in to see zip outlines.'}
-        {!notice && mode === 'counties' && zoom < COUNTY_ZOOM && ' Zoom in to see county outlines.'}
-        {uncoloured > 0 && ` ${uncoloured.toLocaleString()} zips are on the map but not coloured yet, because Google's name for their outline is not known.`}
-      </p>
-      <div ref={holder} className="territory-map" style={{ height: 'min(70vh, 640px)', minHeight: 360, borderRadius: 8, border: '1px solid var(--border)' }} />
-      <div className="thing-meta" style={{ marginTop: 8 }}>
-        {territories.map((t, i) => (
-          <span key={t.id}><span aria-hidden style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 2, background: territoryColor(t, i), marginRight: 5 }} />{t.name}</span>
-        ))}
+
+      <div className="terr-map-box" onMouseLeave={hideCard}>
+        <div ref={holder} className="terr-map-canvas" />
+        <div ref={card} className="terr-hover" hidden><strong /><span /><em /></div>
+        {lasso && !caught && (
+          <div className="terr-lasso" onPointerDown={lassoDown} onPointerMove={lassoMove} onPointerUp={() => void lassoUp()} onPointerCancel={() => setTrail([])}>
+            {trail.length > 1 && (
+              <svg aria-hidden><polygon points={trail.map((p) => `${p.x},${p.y}`).join(' ')} /></svg>
+            )}
+          </div>
+        )}
       </div>
-    </SettingsSection>
+
+      {canEdit && unit === 'zip' && geo && geo.unlocated > 0 && (
+        <p className="terr-foot muted small">
+          {plural(geo.unlocated, 'zip')} on this map {geo.unlocated === 1 ? 'has' : 'have'} no outline yet, so {geo.unlocated === 1 ? 'it shows' : 'they show'} as a dot, or not at all.{' '}
+          {config?.geocoding && (
+            <button className="btn small" type="button" disabled={busy} onClick={findOutlines} title="Asks Google Geocoding where each zip is, once per zip. Google bills each lookup.">
+              <LocateFixed size={13} /> {finding ?? 'Look up their outlines'}
+            </button>
+          )}
+        </p>
+      )}
+    </div>
   );
 }

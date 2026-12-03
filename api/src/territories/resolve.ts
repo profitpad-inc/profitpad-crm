@@ -44,6 +44,23 @@ export function normalizeZip(raw: unknown): string | null {
   return ZIP_RE.test(s) ? s : null;
 }
 
+// A county's name as it is matched: Google says "Alameda County", a table may
+// say "Alameda". Lower case, without the word for the kind of county. null:
+// not a name.
+const COUNTY_WORDS = /\s+(county|parish|borough|census area|municipality|city and borough|municipio)$/i;
+export function countyKey(name: unknown): string | null {
+  if (typeof name !== 'string') return null;
+  const s = name.trim().replace(/\s+/g, ' ').replace(COUNTY_WORDS, '').toLowerCase();
+  return s && s.length <= 120 ? s : null;
+}
+
+// A state as it is matched: its code, upper case ("CA"). null: not a code.
+export function stateKey(state: unknown): string | null {
+  if (typeof state !== 'string') return null;
+  const s = state.trim().toUpperCase();
+  return /^[A-Z]{2,3}$/.test(s) ? s : null;
+}
+
 // A property's value as plain text: dropdowns are stored as lists.
 export function plainValue(v: unknown): string | null {
   const one = Array.isArray(v) ? v[0] : v;

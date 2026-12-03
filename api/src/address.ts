@@ -317,7 +317,11 @@ export async function geocodeZip(zip: string, country = 'US'): Promise<ZipPlace 
   return zipPlaceFrom(zip, json.results?.[0]);
 }
 
-export interface AddressPoint { lat: number; lng: number; precise: boolean; formatted: string | null }
+export interface AddressPoint {
+  lat: number; lng: number; precise: boolean; formatted: string | null;
+  // what Google says the address is in: its county (as named, "Alameda County"), state code and postal code
+  county: string | null; state: string | null; zip: string | null;
+}
 
 const pointCache = new Map<string, AddressPoint | null>();
 
@@ -354,10 +358,17 @@ export function addressPointFrom(result: any): AddressPoint | null {
   const loc = result?.geometry?.location;
   if (typeof loc?.lat !== 'number' || typeof loc?.lng !== 'number') return null;
   const type = result.geometry.location_type;
+  const part = (kind: string, short = false): string | null => {
+    const c = (result.address_components ?? []).find((x: any) => Array.isArray(x?.types) && x.types.includes(kind));
+    const v = c ? (short ? c.short_name : c.long_name) : null;
+    return typeof v === 'string' && v ? v.slice(0, 120) : null;
+  };
+  const state = part('administrative_area_level_1', true);
   return {
     lat: loc.lat, lng: loc.lng,
     precise: type === 'ROOFTOP' || type === 'RANGE_INTERPOLATED',
-    formatted: typeof result.formatted_address === 'string' ? result.formatted_address.slice(0, 500) : null
+    formatted: typeof result.formatted_address === 'string' ? result.formatted_address.slice(0, 500) : null,
+    county: part('administrative_area_level_2'), state: state && state.length <= 3 ? state.toUpperCase() : null, zip: part('postal_code')
   };
 }
 

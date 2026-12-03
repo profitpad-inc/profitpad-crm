@@ -1,7 +1,12 @@
 // Territories: loading a map and routing a record through it (migration 0194,
 // rules in resolve.ts).
 //
-// Routing a record: its zip picks the territory, its track picks the route,
+// A map is made of zips or of counties (unit, migration 0195). On a zip map
+// the record's zip picks the territory. On a county map Google says which
+// county the record's address, or failing that its zip, is in, and the county
+// picks the territory.
+//
+// Routing a record: its zip or county picks the territory, its track picks the route,
 // and the route gives the owner (a user, or the next person in an owner
 // rotation) and the booking page to offer. The territory's stamps are written
 // with the owner in one edit, made by the caller (their access applies) and
@@ -18,11 +23,11 @@ import { ApiError, badRequest, notFound } from '../errors.js';
 import type { Principal } from '../auth.js';
 import { getObject, type ObjectDef } from '../registry.js';
 import { afterWrite, updateRecord } from '../records.js';
-import { DEFAULT_GROUPS, geocodeAddress, loadSettings, type AddressGroup } from '../address.js';
+import { DEFAULT_GROUPS, geocodeAddress, geocodeZip, loadSettings, type AddressGroup } from '../address.js';
 import { pointInGeometry, readGeometry } from './compile.js';
 import { pickMember } from '../rotations/pick.js';
 import { advance, loadRotation, logAssignment, ownerAndName, pickReason, RECORD_ID_RE } from '../rotations/service.js';
-import { chooseRoute, keepsOwner, normalizeZip, plainValue, resolveTrack, type Reroute, type Route, type Track, type TrackRule } from './resolve.js';
+import { chooseRoute, countyKey, keepsOwner, normalizeZip, plainValue, resolveTrack, stateKey, type Reroute, type Route, type Track, type TrackRule } from './resolve.js';
 
 export type Source = 'form' | 'record' | 'api' | 'mcp' | 'ui' | 'backfill';
 
@@ -43,6 +48,8 @@ export interface TerritoryMap {
   trackProperty: string | null;
   trackRules: TrackRule[];
   reroute: Reroute;
+  // what its territories are made of
+  unit: 'zip' | 'county';
   fillAddress: boolean;
   // route by the point of the record's street address, inside drawn shapes, before the zip
   useAddress: boolean;
@@ -69,7 +76,7 @@ export async function loadMap(db: Db, id: string, lock = false): Promise<Territo
   return {
     id: Number(m.id), name: m.name, objectTypeId: m.object_type_id, keyProperty: m.key_property,
     tracks: m.tracks as Track[], trackProperty: m.track_property, trackRules: m.track_rules as TrackRule[],
-    reroute: m.reroute, fillAddress: m.fill_address, useAddress: m.use_address === true, notifyUsers: m.notify_users ?? [],
+    reroute: m.reroute, unit: m.unit === 'county' ? 'county' : 'zip', fillAddress: m.fill_address, useAddress: m.use_address === true, notifyUsers: m.notify_users ?? [],
     territories: ts.map((t) => ({ id: Number(t.id), name: t.name, stamps: t.stamps ?? {}, color: t.color, position: t.position })),
     routes: rs.map((r) => ({
       id: Number(r.id), territoryId: r.territory_id === null ? null : Number(r.territory_id), track: r.track, userId: r.user_id,
@@ -85,8 +92,49 @@ export interface Lookup {
   track: string;
   route: Route | null;
   fallback: boolean;
-  // what picked the territory: the address's point inside a drawn shape, or the zip
-  matchedBy: 'point' | 'zip' | null;
+  // what picked the territory: the zip, the county (a county map), or the
+  // address's point inside a drawn shape
+  matchedBy: 'point' | 'zip' | 'county' | null;
+}
+
+export interface County { name: string; state: string }
+
+// Which county an address, or failing that a zip, is in, as Google says. A
+// zip's county is remembered (auth.zip_reference), so each zip is asked for
+// once. note: why there is no county, for the log.
+export async function countyOf(db: Db, address: string | null, zip: string | null): Promise<{ county: County | null; lat: number | null; lng: number | null; note: string | null }> {
+  const named = (name: string | null | undefined, state: string | null | undefined): County | null => {
+    const st = stateKey(state);
+    return name && countyKey(name) && st ? { name, state: st } : null;
+  };
+  if (!address && !zip) return { county: null, lat: null, lng: null, note: 'No address or zip on the record.' };
+  try {
+    if (address) {
+      const p = await geocodeAddress(address);
+      const county = named(p?.county, p?.state);
+      if (p && county) return { county, lat: p.lat, lng: p.lng, note: null };
+    }
+    if (zip) {
+      const { rows } = await db.query('select county, state, lat, lng from auth.zip_reference where zip = $1', [zip]);
+      const known = named(rows[0]?.county, rows[0]?.state);
+      if (known) return { county: known, lat: rows[0].lat ?? null, lng: rows[0].lng ?? null, note: null };
+      const place = await geocodeZip(zip);
+      if (place) {
+        await db.query(
+          `insert into auth.zip_reference (zip, place_id, lat, lng, city, county, state, source) values ($1, $2, $3, $4, $5, $6, $7, 'geocoding')
+           on conflict (zip) do update set place_id = coalesce(auth.zip_reference.place_id, excluded.place_id),
+             lat = coalesce(auth.zip_reference.lat, excluded.lat), lng = coalesce(auth.zip_reference.lng, excluded.lng),
+             city = coalesce(auth.zip_reference.city, excluded.city), county = coalesce(auth.zip_reference.county, excluded.county),
+             state = coalesce(auth.zip_reference.state, excluded.state), updated_at = now()`,
+          [zip, place.place_id, place.lat, place.lng, place.city, place.county, place.state]);
+        const county = named(place.county, place.state);
+        if (county) return { county, lat: place.lat, lng: place.lng, note: null };
+      }
+    }
+    return { county: null, lat: null, lng: null, note: 'Google could not tell which county this is in.' };
+  } catch (err) {
+    return { county: null, lat: null, lng: null, note: `The county could not be looked up${err instanceof ApiError ? ` (${err.message})` : ''}.` };
+  }
 }
 
 export interface Point { lat: number; lng: number }
@@ -122,14 +170,26 @@ export function addressLine(group: AddressGroup, row: Record<string, unknown>): 
   return [street, part(group.city), part(group.province), part(group.postal_code), part(group.country)].filter(Boolean).join(', ');
 }
 
-// What a zip (or a point) and track resolve to, without touching any record.
+// What a zip (or, on a county map, a county) and track resolve to, without
+// touching any record.
 export async function lookup(
-  db: Db, map: TerritoryMap, rawZip: unknown, opts: { track?: string | null; trackValue?: unknown; point?: Point | null } = {}
+  db: Db, map: TerritoryMap, rawZip: unknown, opts: { track?: string | null; trackValue?: unknown; point?: Point | null; county?: County | null } = {}
 ): Promise<Lookup> {
   const zip = normalizeZip(rawZip);
-  let territory: Territory | null = opts.point ? await territoryAt(db, map, opts.point) : null;
-  let matchedBy: Lookup['matchedBy'] = territory ? 'point' : null;
-  if (!territory && zip) {
+  let territory: Territory | null = null;
+  let matchedBy: Lookup['matchedBy'] = null;
+  if (map.unit === 'county') {
+    if (opts.county) {
+      const { rows } = await db.query('select territory_id from auth.territory_map_counties where map_id = $1 and state = $2 and county_key = $3',
+        [map.id, stateKey(opts.county.state), countyKey(opts.county.name)]);
+      if (rows[0]) territory = map.territories.find((t) => t.id === Number(rows[0].territory_id)) ?? null;
+      if (territory) matchedBy = 'county';
+    }
+  } else if (opts.point) {
+    territory = await territoryAt(db, map, opts.point);
+    if (territory) matchedBy = 'point';
+  }
+  if (map.unit === 'zip' && !territory && zip) {
     const { rows } = await db.query('select territory_id from auth.territory_zips where map_id = $1 and zip = $2', [map.id, zip]);
     if (rows[0]) territory = map.territories.find((t) => t.id === Number(rows[0].territory_id)) ?? null;
     if (territory) matchedBy = 'zip';
@@ -220,7 +280,16 @@ export async function routeRecord(
   let point: Point | null = null;
   let address: string | null = null;
   let pointNote: string | null = null;
-  if (map.useAddress) {
+  let county: County | null = null;
+  let countyNote: string | null = null;
+  if (map.unit === 'county') {
+    const group = await addressGroupOf(map, obj);
+    address = group ? addressLine(group, row) : null;
+    const placed = await countyOf(client, address, normalizeZip(zipRaw));
+    county = placed.county;
+    countyNote = placed.note;
+    if (placed.lat !== null && placed.lng !== null) point = { lat: placed.lat, lng: placed.lng };
+  } else if (map.useAddress) {
     const group = await addressGroupOf(map, obj);
     address = group ? addressLine(group, row) : null;
     const { rows: any } = address ? await client.query(
@@ -235,11 +304,13 @@ export async function routeRecord(
       }
     }
   }
-  const found = await lookup(client, map, zipRaw, { track: opts.track, trackValue: map.trackProperty ? row[map.trackProperty] : null, point });
-  if (found.matchedBy === 'point') pointNote = 'Placed by its address, inside a drawn shape.';
+  const found = await lookup(client, map, zipRaw, { track: opts.track, trackValue: map.trackProperty ? row[map.trackProperty] : null, point, county });
+  if (map.unit === 'county') {
+    if (county) countyNote = found.matched ? `In ${county.name}, ${county.state}.` : `${county.name}, ${county.state} is not in a territory.`;
+  } else if (found.matchedBy === 'point') pointNote = 'Placed by its address, inside a drawn shape.';
   else if (point) pointNote = 'The address is outside every drawn shape, so the zip was used.';
   const base = {
-    matchedBy: found.matchedBy, lat: point?.lat ?? null, lng: point?.lng ?? null, address,
+    matchedBy: found.matchedBy, lat: point?.lat ?? null, lng: point?.lng ?? null, address, county: county?.name ?? null, countyState: county?.state ?? null,
     source, sourceId: opts.sourceId ?? null, objectTypeId: obj.object_type_id, recordId, recordName: rec.name, zipRaw, zip: found.zip, matched: found.matched,
     territoryId: found.territory?.id ?? null, territoryName: found.territory?.name ?? null, track: found.track, fallback: found.fallback,
     previousOwner: rec.owner, bookingPageId: found.route?.bookingPageId ?? null
@@ -283,7 +354,7 @@ export async function routeRecord(
   const notes = (...parts: (string | null)[]) => [...parts, leftOut].filter(Boolean).join(' ') || null;
 
   const zipOnly = found.matchedBy === 'point' ? null : !zipRaw ? 'No zip on the record.' : !found.zip ? 'The zip is not a postal code.' : !found.matched ? 'The map does not know this zip.' : null;
-  const zipNote = [pointNote, zipOnly].filter(Boolean).join(' ') || null;
+  const zipNote = map.unit === 'county' ? countyNote : [pointNote, zipOnly].filter(Boolean).join(' ') || null;
 
   if (keepsOwner(map.reroute, rec.owner, opts.force)) {
     const failed = await write(extras);
@@ -353,19 +424,21 @@ interface LogRow {
   rotationId: number | null;
   bookingPageId: string | null;
   reason: string | null;
-  matchedBy: 'point' | 'zip' | null;
+  matchedBy: 'point' | 'zip' | 'county' | null;
   lat: number | null;
   lng: number | null;
   address: string | null;
+  county: string | null;
+  countyState: string | null;
 }
 
 async function logRoute(db: Db, map: number, r: LogRow): Promise<number> {
   const { rows } = await db.query(
     `insert into auth.territory_assignments (map_id, source, source_id, object_type_id, record_id, record_name, zip_raw, zip, matched, territory_id,
-       territory_name, track, fallback, status, previous_owner, owner, rotation_id, booking_page_id, reason, matched_by, lat, lng, address)
-     values ($1, $2, $3, $4, $5, left($6, 300), left($7, 100), $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, left($19, 1000), $20, $21, $22, left($23, 500)) returning id`,
+       territory_name, track, fallback, status, previous_owner, owner, rotation_id, booking_page_id, reason, matched_by, lat, lng, address, county, county_state)
+     values ($1, $2, $3, $4, $5, left($6, 300), left($7, 100), $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, left($19, 1000), $20, $21, $22, left($23, 500), left($24, 120), $25) returning id`,
     [map, r.source, r.sourceId, r.objectTypeId, r.recordId, r.recordName, r.zipRaw, r.zip, r.matched, r.territoryId, r.territoryName, r.track,
-      r.fallback, r.status, r.previousOwner, r.owner, r.rotationId, r.bookingPageId, r.reason, r.matchedBy, r.lat, r.lng, r.address]
+      r.fallback, r.status, r.previousOwner, r.owner, r.rotationId, r.bookingPageId, r.reason, r.matchedBy, r.lat, r.lng, r.address, r.county, r.countyState]
   );
   return Number(rows[0].id);
 }
@@ -373,7 +446,7 @@ async function logRoute(db: Db, map: number, r: LogRow): Promise<number> {
 // ---- records written outside a form -------------------------------------------
 
 // The map that routes an object's records on its own, if any (30 second cache).
-let autoMaps: { at: number; byObject: Map<string, { id: string; keyProperty: string; reroute: Reroute; useAddress: boolean }> } | null = null;
+let autoMaps: { at: number; byObject: Map<string, { id: string; keyProperty: string; reroute: Reroute; useAddress: boolean; unit: string }> } | null = null;
 
 export function forgetAutoMaps(): void {
   autoMaps = null;
@@ -381,8 +454,8 @@ export function forgetAutoMaps(): void {
 
 async function autoMapFor(objectTypeId: string) {
   if (!autoMaps || Date.now() - autoMaps.at > 30_000) {
-    const { rows } = await pool.query("select id, object_type_id, key_property, reroute, use_address from auth.territory_maps where archived_at is null and reroute <> 'never'");
-    autoMaps = { at: Date.now(), byObject: new Map(rows.map((r) => [r.object_type_id, { id: String(r.id), keyProperty: r.key_property, reroute: r.reroute, useAddress: r.use_address === true }])) };
+    const { rows } = await pool.query("select id, object_type_id, key_property, reroute, use_address, unit from auth.territory_maps where archived_at is null and reroute <> 'never'");
+    autoMaps = { at: Date.now(), byObject: new Map(rows.map((r) => [r.object_type_id, { id: String(r.id), keyProperty: r.key_property, reroute: r.reroute, useAddress: r.use_address === true, unit: r.unit as string }])) };
   }
   return autoMaps.byObject.get(objectTypeId) ?? null;
 }
@@ -391,19 +464,23 @@ afterWrite(async (client, obj, principal, id, written, existing) => {
   if (quiet.has(client)) return;
   const map = await autoMapFor(obj.object_type_id);
   if (!map) return;
-  // a map that routes by address also watches the street, city and state
+  // a county map, and a map that routes by address, also watch the street, city and state
   let watched = [map.keyProperty];
-  if (map.useAddress) {
+  const byAddress = map.useAddress || map.unit === 'county';
+  let street: string | undefined;
+  if (byAddress) {
     const groups = (await loadSettings()).groups ?? DEFAULT_GROUPS;
     const g = groups.find((x) => x.object === obj.api_name && x.postal_code === map.keyProperty);
     if (g) watched = [map.keyProperty, g.street_1, g.city, g.province].filter((x): x is string => !!x);
+    street = g?.street_1;
   }
   if (!watched.some((w) => written.includes(w))) return;
   const { rows } = await client.query(`select to_jsonb(t) as row from crm.${obj.object_type_id} t where t.${obj.id_column} = $1`, [id]);
   const now = (rows[0]?.row ?? {}) as Record<string, unknown>;
   const zip = normalizeZip(plainValue(now[map.keyProperty]));
-  // a record with no zip (or one that was cleared) is left alone
-  if (!zip) return;
+  // a record with no zip (or one that was cleared) is left alone; a county map
+  // can also place a record by its street address
+  if (!zip && !(map.unit === 'county' && street && plainValue(now[street]))) return;
   // an edit: only when the zip or the address itself changed
   const same = (w: string) => (w === map.keyProperty
     ? zip === normalizeZip(plainValue(existing![w]))

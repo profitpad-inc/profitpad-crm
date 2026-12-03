@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, MapPinned, Pencil, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { AlertTriangle, CalendarDays, List, Map as MapIcon, MapPinned, Pencil, Plus, Trash2, Upload, UserRound } from 'lucide-react';
 import { api, getSchema, type Property, type SearchResult } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { norm } from '../lib/use-dirty';
@@ -9,17 +9,20 @@ import { CopyField, EditPanel, EmptyState, SettingRow, SettingsPage, SettingsSec
 import { Select } from '../components/Select';
 import { ColorPicker } from '../components/ColorPicker';
 import { Loading } from '../components/Loading';
-import { alertDialog, confirmDialog } from '../components/confirm';
-import { TerritoryMap } from './TerritoryMap';
+import { confirmDialog } from '../components/confirm';
+import { TerritoryMap, territoryColor } from './TerritoryMap';
 import '../settings-access.css';
 
-// Settings -> Territories: maps that route records by postal code
-// (api/src/territories/). A map has territories; each zip belongs to one. A
-// territory says, per track (kinds of lead), who owns the record (a person or
-// an owner rotation) and which booking page the lead is offered. Forms pick a
-// map in their builder (Routing); records written elsewhere are routed when
-// their zip is set, if the map reroutes. The Unmatched and Log tabs track
-// every record.
+// Settings -> Territories: maps that route records by where they are
+// (api/src/territories/). A map is made of zips or of counties, never both
+// (its unit, picked when it is created). Each zip or county belongs to one
+// territory, and a territory says, per track (kinds of lead), who owns the
+// record (a person or an owner rotation) and which booking page the lead is
+// offered. "Everywhere else" (the fallback) takes the rest.
+//
+// Three tabs: Map (the territory list beside the map; the list is the legend
+// and picks what a click on the map adds to), Activity (leads from places
+// that are not on the map, and the log) and Settings.
 
 interface Track { key: string; label: string }
 interface RouteOut {
@@ -30,30 +33,32 @@ interface RouteOut {
 }
 interface Territory {
   id: number; name: string; stamps: Record<string, unknown>; color: string | null; position: number;
-  zip_count: number; manual_zip_count: number;
-  counties: { county_fips: string; name: string | null; state: string | null }[];
-  shapes: { id: number; name: string | null }[];
+  zip_count: number;
+  counties: { name: string; state: string }[];
   routes: RouteOut[];
 }
 type Reroute = 'never' | 'if_unowned' | 'always';
+type Unit = 'zip' | 'county';
 interface TMap {
-  id: number; name: string; object: string; object_label: string; key_property: string;
+  id: number; name: string; unit: Unit; object: string; object_label: string; key_property: string;
   tracks: Track[]; track_property: string | null; track_rules: { value: string; track: string }[];
-  reroute: Reroute; fill_address: boolean; use_address: boolean;
+  reroute: Reroute; fill_address: boolean;
   territories: Territory[]; fallback: RouteOut[];
   warnings: { territory_id: number | null; track: string; message: string }[];
-  zip_count: number; records_last_30_days: number; unmatched_last_30_days: number; last_record_at: string | null;
+  zip_count: number; county_count: number; records_last_30_days: number; unmatched_last_30_days: number; last_record_at: string | null;
 }
 interface MapRow { id: number; name: string }
 interface Option { id: string; name: string }
 
-type Tab = 'territories' | 'map' | 'zips' | 'test' | 'unmatched' | 'log' | 'settings';
-const TABS: Tab[] = ['territories', 'map', 'zips', 'test', 'unmatched', 'log', 'settings'];
-const TAB_LABEL: Record<Tab, string> = { territories: 'Territories', map: 'Map', zips: 'Zip codes', test: 'Test a zip', unmatched: 'Unmatched', log: 'Log', settings: 'Settings' };
+type Tab = 'map' | 'activity' | 'settings';
+const TABS: Tab[] = ['map', 'activity', 'settings'];
+const TAB_LABEL: Record<Tab, string> = { map: 'Map', activity: 'Activity', settings: 'Settings' };
 type Run = <T>(fn: () => Promise<T>, message?: string) => Promise<T | null>;
 
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
 const ownerOf = (r: RouteOut | undefined) => (r?.user_id ? r.user_name || `User ${r.user_id}` : r?.rotation_id != null ? `${r.rotation_name || 'A rotation'} (rotation)` : null);
+const count = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
+const areas = (m: TMap, t: Territory) => (m.unit === 'zip' ? count(t.zip_count, 'zip') : count(t.counties.length, 'county', 'counties'));
 
 // One CSV line into cells: quoted cells may hold commas and doubled quotes.
 function csvCells(line: string): string[] {
@@ -98,11 +103,11 @@ export function TerritorySettings() {
   const [list, setList] = useState<MapRow[] | null>(null);
   const [current, setCurrent] = useState<TMap | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [creating, setCreating] = useState<string | null>(null);
+  const [creating, setCreating] = useState<{ name: string; unit: Unit } | null>(null);
   const [busy, setBusy] = useState(false);
 
   const selectedId = params.get('m');
-  const tab = (TABS.includes(params.get('tab') as Tab) ? params.get('tab') : 'territories') as Tab;
+  const tab = (TABS.includes(params.get('tab') as Tab) ? params.get('tab') : 'map') as Tab;
   const setParam = (key: string, value: string | null) => setParams((p) => {
     const next = new URLSearchParams(p);
     if (value) next.set(key, value); else next.delete(key);
@@ -117,6 +122,9 @@ export function TerritorySettings() {
   useEffect(() => {
     if (currentId === null) return setCurrent(null);
     api<TMap>('GET', `/v1/territory-maps/${currentId}`).then(setCurrent).catch((e) => setError((e as Error).message));
+  }, [currentId]);
+  const refresh = useCallback(() => {
+    if (currentId !== null) api<TMap>('GET', `/v1/territory-maps/${currentId}`).then(setCurrent).catch(() => undefined);
   }, [currentId]);
 
   async function run<T>(fn: () => Promise<T>, message?: string): Promise<T | null> {
@@ -135,9 +143,9 @@ export function TerritorySettings() {
   }
 
   async function create() {
-    const name = creating?.trim();
-    if (!name) return;
-    const m = await run(() => api<TMap>('POST', '/v1/territory-maps', { name }), 'Territory map created');
+    const name = creating?.name.trim();
+    if (!creating || !name) return;
+    const m = await run(() => api<TMap>('POST', '/v1/territory-maps', { name, unit: creating.unit }), 'Territory map created');
     if (m) {
       setCreating(null);
       setParams({ m: String(m.id) }, { replace: true });
@@ -148,8 +156,8 @@ export function TerritorySettings() {
   return (
     <SettingsPage
       title="Territories"
-      description="Maps that route leads by zip code: each zip belongs to a territory, and each territory says who owns the record and which booking page the lead is offered. Forms use a map to assign the contact and show the right calendar straight after the submit."
-      actions={creating === null && <button className="btn primary" onClick={() => setCreating('')}><Plus size={14} /> Create map</button>}
+      description="A territory is an area and the person who gets its leads. When a lead comes in, where it is from picks the territory: the lead gets that owner, and can be offered that owner's booking page straight after a form."
+      actions={creating === null && <button className="btn primary" onClick={() => setCreating({ name: '', unit: 'zip' })}><Plus size={14} /> Create map</button>}
     >
       {error && <div className="error">{error}</div>}
 
@@ -159,58 +167,55 @@ export function TerritorySettings() {
           onSubmit={create}
           footer={<>
             <button className="btn" type="button" onClick={() => setCreating(null)}>Cancel</button>
-            <button className="btn primary" type="submit" disabled={busy || !creating.trim()}>Create</button>
+            <button className="btn primary" type="submit" disabled={busy || !creating.name.trim()}>Create</button>
           </>}
         >
-          <label>Name<input value={creating} autoFocus required maxLength={120} placeholder="Lead routing" onChange={(e) => setCreating(e.target.value)} /></label>
+          <label>Name<input value={creating.name} autoFocus required maxLength={120} placeholder="Lead routing" onChange={(e) => setCreating({ ...creating, name: e.target.value })} /></label>
+          <SettingRow label="Territories are made of"
+            hint={creating.unit === 'zip'
+              ? 'Each zip belongs to one territory. A lead is placed by the zip on it. This cannot be changed once the map has zips on it.'
+              : 'Each county belongs to one territory. Google says which county a lead\'s address or zip is in, one lookup per lead, billed by Google. This cannot be changed once the map has counties on it.'}>
+            <Select aria-label="Territories are made of" value={creating.unit} onChange={(v) => setCreating({ ...creating, unit: v as Unit })}
+              options={[{ value: 'zip', label: 'Zip codes' }, { value: 'county', label: 'Counties' }]} />
+          </SettingRow>
         </EditPanel>
       )}
 
       {!list && !error && <TableSkeleton rows={3} />}
       {list && list.length === 0 && creating === null && (
-        <EmptyState icon={<MapPinned size={18} />} title="No territory maps yet" action={<button className="btn primary" onClick={() => setCreating('')}>Create map</button>}>
-          Add territories, give each its zip codes, and say who gets the leads from each one.
+        <EmptyState icon={<MapPinned size={18} />} title="No territory maps yet" action={<button className="btn primary" onClick={() => setCreating({ name: '', unit: 'zip' })}>Create map</button>}>
+          Make a map, add your territories, and say who gets the leads from each one.
         </EmptyState>
       )}
 
       {list && list.length > 0 && !current && !error && <Loading />}
       {list && current && (
         <>
-          {list.length > 1 && (
-            <div className="settings-toolbar">
-              <Select aria-label="Territory map" value={String(current.id)} onChange={(v) => setParams({ m: v, tab }, { replace: true })}
-                options={list.map((m) => ({ value: String(m.id), label: m.name }))} />
-            </div>
-          )}
-          <div className="thing">
-            <div className="thing-head">
-              <div className="thing-main">
-                <div className="thing-title">
-                  {current.name}
-                  <StatusPill tone={current.reroute === 'never' ? 'pending' : 'on'}>
-                    {current.reroute === 'never' ? 'Forms and API only' : current.reroute === 'always' ? 'Reroutes every zip change' : 'Routes records with no owner'}
-                  </StatusPill>
-                </div>
-                <div className="thing-meta">
-                  <span>{current.territories.length} territories</span>
-                  <span>{current.zip_count.toLocaleString()} zip codes</span>
-                  <span>Last 30 days: {current.records_last_30_days} records{current.unmatched_last_30_days ? `, ${current.unmatched_last_30_days} from unknown zips` : ''}</span>
-                  {current.last_record_at && <span>Last record {when(current.last_record_at)}</span>}
-                </div>
-              </div>
-            </div>
+          <div className="settings-toolbar terr-head">
+            {list.length > 1
+              ? <Select aria-label="Territory map" value={String(current.id)} onChange={(v) => setParams({ m: v }, { replace: true })}
+                  options={list.map((m) => ({ value: String(m.id), label: m.name }))} />
+              : <strong>{current.name}</strong>}
+            <StatusPill tone={current.reroute === 'never' ? 'pending' : 'on'}>
+              {current.reroute === 'never' ? 'Routes leads from forms and the API' : current.reroute === 'always' ? 'Routes every record, and reroutes on a move' : 'Routes every record with no owner'}
+            </StatusPill>
+            <span className="muted small">
+              Last 30 days: {count(current.records_last_30_days, 'lead')}
+              {current.unmatched_last_30_days > 0 && <>, <Link to={`?m=${current.id}&tab=activity`}>{current.unmatched_last_30_days} from places not on the map</Link></>}
+            </span>
           </div>
           <div className="segmented rot-tabs" role="group" aria-label="Section">
             {TABS.map((t) => (
-              <button key={t} type="button" aria-pressed={tab === t} onClick={() => setParam('tab', t === 'territories' ? null : t)}>{TAB_LABEL[t]}</button>
+              <button key={t} type="button" aria-pressed={tab === t} onClick={() => setParam('tab', t === 'map' ? null : t)}>{TAB_LABEL[t]}</button>
             ))}
           </div>
-          {tab === 'territories' && <Territories m={current} busy={busy} run={run} onChange={setCurrent} />}
-          {tab === 'map' && <TerritoryMap key={current.id} mapId={current.id} territories={current.territories} onChanged={() => { api<TMap>('GET', `/v1/territory-maps/${current.id}`).then(setCurrent).catch(() => undefined); }} />}
-          {tab === 'zips' && <Zips m={current} busy={busy} run={run} onChange={setCurrent} />}
-          {tab === 'test' && <TestZip m={current} />}
-          {tab === 'unmatched' && <Unmatched m={current} busy={busy} run={run} onChange={setCurrent} />}
-          {tab === 'log' && <Log m={current} />}
+          {tab === 'map' && <MapTab key={current.id} m={current} busy={busy} run={run} onChange={setCurrent} refresh={refresh} />}
+          {tab === 'activity' && (
+            <>
+              <Unmatched m={current} busy={busy} run={run} onChange={setCurrent} />
+              <Log m={current} />
+            </>
+          )}
           {tab === 'settings' && <MapSettings m={current} busy={busy} run={run} onChange={(m) => { setCurrent(m); load(); }} onArchived={() => { setParams({}, { replace: true }); setCurrent(null); load(); }} />}
         </>
       )}
@@ -218,7 +223,7 @@ export function TerritorySettings() {
   );
 }
 
-// ---- Territories ----------------------------------------------------------------------
+// ---- Map ------------------------------------------------------------------------------
 
 // choices: a dropdown property's active options, so a stamp is picked rather than typed
 interface StampProperty { api_name: string; label: string; choices: { value: string; label: string }[] | null }
@@ -260,97 +265,100 @@ function usePickers(object: string): Pickers | null {
 // a route's owner as one dropdown value: "user:<id>", "rotation:<id>" or ''
 const ownerValue = (r: RouteOut | undefined) => (r?.user_id ? `user:${r.user_id}` : r?.rotation_id != null ? `rotation:${r.rotation_id}` : '');
 
-function Territories({ m, busy, run, onChange }: { m: TMap; busy: boolean; run: Run; onChange: (m: TMap) => void }) {
-  const pickers = usePickers(m.object);
-  // 'new', a territory id, or 'fallback'
-  const [editing, setEditing] = useState<number | 'new' | 'fallback' | null>(null);
-
-  async function remove(t: Territory) {
-    const ok = await confirmDialog(
-      `"${t.name}" goes with its ${t.zip_count.toLocaleString()} zip codes and its routes. Leads from those zips then get the fallback. Records already routed keep their owner.`,
-      { title: 'Remove this territory?', confirmLabel: 'Remove', danger: true });
-    if (!ok) return;
-    const out = await run(() => api<TMap>('DELETE', `/v1/territory-maps/${m.id}/territories/${t.id}`), 'Territory removed');
-    if (out) onChange(out);
-  }
-
-  async function compile() {
-    const out = await run(() => api<{ applied: boolean; compiled: number; conflict_count: number; zips_known: number; conflicts: { zip: string }[] }>('POST', `/v1/territory-maps/${m.id}/compile`, {}));
-    if (!out) return;
-    if (!out.applied) {
-      await alertDialog(`${out.conflict_count} zip codes are claimed by more than one territory (${out.conflicts.slice(0, 8).map((c) => c.zip).join(', ')}${out.conflict_count > 8 ? ', ...' : ''}). Nothing was changed. Take the overlap out of one territory, then compile again.`,
-        { title: 'Territories overlap', confirmLabel: 'OK' });
-      return;
-    }
-    const fresh = await run(() => api<TMap>('GET', `/v1/territory-maps/${m.id}`), `${out.compiled.toLocaleString()} zip codes from counties and shapes`);
-    if (fresh) onChange(fresh);
-  }
-
-  const hasParts = m.territories.some((t) => t.counties.length || t.shapes.length);
-  const warningsFor = (id: number | null) => m.warnings.filter((w) => w.territory_id === id);
-  const cell = (r: RouteOut | undefined) => (
-    <td>
-      {ownerOf(r) ?? <span className="muted">Nobody</span>}
-      {r?.booking_page_id && <div className="muted"><Link to={`/objects/booking_pages/${r.booking_page_id}`}>{r.booking_page_name || 'Booking page'}</Link></div>}
-    </td>
-  );
-
+// Who gets a territory's leads, one line per track that has someone.
+function Owners({ m, routes }: { m: TMap; routes: RouteOut[] }) {
+  const lines = m.tracks.map((tr) => ({ tr, r: routes.find((x) => x.track === tr.key) })).filter((x) => ownerOf(x.r) || x.r?.booking_page_id);
+  if (!lines.length) return <span className="terr-row-line rot-warn"><UserRound size={12} aria-hidden /> Nobody gets these leads yet</span>;
   return (
-    <SettingsSection
-      title="Territories"
-      description="Who gets the leads from each territory, per track, and the booking page they are offered. The fallback takes leads from zips the map does not know, and from territories with nobody on that track."
-      actions={<>
-        {hasParts && <button className="btn" disabled={busy} onClick={compile} title="Turn counties and shapes into zip codes"><RefreshCw size={14} /> Compile counties and shapes</button>}
-        {editing === null && <button className="btn primary" onClick={() => setEditing('new')}><Plus size={14} /> Add territory</button>}
-      </>}
-    >
-      {editing !== null && pickers && (
-        <TerritoryEditor m={m} target={editing} pickers={pickers} busy={busy} run={run} onDone={(out) => { if (out) onChange(out); setEditing(null); }} />
-      )}
-      {editing !== null && !pickers && <Loading />}
-      <div className="rot-table">
-        <table className="grid">
-          <thead><tr><th>Territory</th><th>Zip codes</th>{m.tracks.map((t) => <th key={t.key}>{t.label}</th>)}<th /></tr></thead>
-          <tbody>
-            {m.territories.map((t) => (
-              <tr key={t.id}>
-                <td>
-                  {t.color && <span aria-hidden style={{ display: 'inline-block', width: 10, height: 10, borderRadius: 2, background: t.color, marginRight: 6 }} />}
-                  {t.name}
-                  {(t.counties.length > 0 || t.shapes.length > 0) && (
-                    <div className="muted">{[t.counties.length ? `${t.counties.length} counties` : '', t.shapes.length ? `${t.shapes.length} shapes` : ''].filter(Boolean).join(', ')}</div>
-                  )}
-                  {warningsFor(t.id).map((w, i) => <div key={i} className="rot-warn"><AlertTriangle size={12} /> {w.message}</div>)}
-                </td>
-                <td><Link to={`?m=${m.id}&tab=zips&territory=${t.id}`}>{t.zip_count.toLocaleString()}</Link></td>
-                {m.tracks.map((tr) => <FragmentCell key={tr.key}>{cell(t.routes.find((r) => r.track === tr.key))}</FragmentCell>)}
-                <td className="rot-actions">
-                  <button className="btn small" disabled={busy} onClick={() => setEditing(t.id)}><Pencil size={13} /> Edit</button>
-                  <button className="btn small ghost danger-text" disabled={busy} aria-label={`Remove ${t.name}`} title="Remove" onClick={() => remove(t)}><Trash2 size={14} /></button>
-                </td>
-              </tr>
-            ))}
-            <tr>
-              <td>
-                <strong>Fallback</strong>
-                <div className="muted">Unknown zips, and tracks a territory leaves empty</div>
-                {warningsFor(null).map((w, i) => <div key={i} className="rot-warn"><AlertTriangle size={12} /> {w.message}</div>)}
-              </td>
-              <td />
-              {m.tracks.map((tr) => <FragmentCell key={tr.key}>{cell(m.fallback.find((r) => r.track === tr.key))}</FragmentCell>)}
-              <td className="rot-actions"><button className="btn small" disabled={busy} onClick={() => setEditing('fallback')}><Pencil size={13} /> Edit</button></td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </SettingsSection>
+    <>
+      {lines.map(({ tr, r }) => (
+        <span key={tr.key} className="terr-row-line">
+          <UserRound size={12} aria-hidden /> {m.tracks.length > 1 && `${tr.label}: `}{ownerOf(r) ?? 'Nobody'}
+          {r?.booking_page_id && <><CalendarDays size={12} aria-hidden className="terr-row-gap" /> {r.booking_page_name || 'Booking page'}</>}
+        </span>
+      ))}
+    </>
   );
 }
 
-const FragmentCell = ({ children }: { children: React.ReactNode }) => <>{children}</>;
+// The territory list beside the map. It is the map's legend, and the picked
+// territory is what a click on the map adds to.
+function MapTab({ m, busy, run, onChange, refresh }: { m: TMap; busy: boolean; run: Run; onChange: (m: TMap) => void; refresh: () => void }) {
+  const [params, setParams] = useSearchParams();
+  const pickers = usePickers(m.object);
+  // 'new', a territory id, or 'fallback'
+  const [editing, setEditing] = useState<number | 'new' | 'fallback' | null>(null);
+  const [active, setActive] = useState(m.territories.length === 1 ? String(m.territories[0].id) : '');
+  const [pin, setPin] = useState<{ lat: number; lng: number } | null>(null);
+  const view = params.get('view') === 'list' ? 'list' : 'map';
+  const setView = (v: 'map' | 'list') => setParams((p) => { const n = new URLSearchParams(p); if (v === 'list') n.set('view', 'list'); else n.delete('view'); n.delete('territory'); return n; }, { replace: true });
+  useEffect(() => { if (active && !m.territories.some((t) => String(t.id) === active)) setActive(''); }, [m, active]);
+
+  const warningsFor = (id: number | null) => m.warnings.filter((w) => w.territory_id === id);
+  const what = m.unit === 'zip' ? 'zips' : 'counties';
+  const forMap = useMemo(() => m.territories.map((t) => ({
+    id: t.id, name: t.name, color: t.color, owner: ownerOf(t.routes.find((r) => r.track === m.tracks[0]?.key) ?? t.routes.find((r) => ownerOf(r)))
+  })), [m]);
+
+  return (
+    <>
+      {editing !== null && pickers && (
+        <TerritoryEditor m={m} target={editing} pickers={pickers} busy={busy} run={run}
+          onDone={(out, madeId) => { if (out) onChange(out); if (madeId) setActive(String(madeId)); setEditing(null); }} />
+      )}
+      {editing !== null && !pickers && <Loading />}
+      <div className="terr-layout">
+        <aside className="terr-rail" aria-label="Territories">
+          {m.territories.length === 0 && (
+            <p className="muted small terr-rail-empty">Add a territory, then click the {what} it covers on the map.</p>
+          )}
+          {m.territories.map((t, i) => (
+            <div key={t.id} className={`terr-row${String(t.id) === active ? ' on' : ''}`}>
+              <button type="button" className="terr-row-pick" aria-pressed={String(t.id) === active} onClick={() => setActive(String(t.id) === active ? '' : String(t.id))}
+                title={String(t.id) === active ? 'Picked: clicks on the map add to this territory' : `Pick ${t.name} to add ${what} to it`}>
+                <span className="terr-swatch" aria-hidden style={{ background: territoryColor(t, i) }} />
+                <span className="terr-row-text">
+                  <span className="terr-row-name">{t.name} <span className="muted">{areas(m, t)}</span></span>
+                  <Owners m={m} routes={t.routes} />
+                  {warningsFor(t.id).map((w, j) => <span key={j} className="terr-row-line rot-warn"><AlertTriangle size={12} aria-hidden /> {w.message}</span>)}
+                </span>
+              </button>
+              <button className="btn small ghost" type="button" disabled={busy} aria-label={`Edit ${t.name}`} title="Edit" onClick={() => setEditing(t.id)}><Pencil size={14} /></button>
+            </div>
+          ))}
+          <div className="terr-row rest">
+            <div className="terr-row-pick">
+              <span className="terr-swatch rest" aria-hidden />
+              <span className="terr-row-text">
+                <span className="terr-row-name">Everywhere else</span>
+                <Owners m={m} routes={m.fallback} />
+                {warningsFor(null).map((w, j) => <span key={j} className="terr-row-line rot-warn"><AlertTriangle size={12} aria-hidden /> {w.message}</span>)}
+              </span>
+            </div>
+            <button className="btn small ghost" type="button" disabled={busy} aria-label="Edit Everywhere else" title="Edit" onClick={() => setEditing('fallback')}><Pencil size={14} /></button>
+          </div>
+          {editing === null && <button className="btn terr-add" type="button" onClick={() => setEditing('new')}><Plus size={14} /> Add territory</button>}
+        </aside>
+
+        <div className="terr-stage">
+          <div className="settings-toolbar">
+            <TryBox m={m} onPin={setPin} />
+            <div className="segmented" role="group" aria-label="Show as">
+              <button type="button" aria-pressed={view === 'map'} onClick={() => setView('map')}><MapIcon size={14} /> Map</button>
+              <button type="button" aria-pressed={view === 'list'} onClick={() => setView('list')}><List size={14} /> List</button>
+            </div>
+          </div>
+          {view === 'map' && <TerritoryMap key={m.id} mapId={m.id} unit={m.unit} territories={forMap} active={active} pin={pin} onChanged={refresh} />}
+          {view === 'list' && m.unit === 'zip' && <Zips m={m} busy={busy} run={run} onChange={onChange} picked={active} />}
+          {view === 'list' && m.unit === 'county' && <Counties m={m} busy={busy} run={run} refresh={refresh} picked={active} />}
+        </div>
+      </div>
+    </>
+  );
+}
 
 function TerritoryEditor({ m, target, pickers, busy, run, onDone }: {
-  m: TMap; target: number | 'new' | 'fallback'; pickers: Pickers; busy: boolean; run: Run; onDone: (m: TMap | null) => void;
+  m: TMap; target: number | 'new' | 'fallback'; pickers: Pickers; busy: boolean; run: Run; onDone: (m: TMap | null, madeId?: number | null) => void;
 }) {
   const t = typeof target === 'number' ? m.territories.find((x) => x.id === target) ?? null : null;
   const routes = target === 'fallback' ? m.fallback : t?.routes ?? [];
@@ -358,7 +366,6 @@ function TerritoryEditor({ m, target, pickers, busy, run, onDone }: {
     name: t?.name ?? '',
     color: t?.color ?? '',
     stamps: Object.entries(t?.stamps ?? {}).map(([k, v]) => ({ property: k, value: Array.isArray(v) ? v.join(';') : String(v) })),
-    counties: (t?.counties ?? []).map((c) => [c.county_fips, c.name, c.state].filter(Boolean).join(' ')).join('\n'),
     routes: Object.fromEntries(m.tracks.map((tr) => {
       const r = routes.find((x) => x.track === tr.key);
       return [tr.key, { owner: ownerValue(r), page: r?.booking_page_id ?? '' }];
@@ -368,8 +375,10 @@ function TerritoryEditor({ m, target, pickers, busy, run, onDone }: {
   useEffect(() => setV(start), [start]);
   const dirty = norm(v) !== norm(start);
   const isFallback = target === 'fallback';
+  const what = m.unit === 'zip' ? 'zips' : 'counties';
 
   async function save() {
+    let made: number | null = null;
     const out = await run(async () => {
       let map = m;
       let tid: number | null = t?.id ?? null;
@@ -379,16 +388,9 @@ function TerritoryEditor({ m, target, pickers, busy, run, onDone }: {
         if (tid === null) {
           map = await api<TMap>('POST', `/v1/territory-maps/${m.id}/territories`, body);
           tid = map.territories.find((x) => x.name.toLowerCase() === body.name.toLowerCase())?.id ?? null;
+          made = tid;
         } else if (norm({ n: v.name, c: v.color, s: v.stamps }) !== norm({ n: start.name, c: start.color, s: start.stamps })) {
           map = await api<TMap>('PATCH', `/v1/territory-maps/${m.id}/territories/${tid}`, body);
-        }
-        if (tid !== null && v.counties !== start.counties) {
-          const counties = v.counties.split('\n').map((l) => l.trim()).filter(Boolean).map((l) => {
-            const [fips, ...rest] = l.split(/\s+/);
-            const state = rest.length > 1 && /^[A-Za-z]{2}$/.test(rest[rest.length - 1]) ? rest.pop()! : undefined;
-            return { county_fips: fips, name: rest.join(' ') || undefined, state };
-          });
-          map = await api<TMap>('PUT', `/v1/territory-maps/${m.id}/territories/${tid}/counties`, { counties });
         }
       }
       for (const tr of m.tracks) {
@@ -402,6 +404,16 @@ function TerritoryEditor({ m, target, pickers, busy, run, onDone }: {
       }
       return map;
     }, 'Saved');
+    if (out) onDone(out, made);
+  }
+
+  async function remove() {
+    if (!t) return;
+    const ok = await confirmDialog(
+      `"${t.name}" goes with its ${areas(m, t)}. Leads from there then go to Everywhere else. Records already routed keep their owner.`,
+      { title: 'Remove this territory?', confirmLabel: 'Remove', danger: true });
+    if (!ok) return;
+    const out = await run(() => api<TMap>('DELETE', `/v1/territory-maps/${m.id}/territories/${t.id}`), 'Territory removed');
     if (out) onDone(out);
   }
 
@@ -414,16 +426,19 @@ function TerritoryEditor({ m, target, pickers, busy, run, onDone }: {
   const used = new Set(v.stamps.map((s) => s.property));
   const choicesOf = (apiName: string) => pickers.properties.find((p) => p.api_name === apiName)?.choices ?? null;
   const stampable = pickers.properties.filter((p) => p.api_name !== 'owner' && p.api_name !== m.key_property);
+  const one = m.object_label.toLowerCase().replace(/s$/, '');
 
   return (
     <EditPanel
-      title={isFallback ? 'Fallback' : t ? `Edit ${t.name}` : 'New territory'}
+      title={isFallback ? 'Everywhere else' : t ? `Edit ${t.name}` : 'New territory'}
       onSubmit={save}
       footer={<>
+        {t && <button className="btn ghost danger-text terr-remove" type="button" disabled={busy} onClick={remove}><Trash2 size={14} /> Remove territory</button>}
         <button className="btn" type="button" onClick={() => onDone(null)}>Cancel</button>
         <button className="btn primary" type="submit" disabled={busy || !dirty || (!isFallback && !v.name.trim())}>Save</button>
       </>}
     >
+      {isFallback && <p className="muted">Leads from {what} that are not in any territory, and leads a territory has nobody for.</p>}
       {!isFallback && (
         <>
           <label>Name<input value={v.name} autoFocus required maxLength={120} placeholder="East Bay" onChange={(e) => setV({ ...v, name: e.target.value })} /></label>
@@ -433,7 +448,8 @@ function TerritoryEditor({ m, target, pickers, busy, run, onDone }: {
         </>
       )}
       {m.tracks.map((tr) => (
-        <SettingRow key={tr.key} label={m.tracks.length > 1 ? tr.label : 'Owner'} hint={isFallback ? 'Gets leads from zips the map does not know.' : undefined}>
+        <SettingRow key={tr.key} label={m.tracks.length > 1 ? `${tr.label} leads go to` : 'Leads go to'}
+          hint="The person or owner rotation who becomes the owner, and the booking page the lead is offered after a form.">
           <Select aria-label={`${tr.label} owner`} value={v.routes[tr.key].owner} search options={ownerOptions}
             onChange={(x) => setV({ ...v, routes: { ...v.routes, [tr.key]: { ...v.routes[tr.key], owner: x } } })} />
           <Select aria-label={`${tr.label} booking page`} value={v.routes[tr.key].page} search options={pageOptions}
@@ -441,40 +457,100 @@ function TerritoryEditor({ m, target, pickers, busy, run, onDone }: {
         </SettingRow>
       ))}
       {!isFallback && (
-        <>
-          <SettingRow label="Stamps" hint={`Values written to every ${m.object_label.toLowerCase().replace(/s$/, '')} routed here, such as a region.`}>
-            {v.stamps.map((s, i) => (
-              <div key={i} className="field-row">
-                <Select aria-label="Property" value={s.property} search placeholder="Property"
-                  options={stampable.filter((p) => p.api_name === s.property || !used.has(p.api_name)).map((p) => ({ value: p.api_name, label: p.label }))}
-                  onChange={(x) => setV({ ...v, stamps: v.stamps.map((y, j) => (j === i ? { property: x, value: '' } : y)) })} />
-                {choicesOf(s.property)
-                  ? <Select aria-label="Value" value={s.value} search placeholder="Value"
-                      options={[...choicesOf(s.property)!, ...(s.value && !choicesOf(s.property)!.some((o) => o.value === s.value) ? [{ value: s.value, label: s.value }] : [])]}
-                      onChange={(x) => setV({ ...v, stamps: v.stamps.map((y, j) => (j === i ? { ...y, value: x } : y)) })} />
-                  : <input aria-label="Value" value={s.value} maxLength={500} placeholder="Value" onChange={(e) => setV({ ...v, stamps: v.stamps.map((y, j) => (j === i ? { ...y, value: e.target.value } : y)) })} />}
-                <button className="btn small ghost danger-text" type="button" aria-label="Remove stamp" title="Remove" onClick={() => setV({ ...v, stamps: v.stamps.filter((_, j) => j !== i) })}><Trash2 size={14} /></button>
-              </div>
-            ))}
-            <button className="btn small" type="button" onClick={() => setV({ ...v, stamps: [...v.stamps, { property: '', value: '' }] })}><Plus size={13} /> Add stamp</button>
-          </SettingRow>
-          <SettingRow label="Counties" hint="One per line: the five digit county code, then its name and state (06001 Alameda CA). After saving, Compile counties and shapes turns them into zip codes.">
-            <textarea rows={3} value={v.counties} placeholder="06001 Alameda CA" onChange={(e) => setV({ ...v, counties: e.target.value })} />
-          </SettingRow>
-        </>
+        <SettingRow label="Also set" hint={`Values written to every ${one} routed here, such as a region.`}>
+          {v.stamps.map((s, i) => (
+            <div key={i} className="field-row">
+              <Select aria-label="Property" value={s.property} search placeholder="Property"
+                options={stampable.filter((p) => p.api_name === s.property || !used.has(p.api_name)).map((p) => ({ value: p.api_name, label: p.label }))}
+                onChange={(x) => setV({ ...v, stamps: v.stamps.map((y, j) => (j === i ? { property: x, value: '' } : y)) })} />
+              {choicesOf(s.property)
+                ? <Select aria-label="Value" value={s.value} search placeholder="Value"
+                    options={[...choicesOf(s.property)!, ...(s.value && !choicesOf(s.property)!.some((o) => o.value === s.value) ? [{ value: s.value, label: s.value }] : [])]}
+                    onChange={(x) => setV({ ...v, stamps: v.stamps.map((y, j) => (j === i ? { ...y, value: x } : y)) })} />
+                : <input aria-label="Value" value={s.value} maxLength={500} placeholder="Value" onChange={(e) => setV({ ...v, stamps: v.stamps.map((y, j) => (j === i ? { ...y, value: e.target.value } : y)) })} />}
+              <button className="btn small ghost danger-text" type="button" aria-label="Remove value" title="Remove" onClick={() => setV({ ...v, stamps: v.stamps.filter((_, j) => j !== i) })}><Trash2 size={14} /></button>
+            </div>
+          ))}
+          <button className="btn small" type="button" onClick={() => setV({ ...v, stamps: [...v.stamps, { property: '', value: '' }] })}><Plus size={13} /> Add a value</button>
+        </SettingRow>
       )}
     </EditPanel>
   );
 }
 
-// ---- Zip codes ------------------------------------------------------------------------
+// ---- Try a zip or address -------------------------------------------------------------
 
-interface ZipRow { zip: string; territory_id: number; territory: string; source: 'manual' | 'shape' | 'county'; city: string | null; county: string | null; state: string | null; kind: string | null }
+interface LookupOut {
+  unit: Unit; zip: string | null; county: { name: string; state: string } | null; point: { lat: number; lng: number } | null; note: string | null; formatted: string | null;
+  place: { city: string | null; county: string | null; state: string | null } | null;
+  tracks: { track: string; track_label: string; matched: boolean; territory: string | null; fallback: boolean; user_name: string | null; rotation_name: string | null; booking_page_id: string | null; booking_page_name: string | null; booking_open: boolean }[];
+}
+
+// What a lead from a zip or an address would get. Nothing is changed and
+// nothing is logged. A found place is marked on the map.
+function TryBox({ m, onPin }: { m: TMap; onPin: (p: { lat: number; lng: number } | null) => void }) {
+  const [text, setText, settled] = useUrlSearch('try', 600);
+  const [out, setOut] = useState<LookupOut | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    setOut(null);
+    setError(null);
+    onPin(null);
+    if (!settled) return;
+    // a postal code is a word or two with a digit in it; anything longer is an address
+    const isZip = !settled.includes(',') && settled.split(/\s+/).length <= 2 && /\d/.test(settled) && settled.length <= 12;
+    const q = new URLSearchParams(isZip ? { zip: settled } : { address: settled });
+    let stale = false;
+    api<LookupOut>('GET', `/v1/territory-maps/${m.id}/lookup?${q}`).then((x) => { if (!stale) { setOut(x); onPin(x.point); } }).catch((e) => { if (!stale) setError((e as Error).message); });
+    return () => { stale = true; };
+  }, [m.id, settled]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const first = out?.tracks[0];
+  const place = out ? (m.unit === 'county'
+    ? (out.county ? `${out.county.name}, ${out.county.state}` : null)
+    : (out.zip ? [out.zip, [out.place?.city, out.place?.state].filter(Boolean).join(', ')].filter(Boolean).join(' ') : null)) : null;
+  const owner = (t: LookupOut['tracks'][number]) => t.user_name ?? (t.rotation_name ? `${t.rotation_name} (rotation)` : null);
+  return (
+    <div className="terr-try grow">
+      <input type="search" aria-label="Try a zip or address" placeholder={m.unit === 'zip' ? 'Try a zip or address: who gets the lead?' : 'Try an address or zip: who gets the lead?'}
+        value={text} onChange={(e) => setText(e.target.value)} />
+      {settled && (
+        <div className="terr-try-out" aria-live="polite">
+          {error && <span className="rot-warn">{error}</span>}
+          {!out && !error && <Loading />}
+          {out && first && (
+            <>
+              <p>
+                {place ? <strong>{place}</strong> : <span className="rot-warn">{out.note ?? (m.unit === 'zip' ? 'That is not a zip code.' : 'No county found.')}</span>}
+                {place && (first.matched ? <> is in <strong>{first.territory}</strong>.</> : <> is not in a territory, so it goes to Everywhere else.</>)}
+              </p>
+              {out.tracks.map((t) => (
+                <p key={t.track} className="terr-try-line">
+                  <UserRound size={13} aria-hidden /> {out.tracks.length > 1 && `${t.track_label}: `}
+                  {owner(t) ? <>The lead goes to <strong>{owner(t)}</strong></> : <span className="rot-warn">Nobody gets the lead</span>}
+                  {t.matched && t.fallback && <span className="muted"> (from Everywhere else: the territory has nobody{out.tracks.length > 1 ? ' on this track' : ''})</span>}
+                  {t.booking_page_id && (
+                    <>, and is offered <Link to={`/objects/booking_pages/${t.booking_page_id}`}>{t.booking_page_name || 'a booking page'}</Link>
+                      {!t.booking_open && <span className="rot-warn"> (not published, so it is not shown)</span>}</>
+                  )}
+                  .
+                </p>
+              ))}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ---- List view: zips ------------------------------------------------------------------
+
+interface ZipRow { zip: string; territory_id: number; territory: string; city: string | null; county: string | null; state: string | null; kind: string | null }
 interface ImportResult { rows: number; added: number; moved: number; unchanged: number; not_zips: string[]; new_territories: string[]; applied: boolean }
-const SOURCE_LABEL: Record<ZipRow['source'], string> = { manual: 'Listed', shape: 'Drawn shape', county: 'County' };
 const PAGE = 200;
 
-function Zips({ m, busy, run, onChange }: { m: TMap; busy: boolean; run: Run; onChange: (m: TMap) => void }) {
+function Zips({ m, busy, run, onChange, picked: pickedTerritory }: { m: TMap; busy: boolean; run: Run; onChange: (m: TMap) => void; picked: string }) {
   const [params, setParams] = useSearchParams();
   const [search, setSearch, settled] = useUrlSearch();
   const territory = params.get('territory') ?? '';
@@ -504,7 +580,7 @@ function Zips({ m, busy, run, onChange }: { m: TMap; busy: boolean; run: Run; on
 
   async function remove() {
     const zips = [...picked];
-    const ok = await confirmDialog(`${zips.length === 1 ? `Zip ${zips[0]} comes` : `${zips.length} zip codes come`} off the map. Leads from ${zips.length === 1 ? 'it' : 'them'} then get the fallback.`,
+    const ok = await confirmDialog(`${zips.length === 1 ? `Zip ${zips[0]} comes` : `${zips.length} zip codes come`} off the map. Leads from ${zips.length === 1 ? 'it' : 'them'} then go to Everywhere else.`,
       { title: 'Remove from the map?', confirmLabel: 'Remove', danger: true });
     if (!ok) return;
     if (await run(() => api('POST', `/v1/territory-maps/${m.id}/zips/remove`, { zips }), 'Removed')) await refresh();
@@ -513,10 +589,10 @@ function Zips({ m, busy, run, onChange }: { m: TMap; busy: boolean; run: Run; on
   return (
     <SettingsSection
       title="Zip codes"
-      description="Every zip on the map and the territory it belongs to. Listed zips were typed or imported; the rest come from a territory's counties and shapes."
+      description="Every zip on the map and the territory it belongs to. Paste or upload a list to add many at once."
       actions={!importing && <button className="btn primary" onClick={() => setImporting(true)}><Upload size={14} /> Add or import</button>}
     >
-      {importing && <ImportPanel m={m} busy={busy} run={run} onDone={async (changed) => { setImporting(false); if (changed) await refresh(); }} />}
+      {importing && <ImportPanel m={m} busy={busy} run={run} first={pickedTerritory} onDone={async (changed) => { setImporting(false); if (changed) await refresh(); }} />}
       <div className="settings-toolbar">
         <input type="search" aria-label="Search zip codes" placeholder="Search zip, city or county" value={search} onChange={(e) => setSearch(e.target.value)} />
         <Select aria-label="Territory" value={territory} options={[{ value: '', label: 'All territories' }, ...m.territories.map((t) => ({ value: String(t.id), label: t.name }))]}
@@ -529,13 +605,13 @@ function Zips({ m, busy, run, onChange }: { m: TMap; busy: boolean; run: Run; on
         <>
           <div className="rot-table">
             <table className="grid">
-              <thead><tr><th /><th>Zip</th><th>Territory</th><th>City</th><th>County</th><th>State</th><th>From</th></tr></thead>
+              <thead><tr><th /><th>Zip</th><th>Territory</th><th>City</th><th>County</th><th>State</th></tr></thead>
               <tbody>
                 {rows.map((z) => (
                   <tr key={z.zip}>
                     <td className="pick-cell"><input type="checkbox" aria-label={`Select ${z.zip}`} checked={picked.has(z.zip)}
                       onChange={(e) => setPicked((s) => { const n = new Set(s); if (e.target.checked) n.add(z.zip); else n.delete(z.zip); return n; })} /></td>
-                    <td>{z.zip}</td><td>{z.territory}</td><td>{z.city}</td><td>{z.county}</td><td>{z.state}</td><td>{SOURCE_LABEL[z.source]}</td>
+                    <td>{z.zip}</td><td>{z.territory}</td><td>{z.city}</td><td>{z.county}</td><td>{z.state}</td>
                   </tr>
                 ))}
               </tbody>
@@ -553,9 +629,9 @@ function Zips({ m, busy, run, onChange }: { m: TMap; busy: boolean; run: Run; on
   );
 }
 
-function ImportPanel({ m, busy, run, onDone }: { m: TMap; busy: boolean; run: Run; onDone: (changed: boolean) => void }) {
+function ImportPanel({ m, busy, run, first, onDone }: { m: TMap; busy: boolean; run: Run; first: string; onDone: (changed: boolean) => void }) {
   const [text, setText] = useState('');
-  const [territory, setTerritory] = useState('');
+  const [territory, setTerritory] = useState(first);
   const [preview, setPreview] = useState<ImportResult | null>(null);
   const rows = useMemo(() => parseZips(text), [text]);
   const named = rows.some((r) => r.territory);
@@ -592,7 +668,7 @@ function ImportPanel({ m, busy, run, onDone }: { m: TMap; busy: boolean; run: Ru
       {rows.length > 0 && !preview && <p className="muted">{rows.length.toLocaleString()} rows read. Check shows what would change before anything is saved.</p>}
       {preview && (
         <div className="thing-sub plain">
-          {preview.added.toLocaleString()} new, {preview.moved.toLocaleString()} moved from another territory or source, {preview.unchanged.toLocaleString()} already there.
+          {preview.added.toLocaleString()} new, {preview.moved.toLocaleString()} moved from another territory, {preview.unchanged.toLocaleString()} already there.
           {preview.new_territories.length > 0 && <div>New territories: {preview.new_territories.join(', ')}</div>}
           {preview.not_zips.length > 0 && <div className="rot-warn">Not zip codes, skipped: {preview.not_zips.join(', ')}</div>}
         </div>
@@ -601,77 +677,82 @@ function ImportPanel({ m, busy, run, onDone }: { m: TMap; busy: boolean; run: Ru
   );
 }
 
-// ---- Test a zip -----------------------------------------------------------------------
+// ---- List view: counties --------------------------------------------------------------
 
-interface LookupOut {
-  zip: string | null;
-  address: { found: boolean; precise: boolean; lat: number | null; lng: number | null; formatted: string | null } | null;
-  place: { city: string | null; county: string | null; state: string | null } | null;
-  tracks: { track: string; track_label: string; matched: boolean; matched_by: 'point' | 'zip' | null; territory: string | null; fallback: boolean; user_name: string | null; rotation_name: string | null; booking_page_id: string | null; booking_page_name: string | null; booking_open: boolean }[];
-}
+interface CountyRow { name: string; state: string; territory_id: number; territory: string }
 
-function TestZip({ m }: { m: TMap }) {
-  const [zip, setZip, settled] = useUrlSearch('zip');
-  const [address, setAddress, settledAddress] = useUrlSearch('address', 600);
-  const [out, setOut] = useState<LookupOut | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => {
-    setOut(null);
-    setError(null);
-    if (!settled.trim() && !settledAddress.trim()) return;
-    const q = new URLSearchParams({ zip: settled.trim() });
-    if (settledAddress.trim()) q.set('address', settledAddress.trim());
-    api<LookupOut>('GET', `/v1/territory-maps/${m.id}/lookup?${q}`).then(setOut).catch((e) => setError((e as Error).message));
-  }, [m.id, settled, settledAddress]);
-  const first = out?.tracks[0];
+function Counties({ m, busy, run, refresh, picked }: { m: TMap; busy: boolean; run: Run; refresh: () => void; picked: string }) {
+  const [rows, setRows] = useState<CountyRow[] | null>(null);
+  const [adding, setAdding] = useState<{ name: string; state: string; territory: string } | null>(null);
+  const [search, setSearch, settled] = useUrlSearch();
+  const load = useCallback(() => {
+    api<{ results: CountyRow[] }>('GET', `/v1/territory-maps/${m.id}/counties`).then((r) => setRows(r.results)).catch(() => setRows([]));
+  }, [m.id]);
+  useEffect(load, [load, m]);
+
+  async function add() {
+    if (!adding) return;
+    const body = { counties: [{ name: adding.name.trim(), state: adding.state.trim().toUpperCase() }], territory_id: Number(adding.territory) };
+    if (await run(() => api('POST', `/v1/territory-maps/${m.id}/counties`, body), 'County added')) { setAdding(null); load(); refresh(); }
+  }
+  async function remove(c: CountyRow) {
+    const ok = await confirmDialog(`${c.name}, ${c.state} comes off the map. Leads from it then go to Everywhere else.`, { title: 'Remove from the map?', confirmLabel: 'Remove', danger: true });
+    if (!ok) return;
+    if (await run(() => api('POST', `/v1/territory-maps/${m.id}/counties/remove`, { counties: [{ name: c.name, state: c.state }] }), 'Removed')) { load(); refresh(); }
+  }
+  const q = settled.toLowerCase();
+  const shown = (rows ?? []).filter((c) => !q || `${c.name} ${c.state} ${c.territory}`.toLowerCase().includes(q));
+
   return (
-    <SettingsSection title="Test a zip" description="What a lead with this zip would get on each track. Nothing is changed and nothing is logged.">
-      <div className="settings-toolbar">
-        <input type="search" aria-label="Zip code" placeholder="94110" value={zip} onChange={(e) => setZip(e.target.value)} />
-        <input type="search" aria-label="Street address" placeholder="Street address, city, state (optional)" value={address} onChange={(e) => setAddress(e.target.value)} />
-      </div>
-      {out?.address && (
-        <p className={out.address.precise ? 'muted' : 'rot-warn'}>
-          {!out.address.found ? 'Google did not find that address, so the zip decides.'
-            : !out.address.precise ? `Google could only place that address roughly (${out.address.formatted ?? 'no exact match'}), so the zip decides.`
-              : `Google placed it at ${out.address.formatted ?? 'that address'} (${out.address.lat?.toFixed(5)}, ${out.address.lng?.toFixed(5)}).`}
-        </p>
+    <SettingsSection
+      title="Counties"
+      description="Every county on the map and the territory it belongs to."
+      actions={!adding && m.territories.length > 0 && <button className="btn primary" onClick={() => setAdding({ name: '', state: '', territory: picked || String(m.territories[0].id) })}><Plus size={14} /> Add county</button>}
+    >
+      {adding && (
+        <EditPanel title="Add a county" onSubmit={add} footer={<>
+          <button className="btn" type="button" onClick={() => setAdding(null)}>Cancel</button>
+          <button className="btn primary" type="submit" disabled={busy || !adding.name.trim() || !/^[A-Za-z]{2}$/.test(adding.state.trim()) || !adding.territory}>Add</button>
+        </>}>
+          <SettingRow label="County" hint="Its name as Google shows it, and its two letter state. A county another territory holds moves here.">
+            <div className="field-row">
+              <input aria-label="County name" value={adding.name} autoFocus maxLength={120} placeholder="Alameda County" onChange={(e) => setAdding({ ...adding, name: e.target.value })} />
+              <input aria-label="State" value={adding.state} maxLength={2} placeholder="CA" style={{ width: 70 }} onChange={(e) => setAdding({ ...adding, state: e.target.value })} />
+            </div>
+          </SettingRow>
+          <SettingRow label="Territory">
+            <Select aria-label="Territory" value={adding.territory} onChange={(v) => setAdding({ ...adding, territory: v })}
+              options={m.territories.map((t) => ({ value: String(t.id), label: t.name }))} />
+          </SettingRow>
+        </EditPanel>
       )}
-      {error && <div className="error">{error}</div>}
-      {(settled.trim() || settledAddress.trim()) && !out && !error && <Loading />}
-      {out && !out.zip && !first?.matched && <EmptyState compact title="Not a zip code">Type a postal code, such as 94110 or 94110-1234.</EmptyState>}
-      {out && (out.zip || first?.matched) && first && (
-        <>
-          <p>
-            <strong>{out.zip ?? 'This address'}</strong>{out.place?.city ? `, ${[out.place.city, out.place.state].filter(Boolean).join(', ')}` : ''}:{' '}
-            {first.matched ? <>territory <strong>{first.territory}</strong>{first.matched_by === 'point' ? ' (the address is inside one of its drawn shapes)' : out.address?.precise ? ' (by zip: the address is outside every drawn shape)' : ''}</> : <span className="rot-warn">the map does not know this zip, so the fallback is used</span>}
-          </p>
-          <div className="rot-table">
-            <table className="grid">
-              <thead><tr><th>Track</th><th>Owner</th><th>Booking page</th><th /></tr></thead>
-              <tbody>
-                {out.tracks.map((t) => (
-                  <tr key={t.track}>
-                    <td>{t.track_label}</td>
-                    <td>{t.user_name ?? (t.rotation_name ? `${t.rotation_name} (rotation)` : <span className="rot-warn">Nobody</span>)}</td>
-                    <td>{t.booking_page_id
-                      ? <><Link to={`/objects/booking_pages/${t.booking_page_id}`}>{t.booking_page_name || 'Booking page'}</Link>{!t.booking_open && <span className="rot-warn"> (not published, so it is not shown)</span>}</>
-                      : <span className="muted">None: the form shows its thank-you message</span>}</td>
-                    <td>{t.fallback && t.matched ? <span className="muted">Fallback (the territory has nobody on this track)</span> : null}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </>
+      <div className="settings-toolbar">
+        <input type="search" aria-label="Search counties" placeholder="Search county, state or territory" value={search} onChange={(e) => setSearch(e.target.value)} />
+      </div>
+      {!rows && <Loading />}
+      {rows && shown.length === 0 && <EmptyState compact title={q ? 'No counties match' : 'No counties yet'}>{q ? 'Try another search.' : 'Pick a territory and click its counties on the map, or add one here.'}</EmptyState>}
+      {rows && shown.length > 0 && (
+        <div className="rot-table">
+          <table className="grid">
+            <thead><tr><th>County</th><th>State</th><th>Territory</th><th /></tr></thead>
+            <tbody>
+              {shown.map((c) => (
+                <tr key={`${c.state}|${c.name}`}>
+                  <td>{c.name}</td><td>{c.state}</td><td>{c.territory}</td>
+                  <td className="rot-actions"><button className="btn small ghost danger-text" disabled={busy} aria-label={`Remove ${c.name}`} title="Remove" onClick={() => remove(c)}><Trash2 size={14} /></button></td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
       )}
     </SettingsSection>
   );
 }
 
-// ---- Unmatched ------------------------------------------------------------------------
+// ---- Activity: leads from places that are not on the map -----------------------------
 
-interface UnmatchedRow { zip: string; records: number; last_at: string; city: string | null; state: string | null }
+interface UnmatchedRow { zip: string | null; county?: string; records: number; last_at: string; city: string | null; state: string | null }
 
 function Unmatched({ m, busy, run, onChange }: { m: TMap; busy: boolean; run: Run; onChange: (m: TMap) => void }) {
   const [rows, setRows] = useState<UnmatchedRow[] | null>(null);
@@ -680,9 +761,15 @@ function Unmatched({ m, busy, run, onChange }: { m: TMap; busy: boolean; run: Ru
     api<{ results: UnmatchedRow[] }>('GET', `/v1/territory-maps/${m.id}/unmatched`).then((r) => setRows(r.results)).catch(() => setRows([]));
   }, [m.id]);
   useEffect(load, [load]);
+  const byCounty = m.unit === 'county';
+  const keyOf = (r: UnmatchedRow) => (byCounty ? `${r.state}|${r.county}` : r.zip ?? '');
+  const nameOf = (r: UnmatchedRow) => (byCounty ? `${r.county}, ${r.state}` : r.zip ?? '');
 
-  async function add(zip: string) {
-    const out = await run(() => api('POST', `/v1/territory-maps/${m.id}/zips`, { rows: [{ zip }], territory_id: Number(to[zip]) }), `${zip} added`);
+  async function add(r: UnmatchedRow) {
+    const territory_id = Number(to[keyOf(r)]);
+    const out = await run(() => (byCounty
+      ? api('POST', `/v1/territory-maps/${m.id}/counties`, { counties: [{ name: r.county, state: r.state }], territory_id })
+      : api('POST', `/v1/territory-maps/${m.id}/zips`, { rows: [{ zip: r.zip }], territory_id })), `${nameOf(r)} added`);
     if (!out) return;
     load();
     const fresh = await api<TMap>('GET', `/v1/territory-maps/${m.id}`).catch(() => null);
@@ -690,24 +777,25 @@ function Unmatched({ m, busy, run, onChange }: { m: TMap; busy: boolean; run: Ru
   }
 
   return (
-    <SettingsSection title="Unmatched zips" description="Zips leads came in with over the last 90 days that the map does not know. Those leads got the fallback. Add a zip to a territory and the next lead from it is routed there.">
+    <SettingsSection title="Not on the map"
+      description={`${byCounty ? 'Counties' : 'Zips'} leads came from over the last 90 days that are not in any territory. Those leads went to Everywhere else. Add one to a territory and the next lead from it goes there.`}>
       {!rows && <Loading />}
-      {rows && rows.length === 0 && <EmptyState compact title="Every zip was known">Leads from zips the map does not know show up here.</EmptyState>}
+      {rows && rows.length === 0 && <EmptyState compact title="Nothing missed">Every lead came from a {byCounty ? 'county' : 'zip'} that is on the map.</EmptyState>}
       {rows && rows.length > 0 && (
         <div className="rot-table">
           <table className="grid">
-            <thead><tr><th>Zip</th><th>Place</th><th>Leads</th><th>Last</th><th>Add to</th></tr></thead>
+            <thead><tr><th>{byCounty ? 'County' : 'Zip'}</th>{!byCounty && <th>Place</th>}<th>Leads</th><th>Last</th><th>Add to</th></tr></thead>
             <tbody>
               {rows.map((r) => (
-                <tr key={r.zip}>
-                  <td>{r.zip}</td>
-                  <td>{[r.city, r.state].filter(Boolean).join(', ')}</td>
+                <tr key={keyOf(r)}>
+                  <td>{nameOf(r)}</td>
+                  {!byCounty && <td>{[r.city, r.state].filter(Boolean).join(', ')}</td>}
                   <td>{r.records}</td>
                   <td>{when(r.last_at)}</td>
                   <td className="rot-actions">
-                    <Select aria-label={`Territory for ${r.zip}`} value={to[r.zip] ?? ''} search placeholder="Territory" onChange={(v) => setTo({ ...to, [r.zip]: v })}
+                    <Select aria-label={`Territory for ${nameOf(r)}`} value={to[keyOf(r)] ?? ''} search placeholder="Territory" onChange={(v) => setTo({ ...to, [keyOf(r)]: v })}
                       options={m.territories.map((t) => ({ value: String(t.id), label: t.name }))} />
-                    <button className="btn small" disabled={busy || !to[r.zip]} onClick={() => add(r.zip)}>Add</button>
+                    <button className="btn small" disabled={busy || !to[keyOf(r)]} onClick={() => add(r)}>Add</button>
                   </td>
                 </tr>
               ))}
@@ -728,6 +816,7 @@ interface LogRow {
   territory: string | null; track: string | null; fallback: boolean; status: Status; owner_name: string | null; owner: string | null;
   booking_page_id: string | null; booking_page_name: string | null; reason: string | null;
   owner_changed: { at: string; to_name: string | null } | null;
+  county: string | null; county_state: string | null;
 }
 const STATUS_LABEL: Record<Status, string> = { assigned: 'Assigned', kept_existing: 'Kept owner', no_route: 'Nobody', error: 'Error' };
 const STATUS_TONE: Record<Status, 'on' | 'off' | 'pending' | 'failed'> = { assigned: 'on', kept_existing: 'off', no_route: 'pending', error: 'failed' };
@@ -751,26 +840,26 @@ function Log({ m }: { m: TMap }) {
   const trackLabel = (k: string | null) => m.tracks.find((t) => t.key === k)?.label ?? k ?? '';
 
   return (
-    <SettingsSection title="Log" description="Every record that reached this map, whatever happened to it.">
+    <SettingsSection title="Log" description="Every lead that reached this map, and what happened to it.">
       <div className="settings-toolbar">
         <Select aria-label="Result" value={status}
           onChange={(v) => setParams((p) => { const n = new URLSearchParams(p); if (v) n.set('status', v); else n.delete('status'); return n; }, { replace: true })}
-          options={[{ value: '', label: 'All results' }, ...(Object.keys(STATUS_LABEL) as Status[]).map((s) => ({ value: s, label: STATUS_LABEL[s] })), { value: 'unmatched', label: 'Unknown zip' }]} />
+          options={[{ value: '', label: 'All results' }, ...(Object.keys(STATUS_LABEL) as Status[]).map((s) => ({ value: s, label: STATUS_LABEL[s] })), { value: 'unmatched', label: 'Not on the map' }]} />
       </div>
       {!rows && <Loading />}
-      {rows && rows.length === 0 && <EmptyState compact title="Nothing logged yet">Records show up here as forms, imports and the API send them through the map.</EmptyState>}
+      {rows && rows.length === 0 && <EmptyState compact title="Nothing logged yet">Leads show up here as forms, imports and the API send them through the map.</EmptyState>}
       {rows && rows.length > 0 && (
         <>
           <div className="rot-table">
             <table className="grid">
-              <thead><tr><th>When</th><th>Record</th><th>Zip</th><th>Territory</th>{m.tracks.length > 1 && <th>Track</th>}<th>Result</th><th>Owner</th><th>From</th></tr></thead>
+              <thead><tr><th>When</th><th>Record</th><th>{m.unit === 'county' ? 'County' : 'Zip'}</th><th>Territory</th>{m.tracks.length > 1 && <th>Track</th>}<th>Result</th><th>Owner</th><th>From</th></tr></thead>
               <tbody>
                 {rows.map((x) => (
                   <tr key={x.id}>
                     <td>{when(x.created_at)}</td>
                     <td>{x.record_id ? <Link to={`/objects/${x.object}/${x.record_id}`}>{x.record_name || x.record_id}</Link> : x.record_name}</td>
-                    <td>{x.zip ?? x.zip_raw ?? <span className="muted">None</span>}</td>
-                    <td>{x.territory ?? <span className="rot-warn">Unknown zip</span>}{x.fallback && <span className="muted"> (fallback)</span>}</td>
+                    <td>{(m.unit === 'county' ? (x.county ? `${x.county}, ${x.county_state}` : null) : null) ?? x.zip ?? x.zip_raw ?? <span className="muted">None</span>}</td>
+                    <td>{x.territory ?? <span className="rot-warn">Not on the map</span>}{x.fallback && <span className="muted"> (Everywhere else)</span>}</td>
                     {m.tracks.length > 1 && <td>{trackLabel(x.track)}</td>}
                     <td><StatusPill tone={STATUS_TONE[x.status]}>{STATUS_LABEL[x.status]}</StatusPill>{x.reason && <div className="muted">{x.reason}</div>}</td>
                     <td>
@@ -799,7 +888,7 @@ function MapSettings({ m, busy, run, onChange, onArchived }: { m: TMap; busy: bo
     getSchema(m.object).then((s) => setProperties((s as unknown as { properties: { api_name: string; label: string; type: string }[] }).properties)).catch(() => setProperties([]));
   }, [m.object]);
   const start = useMemo(() => ({
-    name: m.name, key: m.key_property, reroute: m.reroute, fill: m.fill_address, byAddress: m.use_address,
+    name: m.name, key: m.key_property, reroute: m.reroute, fill: m.fill_address,
     tracks: m.tracks.map((t) => ({ ...t })), trackProperty: m.track_property ?? '', rules: m.track_rules.map((r) => ({ ...r }))
   }), [m]);
   const [v, setV] = useState(start);
@@ -816,12 +905,12 @@ function MapSettings({ m, busy, run, onChange, onArchived }: { m: TMap; busy: bo
   async function save() {
     const removed = start.tracks.filter((t) => !v.tracks.some((x) => x.key === t.key));
     if (removed.length) {
-      const ok = await confirmDialog(`Removing ${removed.map((t) => `"${t.label}"`).join(' and ')} also removes ${removed.length === 1 ? 'its' : 'their'} routes from every territory.`,
-        { title: 'Remove this track?', confirmLabel: 'Remove and save', danger: true });
+      const ok = await confirmDialog(`Removing ${removed.map((t) => `"${t.label}"`).join(' and ')} also removes who gets ${removed.length === 1 ? 'that kind of lead' : 'those kinds of lead'} in every territory.`,
+        { title: 'Remove this lead type?', confirmLabel: 'Remove and save', danger: true });
       if (!ok) return;
     }
     const out = await run(() => api<TMap>('PATCH', `/v1/territory-maps/${m.id}`, {
-      name: v.name.trim(), key_property: v.key, reroute: v.reroute, fill_address: v.fill, use_address: v.byAddress,
+      name: v.name.trim(), key_property: v.key, reroute: v.reroute, fill_address: v.fill,
       tracks: v.tracks.map((t) => ({ key: t.key, label: t.label.trim() })), track_property: v.trackProperty || null,
       track_rules: v.rules.filter((r) => r.value.trim() && v.tracks.some((t) => t.key === r.track)).map((r) => ({ value: r.value.trim(), track: r.track }))
     }), 'Saved');
@@ -845,45 +934,47 @@ function MapSettings({ m, busy, run, onChange, onArchived }: { m: TMap; busy: bo
           <SettingRow label="Name" htmlFor="terr-name">
             <input id="terr-name" value={v.name} maxLength={120} required onChange={(e) => setV({ ...v, name: e.target.value })} />
           </SettingRow>
-          <SettingRow label="Zip property" hint={`The ${m.object_label.toLowerCase()} property the zip is read from. A form that routes with this map must ask for it.`}>
+          <SettingRow label="Territories are made of" hint={m.unit === 'zip'
+            ? 'Each zip belongs to one territory, and a lead is placed by the zip on it. To use counties instead, make a new map.'
+            : 'Each county belongs to one territory. Google says which county a lead\'s address is in, or its zip when it has no street address: one lookup per lead, billed by Google, and it needs Geocoding API on the server key (Settings > Google Maps). To use zips instead, make a new map.'}>
+            <span>{m.unit === 'zip' ? 'Zip codes' : 'Counties'}</span>
+          </SettingRow>
+          <SettingRow label="Zip property" hint={`The ${m.object_label.toLowerCase()} property the zip is read from. A form that routes with this map must ask for it${m.unit === 'county' ? ', or for a street address' : ''}.`}>
             <Select aria-label="Zip property" value={v.key} search onChange={(x) => setV({ ...v, key: x })}
               options={properties.filter((p) => p.type === 'text').map((p) => ({ value: p.api_name, label: p.label }))} />
           </SettingRow>
-          <SettingRow label={`Route ${m.object_label.toLowerCase()} saved outside a form`} hint="Imports, the API, AI and edits by hand, whenever the zip is set or changes. A form with this map always routes its own lead. Only one map can do this.">
+          <SettingRow label={`Route ${m.object_label.toLowerCase()} saved outside a form`} hint={`Imports, the API, AI and edits by hand, whenever the ${m.unit === 'county' ? 'address or zip' : 'zip'} is set or changes. A form with this map always routes its own lead. Only one map can do this.`}>
             <Select aria-label="Reroute" value={v.reroute} onChange={(x) => setV({ ...v, reroute: x as Reroute })} options={[
               { value: 'never', label: 'No: forms and the API only' },
               { value: 'if_unowned', label: 'Yes, when the record has no owner' },
               { value: 'always', label: 'Yes, and replace the owner each time' }
             ]} />
           </SettingRow>
-          <SettingRow label="Route by address first" hint="When a lead has a street address, Google finds its point and the lead goes to the territory whose drawn shape holds it, so a shape can split a zip. Leads with no street address, an address Google cannot place exactly, or a point outside every shape are routed by zip as usual. Needs Geocoding API on the server key (Settings > Google Maps); each lead with an address is one lookup, billed by Google.">
-            <label><input type="checkbox" role="switch" checked={v.byAddress} onChange={(e) => setV({ ...v, byAddress: e.target.checked })} /> {v.byAddress ? 'On' : 'Off'}</label>
-          </SettingRow>
           <SettingRow label="Fill city and state from the zip" hint="Only where they are empty, and only for zips the CRM knows the place of (from imports with city and state columns).">
             <label><input type="checkbox" role="switch" checked={v.fill} onChange={(e) => setV({ ...v, fill: e.target.checked })} /> {v.fill ? 'On' : 'Off'}</label>
           </SettingRow>
-          <SettingRow label="Tracks" hint="Kinds of lead that go to different people in the same territory, such as Inquirer and Referrer. The first is the default.">
+          <SettingRow label="Lead types" hint="Kinds of lead that go to different people in the same territory, such as Inquirer and Referrer. Most maps need only one. The first is the default.">
             {v.tracks.map((t, i) => (
               <div key={t.key} className="field-row">
-                <input aria-label="Track name" value={t.label} maxLength={60} required onChange={(e) => setV({ ...v, tracks: v.tracks.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)) })} />
+                <input aria-label="Lead type name" value={t.label} maxLength={60} required onChange={(e) => setV({ ...v, tracks: v.tracks.map((x, j) => (j === i ? { ...x, label: e.target.value } : x)) })} />
                 {v.tracks.length > 1 && <button className="btn small ghost danger-text" type="button" aria-label={`Remove ${t.label}`} title="Remove" onClick={() => setV({ ...v, tracks: v.tracks.filter((_, j) => j !== i), rules: v.rules.filter((r) => r.track !== t.key) })}><Trash2 size={14} /></button>}
               </div>
             ))}
-            {v.tracks.length < 10 && <button className="btn small" type="button" onClick={() => setV({ ...v, tracks: [...v.tracks, { key: keyFor(`track ${v.tracks.length + 1}`, v.tracks.map((t) => t.key)), label: '' }] })}><Plus size={13} /> Add track</button>}
+            {v.tracks.length < 10 && <button className="btn small" type="button" onClick={() => setV({ ...v, tracks: [...v.tracks, { key: keyFor(`track ${v.tracks.length + 1}`, v.tracks.map((t) => t.key)), label: '' }] })}><Plus size={13} /> Add lead type</button>}
           </SettingRow>
           {v.tracks.length > 1 && (
             <>
-              <SettingRow label="Track comes from" hint="A property whose value picks the track. Anything not listed below gets the first track. A form can also fix the track itself.">
+              <SettingRow label="Lead type comes from" hint="A property whose value picks the lead type. Anything not listed below gets the first one. A form can also fix the lead type itself.">
                 <Select aria-label="Track property" value={v.trackProperty} search onChange={(x) => setV({ ...v, trackProperty: x })}
-                  options={[{ value: '', label: 'Nothing: always the first track' }, ...properties.filter((p) => p.api_name !== 'owner').map((p) => ({ value: p.api_name, label: p.label }))]} />
+                  options={[{ value: '', label: 'Nothing: always the first lead type' }, ...properties.filter((p) => p.api_name !== 'owner').map((p) => ({ value: p.api_name, label: p.label }))]} />
               </SettingRow>
               {v.trackProperty && (
-                <SettingRow label="Values" hint="When the property is this value, the lead is on this track.">
+                <SettingRow label="Values" hint="When the property is this value, the lead is this type.">
                   {v.rules.map((r, i) => (
                     <div key={i} className="field-row">
                       <input aria-label="Value" value={r.value} maxLength={200} placeholder="Professional" onChange={(e) => setV({ ...v, rules: v.rules.map((x, j) => (j === i ? { ...x, value: e.target.value } : x)) })} />
-                      <Select aria-label="Track" value={r.track} onChange={(x) => setV({ ...v, rules: v.rules.map((y, j) => (j === i ? { ...y, track: x } : y)) })}
-                        options={v.tracks.map((t) => ({ value: t.key, label: t.label || 'New track' }))} />
+                      <Select aria-label="Lead type" value={r.track} onChange={(x) => setV({ ...v, rules: v.rules.map((y, j) => (j === i ? { ...y, track: x } : y)) })}
+                        options={v.tracks.map((t) => ({ value: t.key, label: t.label || 'New lead type' }))} />
                       <button className="btn small ghost danger-text" type="button" aria-label="Remove value" title="Remove" onClick={() => setV({ ...v, rules: v.rules.filter((_, j) => j !== i) })}><Trash2 size={14} /></button>
                     </div>
                   ))}
@@ -896,12 +987,12 @@ function MapSettings({ m, busy, run, onChange, onArchived }: { m: TMap; busy: bo
         </form>
       </SettingsSection>
 
-      <SettingsSection title="Route from n8n or the API" description="Routes one record by the zip on it. A record that already has an owner keeps it unless the map replaces owners; add &quot;force&quot;: true to replace it anyway, or &quot;track&quot; to fix the track.">
+      <SettingsSection title="Route from n8n or the API" description="Routes one record by where it is. A record that already has an owner keeps it unless the map replaces owners; add &quot;force&quot;: true to replace it anyway, or &quot;track&quot; (a lead type's key) to fix the lead type.">
         <CopyField label="Endpoint" value={endpoint} />
         <CopyField label="Example" value={curl} />
       </SettingsSection>
 
-      <ZipReference busy={busy} run={run} />
+      {m.unit === 'zip' && <ZipReference busy={busy} run={run} />}
 
       <SettingsSection title="Archive" description="An archived map routes nothing. Its log is kept.">
         <div className="actions"><button className="btn danger" disabled={busy} onClick={archive}>Archive map</button></div>
@@ -910,28 +1001,28 @@ function MapSettings({ m, busy, run, onChange, onArchived }: { m: TMap; busy: bo
   );
 }
 
-// What the CRM knows about zips in general: where each one is and which
-// county it is in. Counties and drawn shapes can only claim zips listed here.
+// What the CRM knows about zips in general: where each one is. The lasso on
+// the map can only pick zips listed here.
 function ZipReference({ busy, run }: { busy: boolean; run: Run }) {
   const [text, setText] = useState('');
   const [known, setKnown] = useState<{ zips: number; with_county: number } | null>(null);
   const rows = useMemo(() => parseZips(text), [text]);
   async function save() {
-    const out = await run(() => api<{ rows: number; reference: { zips: number; with_county: number } }>('POST', '/v1/zip-reference', { rows }), 'Zip reference saved');
+    const out = await run(() => api<{ rows: number; reference: { zips: number; with_county: number } }>('POST', '/v1/zip-reference', { rows }), 'Zip data saved');
     if (out) { setKnown(out.reference); setText(''); }
   }
   return (
     <SettingsSection
-      title="Zip reference"
-      description="Counties and drawn shapes become zips by looking each zip up here: its county code, and the point at its centre. Zips get here from imports with those columns, from clicks on the map, and from Google Geocoding. To cover whole counties, upload a table of every zip in the states you work in, with the columns zip, county, county_fips, state, lat and lng (city is optional). It is shared by every territory map."
+      title="Zip data"
+      description="The lasso on the map picks zips by where they are, so the CRM needs a table of zips with the point at the centre of each. Upload one for the states you work in, with the columns zip, lat and lng (city, county and state are optional, and fill in addresses). Clicking zips one at a time works without it. It is shared by every territory map."
     >
       <SettingRow label="Upload a table" hint="A CSV with a header row. Nothing is put on a map, and what is already known about a zip is kept where the table says nothing.">
-        <input type="file" accept=".csv,.tsv,.txt,text/csv,text/plain" aria-label="Upload a zip reference CSV"
+        <input type="file" accept=".csv,.tsv,.txt,text/csv,text/plain" aria-label="Upload a zip data CSV"
           onChange={(e) => { const f = e.target.files?.[0]; if (f) void f.text().then(setText); e.target.value = ''; }} />
         {rows.length > 0 && <p className="muted small">{rows.length.toLocaleString()} zips read.</p>}
-        {known && <p className="muted small">The CRM now knows {known.zips.toLocaleString()} zips, {known.with_county.toLocaleString()} with a county code.</p>}
+        {known && <p className="muted small">The CRM now knows {known.zips.toLocaleString()} zips.</p>}
       </SettingRow>
-      <div className="actions"><button className="btn primary" disabled={busy || rows.length === 0} onClick={save}>Save reference</button></div>
+      <div className="actions"><button className="btn primary" disabled={busy || rows.length === 0} onClick={save}>Save zip data</button></div>
     </SettingsSection>
   );
 }

@@ -1,4 +1,4 @@
--- Territories (0194). Runs in a transaction that is rolled back.
+-- Territories (0194, 0195). Runs in a transaction that is rolled back.
 \set ON_ERROR_STOP 1
 begin;
 set local crm.actor = 'test';
@@ -102,9 +102,34 @@ begin
   exception when check_violation then null;
   end;
 
+  -- one unit per map (0195): zips by default, or counties
+  if (select unit from auth.territory_maps where id = v_map) <> 'zip' then
+    raise exception 'a map should be made of zips by default';
+  end if;
+  begin
+    update auth.territory_maps set unit = 'shape' where id = v_map2;
+    raise exception 'a bad unit was accepted';
+  exception when check_violation then null;
+  end;
+  update auth.territory_maps set unit = 'county' where id = v_map2;
+  -- a county belongs to one territory per map
+  insert into auth.territory_map_counties (map_id, state, county_key, name, territory_id) values (v_map, 'CA', 'alameda', 'Alameda County', v_east);
+  begin
+    insert into auth.territory_map_counties (map_id, state, county_key, name, territory_id) values (v_map, 'CA', 'alameda', 'Alameda County', v_west);
+    raise exception 'a county is in two territories';
+  exception when unique_violation then null;
+  end;
+  begin
+    insert into auth.territory_map_counties (map_id, state, county_key, name, territory_id) values (v_map, 'CA', 'Marin', 'Marin County', v_east);
+    raise exception 'a county key with capitals was accepted';
+  exception when check_violation then null;
+  end;
+
   -- the log
   insert into auth.territory_assignments (map_id, source, object_type_id, record_id, zip_raw, zip, matched, territory_id, territory_name, track, status, owner)
   values (v_map, 'form', 'pc_0010', '00000000aa', '94110-1234', '94110', true, v_east, 'East', 'default', 'assigned', v_user);
+  insert into auth.territory_assignments (map_id, source, object_type_id, matched, status, matched_by, county, county_state)
+  values (v_map, 'api', 'pc_0010', true, 'assigned', 'county', 'Alameda County', 'CA');
   begin
     insert into auth.territory_assignments (map_id, source, object_type_id, status) values (v_map, 'zapier', 'pc_0010', 'assigned');
     raise exception 'a bad source was accepted';
@@ -124,6 +149,7 @@ begin
   if exists (select 1 from auth.territory_zips where territory_id = v_east)
      or exists (select 1 from auth.territory_routes where territory_id = v_east)
      or exists (select 1 from auth.territory_counties where territory_id = v_east)
+     or exists (select 1 from auth.territory_map_counties where territory_id = v_east)
      or exists (select 1 from auth.territory_shapes where territory_id = v_east) then
     raise exception 'a removed territory left rows behind';
   end if;

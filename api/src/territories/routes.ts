@@ -10,15 +10,17 @@ import { geocodeAddress, geocodeZip } from '../address.js';
 import type { Principal } from '../auth.js';
 import { getObject, type ObjectDef } from '../registry.js';
 import { canManage, canRead } from '../rotations/routes.js';
-import { compile, readGeometry, type Geometry } from './compile.js';
-import { normalizeZip, type Track, type TrackRule } from './resolve.js';
-import { bookingKey, forgetAutoMaps, loadMap, lookup, mapId, routeRecord, type Source, type TerritoryMap } from './service.js';
+import { pointInGeometry, readGeometry } from './compile.js';
+import { countyKey, normalizeZip, stateKey, type Track, type TrackRule } from './resolve.js';
+import { bookingKey, countyOf, forgetAutoMaps, loadMap, lookup, mapId, routeRecord, type County, type Source, type TerritoryMap } from './service.js';
 
 const NAME_RE = /^[a-z][a-z0-9_]{0,62}$/;
 const USER_ID_RE = /^[0-9a-f]{10}$/;
 const FIPS_RE = /^[0-9]{5}$/;
 const MAX_TERRITORIES = 500;
 const MAX_IMPORT = 50_000;
+// the most zips one lasso can pick
+const MAX_WITHIN = 5000;
 
 function readText(v: unknown, field: string, max: number): string | null {
   if (v === null || v === undefined) return null;
@@ -90,12 +92,9 @@ function readStamps(raw: unknown, obj: ObjectDef, map: { keyProperty: string }):
 async function mapOut(db: Db, m: TerritoryMap) {
   const obj = await getObject(m.objectTypeId);
   const { rows: counts } = await db.query(
-    `select territory_id, count(*)::int as n, count(*) filter (where source = 'manual')::int as manual from auth.territory_zips where map_id = $1 group by territory_id`, [m.id]);
+    `select territory_id, count(*)::int as n from auth.territory_zips where map_id = $1 group by territory_id`, [m.id]);
   const { rows: counties } = await db.query(
-    `select c.territory_id, c.county_fips, c.name, c.state from auth.territory_counties c join auth.territories t on t.id = c.territory_id
-     where t.map_id = $1 order by c.state, c.name`, [m.id]);
-  const { rows: shapes } = await db.query(
-    `select s.id, s.territory_id, s.name, s.geojson from auth.territory_shapes s join auth.territories t on t.id = s.territory_id where t.map_id = $1 order by s.id`, [m.id]);
+    'select territory_id, name, state, place_id from auth.territory_map_counties where map_id = $1 order by state, name', [m.id]);
   const { rows: users } = await db.query(
     `select pc_0000_id as id, name, record_status = 'active' as active from crm.pc_0000 where pc_0000_id = any ($1)`, [m.routes.map((r) => r.userId).filter(Boolean)]);
   const { rows: rotations } = await db.query(
@@ -105,7 +104,7 @@ async function mapOut(db: Db, m: TerritoryMap) {
      from crm.pc_0054 where pc_0054_id = any ($1)`, [m.routes.map((r) => r.bookingPageId).filter(Boolean)]);
   const { rows: stats } = await db.query(
     `select count(*) filter (where created_at >= now() - interval '30 days')::int as month,
-            count(*) filter (where created_at >= now() - interval '30 days' and not matched and zip is not null)::int as unmatched,
+            count(*) filter (where created_at >= now() - interval '30 days' and not matched and (zip is not null or county is not null))::int as unmatched,
             max(created_at) as last_at
      from auth.territory_assignments where map_id = $1`, [m.id]);
   const trackLabel = (k: string) => m.tracks.find((t) => t.key === k)?.label ?? k;
@@ -133,23 +132,22 @@ async function mapOut(db: Db, m: TerritoryMap) {
     const c = counts.find((x) => Number(x.territory_id) === t.id);
     return {
       id: t.id, name: t.name, stamps: t.stamps, color: t.color, position: t.position,
-      zip_count: c?.n ?? 0, manual_zip_count: c?.manual ?? 0,
-      counties: counties.filter((x) => Number(x.territory_id) === t.id).map((x) => ({ county_fips: x.county_fips, name: x.name, state: x.state })),
-      shapes: shapes.filter((x) => Number(x.territory_id) === t.id).map((x) => ({ id: Number(x.id), name: x.name, geojson: x.geojson })),
+      zip_count: c?.n ?? 0,
+      counties: counties.filter((x) => Number(x.territory_id) === t.id).map((x) => ({ name: x.name as string, state: x.state as string })),
       routes: routeOut(t.id)
     };
   });
   const fallback = routeOut(null);
   for (const t of m.tracks) {
     if (!fallback.some((r) => r.track === t.key && (r.user_id || r.rotation_id !== null))) {
-      warnings.push({ territory_id: null, track: t.key, message: `${t.label}: no fallback owner, so leads from unknown zips get nobody.` });
+      warnings.push({ territory_id: null, track: t.key, message: `${t.label}: nobody takes leads from everywhere else, so they get no owner.` });
     }
   }
   return {
-    id: m.id, name: m.name, object: obj.api_name, object_label: obj.label_plural, key_property: m.keyProperty,
+    id: m.id, name: m.name, unit: m.unit, object: obj.api_name, object_label: obj.label_plural, key_property: m.keyProperty,
     tracks: m.tracks, track_property: m.trackProperty, track_rules: m.trackRules, reroute: m.reroute, fill_address: m.fillAddress, use_address: m.useAddress,
     notify_users: m.notifyUsers, territories, fallback, warnings,
-    zip_count: counts.reduce((s, c) => s + c.n, 0),
+    zip_count: counts.reduce((s, c) => s + c.n, 0), county_count: counties.length,
     records_last_30_days: stats[0].month, unmatched_last_30_days: stats[0].unmatched,
     last_record_at: stats[0].last_at ? new Date(stats[0].last_at).toISOString() : null
   };
@@ -163,36 +161,6 @@ const friendly = (err: unknown): never => {
   if (e?.constraint === 'territories_name_idx') throw badRequest('This map already has a territory with that name.', { field: 'name' });
   throw err;
 };
-
-// counties and shapes into zip rows; manual rows are left as they are
-async function recompile(c: Db, map: TerritoryMap, dryRun: boolean) {
-  const { rows: counties } = await c.query(
-    'select c.territory_id, c.county_fips from auth.territory_counties c join auth.territories t on t.id = c.territory_id where t.map_id = $1', [map.id]);
-  const { rows: shapes } = await c.query(
-    'select s.territory_id, s.geojson from auth.territory_shapes s join auth.territories t on t.id = s.territory_id where t.map_id = $1', [map.id]);
-  const parts = map.territories.map((t) => ({
-    id: t.id,
-    counties: counties.filter((x) => Number(x.territory_id) === t.id).map((x) => x.county_fips as string),
-    shapes: shapes.filter((x) => Number(x.territory_id) === t.id).map((x) => readGeometry(x.geojson)).filter((g): g is Geometry => g !== null)
-  }));
-  const { rows: manual } = await c.query("select zip from auth.territory_zips where map_id = $1 and source = 'manual'", [map.id]);
-  const { rows: zips } = await c.query('select zip, lat, lng, county_fips from auth.zip_reference');
-  const done = compile(parts, zips.map((z) => ({ zip: z.zip, lat: z.lat, lng: z.lng, countyFips: z.county_fips })), new Set(manual.map((r) => r.zip as string)));
-  const { rows: before } = await c.query("select count(*)::int as n from auth.territory_zips where map_id = $1 and source <> 'manual'", [map.id]);
-  const summary = {
-    zips_known: zips.length, compiled: done.rows.length, compiled_before: before[0].n as number,
-    conflicts: done.conflicts.slice(0, 500), conflict_count: done.conflicts.length, applied: false
-  };
-  if (dryRun || done.conflicts.length) return summary;
-  await c.query("delete from auth.territory_zips where map_id = $1 and source <> 'manual'", [map.id]);
-  if (done.rows.length) {
-    await c.query(
-      `insert into auth.territory_zips (map_id, zip, territory_id, source)
-       select $1, x.zip, x.territory_id, x.source from jsonb_to_recordset($2::jsonb) as x (zip text, territory_id bigint, source text)`,
-      [map.id, JSON.stringify(done.rows.map((r) => ({ zip: r.zip, territory_id: r.territoryId, source: r.source })))]);
-  }
-  return { ...summary, applied: true };
-}
 
 interface ZipRow { zip: string; territory: string | null; city: string | null; county: string | null; county_fips: string | null; state: string | null; kind: string | null; lat: number | null; lng: number | null }
 
@@ -289,7 +257,7 @@ async function assignmentLog(db: Db, id: string, q: { before?: string; status?: 
         previous_owner: r.previous_owner, previous_owner_name: r.previous_owner_name, owner: r.owner, owner_name: r.owner_name,
         rotation_id: r.rotation_id === null ? null : Number(r.rotation_id), rotation_name: r.rotation_name,
         booking_page_id: r.booking_page_id, booking_page_name: r.booking_page_name, reason: r.reason,
-        matched_by: r.matched_by, lat: r.lat, lng: r.lng, address: r.address,
+        matched_by: r.matched_by, lat: r.lat, lng: r.lng, address: r.address, county: r.county, county_state: r.county_state,
         owner_changed: r.owner_changed_at && now !== r.owner
           ? { at: new Date(r.owner_changed_at).toISOString(), to: now, to_name: r.owner_now_name, by: r.owner_changed_by } : null
       };
@@ -298,12 +266,30 @@ async function assignmentLog(db: Db, id: string, q: { before?: string; status?: 
   };
 }
 
+interface CountyRow { name: string; state: string; key: string; place_id: string | null; lat: number | null; lng: number | null }
+
+function readCounties(raw: unknown): CountyRow[] {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 500) throw badRequest('counties must list 1 to 500 counties', { field: 'counties' });
+  const out = new Map<string, CountyRow>();
+  const coord = (v: unknown, limit: number) => (typeof v === 'number' && Number.isFinite(v) && Math.abs(v) <= limit ? v : null);
+  for (const x of raw as Record<string, unknown>[]) {
+    const name = readText(x?.name, 'county name', 120);
+    const key = countyKey(name);
+    const state = stateKey(x?.state);
+    if (!name || !key || !state) throw badRequest('each county needs its name and its state code, such as "Alameda County" and "CA"', { field: 'counties' });
+    const place = typeof x.place_id === 'string' && x.place_id && x.place_id.length <= 300 ? x.place_id : null;
+    out.set(`${state}|${key}`, { name, state, key, place_id: place, lat: coord(x.lat, 90), lng: coord(x.lng, 180) });
+  }
+  return [...out.values()];
+}
+
 // Every change and read, shared by the REST routes and the MCP tools.
 export const territoryOps = {
   async list(p: Principal) {
     canRead(p);
     const { rows } = await pool.query(
-      `select m.id, m.name, m.object_type_id, m.reroute,
+      `select m.id, m.name, m.object_type_id, m.reroute, m.unit,
+              (select count(*)::int from auth.territory_map_counties k where k.map_id = m.id) as counties,
               (select count(*)::int from auth.territories t where t.map_id = m.id) as territories,
               (select count(*)::int from auth.territory_zips z where z.map_id = m.id) as zips,
               (select count(*)::int from auth.territory_assignments a where a.map_id = m.id and a.created_at >= now() - interval '30 days') as records
@@ -311,7 +297,7 @@ export const territoryOps = {
     const out = [];
     for (const r of rows) {
       const obj = await getObject(r.object_type_id);
-      out.push({ id: Number(r.id), name: r.name as string, object: obj.api_name, object_label: obj.label_plural, reroute: r.reroute as string,
+      out.push({ id: Number(r.id), name: r.name as string, unit: r.unit as string, county_count: r.counties as number, object: obj.api_name, object_label: obj.label_plural, reroute: r.reroute as string,
         territory_count: r.territories as number, zip_count: r.zips as number, records_last_30_days: r.records as number });
     }
     return out;
@@ -333,11 +319,13 @@ export const territoryOps = {
     const rules = b.track_rules === undefined ? [] : readRules(b.track_rules, tracks);
     const reroute = b.reroute === undefined ? 'never' : b.reroute;
     if (reroute !== 'never' && reroute !== 'if_unowned' && reroute !== 'always') throw badRequest('reroute must be never, if_unowned or always', { field: 'reroute' });
+    const unit = b.unit === undefined ? 'zip' : b.unit;
+    if (unit !== 'zip' && unit !== 'county') throw badRequest('unit must be zip or county', { field: 'unit' });
     return withTx({ principal: p }, async (c) => {
       const { rows } = await c.query(
-        `insert into auth.territory_maps (name, object_type_id, key_property, tracks, track_property, track_rules, reroute, fill_address, created_by)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9) returning id`,
-        [name, obj.object_type_id, keyProperty, JSON.stringify(tracks), trackProperty, JSON.stringify(rules), reroute, b.fill_address !== false, p.actor]
+        `insert into auth.territory_maps (name, object_type_id, key_property, tracks, track_property, track_rules, reroute, fill_address, created_by, unit)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning id`,
+        [name, obj.object_type_id, keyProperty, JSON.stringify(tracks), trackProperty, JSON.stringify(rules), reroute, b.fill_address !== false, p.actor, unit]
       ).catch(friendly);
       forgetAutoMaps();
       return mapOut(c, await loadMap(c, String(rows[0].id)));
@@ -376,6 +364,16 @@ export const territoryOps = {
       if (b.reroute !== undefined) {
         if (b.reroute !== 'never' && b.reroute !== 'if_unowned' && b.reroute !== 'always') throw badRequest('reroute must be never, if_unowned or always', { field: 'reroute' });
         set('reroute', b.reroute);
+      }
+      if (b.unit !== undefined && b.unit !== before.unit) {
+        if (b.unit !== 'zip' && b.unit !== 'county') throw badRequest('unit must be zip or county', { field: 'unit' });
+        // a map is all zips or all counties, so it can only switch while it is empty
+        const { rows: has } = await c.query(
+          'select exists (select 1 from auth.territory_zips where map_id = $1) or exists (select 1 from auth.territory_map_counties where map_id = $1) as any', [id]);
+        if (has[0].any) {
+          throw badRequest(`This map already has ${before.unit === 'zip' ? 'zips' : 'counties'} on it. Take them off first, or make a new map.`, { field: 'unit' });
+        }
+        set('unit', b.unit);
       }
       if (b.use_address !== undefined) {
         if (typeof b.use_address !== 'boolean') throw badRequest('use_address must be true or false', { field: 'use_address' });
@@ -533,6 +531,7 @@ export const territoryOps = {
     const createMissing = b.create_territories === true;
     return withTx({ principal: p }, async (c) => {
       const map = await loadMap(c, id, true);
+      if (map.unit !== 'zip') throw badRequest('This map is made of counties. Add counties to it, not zips.', { field: 'rows' });
       const fixed = b.territory_id === null || b.territory_id === undefined || b.territory_id === '' ? null : Number(b.territory_id);
       if (fixed !== null && !map.territories.some((t) => t.id === fixed)) throw notFound('territory not found');
       const byName = new Map(map.territories.map((t) => [t.name.toLowerCase(), t.id]));
@@ -561,7 +560,7 @@ export const territoryOps = {
         const now = current.get(r.zip);
         const to = target(r);
         if (!now) added++;
-        else if (to !== null && now.territory === to && now.source === 'manual') unchanged++;
+        else if (to !== null && now.territory === to) unchanged++;
         else moved++;
       }
       const summary = { rows: rows.length, added, moved, unchanged, not_zips: bad, new_territories: [...missing], applied: false };
@@ -590,83 +589,92 @@ export const territoryOps = {
     });
   },
 
-  // region builder: the counties a territory is made of (replaces the list)
-  async setCounties(p: Principal, rawId: unknown, rawTid: unknown, raw: unknown) {
+  // the counties on a county map, with their territory
+  async counties(p: Principal, rawId: unknown) {
+    canRead(p);
+    const id = mapId(rawId);
+    await loadMap(pool, id);
+    const { rows } = await pool.query(
+      `select k.name, k.state, k.territory_id, t.name as territory from auth.territory_map_counties k join auth.territories t on t.id = k.territory_id
+       where k.map_id = $1 order by k.state, k.name`, [id]);
+    return { total: rows.length, results: rows.map((r) => ({ name: r.name as string, state: r.state as string, territory_id: Number(r.territory_id), territory: r.territory as string })) };
+  },
+
+  // Counties onto a county map: each goes to territory_id, moving from the
+  // territory that had it. A county is its name as Google gives it ("Alameda
+  // County") and its state code.
+  async addCounties(p: Principal, rawId: unknown, b: Record<string, unknown>) {
     canManage(p);
     const id = mapId(rawId);
-    const tid = readId(rawTid, 'territory');
-    if (!Array.isArray(raw) || raw.length > 500) throw badRequest('counties must be a list of at most 500 counties', { field: 'counties' });
-    const counties = (raw as Record<string, unknown>[]).map((x) => {
-      const fips = typeof x?.county_fips === 'string' ? x.county_fips.trim() : '';
-      if (!FIPS_RE.test(fips)) throw badRequest('each county needs its five digit county code (county_fips)', { field: 'counties' });
-      return { county_fips: fips, name: readText(x.name, 'county name', 120), state: readText(x.state, 'state', 3) };
-    });
+    const counties = readCounties(b.counties);
     return withTx({ principal: p }, async (c) => {
       const map = await loadMap(c, id, true);
-      if (!map.territories.some((t) => String(t.id) === tid)) throw notFound('territory not found');
-      await c.query('delete from auth.territory_counties where territory_id = $1', [tid]);
-      for (const x of new Map(counties.map((k) => [k.county_fips, k])).values()) {
-        await c.query('insert into auth.territory_counties (territory_id, county_fips, name, state) values ($1, $2, $3, $4)', [tid, x.county_fips, x.name, x.state]);
+      if (map.unit !== 'county') throw badRequest('This map is made of zips. Add zips to it, not counties.', { field: 'counties' });
+      const tid = Number(b.territory_id);
+      if (!map.territories.some((t) => t.id === tid)) throw notFound('territory not found');
+      let added = 0, moved = 0, unchanged = 0;
+      for (const k of counties) {
+        const { rows: had } = await c.query('select territory_id from auth.territory_map_counties where map_id = $1 and state = $2 and county_key = $3', [id, k.state, k.key]);
+        if (!had[0]) added++;
+        else if (Number(had[0].territory_id) === tid) unchanged++;
+        else moved++;
+        await c.query(
+          `insert into auth.territory_map_counties (map_id, state, county_key, name, territory_id, place_id, lat, lng) values ($1, $2, $3, $4, $5, $6, $7, $8)
+           on conflict (map_id, state, county_key) do update set territory_id = excluded.territory_id, name = excluded.name,
+             place_id = coalesce(excluded.place_id, auth.territory_map_counties.place_id), lat = coalesce(excluded.lat, auth.territory_map_counties.lat),
+             lng = coalesce(excluded.lng, auth.territory_map_counties.lng)`,
+          [id, k.state, k.key, k.name, tid, k.place_id, k.lat, k.lng]);
       }
-      return mapOut(c, await loadMap(c, id));
+      return { added, moved, unchanged };
     });
   },
 
-  // region builder: a shape drawn on the map (shape id: change it; none: add one)
-  async saveShape(p: Principal, rawId: unknown, rawTid: unknown, b: Record<string, unknown>) {
+  async removeCounties(p: Principal, rawId: unknown, raw: unknown) {
     canManage(p);
     const id = mapId(rawId);
-    const tid = readId(rawTid, 'territory');
-    const geometry = readGeometry(b.geojson);
-    if (!geometry) throw badRequest('geojson must be a GeoJSON Polygon or MultiPolygon with closed rings of [longitude, latitude] points', { field: 'geojson' });
-    if (JSON.stringify(geometry).length > 500_000) throw badRequest('That shape has too many points. Draw it with fewer.', { field: 'geojson' });
-    const name = readText(b.name, 'name', 120);
-    return withTx({ principal: p }, async (c) => {
-      const map = await loadMap(c, id, true);
-      if (!map.territories.some((t) => String(t.id) === tid)) throw notFound('territory not found');
-      if (b.id === null || b.id === undefined) {
-        await c.query('insert into auth.territory_shapes (territory_id, name, geojson) values ($1, $2, $3)', [tid, name, JSON.stringify(geometry)]);
-      } else {
-        const { rowCount } = await c.query('update auth.territory_shapes set name = $3, geojson = $4 where id = $1 and territory_id = $2',
-          [readId(b.id, 'shape'), tid, name, JSON.stringify(geometry)]);
-        if (!rowCount) throw notFound('shape not found');
-      }
-      return mapOut(c, await loadMap(c, id));
-    });
-  },
-
-  async removeShape(p: Principal, rawId: unknown, rawSid: unknown) {
-    canManage(p);
-    const id = mapId(rawId);
-    const sid = readId(rawSid, 'shape');
+    const counties = readCounties(raw);
     return withTx({ principal: p }, async (c) => {
       await loadMap(c, id, true);
-      const { rowCount } = await c.query(
-        'delete from auth.territory_shapes s using auth.territories t where s.id = $1 and t.id = s.territory_id and t.map_id = $2', [sid, id]);
-      if (!rowCount) throw notFound('shape not found');
-      return mapOut(c, await loadMap(c, id));
+      let removed = 0;
+      for (const k of counties) {
+        const { rowCount } = await c.query('delete from auth.territory_map_counties where map_id = $1 and state = $2 and county_key = $3', [id, k.state, k.key]);
+        removed += rowCount ?? 0;
+      }
+      return { removed };
     });
   },
 
-  // Counties and shapes into zips. Refused while two territories claim the
-  // same zip; dry_run shows the conflicts without changing anything.
-  async compile(p: Principal, rawId: unknown, dryRun: boolean) {
-    canManage(p);
-    const id = mapId(rawId);
-    return withTx({ principal: p }, async (c) => recompile(c, await loadMap(c, id, true), dryRun));
-  },
-
-  // what a zip resolves to on each track, without touching a record
-  // address: a street address to place first (as a map that routes by address
-  // does); its point is tested against the drawn shapes before the zip
+  // What a zip or an address resolves to on each track, without touching a
+  // record. On a zip map an address is only read for its zip; on a county map
+  // Google says which county the address (or the zip) is in.
   async lookup(p: Principal, rawId: unknown, zip: unknown, track?: string, address?: string) {
     canRead(p);
     const map = await loadMap(pool, mapId(rawId));
-    const placed = typeof address === 'string' && address.trim() ? await geocodeAddress(address.trim()) : null;
-    const point = placed?.precise ? { lat: placed.lat, lng: placed.lng } : null;
+    const typed = typeof address === 'string' && address.trim() ? address.trim() : null;
+    let zipClean = normalizeZip(zip);
+    let county: County | null = null;
+    let point: { lat: number; lng: number } | null = null;
+    let note: string | null = null;
+    let formatted: string | null = null;
+    if (map.unit === 'county') {
+      const placed = await countyOf(pool, typed, zipClean);
+      county = placed.county;
+      note = placed.note;
+      if (placed.lat !== null && placed.lng !== null) point = { lat: placed.lat, lng: placed.lng };
+    } else if (typed) {
+      const placed = await geocodeAddress(typed);
+      if (placed) {
+        point = { lat: placed.lat, lng: placed.lng };
+        formatted = placed.formatted;
+        zipClean = zipClean ?? normalizeZip(placed.zip);
+      }
+      if (!zipClean) note = placed ? 'Google did not find a zip for that address.' : 'Google did not find that address.';
+    }
+    const { rows: ref } = zipClean ? await pool.query('select city, county, state, kind, lat, lng from auth.zip_reference where zip = $1', [zipClean]) : { rows: [] };
+    if (!point && ref[0]?.lat != null && ref[0]?.lng != null) point = { lat: ref[0].lat, lng: ref[0].lng };
     const out = [];
     for (const t of map.tracks.filter((x) => !track || x.key === track)) {
-      const found = await lookup(pool, map, zip, { track: t.key, point });
+      const found = await lookup(pool, map, zipClean, { track: t.key, county });
       const r = found.route;
       const { rows: names } = await pool.query(
         `select (select name from crm.pc_0000 where pc_0000_id = $1) as user_name,
@@ -681,11 +689,9 @@ export const territoryOps = {
         booking_open: (await bookingKey(pool, r?.bookingPageId ?? null)) !== null
       });
     }
-    const zipClean = normalizeZip(zip);
-    const { rows: ref } = zipClean ? await pool.query('select city, county, state, kind from auth.zip_reference where zip = $1', [zipClean]) : { rows: [] };
     return {
-      zip: zipClean, place: ref[0] ?? null, tracks: out,
-      address: typeof address === 'string' && address.trim() ? { found: placed !== null, precise: placed?.precise ?? false, lat: placed?.lat ?? null, lng: placed?.lng ?? null, formatted: placed?.formatted ?? null } : null
+      unit: map.unit, zip: zipClean, county, point, note, formatted,
+      place: ref[0] ? { city: ref[0].city, county: ref[0].county, state: ref[0].state, kind: ref[0].kind } : null, tracks: out
     };
   },
 
@@ -696,42 +702,94 @@ export const territoryOps = {
     return assignmentLog(pool, id, q);
   },
 
-  // zips leads came in with that the map does not know, most common first
+  // zips (or, on a county map, counties) leads came in with that are not on
+  // the map, most common first
   async unmatched(p: Principal, rawId: unknown, q: { days?: string }) {
     canRead(p);
     const id = mapId(rawId);
-    await loadMap(pool, id);
+    const map = await loadMap(pool, id);
     const days = Math.min(Math.max(Number(q.days) || 90, 1), 730);
+    if (map.unit === 'county') {
+      const { rows } = await pool.query(
+        `select a.county, a.county_state, count(*)::int as records, max(a.created_at) as last_at
+         from auth.territory_assignments a
+         where a.map_id = $1 and not a.matched and a.county is not null and a.county_state is not null and a.created_at >= now() - make_interval(days => $2)
+         group by a.county, a.county_state order by records desc, a.county limit 500`, [id, days]);
+      const { rows: have } = await pool.query('select state, county_key from auth.territory_map_counties where map_id = $1', [id]);
+      const on = new Set(have.map((h) => `${h.state}|${h.county_key}`));
+      return {
+        days, unit: 'county',
+        results: rows.filter((r) => !on.has(`${stateKey(r.county_state)}|${countyKey(r.county)}`))
+          .map((r) => ({ zip: null, county: r.county as string, state: r.county_state as string, city: null, records: r.records as number, last_at: new Date(r.last_at).toISOString() }))
+      };
+    }
     const { rows } = await pool.query(
       `select a.zip, count(*)::int as records, max(a.created_at) as last_at, r.city, r.county, r.state
        from auth.territory_assignments a left join auth.zip_reference r on r.zip = a.zip
        where a.map_id = $1 and not a.matched and a.zip is not null and a.created_at >= now() - make_interval(days => $2)
          and not exists (select 1 from auth.territory_zips z where z.map_id = a.map_id and z.zip = a.zip)
        group by a.zip, r.city, r.county, r.state order by records desc, a.zip limit 500`, [id, days]);
-    return { days, results: rows.map((r) => ({ zip: r.zip, records: r.records, last_at: new Date(r.last_at).toISOString(), city: r.city, county: r.county, state: r.state })) };
+    return { days, unit: 'zip', results: rows.map((r) => ({ zip: r.zip, records: r.records, last_at: new Date(r.last_at).toISOString(), city: r.city, county: r.county, state: r.state })) };
   }
 };
 
 // ---- the map (Settings > Territories > Map) ----
 
-// everything the map draws: each zip with its territory and where it is, the
-// drawn shapes and the counties
+// everything the map draws: each zip or county with its territory, and where it is
 async function geo(p: Principal, rawId: unknown) {
   canRead(p);
   const id = mapId(rawId);
-  await loadMap(pool, id);
+  const map = await loadMap(pool, id);
   const { rows: zips } = await pool.query(
-    `select z.zip, z.territory_id, z.source, r.place_id, r.lat, r.lng
+    `select z.zip, z.territory_id, r.place_id, r.lat, r.lng, r.city, r.state
      from auth.territory_zips z left join auth.zip_reference r on r.zip = z.zip where z.map_id = $1 order by z.zip`, [id]);
-  const { rows: shapes } = await pool.query(
-    `select s.id, s.territory_id, s.name, s.geojson from auth.territory_shapes s join auth.territories t on t.id = s.territory_id
-     where t.map_id = $1 order by s.id`, [id]);
-  const { rows: known } = await pool.query('select count(*)::int as n, count(county_fips)::int as with_county from auth.zip_reference');
+  const { rows: counties } = await pool.query(
+    'select name, state, territory_id, place_id, lat, lng from auth.territory_map_counties where map_id = $1 order by state, name', [id]);
+  const { rows: known } = await pool.query('select count(*) filter (where lat is not null and lng is not null)::int as points from auth.zip_reference');
   return {
-    zips: zips.map((z) => ({ zip: z.zip as string, territory_id: Number(z.territory_id), source: z.source as string, place_id: z.place_id as string | null, lat: z.lat as number | null, lng: z.lng as number | null })),
-    shapes: shapes.map((s) => ({ id: Number(s.id), territory_id: Number(s.territory_id), name: s.name as string | null, geojson: s.geojson })),
-    unlocated: zips.filter((z) => z.place_id === null || z.lat === null).length,
-    reference: { zips: known[0].n as number, with_county: known[0].with_county as number }
+    unit: map.unit,
+    zips: zips.map((z) => ({
+      zip: z.zip as string, territory_id: Number(z.territory_id), place_id: z.place_id as string | null, lat: z.lat as number | null, lng: z.lng as number | null,
+      city: z.city as string | null, state: z.state as string | null
+    })),
+    counties: counties.map((k) => ({
+      name: k.name as string, state: k.state as string, territory_id: Number(k.territory_id), place_id: k.place_id as string | null,
+      lat: k.lat as number | null, lng: k.lng as number | null
+    })),
+    // zips on the map with no outline to colour yet (they show as dots, or not at all without a point)
+    unlocated: zips.filter((z) => z.place_id === null).length,
+    // how many zips the CRM knows the place of: what the lasso can pick from
+    zip_points: known[0].points as number
+  };
+}
+
+// The lasso: the zips whose centre point is inside a loop drawn on the map,
+// with the territory each is in now. Only zips the CRM knows the place of
+// (auth.zip_reference) can be found. Nothing is changed.
+async function within(p: Principal, rawId: unknown, b: Record<string, unknown>) {
+  canRead(p);
+  const id = mapId(rawId);
+  const map = await loadMap(pool, id);
+  if (map.unit !== 'zip') throw badRequest('The lasso picks zips, and this map is made of counties.', { field: 'geojson' });
+  const geometry = readGeometry(b.geojson);
+  if (!geometry) throw badRequest('geojson must be a GeoJSON Polygon with a closed ring of [longitude, latitude] points', { field: 'geojson' });
+  if (JSON.stringify(geometry).length > 200_000) throw badRequest('That loop has too many points. Draw a simpler one.', { field: 'geojson' });
+  const points = (geometry.type === 'Polygon' ? geometry.coordinates : geometry.coordinates.flat()).flat();
+  const lngs = points.map((x) => x[0]), lats = points.map((x) => x[1]);
+  const { rows } = await pool.query(
+    `select r.zip, r.lat, r.lng, r.place_id, r.city, r.state, z.territory_id
+     from auth.zip_reference r left join auth.territory_zips z on z.map_id = $1 and z.zip = r.zip
+     where r.lat between $2 and $3 and r.lng between $4 and $5 order by r.zip`,
+    [id, Math.min(...lats), Math.max(...lats), Math.min(...lngs), Math.max(...lngs)]);
+  const inside = rows.filter((r) => pointInGeometry(r.lng, r.lat, geometry));
+  if (inside.length > MAX_WITHIN) throw badRequest(`That loop holds ${inside.length.toLocaleString('en-US')} zips. Draw a smaller one (at most ${MAX_WITHIN.toLocaleString('en-US')} at a time).`, { field: 'geojson' });
+  const { rows: known } = await pool.query('select count(*) filter (where lat is not null and lng is not null)::int as points from auth.zip_reference');
+  return {
+    zips: inside.map((r) => ({
+      zip: r.zip as string, lat: r.lat as number, lng: r.lng as number, place_id: r.place_id as string | null, city: r.city as string | null, state: r.state as string | null,
+      territory_id: r.territory_id === null ? null : Number(r.territory_id)
+    })),
+    zip_points: known[0].points as number
   };
 }
 
@@ -781,8 +839,8 @@ async function locate(p: Principal, rawId: unknown) {
   return { located, unknown, remaining: left[0].n as number };
 }
 
-// What the CRM knows about zips in general (where they are, their county),
-// without putting them on a map: what counties and shapes compile from.
+// What the CRM knows about zips in general (where each one is), without
+// putting them on a map: what the lasso picks from.
 async function importReference(p: Principal, b: Record<string, unknown>) {
   canManage(p);
   const { rows, bad } = readZipRows(b.rows);
@@ -791,20 +849,6 @@ async function importReference(p: Principal, b: Record<string, unknown>) {
     const { rows: known } = await c.query('select count(*)::int as n, count(county_fips)::int as with_county from auth.zip_reference');
     return { rows: rows.length, not_zips: bad, reference: { zips: known[0].n as number, with_county: known[0].with_county as number } };
   });
-}
-
-// a county clicked on the map, by name: its five digit code, if the zip
-// reference has one
-async function findCounty(p: Principal, q: { name?: string; state?: string }) {
-  canRead(p);
-  const name = (q.name ?? '').replace(/\s+(county|parish|borough|census area|municipality)$/i, '').trim();
-  const state = (q.state ?? '').trim().toUpperCase();
-  if (!name || name.length > 120 || !/^[A-Z]{2}$/.test(state)) throw badRequest('name and a two letter state are needed', { field: 'name' });
-  const { rows } = await pool.query(
-    `select county_fips, max(county) as county, count(*)::int as zips from auth.zip_reference
-     where county_fips is not null and state = $2 and lower(regexp_replace(county, '\\s+(county|parish|borough|census area|municipality)$', '', 'i')) = lower($1)
-     group by county_fips order by count(*) desc limit 1`, [name, state]);
-  return rows[0] ? { county_fips: rows[0].county_fips as string, name: rows[0].county as string, state, zips: rows[0].zips as number } : { county_fips: null, name, state, zips: 0 };
 }
 
 // names only, for pickers (the form builder): anyone who can sign in
@@ -845,14 +889,10 @@ export async function territoryRoutes(app: FastifyInstance) {
   app.post<Id & { Body: { zips?: unknown } }>('/v1/territory-maps/:id/zips/remove', async (req) =>
     territoryOps.removeZips(req.principal!, req.params.id, req.body?.zips));
 
-  app.put<{ Params: { id: string; tid: string }; Body: { counties?: unknown } }>('/v1/territory-maps/:id/territories/:tid/counties', async (req) =>
-    territoryOps.setCounties(req.principal!, req.params.id, req.params.tid, req.body?.counties));
-  app.post<{ Params: { id: string; tid: string } } & Body>('/v1/territory-maps/:id/territories/:tid/shapes', { bodyLimit: 1024 * 1024 }, async (req) =>
-    territoryOps.saveShape(req.principal!, req.params.id, req.params.tid, req.body ?? {}));
-  app.delete<{ Params: { id: string; sid: string } }>('/v1/territory-maps/:id/shapes/:sid', async (req) =>
-    territoryOps.removeShape(req.principal!, req.params.id, req.params.sid));
-  app.post<Id & { Body: { dry_run?: unknown } }>('/v1/territory-maps/:id/compile', async (req) =>
-    territoryOps.compile(req.principal!, req.params.id, req.body?.dry_run === true));
+  app.get<Id>('/v1/territory-maps/:id/counties', async (req) => territoryOps.counties(req.principal!, req.params.id));
+  app.post<Id & Body>('/v1/territory-maps/:id/counties', async (req) => territoryOps.addCounties(req.principal!, req.params.id, req.body ?? {}));
+  app.post<Id & { Body: { counties?: unknown } }>('/v1/territory-maps/:id/counties/remove', async (req) =>
+    territoryOps.removeCounties(req.principal!, req.params.id, req.body?.counties));
 
   app.get<Id & { Querystring: { zip?: string; track?: string; address?: string } }>('/v1/territory-maps/:id/lookup', async (req) =>
     territoryOps.lookup(req.principal!, req.params.id, req.query.zip, req.query.track, req.query.address));
@@ -862,12 +902,12 @@ export async function territoryRoutes(app: FastifyInstance) {
     territoryOps.unmatched(req.principal!, req.params.id, req.query));
 
   app.get<Id>('/v1/territory-maps/:id/geo', async (req) => geo(req.principal!, req.params.id));
+  app.post<Id & Body>('/v1/territory-maps/:id/within', { bodyLimit: 512 * 1024 }, async (req) => within(req.principal!, req.params.id, req.body ?? {}));
   app.post<Id>('/v1/territory-maps/:id/locate', async (req) => locate(req.principal!, req.params.id));
   app.post<Body>('/v1/zip-reference', { bodyLimit: 8 * 1024 * 1024 }, async (req) => importReference(req.principal!, req.body ?? {}));
   app.post<Body>('/v1/zip-reference/learn', async (req) => learnZip(req.principal!, req.body ?? {}));
-  app.get<{ Querystring: { name?: string; state?: string } }>('/v1/zip-reference/county', async (req) => findCounty(req.principal!, req.query));
 
-  // n8n and the API: route one record (it must have a zip in the map's zip property)
+  // n8n and the API: route one record by the zip (or, on a county map, the address) on it
   app.post<Id & { Body: { record_id?: unknown; track?: unknown; force?: unknown } }>('/v1/territory-maps/:id/route', async (req) => {
     const p = req.principal!;
     const id = mapId(req.params.id);
