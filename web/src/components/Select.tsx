@@ -260,8 +260,13 @@ export function Select({ value: raw, onChange, options, children, id, className,
 
   // the list and its search box are named after the dropdown
   const listName = ariaLabel || title || 'Choices';
-  const below = rect ? window.innerHeight - rect.bottom - 8 : 0;
-  const above = rect ? rect.top - 8 : 0;
+  // room is measured in what is on screen: on a phone the keyboard covers the
+  // bottom of the window without making it shorter
+  const vv = window.visualViewport;
+  const seenTop = vv ? vv.offsetTop : 0;
+  const seenBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+  const below = rect ? seenBottom - rect.bottom - 8 : 0;
+  const above = rect ? rect.top - seenTop - 8 : 0;
   const up = below < 240 && above > below;
   const popStyle: CSSProperties | undefined = rect
     ? {

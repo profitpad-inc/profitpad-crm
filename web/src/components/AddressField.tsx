@@ -62,10 +62,12 @@ export function AddressEditor({ object, group, properties, values, onChange, aut
       aria-label={group.label?.trim() || 'Address'}
       // a line taking focus moves to the top of the editor when the editor
       // scrolls inside itself (a phone, keyboard up), leaving room below it
-      // for its suggestions
+      // for its suggestions. The search box of a dropdown's list (state,
+      // country) sits outside the editor: its line is the one whose list is open.
       onFocus={(e) => {
         const box = e.currentTarget.closest<HTMLElement>('.prop-edit');
-        const line = (e.target as HTMLElement).closest<HTMLElement>('.address-line');
+        const line = (e.target as HTMLElement).closest<HTMLElement>('.address-line')
+          ?? e.currentTarget.querySelector<HTMLElement>('[aria-expanded="true"]')?.closest<HTMLElement>('.address-line');
         if (!box || !line || box.scrollHeight <= box.clientHeight) return;
         box.scrollTop += line.getBoundingClientRect().top - box.getBoundingClientRect().top;
       }}

@@ -746,7 +746,10 @@ begin
   insert into crm.pc_0010 (first_name, preferred_name) values ('Robert', 'Bob') returning pc_0010_id into v_b;
   perform meta.process_calc_queue();
   perform meta._test_check((select name = 'Ada Lovelace' from crm.pc_0010 where pc_0010_id = v_a), 'name is first and last name');
-  perform meta._test_check((select name = 'Bob' from crm.pc_0010 where pc_0010_id = v_b), 'preferred name wins');
+  perform meta._test_check((select name = 'Bob' from crm.pc_0010 where pc_0010_id = v_b), 'preferred name stands in for the first name');
+  update crm.pc_0010 set last_name = 'Smith' where pc_0010_id = v_b;
+  perform meta.process_calc_queue();
+  perform meta._test_check((select name = 'Bob Smith' from crm.pc_0010 where pc_0010_id = v_b), 'preferred name with the last name');
   update crm.pc_0010 set preferred_name = null, last_name = null where pc_0010_id = v_b;
   perform meta.process_calc_queue();
   perform meta._test_check((select name = 'Robert' from crm.pc_0010 where pc_0010_id = v_b), 'first name alone has no trailing space');

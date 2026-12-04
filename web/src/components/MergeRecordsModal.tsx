@@ -138,11 +138,12 @@ export function MergeRecordsModal({ object, schema, record, onClose, onMerged }:
   let previewName = '';
   if (winner && nameProp) previewName = isEmpty(valueOf(nameProp)) ? recordName(winner) : String(valueOf(nameProp));
   else if (winner) {
-    // a calculated name (contacts): the preferred name, else first and last, from the picked values
+    // a calculated name (contacts): the preferred name in place of the first name, then the last name
+    // ("Preferred Last"), else the email or phone, from the picked values
     const picked: Record<string, unknown> = {};
     for (const p of props) picked[p.api_name] = valueOf(p);
     const preferred = typeof picked.preferred_name === 'string' && picked.preferred_name.trim() ? picked.preferred_name.trim() : null;
-    previewName = preferred ?? displayName(picked, winner.id);
+    previewName = displayName(preferred ? { ...picked, first_name: preferred } : picked, winner.id);
   }
   const subValue = [primaryValue(winner?.properties.email) ?? primaryValue(loser?.properties.email), ...SUBTITLE_PROPS.map((k) => props.find((p) => p.api_name === k))
     .filter((p): p is Property => !!p).map((p) => valueOf(p))].find((v) => typeof v === 'string' && v);
