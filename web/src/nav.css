@@ -18,7 +18,8 @@
 .user-menu .user-menu-item kbd { margin-left: auto; }
 .user-menu-modes { display: flex; margin: 0 6px 6px; }
 .user-menu-modes button { flex: 1 1 auto; justify-content: center; padding: 5px 8px; font-size: 13px; white-space: nowrap; }
-@media (max-width: 767px) { .user-menu-modes button { min-height: 36px; height: 36px; } }
+/* phones: 30px like every control (the menu rows' 34px phone rule would otherwise win) */
+@media (max-width: 767px) { .menu .user-menu-modes button:not(.color-swatch) { min-height: 30px; height: 30px; padding-block: 0; } }
 /* keyboard focus stays inside the row, and the Settings link is a menu row, not a text link */
 .user-menu .user-menu-item:focus-visible { outline-offset: -2px; text-decoration: none; }
 @media (hover: hover) { .user-menu a.user-menu-item:hover { text-decoration: none; } }
@@ -38,7 +39,7 @@
 @media (max-width: 767px) {
   .palette-foot { display: none; }
   /* rows are a little taller for thumbs on phones */
-  .palette-row, .palette-more { min-height: 40px; }
+  .palette-row, .palette-more { min-height: 34px; }
 }
 
 /* keyboard shortcuts sheet */

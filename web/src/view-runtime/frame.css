@@ -78,6 +78,8 @@ a, .v-link { color: var(--primary); cursor: pointer; text-decoration: none; }
   @media (max-width: 359px) { .v-grid > .v-stat .v-stat-value { font-size: 16px; } }
   .v-grid > .v-stat .v-stat-label { overflow-wrap: break-word; hyphens: auto; }
   .v-page { padding: 16px; }
+  /* phones: compact 30px controls, as in the CRM (small stays 28px) */
+  .v-btn:not(.small), .v-input:not(.small):not(.v-textarea), .v-search { height: 30px; }
 }
 
 .v-card { background: var(--page-background); border: 1px solid var(--border); border-radius: var(--radius-lg); padding: 12px 14px; box-shadow: var(--shadow-card); min-width: 0; }

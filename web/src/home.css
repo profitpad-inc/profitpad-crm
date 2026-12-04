@@ -62,7 +62,7 @@
   .home-welcome { padding: 14px 44px 14px 16px; }
   .home-welcome-steps { flex-direction: column; }
   /* touch targets */
-  .home-list-main { min-height: 36px; justify-content: center; }
+  .home-list-main { min-height: 30px; justify-content: center; }
   .home-task-check { width: 28px; height: 28px; color: var(--muted-text); }
   .home-object { min-height: 40px; }
 }
