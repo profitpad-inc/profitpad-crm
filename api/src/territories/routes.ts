@@ -762,6 +762,7 @@ async function geo(p: Principal, rawId: unknown) {
   const { rows: counties } = await pool.query(
     'select name, state, territory_id, place_id, lat, lng from auth.territory_map_counties where map_id = $1 order by state, name', [id]);
   const { rows: known } = await pool.query('select count(*) filter (where lat is not null and lng is not null)::int as points from auth.zip_reference');
+  const toLocate = map.unit === 'zip' ? ((await pool.query(`select count(*)::int as n ${TO_LOCATE}`, [id])).rows[0].n as number) : 0;
   return {
     unit: map.unit,
     zips: zips.map((z) => ({
@@ -774,6 +775,8 @@ async function geo(p: Principal, rawId: unknown) {
     })),
     // zips on the map with no outline to colour yet (they show as dots, or not at all without a point)
     unlocated: zips.filter((z) => z.place_id === null).length,
+    // how many of them Google has not been asked about yet (the map looks these up by itself)
+    to_locate: toLocate,
     // how many zips the CRM knows the place of: what the lasso can pick from
     zip_points: known[0].points as number
   };
@@ -828,12 +831,16 @@ async function learnZip(p: Principal, b: Record<string, unknown>) {
 // Finds where the map's zips are (Geocoding, the server key), a batch at a
 // time: the page calls it until remaining is 0. Zips Google does not know are
 // marked so they are not asked for again.
+// Zips on a map that Geocoding has not been asked about yet and that have no
+// outline or no point: what locate() still has to look up.
+const TO_LOCATE = `from auth.territory_zips z left join auth.zip_reference r on r.zip = z.zip
+    where z.map_id = $1 and (r.zip is null or ((r.place_id is null or r.lat is null) and r.source <> 'geocoding'))`;
+
 async function locate(p: Principal, rawId: unknown) {
   canManage(p);
   const id = mapId(rawId);
   await loadMap(pool, id, true);
-  const missing = `from auth.territory_zips z left join auth.zip_reference r on r.zip = z.zip
-    where z.map_id = $1 and (r.zip is null or ((r.place_id is null or r.lat is null) and r.source <> 'geocoding'))`;
+  const missing = TO_LOCATE;
   const { rows } = await pool.query(`select z.zip ${missing} order by z.zip limit 40`, [id]);
   let located = 0;
   const unknown: string[] = [];
@@ -876,6 +883,24 @@ async function countyAtPoint(p: Principal, q: { lat?: string; lng?: string }) {
   return { county: await countyAt(lat, lng) };
 }
 
+// Booking pages for the route picker, each with the people who can host it
+// (its host, its co-hosts and the members of its owner rotation), so the
+// picker offers an owner only the pages that owner is on.
+async function bookingPagesForPicker(p: Principal) {
+  canRead(p);
+  const { rows } = await pool.query(
+    `select b.pc_0054_id as id, b.name, b.public_name, b.rotation_id,
+            array(select distinct u from unnest(coalesce(b.host, '{}') || coalesce(b.co_hosts, '{}')
+              || array(select m.user_id from auth.owner_rotation_members m where m.rotation_id::text = b.rotation_id)) u where u is not null and u <> '') as users
+     from crm.pc_0054 b where b.record_status = 'active' order by lower(b.name), b.pc_0054_id limit 500`);
+  return {
+    results: rows.map((r) => ({
+      id: String(r.id), name: r.name as string | null, public_name: r.public_name as string | null,
+      rotation_id: r.rotation_id ? String(r.rotation_id) : null, users: r.users as string[]
+    }))
+  };
+}
+
 // names only, for pickers (the form builder): anyone who can sign in
 export async function mapsForPicker(db: Db) {
   const { rows } = await db.query('select id, name, tracks from auth.territory_maps where archived_at is null order by lower(name), id');
@@ -886,6 +911,7 @@ export async function territoryRoutes(app: FastifyInstance) {
   type Id = { Params: { id: string } };
   type Body = { Body: Record<string, unknown> };
   app.get('/v1/territory-maps', async (req) => ({ results: await territoryOps.list(req.principal!) }));
+  app.get('/v1/territory-maps/booking-pages', async (req) => bookingPagesForPicker(req.principal!));
   app.get('/v1/territory-maps/options', async () => ({ results: await mapsForPicker(pool) }));
   app.post<Body>('/v1/territory-maps', async (req, reply) => {
     const r = await territoryOps.create(req.principal!, req.body ?? {});

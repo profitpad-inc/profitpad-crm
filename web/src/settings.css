@@ -672,3 +672,8 @@ button.terr-row-pick:focus-visible { outline: 2px solid var(--primary); outline-
   .terr-layout { grid-template-columns: minmax(0, 1fr); }
   .terr-map-box { height: 62vh; }
 }
+
+/* Territories: a file picked with the app's own button, and what an upload did */
+.terr-upload-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
+.terr-upload-done { display: flex; align-items: flex-start; gap: 8px; max-width: 520px; margin: 10px 0 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: color-mix(in srgb, var(--money) 6%, var(--page-background)); }
+.terr-upload-done svg { flex: none; margin-top: 2px; color: var(--money); }

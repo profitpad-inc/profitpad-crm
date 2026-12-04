@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, CalendarDays, List, Map as MapIcon, MapPinned, Pencil, Plus, Trash2, Upload, UserRound } from 'lucide-react';
+import { AlertTriangle, CalendarDays, CheckCircle2, List, Map as MapIcon, MapPinned, Pencil, Plus, Trash2, Upload, UserRound } from 'lucide-react';
 import { api, getSchema, type Property, type SearchResult } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { norm } from '../lib/use-dirty';
@@ -196,7 +196,7 @@ export function TerritorySettings() {
               ? <Select aria-label="Territory map" value={String(current.id)} onChange={(v) => setParams({ m: v }, { replace: true })}
                   options={list.map((m) => ({ value: String(m.id), label: m.name }))} />
               : <strong>{current.name}</strong>}
-            <StatusPill tone={current.reroute === 'never' ? 'pending' : 'on'}>
+            <StatusPill tone={current.reroute === 'never' ? 'info' : 'on'}>
               {current.reroute === 'never' ? 'Routes leads from forms and the API' : current.reroute === 'always' ? 'Routes every record, and reroutes on a move' : 'Routes every record with no owner'}
             </StatusPill>
             <span className="muted small">
@@ -227,7 +227,17 @@ export function TerritorySettings() {
 
 // choices: a dropdown property's active options, so a stamp is picked rather than typed
 interface StampProperty { api_name: string; label: string; choices: { value: string; label: string }[] | null }
-interface Pickers { users: Option[]; rotations: Option[]; pages: Option[]; properties: StampProperty[] }
+// users: the people who can host the page; rotation: the owner rotation it shares meetings over
+interface PageOption extends Option { users: string[]; rotation: string | null }
+interface Pickers { users: Option[]; rotations: Option[]; pages: PageOption[]; properties: StampProperty[] }
+
+// The booking pages an owner ("user:<id>", "rotation:<id>" or "" for nobody) is on:
+// a person's own pages (host, co-host or in the page's rotation), a rotation's
+// pages. Nobody picked: every page. The page already saved always stays listed.
+function pagesFor(pages: PageOption[], owner: string, saved: string): PageOption[] {
+  const [kind, id] = owner.split(':');
+  return pages.filter((p) => p.id === saved || !owner || (kind === 'user' ? p.users.includes(id) : p.rotation === id));
+}
 
 function usePickers(object: string): Pickers | null {
   const [p, setP] = useState<Pickers | null>(null);
@@ -242,14 +252,14 @@ function usePickers(object: string): Pickers | null {
     Promise.all([
       api<SearchResult>('QUERY', '/v1/objects/users/search', { limit: 200, properties: ['name', 'first_name', 'last_name', 'email'], sorts: [{ property: 'name', direction: 'asc' }] }),
       api<{ results: Option[] }>('GET', '/v1/owner-rotations/options'),
-      api<SearchResult>('QUERY', '/v1/objects/booking_pages/search', { limit: 200, properties: ['name', 'public_name'], sorts: [{ property: 'name', direction: 'asc' }] }),
+      api<{ results: { id: string; name: string | null; public_name: string | null; rotation_id: string | null; users: string[] }[] }>('GET', '/v1/territory-maps/booking-pages'),
       getSchema(object)
     ]).then(([users, rotations, pages, schema]) => setP({
       users: names(users, 'User'), rotations: rotations.results,
       // the internal name, then the public name visitors see, since several pages can share one
       pages: pages.results.map((r) => {
-        const name = text(r.properties.name), shown = text(r.properties.public_name);
-        return { id: r.id, name: name && shown && name !== shown ? `${name} (${shown})` : name || shown || `Booking page ${r.id}` };
+        const name = r.name ?? '', shown = r.public_name ?? '';
+        return { id: r.id, name: name && shown && name !== shown ? `${name} (${shown})` : name || shown || `Booking page ${r.id}`, users: r.users, rotation: r.rotation_id };
       }),
       properties: (schema as unknown as { properties: Property[] }).properties.map((x) => ({
         api_name: x.api_name, label: x.label,
@@ -422,7 +432,16 @@ function TerritoryEditor({ m, target, pickers, busy, run, onDone }: {
     ...pickers.users.map((u) => ({ value: `user:${u.id}`, label: u.name })),
     ...pickers.rotations.map((r) => ({ value: `rotation:${r.id}`, label: `${r.name} (rotation)` }))
   ];
-  const pageOptions = [{ value: '', label: 'No booking page' }, ...pickers.pages.map((p) => ({ value: p.id, label: p.name }))];
+  const pageOptions = (owner: string, saved: string) => {
+    const fit = pagesFor(pickers.pages, owner, saved);
+    return [{ value: '', label: fit.length || !owner ? 'No booking page' : 'No booking page (this owner has none)' }, ...fit.map((p) => ({ value: p.id, label: p.name }))];
+  };
+  // a new owner keeps the booking page only if that owner is on it
+  const setOwner = (track: string, owner: string) => setV((now) => {
+    const page = now.routes[track].page;
+    const keep = !page || !owner || pagesFor(pickers.pages, owner, '').some((p) => p.id === page);
+    return { ...now, routes: { ...now.routes, [track]: { owner, page: keep ? page : '' } } };
+  });
   const used = new Set(v.stamps.map((s) => s.property));
   const choicesOf = (apiName: string) => pickers.properties.find((p) => p.api_name === apiName)?.choices ?? null;
   const stampable = pickers.properties.filter((p) => p.api_name !== 'owner' && p.api_name !== m.key_property);
@@ -449,10 +468,10 @@ function TerritoryEditor({ m, target, pickers, busy, run, onDone }: {
       )}
       {m.tracks.map((tr) => (
         <SettingRow key={tr.key} label={m.tracks.length > 1 ? `${tr.label} leads go to` : 'Leads go to'}
-          hint="The person or owner rotation who becomes the owner, and the booking page the lead is offered after a form.">
+          hint="The person or owner rotation who becomes the owner, and the booking page the lead is offered after a form. Only that owner's booking pages are listed.">
           <Select aria-label={`${tr.label} owner`} value={v.routes[tr.key].owner} search options={ownerOptions}
-            onChange={(x) => setV({ ...v, routes: { ...v.routes, [tr.key]: { ...v.routes[tr.key], owner: x } } })} />
-          <Select aria-label={`${tr.label} booking page`} value={v.routes[tr.key].page} search options={pageOptions}
+            onChange={(x) => setOwner(tr.key, x)} />
+          <Select aria-label={`${tr.label} booking page`} value={v.routes[tr.key].page} search options={pageOptions(v.routes[tr.key].owner, v.routes[tr.key].page)}
             onChange={(x) => setV({ ...v, routes: { ...v.routes, [tr.key]: { ...v.routes[tr.key], page: x } } })} />
         </SettingRow>
       ))}
@@ -630,6 +649,7 @@ function Zips({ m, busy, run, onChange, picked: pickedTerritory }: { m: TMap; bu
 
 function ImportPanel({ m, busy, run, first, onDone }: { m: TMap; busy: boolean; run: Run; first: string; onDone: (changed: boolean) => void }) {
   const [text, setText] = useState('');
+  const [file, setFile] = useState('');
   const [territory, setTerritory] = useState(first);
   const [preview, setPreview] = useState<ImportResult | null>(null);
   const rows = useMemo(() => parseZips(text), [text]);
@@ -657,8 +677,10 @@ function ImportPanel({ m, busy, run, first, onDone }: { m: TMap; busy: boolean; 
     >
       <SettingRow label="Zip codes" hint="Paste zips (one per line or separated by commas), or a table with a header row: zip, territory, and optionally city, county, state. A territory column sends each zip to the territory it names, and creates the ones the map lacks.">
         <textarea rows={8} value={text} autoFocus placeholder={'94110\n94112\n94114'} onChange={(e) => setText(e.target.value)} />
-        <input type="file" accept=".csv,.tsv,.txt,text/csv,text/plain" aria-label="Upload a CSV file"
-          onChange={(e) => { const f = e.target.files?.[0]; if (f) void f.text().then(setText); }} />
+        <div className="terr-upload-line">
+          <CsvButton label="Upload a CSV" onText={(file, t) => { setText(t); setFile(file); }} />
+          {file && <span className="muted small">{file}, {count(rows.length, 'zip')} read. Nothing is saved until you press Check, then Save.</span>}
+        </div>
       </SettingRow>
       <SettingRow label="Territory" hint={named ? 'Leave empty to use the territory column.' : 'Every zip above goes to this territory.'}>
         <Select aria-label="Territory" value={territory} onChange={setTerritory}
@@ -684,7 +706,11 @@ function Counties({ m, busy, run, refresh, picked }: { m: TMap; busy: boolean; r
   const [rows, setRows] = useState<CountyRow[] | null>(null);
   const [adding, setAdding] = useState<{ name: string; state: string; territory: string } | null>(null);
   const [search, setSearch, settled] = useUrlSearch();
+  // rows picked for removal, by "state|name"
+  const [chosen, setChosen] = useState<Set<string>>(new Set());
+  const keyOf = (c: CountyRow) => `${c.state}|${c.name}`;
   const load = useCallback(() => {
+    setChosen(new Set());
     api<{ results: CountyRow[] }>('GET', `/v1/territory-maps/${m.id}/counties`).then((r) => setRows(r.results)).catch(() => setRows([]));
   }, [m.id]);
   useEffect(load, [load, m]);
@@ -701,6 +727,16 @@ function Counties({ m, busy, run, refresh, picked }: { m: TMap; busy: boolean; r
   }
   const q = settled.toLowerCase();
   const shown = (rows ?? []).filter((c) => !q || `${c.name} ${c.state} ${c.territory}`.toLowerCase().includes(q));
+  // only rows in view can be picked or removed
+  const picks = shown.filter((c) => chosen.has(keyOf(c)));
+  const all = shown.length > 0 && picks.length === shown.length;
+  async function removePicked() {
+    const n = picks.length;
+    const ok = await confirmDialog(`${n === 1 ? `${picks[0].name}, ${picks[0].state} comes` : `${n.toLocaleString()} counties come`} off the map. Leads from ${n === 1 ? 'it' : 'them'} then go to Everywhere else.`,
+      { title: 'Remove from the map?', confirmLabel: `Remove ${n.toLocaleString()}`, danger: true });
+    if (!ok) return;
+    if (await run(() => api('POST', `/v1/territory-maps/${m.id}/counties/remove`, { counties: picks.map((c) => ({ name: c.name, state: c.state })) }), `${n.toLocaleString()} removed`)) { load(); refresh(); }
+  }
 
   return (
     <SettingsSection
@@ -727,16 +763,23 @@ function Counties({ m, busy, run, refresh, picked }: { m: TMap; busy: boolean; r
       )}
       <div className="settings-toolbar">
         <input type="search" aria-label="Search counties" placeholder="Search county, state or territory" value={search} onChange={(e) => setSearch(e.target.value)} />
+        {picks.length > 0 && <button className="btn" disabled={busy} onClick={removePicked}><Trash2 size={14} /> Remove {picks.length.toLocaleString()}</button>}
       </div>
       {!rows && <Loading />}
       {rows && shown.length === 0 && <EmptyState compact title={q ? 'No counties match' : 'No counties yet'}>{q ? 'Try another search.' : 'Pick a territory and click its counties on the map, or add one here.'}</EmptyState>}
       {rows && shown.length > 0 && (
         <div className="rot-table">
           <table className="grid">
-            <thead><tr><th>County</th><th>State</th><th>Territory</th><th /></tr></thead>
+            <thead><tr>
+              <th className="pick-cell"><input type="checkbox" aria-label="Select every county shown" checked={all}
+                onChange={(e) => setChosen(e.target.checked ? new Set(shown.map(keyOf)) : new Set())} /></th>
+              <th>County</th><th>State</th><th>Territory</th><th />
+            </tr></thead>
             <tbody>
               {shown.map((c) => (
-                <tr key={`${c.state}|${c.name}`}>
+                <tr key={keyOf(c)}>
+                  <td className="pick-cell"><input type="checkbox" aria-label={`Select ${c.name}, ${c.state}`} checked={chosen.has(keyOf(c))}
+                    onChange={(e) => setChosen((s) => { const n = new Set(s); if (e.target.checked) n.add(keyOf(c)); else n.delete(keyOf(c)); return n; })} /></td>
                   <td>{c.name}</td><td>{c.state}</td><td>{c.territory}</td>
                   <td className="rot-actions"><button className="btn small ghost danger-text" disabled={busy} aria-label={`Remove ${c.name}`} title="Remove" onClick={() => remove(c)}><Trash2 size={14} /></button></td>
                 </tr>
@@ -1003,25 +1046,50 @@ function MapSettings({ m, busy, run, onChange, onArchived }: { m: TMap; busy: bo
 // What the CRM knows about zips in general: where each one is. The lasso on
 // the map can only pick zips listed here.
 function ZipReference({ busy, run }: { busy: boolean; run: Run }) {
-  const [text, setText] = useState('');
-  const [known, setKnown] = useState<{ zips: number; with_county: number } | null>(null);
-  const rows = useMemo(() => parseZips(text), [text]);
-  async function save() {
-    const out = await run(() => api<{ rows: number; reference: { zips: number; with_county: number } }>('POST', '/v1/zip-reference', { rows }), 'Zip data saved');
-    if (out) { setKnown(out.reference); setText(''); }
+  // what the last upload did, shown under the button until the next one
+  const [result, setResult] = useState<{ ok: true; file: string; rows: number; known: number } | { ok: false; text: string } | null>(null);
+  const [saving, setSaving] = useState<number | null>(null);
+  // a chosen file is saved straight away: the upload only ever adds to what is known
+  async function upload(file: string, text: string) {
+    const rows = parseZips(text);
+    if (rows.length === 0) {
+      setResult({ ok: false, text: `No zips were found in ${file}. It needs a header row with the columns zip, lat and lng.` });
+      return;
+    }
+    setResult(null);
+    setSaving(rows.length);
+    const out = await run(() => api<{ rows: number; reference: { zips: number; with_county: number } }>('POST', '/v1/zip-reference', { rows }), `${count(rows.length, 'zip')} saved`);
+    setSaving(null);
+    setResult(out ? { ok: true, file, rows: out.rows, known: out.reference.zips } : { ok: false, text: `${file} was not saved. The reason is at the top of the page.` });
   }
   return (
     <SettingsSection
       title="Zip data"
       description="The lasso on the map picks zips by where they are, so the CRM needs a table of zips with the point at the centre of each. Upload one for the states you work in, with the columns zip, lat and lng (city, county and state are optional, and fill in addresses). Clicking zips one at a time works without it. It is shared by every territory map."
     >
-      <SettingRow label="Upload a table" hint="A CSV with a header row. Nothing is put on a map, and what is already known about a zip is kept where the table says nothing.">
-        <input type="file" accept=".csv,.tsv,.txt,text/csv,text/plain" aria-label="Upload a zip data CSV"
-          onChange={(e) => { const f = e.target.files?.[0]; if (f) void f.text().then(setText); e.target.value = ''; }} />
-        {rows.length > 0 && <p className="muted small">{rows.length.toLocaleString()} zips read.</p>}
-        {known && <p className="muted small">The CRM now knows {known.zips.toLocaleString()} zips.</p>}
+      <SettingRow label="Upload a table" hint="A CSV with a header row. It is saved as soon as you choose it. Nothing is put on a map, and what is already known about a zip is kept where the table says nothing.">
+        <CsvButton label={saving !== null ? `Saving ${count(saving, 'zip')}…` : 'Upload a CSV'} disabled={busy || saving !== null} primary onText={upload} />
+        {result?.ok && (
+          <p className="terr-upload-done" role="status">
+            <CheckCircle2 size={16} aria-hidden />
+            <span><strong>{count(result.rows, 'zip')} saved</strong> from {result.file}. The CRM now knows {count(result.known, 'zip')}, and the lasso can pick from all of them.</span>
+          </p>
+        )}
+        {result && !result.ok && <p className="rot-warn small" role="alert">{result.text}</p>}
       </SettingRow>
-      <div className="actions"><button className="btn primary" disabled={busy || rows.length === 0} onClick={save}>Save zip data</button></div>
     </SettingsSection>
+  );
+}
+
+// A file picker drawn as one of the app's buttons (the browser's own "Choose
+// File" control is hidden). Answers the file's name and its text.
+function CsvButton({ label, disabled, primary, onText }: { label: string; disabled?: boolean; primary?: boolean; onText: (file: string, text: string) => void }) {
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <>
+      <input ref={input} type="file" hidden accept=".csv,.tsv,.txt,text/csv,text/plain"
+        onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void f.text().then((t) => onText(f.name, t)); }} />
+      <button className={`btn${primary ? ' primary' : ''}`} type="button" disabled={disabled} onClick={() => input.current?.click()}><Upload size={14} /> {label}</button>
+    </>
   );
 }

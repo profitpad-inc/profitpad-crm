@@ -29,7 +29,7 @@ type G = any;
 interface MapConfig { browser_key: string | null; map_id: string | null; geocoding: boolean }
 interface GeoZip { zip: string; territory_id: number; place_id: string | null; lat: number | null; lng: number | null; city: string | null; state: string | null }
 interface GeoCounty { name: string; state: string; territory_id: number; place_id: string | null; lat: number | null; lng: number | null }
-interface Geo { unit: 'zip' | 'county'; zips: GeoZip[]; counties: GeoCounty[]; unlocated: number; zip_points: number }
+interface Geo { unit: 'zip' | 'county'; zips: GeoZip[]; counties: GeoCounty[]; unlocated: number; to_locate: number; zip_points: number }
 interface LassoZip { zip: string; lat: number; lng: number; place_id: string | null; territory_id: number | null }
 // owner: who gets the territory's leads, in a few words, for the hover card
 export interface MapTerritory { id: number; name: string; color: string | null; owner: string | null }
@@ -83,7 +83,8 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [finding, setFinding] = useState<string | null>(null);
+  const [finding, setFinding] = useState<number | null>(null);
+  const [outlineError, setOutlineError] = useState<string | null>(null);
   const [zoom, setZoom] = useState(4);
   const [version, setVersion] = useState(0);
   // the lasso: on, the loop being dragged (pixels in the map box), and what it caught
@@ -470,26 +471,35 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
   }
 
   // Google's outline for each zip that has none yet, a batch at a time
-  async function findOutlines() {
-    setError(null);
-    setBusy(true);
+  // Outlines: a zip added by the lasso or an import has a point but not yet
+  // Google's id for its outline, so it shows as a dot. The map asks Geocoding
+  // for those by itself, a batch at a time, and fills the shapes in as they
+  // come. It never blocks the map; after an error it waits for a click.
+  const drawing = useRef(false);
+  const findOutlines = useCallback(async () => {
+    if (drawing.current) return;
+    drawing.current = true;
+    setOutlineError(null);
     try {
-      let unknown = 0;
       for (let i = 0; i < 500; i++) {
         const out = await api<{ located: number; unknown: string[]; remaining: number }>('POST', `/v1/territory-maps/${mapId}/locate`, {});
-        unknown += out.unknown.length;
-        setFinding(`${out.remaining.toLocaleString()} left`);
-        if (!out.remaining || out.located + out.unknown.length === 0) break;
+        setFinding(out.remaining);
+        await loadGeo();
+        if (!out.remaining) break;
+        if (out.located + out.unknown.length === 0) throw new Error('the lookup stopped before it finished.');
       }
-      await loadGeo();
-      toast(unknown ? `Done. Google does not know ${plural(unknown, 'zip')}.` : 'Done');
     } catch (e) {
-      setError((e as Error).message);
+      setOutlineError((e as Error).message);
     } finally {
       setFinding(null);
-      setBusy(false);
+      drawing.current = false;
     }
-  }
+  }, [mapId, loadGeo]);
+  const toLocate = geo?.to_locate ?? 0;
+  const canLocate = canEdit && unit === 'zip' && !!config?.geocoding;
+  useEffect(() => {
+    if (canLocate && toLocate > 0 && !outlineError) void findOutlines();
+  }, [canLocate, toLocate, outlineError, findOutlines]);
 
   if (!config && !error) return <Loading />;
   if (config && !ready) {
@@ -572,14 +582,16 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
         )}
       </div>
 
-      {canEdit && unit === 'zip' && geo && geo.unlocated > 0 && (
-        <p className="terr-foot muted small">
-          {plural(geo.unlocated, 'zip')} on this map {geo.unlocated === 1 ? 'has' : 'have'} no outline yet, so {geo.unlocated === 1 ? 'it shows' : 'they show'} as a dot, or not at all.{' '}
-          {config?.geocoding && (
-            <button className="btn small" type="button" disabled={busy} onClick={findOutlines} title="Asks Google Geocoding where each zip is, once per zip. Google bills each lookup.">
-              <LocateFixed size={13} /> {finding ?? 'Look up their outlines'}
-            </button>
-          )}
+      {unit === 'zip' && geo && geo.unlocated > 0 && (
+        <p className="terr-foot muted small" aria-live="polite">
+          {finding !== null || (canLocate && toLocate > 0 && !outlineError)
+            ? <>Drawing zip outlines{finding !== null ? `, ${finding.toLocaleString()} left` : ''}. Until a zip has its outline it shows as a dot.</>
+            : outlineError
+              ? <>{plural(geo.unlocated, 'zip')} still {geo.unlocated === 1 ? 'shows' : 'show'} as a dot: {outlineError}{' '}
+                  <button className="btn small" type="button" onClick={() => setOutlineError(null)}><LocateFixed size={13} /> Try again</button></>
+              : toLocate > 0
+                ? <>{plural(geo.unlocated, 'zip')} on this map {geo.unlocated === 1 ? 'has' : 'have'} no outline yet, so {geo.unlocated === 1 ? 'it shows' : 'they show'} as a dot, or not at all.</>
+                : <>Google has no outline for {plural(geo.unlocated, 'zip')} on this map (often PO box zips), so {geo.unlocated === 1 ? 'it shows' : 'they show'} as a dot, or not at all. {geo.unlocated === 1 ? 'It still routes' : 'They still route'} leads.</>}
         </p>
       )}
     </div>
