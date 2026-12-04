@@ -8,12 +8,19 @@
   .form-builder .ed-add { flex: 1 1 auto; width: 100%; }
 }
 
-/* Move up, Move down and Remove reach a 36px touch target on touch screens,
+/* Move up, Move down and Remove reach a 30px touch target on touch screens,
    with a little space between them so a slip does not remove a field */
 @media (pointer: coarse), (max-width: 600px) {
   .form-builder .ed-item-actions { gap: 4px; }
-  .form-builder .ed-item-actions .icon-btn { min-width: 36px; min-height: 36px; }
+  .form-builder .ed-item-actions .icon-btn { min-width: 30px; min-height: 30px; }
 }
 
 /* a field the builder cannot read (no key, no type, or a property that is gone) */
 .form-builder .ed-item.broken .ed-item-label { font-style: italic; }
+
+/* the head of an address's fields: its name and a switch per part (FormBuilder AddressBlockHead) */
+.form-builder .ed-address-block { border-top: 1px solid var(--hairline); padding: 10px 12px; background: var(--surface); display: flex; flex-direction: column; gap: 8px; }
+.form-builder .ed-address-block:first-child { border-top: 0; border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
+.form-builder .ed-address-head { display: flex; flex-direction: column; gap: 1px; }
+.form-builder .ed-address-parts { display: flex; flex-wrap: wrap; gap: 6px 16px; }
+.form-builder .ed-address-parts label { display: inline-flex; align-items: center; gap: 6px; font-size: 13.5px; }

@@ -17,6 +17,10 @@ Each property is a real, typed column on `crm.<object code>`. Options are stored
 
 Empty string and `null` both clear a value.
 
+## Addresses
+
+An address is not a property type. Each part is its own property (contacts and companies: `address_street_1`, `address_street_2`, `address_city`, `address_province` and `address_country` as single-value dropdowns, `address_postalcode`, and `address_county` from migration 0196), so filters, reports, territories, imports and the API read and write the parts one by one. An **address group** (Settings > Google Maps, `auth.address_settings.groups`, defaults in `api/src/address.ts`) ties the parts together, with an optional name ("Address" when left out). The CRM shows and edits each group as one Address field (`web/src/components/AddressField.tsx`): one block on record pages and in the create panel, one "Address" column in tables (view column `{"type": "address", "street": "<street property>"}`), and one block of questions on forms, where the creator switches on only the parts to ask for. The MCP's `describe_object` lists an object's groups under `addresses`.
+
 Every type also takes `phi` (boolean, migration 0177): health information. On a computer the CRM shows the value hidden until someone points at it or focuses it; pointing at one shows every PHI value on the page, and the Show PHI button on record pages and tables shows them all for 60 seconds. On touch screens it shows normally (`PhiValue` in `web/src/lib/display.tsx`, `web/src/lib/phi-reveal.ts`). It changes display only; who may read the property is still set by roles and hidden properties.
 
 ## text

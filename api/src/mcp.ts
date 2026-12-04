@@ -1,3 +1,4 @@
+import { addressGroups } from './address.js';
 import { Readable } from 'node:stream';
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -236,7 +237,7 @@ export function buildServer(p: Principal, icons: { src: string; mimeType: string
 
   server.registerTool('describe_object', {
     title: 'Describe object',
-    description: "Lists an object's properties: api_name, label, type, whether you can write it, and dropdown values. schema_version goes up with every schema change in the CRM (compare it with an earlier answer to know whether to look again); recent_renames lists properties renamed in the last 30 days (old api_name to new), the usual cause of an unknown column or property error.",
+    description: "Lists an object's properties: api_name, label, type, whether you can write it, and dropdown values. schema_version goes up with every schema change in the CRM (compare it with an earlier answer to know whether to look again); recent_renames lists properties renamed in the last 30 days (old api_name to new), the usual cause of an unknown column or property error. addresses lists the object's addresses: each is one Address field in the CRM made of separate properties (street_1, street_2, city, province, postal_code, county, country, by api_name); read and write those properties one by one.",
     inputSchema: z.object({ object: objectArg }),
     annotations: { readOnlyHint: true }
   }, async ({ object }) => run(async () => {
@@ -251,6 +252,9 @@ export function buildServer(p: Principal, icons: { src: string; mimeType: string
     const renames = changes
       .filter((c) => c.action === 'rename_property' && new Date(c.changed_at).getTime() > since && obj.byName.has(String(c.details.api_name).toLowerCase()))
       .map((c) => ({ from: c.details.previous_api_name, to: c.details.api_name, at: c.changed_at }));
+    // address groups (Settings > Google Maps): parts the CRM shows and edits as one Address field
+    const addresses = (await addressGroups().catch(() => [])).filter((g) => g.object === obj.api_name)
+      .map(({ object: _o, label, ...parts }) => ({ label: label ?? 'Address', parts }));
     return {
       api_name: obj.api_name,
       schema_version: reg.version,
@@ -263,6 +267,7 @@ export function buildServer(p: Principal, icons: { src: string; mimeType: string
       ...(obj.system_associations.length ? { associated_only_by_crm: obj.system_associations } : {}),
       ...(FEATURE_ASSOCIATIONS[obj.api_name] ? { how_associated: FEATURE_ASSOCIATIONS[obj.api_name] } : {}),
       search_properties: obj.search_properties,
+      ...(addresses.length ? { addresses } : {}),
       properties: visibleProperties(obj, p).map((pr) => ({
         api_name: pr.api_name,
         label: pr.label,

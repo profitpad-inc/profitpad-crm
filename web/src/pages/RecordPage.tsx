@@ -8,7 +8,8 @@ import { api, ApiError, can, getAssociationLabels, getSchema, type AssociationLa
 import { useApp } from '../lib/app-context';
 import { displayName, displayPhone, displayValue, formatValue, initials, isButton, mailtoHref, nameProperties, objectIcon, PhiValue, plainDisplayValue, recordName, isUrlDisplay, shortDate, telHref } from '../lib/display';
 import { Menu, Modal, PropertyInput, fromInput, inputProblem, isEditable, toInput } from '../components/ui';
-import { GROUP_ORDER, addressText, useAddressGroups, withAddressesTogether, type AddressGroup } from '../components/AddressInput';
+import { GROUP_ORDER, addressText, groupLabel, groupMembers, useAddressGroups, withAddressesTogether, type AddressGroup } from '../components/AddressInput';
+import { AddressEditor, AddressView, groupProperties } from '../components/AddressField';
 import { PublicLinkCard } from '../components/PublicLinkCard';
 import { QuoteTemplateCard } from '../components/QuoteTemplateCard';
 import { QuoteSigningCard } from '../components/QuoteSigningCard';
@@ -1267,7 +1268,19 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
     .map((sec) => ({ ...sec, list: sec.props.map((n) => shown.find((p) => p.api_name === n)).filter((p): p is Property => !!p) }))
     .filter((sec) => sec.list.length > 0);
   const inSection = new Set(extraSections.flatMap((sec) => sec.list.map((p) => p.api_name)));
-  const main = aboutOrder(schema.api_name, withAddressesTogether(shown.filter((p) => (!p.is_base || p.api_name === 'name') && !inSection.has(p.api_name)), addressGroups));
+  const mainAll = aboutOrder(schema.api_name, withAddressesTogether(shown.filter((p) => (!p.is_base || p.api_name === 'name') && !inSection.has(p.api_name)), addressGroups));
+  // an address group with two or more parts here is one Address row, where
+  // its first part was (components/AddressField.tsx)
+  const addressRows = new Map<string, AddressGroup>();
+  const otherParts = new Set<string>();
+  for (const g of addressGroups) {
+    const names = groupMembers(g).filter((n) => mainAll.some((p) => p.api_name === n));
+    if (names.length < 2) continue;
+    const first = mainAll.find((p) => names.includes(p.api_name))!.api_name;
+    addressRows.set(first, g);
+    for (const n of names) if (n !== first) otherParts.add(n);
+  }
+  const main = mainAll.filter((p) => !otherParts.has(p.api_name));
   const system = shown.filter((p) => p.is_base && p.api_name !== 'name');
   // without edit access (the role, or this record only through a read-only
   // sharing rule) every property is locked, like a calculation; a save's
@@ -1279,6 +1292,11 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
   const editable = (p: Property) => canEdit && isEditable(p) && !locked(p);
 
   function start(p: Property) {
+    const g = addressRows.get(p.api_name);
+    if (g) {
+      startAddress(g);
+      return;
+    }
     if (!editable(p)) return;
     if (isHtml(p)) {
       setHtmlEditing(p);
@@ -1347,6 +1365,66 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
       setFocusEditor(isMultiType(p));
     }
   }
+
+  // ---- an address group as one row ----
+  const [addressDraft, setAddressDraft] = useState<Record<string, string>>({});
+  const addressStart = useRef('');
+  const addressKey = (g: AddressGroup) => `address:${g.street_1}`;
+  const addressInputs = (g: AddressGroup) => Object.fromEntries(groupProperties(g, schema.properties).map((p) => [p.api_name, toInput(p, record.properties[p.api_name])]));
+  function startAddress(g: AddressGroup) {
+    const key = addressKey(g);
+    if (editing === key || !groupProperties(g, schema.properties).some(editable)) return;
+    const values = addressInputs(g);
+    cancelled.current = null;
+    setAddressDraft(values);
+    addressStart.current = JSON.stringify(values);
+    setEditing(key);
+    setFocusEditor(true);
+    setError(null);
+  }
+  // only the parts that changed are sent, in one save
+  async function saveAddress(g: AddressGroup) {
+    const key = addressKey(g);
+    if (editing !== key) return;
+    const properties: Record<string, unknown> = {};
+    for (const p of groupProperties(g, schema.properties)) {
+      if (!editable(p)) continue;
+      const text = addressDraft[p.api_name] ?? '';
+      const problem = inputProblem(p, text);
+      if (problem) {
+        setError({ property: key, message: `${p.label}: ${problem}`, failed: '' });
+        return;
+      }
+      const v = fromInput(p, text);
+      if (JSON.stringify(v) !== JSON.stringify(record.properties[p.api_name] ?? null)) properties[p.api_name] = v;
+    }
+    if (Object.keys(properties).length === 0) {
+      setEditing(null);
+      setError(null);
+      return;
+    }
+    try {
+      onSaved(await api<CrmRecord>('PATCH', `/v1/objects/${schema.api_name}/${record.id}`, { properties }));
+      setEditing(null);
+      setError(null);
+      toast('Address saved');
+    } catch (err) {
+      setError({ property: key, message: (err as Error).message, failed: '' });
+      setFocusEditor(false);
+    }
+  }
+  const editingAddress = editing?.startsWith('address:') ? editing : null;
+  useEffect(() => {
+    if (!editingAddress) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        setEditing(null);
+        setError(null);
+      }
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [editingAddress]);
 
   // A picked address (Settings → Address autocomplete): the street and the
   // rest of its group are saved together.
@@ -1466,7 +1544,10 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
           {key === 'main' && canEdit && lock?.props === 'all' && <span className="push-right" title={lock.reason}><StatusPill tone="off">Locked</StatusPill></span>}
           {!open && <span className="prop-section-count">{props.length}</span>}
         </button>
-        {open && <div className="prop-section-body">{props.map((p) => row(p, key === 'main' && canEdit))}</div>}
+        {open && <div className="prop-section-body">{props.map((p) => {
+          const g = addressRows.get(p.api_name);
+          return g ? addressRow(g, p) : row(p, key === 'main' && canEdit);
+        })}</div>}
       </section>
     );
   };
@@ -1477,6 +1558,54 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
       <button className="btn small" onClick={() => commit(p)} disabled={JSON.stringify(fromInput(p, draft)) === startValue.current}>Save</button>
     </div>
   );
+
+  const addressRow = (g: AddressGroup, first: Property) => {
+    const key = addressKey(g);
+    const label = groupLabel(g);
+    const parts = groupProperties(g, schema.properties);
+    const canChange = parts.some(editable);
+    const isEditing = editing === key;
+    const read = (name: string) => {
+      const prop = parts.find((x) => x.api_name === name);
+      return prop ? formatValue(prop, record.properties[name]) : '';
+    };
+    const actions = (
+      <div className="prop-edit-actions">
+        <button className="btn small ghost" onClick={() => { setEditing(null); setError(null); }}>Cancel</button>
+        <button className="btn small" onClick={() => void saveAddress(g)} disabled={JSON.stringify(addressDraft) === addressStart.current}>Save</button>
+      </div>
+    );
+    return (
+      <div key={key} className={`prop-row address-row${canChange ? ' editable' : ''}${isEditing ? ' editing' : ''}${parts.some((p) => flash?.has(p.api_name)) && !isEditing ? ' live-changed' : ''}`} onMouseDown={press(first)}>
+        <div className="prop-label">
+          <span>{label}</span>
+          {!isEditing && (
+            <span className="prop-tools" onClick={(e) => e.stopPropagation()}>
+              {canChange && (
+                <button type="button" className="prop-tool" onClick={() => startAddress(g)} aria-label={`Edit ${label}`} title="Edit"><Pencil size={13} /></button>
+              )}
+              {fullAddress(g) !== '' && (
+                <button type="button" className="prop-tool" onClick={() => void copyAddress(g)} aria-label={`Copy ${label}`} title="Copy"><Copy size={13} /></button>
+              )}
+            </span>
+          )}
+          {isMobile && isEditing && actions}
+          {!canChange && canEdit && <Lock className="prop-lock" size={12} aria-label="Read only" />}
+        </div>
+        {isEditing ? (
+          <div className="prop-edit" onClick={(e) => e.stopPropagation()}>
+            <AddressEditor object={schema.api_name} group={g} properties={schema.properties} values={addressDraft} autoFocus={focusEditor} canEdit={editable}
+              onChange={(v) => { setAddressDraft(v); if (error?.property === key) setError(null); }}
+              onEnter={() => void saveAddress(g)} />
+            {!isMobile && actions}
+          </div>
+        ) : (
+          <div className="prop-value"><AddressView group={g} read={read} empty={<EmptyValue />} /></div>
+        )}
+        {error?.property === key && <div className="error prop-error" role="alert">{linkOtherRecord(error.message, schema.api_name)}</div>}
+      </div>
+    );
+  };
 
   // showLock: mark properties nobody can edit here (calculations, read-only),
   // in the main section only; System is all set by the CRM

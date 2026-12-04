@@ -5,7 +5,7 @@ import { useApp } from '../lib/app-context';
 import { confirmDialog } from '../components/confirm';
 import { EmptyState, SaveBar, SavedSecret, SettingRow, SettingsPage, SettingsSection, TableSkeleton } from '../components/settings';
 import { Select } from '../components/Select';
-import { reloadAddressConfig, type AddressGroup } from '../components/AddressInput';
+import { reloadAddressConfig, type AddressGroup, type GroupPart } from '../components/AddressInput';
 import '../settings-access.css';
 
 // Settings → Google Maps (admins; the page's address is still
@@ -31,12 +31,13 @@ interface State {
 
 interface Draft { enabled: boolean; countries: string; groups: AddressGroup[]; defaults: boolean; mapsKey: string; mapId: string }
 
-const PARTS: { key: keyof Omit<AddressGroup, 'object'>; label: string; choice?: boolean }[] = [
+const PARTS: { key: GroupPart; label: string; choice?: boolean }[] = [
   { key: 'street_1', label: 'Street (suggests addresses)' },
   { key: 'street_2', label: 'Street 2 (unit, suite)' },
   { key: 'city', label: 'City' },
   { key: 'province', label: 'State/Province', choice: true },
   { key: 'postal_code', label: 'Zip/Postal code' },
+  { key: 'county', label: 'County (optional)' },
   { key: 'country', label: 'Country', choice: true }
 ];
 
@@ -181,7 +182,7 @@ export function AddressSettings() {
 
       <SettingsSection
         title="Address groups"
-        description="Each group is one address on one object: the street property that suggests addresses, and the properties a picked address fills. Leave a part empty to skip it."
+        description="Each group is one address on one object, shown and edited as one Address field on record pages, tables and forms: the street property that suggests addresses, and the properties a picked address fills. Leave a part empty to skip it."
         actions={
           <>
             {!draft.defaults && (
@@ -217,6 +218,13 @@ export function AddressSettings() {
                         options={[{ value: '', label: 'Choose an object' }, ...objects.map((o) => ({ value: o.api_name, label: o.label_plural }))]}
                       />
                     </label>
+                    {g.object && (
+                      <label className="field">
+                        <span>Name</span>
+                        <input value={g.label ?? ''} placeholder="Address" maxLength={60} aria-label="Name of this address"
+                          onChange={(e) => setGroup(i, { ...g, label: e.target.value || undefined })} />
+                      </label>
+                    )}
                     <button className="btn ghost icon" aria-label="Remove this address group" title="Remove" onClick={() => setDraft({ ...draft, defaults: false, groups: draft.groups.filter((_, j) => j !== i) })}>
                       <Trash2 size={16} />
                     </button>

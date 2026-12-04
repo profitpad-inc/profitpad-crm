@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from 'react';
 import { ArrowDownToLine, ArrowUpToLine, GripVertical, Search, X } from 'lucide-react';
 import type { AssociationLabel, Column, ObjectDef, ObjectSummary } from '../lib/api';
 import { useApp } from '../lib/app-context';
+import { groupLabel, groupMembers, useAddressGroups } from './AddressInput';
 import { Modal } from './ui';
 
 // Column header for an association column: "Companies" for every association with
@@ -27,13 +28,17 @@ export function moveTo<T>(list: T[], from: number, to: number): T[] {
   return next;
 }
 
-const key = (c: Column) => (c.type === 'property' ? `p:${c.property}` : `a:${c.object}:${c.label_id ?? ''}`);
+const key = (c: Column) => (c.type === 'property' ? `p:${c.property}` : c.type === 'address' ? `ad:${c.street}` : `a:${c.object}:${c.label_id ?? ''}`);
 
-// propertiesOnly: no association columns (a list's members table)
-export function ColumnPicker({ schema, labels, columns, onClose, onSave, propertiesOnly }: {
+// propertiesOnly: no association columns (a list's members table).
+// addresses: each address group is offered as one Address column, first
+// (an object table); its parts stay on offer as their own columns too.
+export function ColumnPicker({ schema, labels, columns, onClose, onSave, propertiesOnly, addresses }: {
   schema: ObjectDef; labels: AssociationLabel[]; columns: Column[]; onClose: () => void; onSave: (c: Column[]) => void; propertiesOnly?: boolean;
+  addresses?: boolean;
 }) {
   const { objects, objectByName } = useApp();
+  const groups = useAddressGroups(addresses ? schema.api_name : undefined);
   const [selected, setSelected] = useState<Column[]>(columns);
   const [filter, setFilter] = useState('');
   const dragFrom = useRef<number | null>(null);
@@ -43,6 +48,9 @@ export function ColumnPicker({ schema, labels, columns, onClose, onSave, propert
     const props: { column: Column; label: string; group: string }[] = schema.properties
       .filter((p) => p.record_status === 'active' && p.api_name !== 'object_type_id' && p.api_name !== 'merged_ids')
       .map((p) => ({ column: { type: 'property', property: p.api_name } as Column, label: p.label, group: 'Properties' }));
+    const addressCols = groups
+      .filter((g) => groupMembers(g).filter((n) => schema.properties.some((p) => p.api_name === n && p.record_status === 'active')).length >= 2)
+      .map((g) => ({ column: { type: 'address', street: g.street_1 } as Column, label: `${groupLabel(g)} (all parts)`, group: 'Properties' }));
     const assoc: { column: Column; label: string; group: string }[] = [];
     for (const other of propertiesOnly ? [] : objects) {
       if (!schema.associates_with.includes(other.api_name)) continue;
@@ -56,8 +64,8 @@ export function ColumnPicker({ schema, labels, columns, onClose, onSave, propert
         assoc.push({ column: c, label: `${other.label_plural}: ${associationColumnLabel(c, other, labels, schema.api_name, objectByName)}`, group: 'Associations' });
       }
     }
-    return [...props, ...assoc];
-  }, [schema, labels, objects, objectByName, propertiesOnly]);
+    return [...addressCols, ...props, ...assoc];
+  }, [schema, labels, objects, objectByName, propertiesOnly, groups]);
 
   const chosen = new Set(selected.map(key));
   const labelOf = (c: Column) => available.find((a) => key(a.column) === key(c))?.label ?? key(c);

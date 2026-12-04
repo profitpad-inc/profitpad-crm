@@ -462,25 +462,30 @@ function unitText(s: string): string {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
-// The group's address in two lines, e.g.
-//   51 Trolley Cres. Unit 607
-//   Toronto, ON, M5A 0E9, Canada
-// Empty parts are skipped.
-export function addressText(group: AddressGroup, read: (property: string) => string): string {
+// The street line and the city line of a group's address.
+export function addressLines(group: AddressGroup, read: (property: string) => string) {
   const part = (k: GroupPart) => (group[k] ? read(group[k]!).trim() : '');
   const street1 = part('street_1');
   const street2 = part('street_2');
   const province = part('province');
-  const line1 = [street1 && shortStreet(street1), street2 && unitText(street2)].filter(Boolean).join(' ');
-  const line2 = [part('city'), REGION_CODES[province.toLowerCase()] ?? province, part('postal_code').toUpperCase(), part('country')].filter(Boolean).join(', ');
-  return [line1, line2].filter(Boolean).join('\n');
+  return {
+    street: [street1 && shortStreet(street1), street2 && unitText(street2)].filter(Boolean).join(' '),
+    city: [part('city'), REGION_CODES[province.toLowerCase()] ?? province, part('postal_code').toUpperCase(), part('country')].filter(Boolean).join(', '),
+    county: part('county')
+  };
 }
 
-// The address on one line (table cells), county included when set.
+// The group's address in two lines, e.g.
+//   51 Trolley Cres. Unit 607
+//   Toronto, ON, M5A 0E9, Canada
+// Empty parts are skipped. County is left out (it is not part of a mailing address).
+export function addressText(group: AddressGroup, read: (property: string) => string): string {
+  const l = addressLines(group, read);
+  return [l.street, l.city].filter(Boolean).join('\n');
+}
+
+// The address on one line (table cells).
 export function addressLine(group: AddressGroup, read: (property: string) => string): string {
-  const county = group.county ? read(group.county).trim() : '';
-  const [line1 = '', line2 = ''] = addressText(group, read).split('\n');
-  const parts = addressText(group, read).includes('\n') ? [line1, line2] : [line1];
-  if (county) parts.splice(parts.length === 2 ? 1 : parts.length, 0, county);
-  return parts.filter(Boolean).join(', ');
+  const l = addressLines(group, read);
+  return [l.street, l.city].filter(Boolean).join(', ');
 }

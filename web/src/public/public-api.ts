@@ -88,7 +88,7 @@ export interface FormField {
 export interface AddressSuggestion { place_id: string; main: string; secondary: string; label: string }
 export interface PickedAddress {
   street_1: string; street_2: string; city: string; province_code: string; province_name: string;
-  postal_code: string; country_code: string; country_name: string; formatted: string;
+  postal_code: string; county?: string; country_code: string; country_name: string; formatted: string;
 }
 
 export interface PublicForm {
@@ -103,7 +103,10 @@ export interface PublicForm {
   // a form with address lookup: the questions that are parts of one address
   // (by question name). The street box suggests addresses from Google Maps
   // and a picked one fills the others.
-  address_fields?: Record<string, { group: number; part: 'street_1' | 'street_2' | 'city' | 'province' | 'postal_code' | 'country' }>;
+  address_fields?: Record<string, { group: number; part: 'street_1' | 'street_2' | 'city' | 'province' | 'postal_code' | 'county' | 'country' }>;
+  // questions drawn as one Address block (api/src/forms.ts addressBlocksOf):
+  // two or more parts of one address asked in a row, by question name
+  address_blocks?: AddressBlock[];
   // a survey opened from a personal link (?t=): who it is for, the fields it
   // skips (the contact Email), and when they last answered, inside the
   // form's re-survey window
@@ -316,3 +319,5 @@ export function el<K extends keyof HTMLElementTagNameMap>(
   for (const c of children) if (c !== null && c !== undefined && c !== false) node.append(c);
   return node;
 }
+
+export interface AddressBlock { label: string; fields: string[] }

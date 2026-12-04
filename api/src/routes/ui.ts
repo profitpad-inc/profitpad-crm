@@ -507,7 +507,9 @@ async function menuSource(from: unknown): Promise<{ items: unknown; bottom: NavI
 // ---- views -------------------------------------------------------------------
 
 // width: optional column width in pixels, set by resizing the column in the UI
-type Column = ({ type: 'property'; property: string } | { type: 'association'; object: string; label_id: string | null }) & { width?: number };
+// address: an address group's parts shown as one column, named by the group's
+// street property (api/src/address.ts, web/src/components/AddressField.tsx)
+type Column = ({ type: 'property'; property: string } | { type: 'association'; object: string; label_id: string | null } | { type: 'address'; street: string }) & { width?: number };
 
 async function validateColumns(obj: ObjectDef, columns: unknown): Promise<Column[]> {
   if (!Array.isArray(columns) || columns.length > 50) throw badRequest('columns must be an array of at most 50 columns');
@@ -534,8 +536,12 @@ async function validateColumns(obj: ObjectDef, columns: unknown): Promise<Column
         if (rows.length === 0) throw badRequest(`label ${labelId} does not connect ${obj.api_name} and ${other.api_name}`);
       }
       out.push({ type: 'association', object: other.api_name, label_id: labelId, ...width });
+    } else if (c.type === 'address') {
+      const street = getProperty(obj, String(c.street));
+      if (!street) throw badRequest(`unknown property "${String(c.street)}" on ${obj.api_name}`);
+      out.push({ type: 'address', street: street.api_name, ...width });
     } else {
-      throw badRequest('column type must be property or association');
+      throw badRequest('column type must be property, association or address');
     }
   }
   return out;

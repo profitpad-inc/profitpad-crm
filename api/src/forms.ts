@@ -12,7 +12,7 @@ import { isGmailTypo } from './email-typo.js';
 import { MULTI_LABELS, MultiValueError, isMultiType, normalizeLabel } from './multi-values.js';
 import { pool } from './db.js';
 import { bookingKey, loadMap, routeRecord, withoutAutoRouting, type RouteResult } from './territories/service.js';
-import { activeAddressGroups } from './address.js';
+import { activeAddressGroups, addressGroups, type AddressGroup } from './address.js';
 
 // Forms (crm.pc_0052): the `definition` property holds the form as JSON.
 //
@@ -467,12 +467,44 @@ export async function addressFields(def: FormDefinition): Promise<Record<string,
     const found: [string, string][] = [];
     for (const f of def.fields) {
       if (f.hidden || f.from_url || !f.property || f.property.object !== g.object) continue;
-      const part = (['street_1', 'street_2', 'city', 'province', 'postal_code', 'country'] as const).find((p) => g[p] === f.property!.name);
+      const part = (['street_1', 'street_2', 'city', 'province', 'postal_code', 'county', 'country'] as const).find((p) => g[p] === f.property!.name);
       if (part) found.push([f.name, part]);
     }
     if (found.some(([, part]) => part === 'street_1')) for (const [name, part] of found) out[name] = { group: i, part };
   });
   return Object.keys(out).length ? out : null;
+}
+
+// Questions the form page draws as one Address block: two or more asked
+// questions in a row that are parts of the same address group, in the order
+// the form lists them. label: the group's name ("Address" unless renamed in
+// Settings > Google Maps). A form may ask only some parts (just the zip, or
+// city and state); a lone part is drawn as an ordinary question.
+export function addressBlocksOf(def: FormDefinition, groups: AddressGroup[]): { label: string; fields: string[] }[] {
+  const asked = def.fields.filter((f) => !f.hidden && !f.from_url);
+  const groupOf = (f: FormDefinition['fields'][number]) => {
+    if (!f.property) return -1;
+    return groups.findIndex((g) => g.object === f.property!.object &&
+      (['street_1', 'street_2', 'city', 'province', 'postal_code', 'county', 'country'] as const).some((k) => g[k] === f.property!.name));
+  };
+  const out: { label: string; fields: string[] }[] = [];
+  let run: { group: number; fields: string[] } | null = null;
+  const flush = () => {
+    if (run && run.fields.length >= 2) out.push({ label: groups[run.group].label?.trim() || 'Address', fields: run.fields });
+    run = null;
+  };
+  for (const f of asked) {
+    const g = groupOf(f);
+    if (g < 0) { flush(); continue; }
+    if (run && (run as { group: number }).group === g) (run as { fields: string[] }).fields.push(f.name);
+    else { flush(); run = { group: g, fields: [f.name] }; }
+  }
+  flush();
+  return out;
+}
+
+export async function addressBlocks(def: FormDefinition): Promise<{ label: string; fields: string[] }[]> {
+  return addressBlocksOf(def, await addressGroups());
 }
 
 export function publicDefinition({ routing: _routing, address_lookup: _lookup, ...def }: FormDefinition) {

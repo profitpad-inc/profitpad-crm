@@ -1,4 +1,4 @@
-import { el, publicApi, PublicApiError, pageUrlWith, queryParamsFromLocation, type AddressSuggestion, type FormField, type PhoneResult, type PickedAddress, type PublicForm } from './public-api';
+import { el, publicApi, PublicApiError, pageUrlWith, queryParamsFromLocation, type AddressBlock, type AddressSuggestion, type FormField, type PhoneResult, type PickedAddress, type PublicForm } from './public-api';
 import { visibleFields } from './conditions';
 import { CARET, composePhone, loadPhoneRegions, regionForNumber, regionLabel, regionShort, type PhoneRegion } from './phone-regions';
 import { DROPDOWN_CSS, enhanceSelect, type Dropdown } from './dropdown';
@@ -27,6 +27,10 @@ export const FORM_CSS = `
 .pcrm-form form { display: flex; flex-direction: column; gap: 18px; margin: 0; padding: 0; }
 .pcrm-form .pcrm-field { display: flex; flex-direction: column; gap: 6px; border: 0; padding: 0; margin: 0; min-width: 0; }
 .pcrm-form [hidden] { display: none !important; }
+/* one address asked as one question: its parts are lines under the address's name */
+.pcrm-form .pcrm-address { display: flex; flex-direction: column; gap: 10px; border: 0; padding: 0; margin: 0; min-width: 0; }
+.pcrm-form .pcrm-address > legend { display: block; font-weight: 600; font-size: 14px; line-height: 1.4; padding: 0; margin: 0 0 4px; float: none; }
+.pcrm-form .pcrm-address .pcrm-field > .pcrm-label { font-weight: 400; font-size: 13px; color: var(--pcrm-muted); }
 .pcrm-form .pcrm-label { display: block; font-weight: 600; font-size: 14px; line-height: 1.4; padding: 0; margin: 0; color: inherit; float: none; }
 .pcrm-form .pcrm-help { color: var(--pcrm-muted); font-size: 13px; margin-top: -2px; }
 .pcrm-form .pcrm-req { color: #b42318; margin-left: 3px; }
@@ -184,9 +188,26 @@ function generatedField(f: FormField, id: string): HTMLElement {
 }
 
 // The same structure as an HTML string, for the builder's "Customize HTML".
-export function formHtml(def: PublicForm['definition']): string {
+// Fields of one address (blocks) go inside one fieldset with the address's
+// name as its legend, one line per part; everything else stays as it is.
+function withAddressBlocks(fields: FormField[], render: (f: FormField) => HTMLElement, blocks: AddressBlock[] = []): HTMLElement[] {
+  const out: HTMLElement[] = [];
+  let open: { block: AddressBlock; set: HTMLElement } | null = null;
+  for (const f of fields) {
+    const block = blocks.find((b) => b.fields.includes(f.name));
+    if (!block) { open = null; out.push(render(f)); continue; }
+    if (!open || open.block !== block) {
+      open = { block, set: el('fieldset', { class: 'pcrm-address' }, el('legend', {}, block.label)) };
+      out.push(open.set);
+    }
+    open.set.append(render(f));
+  }
+  return out;
+}
+
+export function formHtml(def: PublicForm['definition'], blocks?: AddressBlock[]): string {
   const box = document.createElement('div');
-  const form = el('form', {}, ...def.fields.filter((f) => !f.from_url).map((f) => generatedField(f, `f-${f.name}`)),
+  const form = el('form', {}, ...withAddressBlocks(def.fields.filter((f) => !f.from_url), (f) => generatedField(f, `f-${f.name}`), blocks),
     el('div', { class: 'pcrm-error', 'data-error': '_form' }), el('button', { type: 'submit' }, submitText(def.submit_label)));
   box.append(form);
   return box.innerHTML.replace(/></g, '>\n<');
@@ -328,7 +349,7 @@ export function renderForm(container: HTMLElement, opts: {
     }
     form = found;
   } else {
-    form = el('form', {}, ...asked.map((f) => generatedField(f, `${prefix}-${f.name}`)),
+    form = el('form', {}, ...withAddressBlocks(asked, (f) => generatedField(f, `${prefix}-${f.name}`), opts.form.address_blocks),
       el('div', { class: 'pcrm-error', role: 'alert', 'data-error': '_form' }),
       el('button', { type: 'submit' }, opts.submitLabel ?? submitText(definition.submit_label)));
     container.append(form);
@@ -426,6 +447,7 @@ export function renderForm(container: HTMLElement, opts: {
         else if (p.part === 'street_2') set(f, a.street_2);
         else if (p.part === 'city') set(f, a.city);
         else if (p.part === 'postal_code') set(f, a.postal_code);
+        else if (p.part === 'county') set(f, a.county ?? '');
         else if (p.part === 'province') { set(f, a.province_code); if (isSelect) set(f, a.province_name); }
         else if (p.part === 'country') { if (isSelect) set(f, a.country_code); set(f, a.country_name); }
       }

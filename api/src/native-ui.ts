@@ -120,7 +120,7 @@ export function describeCreateForm(obj: ObjectDef, p: Principal) {
 // the caller sees them, with column labels.
 export async function listConfig(obj: ObjectDef, p: Principal) {
   const views = (await tableViews(p, obj)) as unknown as {
-    id: number; name: string; shared: boolean; columns: { type: string; property?: string; object?: string; label_id?: string | null; width?: number }[]; sorts: unknown;
+    id: number; name: string; shared: boolean; columns: { type: string; property?: string; object?: string; label_id?: string | null; street?: string; width?: number }[]; sorts: unknown;
   }[];
   return {
     object: obj.api_name,
@@ -134,6 +134,9 @@ export async function listConfig(obj: ObjectDef, p: Principal) {
       columns: v.columns.map((c) =>
         c.type === 'property'
           ? { property: c.property, label: labelOf(obj, c.property!), ...(c.width ? { width: c.width } : {}) }
+          : c.type === 'address'
+          // the whole address in one column, by its street property (Settings > Google Maps address groups)
+          ? { address: c.street, label: 'Address', ...(c.width ? { width: c.width } : {}) }
           : { association: c.object, label_id: c.label_id ?? null, ...(c.width ? { width: c.width } : {}) }
       ),
       sorts: v.sorts

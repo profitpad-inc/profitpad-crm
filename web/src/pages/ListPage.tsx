@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { Archive, ChevronLeft, Columns3, Plus, RefreshCw, RotateCcw, Search, Trash2, UserMinus, UserPlus, X } from 'lucide-react';
-import { api, getSchema, type AssociationLabel, type Column, type CrmRecord, type ObjectDef, type SearchResult, type View } from '../lib/api';
+import { api, getSchema, type AssociationLabel, type Column as AnyColumn, type CrmRecord, type ObjectDef, type SearchResult, type View } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { displayName, displayValue, initials, objectIcon } from '../lib/display';
 import {
@@ -22,6 +22,9 @@ import { ColumnPicker, associationColumnLabel } from '../components/ColumnPicker
 import { AssociationCard, ChangeHistory, LedgerDay, PropertyList, byDay, isoLocal, loadAssociated, type Associated } from './RecordPage';
 import '../table.css';
 import '../lists.css';
+
+// a list's members table has property and association columns (no address columns)
+type Column = Exclude<AnyColumn, { type: 'address' }>;
 
 // A list's own page (lists, api/src/lists), not the usual record page:
 //
@@ -507,15 +510,16 @@ function MembersTab({ record, schema, dynamic, archived, waiting, onChanged }: {
 
   useEffect(() => {
     // the Name column already shows first and last name
-    const keep = (c: Column) => (c.type === 'property' ? !!byName.get(c.property) && !['name', 'first_name', 'last_name'].includes(c.property) : !!objectByName.get(c.object));
+    const keep = (c: AnyColumn): c is Column => (c.type === 'property' ? !!byName.get(c.property) && !['name', 'first_name', 'last_name'].includes(c.property) : c.type === 'association' && !!objectByName.get(c.object));
     if (ownColumns) { setColumns(ownColumns.filter(keep)); return; }
     api<{ results: View[] }>('GET', `/v1/ui/views?object=${schema.api_name}`)
       .then((r) => r.results[0]?.columns ?? [])
-      .catch(() => [] as Column[])
+      .catch(() => [] as AnyColumn[])
       .then((cols) => setColumns(cols.filter(keep).slice(0, 5).map((c) => (c.type === 'property' ? { type: 'property', property: c.property } : { type: 'association', object: c.object, label_id: c.label_id }))));
   }, [schema, ownColumns, byName, objectByName]);
 
-  async function saveColumns(cols: Column[]) {
+  async function saveColumns(picked: AnyColumn[]) {
+    const cols = picked.filter((c): c is Column => c.type !== 'address');
     const chosen = cols.filter((c) => !(c.type === 'property' && c.property === 'name'))
       .map((c) => (c.type === 'property' ? { type: 'property', property: c.property } : { type: 'association', object: c.object, label_id: c.label_id }));
     try {

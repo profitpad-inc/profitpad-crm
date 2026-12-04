@@ -11,6 +11,8 @@ import { useLockPageScroll } from '../lib/pin-editor';
 import { useIsMobile } from '../lib/use-mobile';
 import { enterToNext, shiftEnterUp, submitShortcut, SUBMIT_KEYS } from '../lib/field-keys';
 import { Select } from './Select';
+import { groupLabel, groupMembers, useAddressGroups, type AddressGroup } from './AddressInput';
+import { AddressEditor } from './AddressField';
 import { loadTemplateChoices, templateOptions, TEMPLATE_OBJECTS, type TemplateChoice } from '../lib/templates';
 import '../lists.css';
 import '../create-panel.css';
@@ -286,6 +288,18 @@ export function CreateRecordPanel({ object, onClose, onCreated, associations, co
   const noun = object.label_singular.toLowerCase();
   const title = `Create ${noun}`;
   const shown = fields.filter((p) => !(listStatic && p.api_name === 'refresh_schedule'));
+  // an address group with two or more parts in the form is one Address field
+  // where its first part is (components/AddressField.tsx)
+  const addressGroups = useAddressGroups(object.api_name);
+  const addressAt = new Map<string, AddressGroup>();
+  const otherParts = new Set<string>();
+  for (const g of addressGroups) {
+    const names = groupMembers(g).filter((n) => shown.some((p) => p.api_name === n));
+    if (names.length < 2) continue;
+    const first = shown.find((p) => names.includes(p.api_name))!.api_name;
+    addressAt.set(first, g);
+    for (const n of names) if (n !== first) otherParts.add(n);
+  }
   const hasExtras = (copyLines && copyLines.count > 0) || (copyAssociations && copyAssociations.groups.length > 0);
   return (
     <>
@@ -307,7 +321,25 @@ export function CreateRecordPanel({ object, onClose, onCreated, associations, co
       </header>
       <div className="create-panel-body">
         <div className="create-panel-fields">
-          {shown.map((p, i) => (
+          {shown.map((p, i) => otherParts.has(p.api_name) ? null : addressAt.has(p.api_name) ? (() => {
+            const g = addressAt.get(p.api_name)!;
+            const members = groupMembers(g);
+            return (
+              <div key={p.api_name} className={`prop-row address-row${error?.property && members.includes(error.property) ? ' has-error' : ''}`}>
+                <span className="prop-label"><span>{groupLabel(g)}</span></span>
+                <div className="prop-edit">
+                  <AddressEditor compact object={object.api_name} group={g} properties={editable} values={values} autoFocus={i === 0}
+                    onChange={(v) => {
+                      // parts the form doesn't list (county) are saved too once typed or filled
+                      const extra = Object.keys(v).filter((k) => v[k] !== (values[k] ?? '') && !fields.some((f) => f.api_name === k));
+                      setValues(v);
+                      if (extra.length) setFilled((f) => new Set([...f, ...extra]));
+                    }} />
+                </div>
+                {error?.property && members.includes(error.property) && <div className="error prop-error" role="alert">{error.message}</div>}
+              </div>
+            );
+          })() : (
             <label key={p.api_name} className={`prop-row${error?.property === p.api_name ? ' has-error' : ''}`}>
               <span className="prop-label" title={p.description || undefined}>
                 <span>{isMinutes(p.api_name) ? 'Duration (minutes)' : p.label}{required.includes(p.api_name) && <span className="required-mark" aria-label="required"> *</span>}</span>

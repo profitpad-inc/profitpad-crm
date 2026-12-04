@@ -461,6 +461,13 @@ export async function placeAddress(placeId: string, rawSession: unknown): Promis
   }
 }
 
+// Every address group, whether or not suggestions are on (public forms draw
+// each one's questions as one Address block).
+export async function addressGroups(): Promise<AddressGroup[]> {
+  const s = await loadSettings();
+  return liveGroups(s.groups ?? DEFAULT_GROUPS);
+}
+
 // The address groups in use, or none while suggestions are off.
 export async function activeAddressGroups(): Promise<AddressGroup[]> {
   const s = await loadSettings();

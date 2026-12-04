@@ -24,6 +24,8 @@ import { AMOUNT_FIELDS, offerAmountUpdates, parentsOfLines } from '../lib/lines'
 import { FileUploadButton } from '../components/FileUploadButton';
 import { ColumnPicker, associationColumnLabel, moveTo } from '../components/ColumnPicker';
 import { Menu, Modal, PropertyInput, fromInput, inputProblem, isEditable, toInput } from '../components/ui';
+import { addressLine, groupLabel, groupMembers, useAddressGroups, type AddressGroup } from '../components/AddressInput';
+import { AddressEditor, groupProperties } from '../components/AddressField';
 import { EmptyState, EmptyValue, TableSkeleton } from '../components/settings';
 import { Select } from '../components/Select';
 import '../table.css';
@@ -102,6 +104,9 @@ function ObjectTableFor({ object }: { object: string }) {
   // (a campaign's record page links here with one); null while loading
   const campaignChoices = useCampaignChoicesLoading(object === 'contacts' && objectByName.has('email_campaigns'));
   const [columns, setColumns] = useState<Column[]>([]);
+  // address columns: the group each one shows (Settings > Google Maps)
+  const addressGroups = useAddressGroups(object);
+  const groupOfColumn = (c: Column) => (c.type === 'address' ? addressGroups.find((g) => g.street_1 === c.street) : undefined);
   const [sorts, setSorts] = useState<Sort[]>([]);
   // the view's filters, half-made conditions included (the panel's working copy)
   const [filterGroups, setFilterGroups] = useState<FilterGroup[]>([]);
@@ -179,7 +184,8 @@ function ObjectTableFor({ object }: { object: string }) {
   }, [schema]); // eslint-disable-line react-hooks/exhaustive-deps
   const [showColumns, setShowColumns] = useState(false);
   const [viewDialog, setViewDialog] = useState<null | { mode: 'create' | 'rename'; name: string }>(null);
-  const [editing, setEditing] = useState<null | { record: CrmRecord; property: Property; rect: DOMRect }>(null);
+  // group: an address column's whole address is being edited (property is its street)
+  const [editing, setEditing] = useState<null | { record: CrmRecord; property: Property; rect: DOMRect; group?: AddressGroup }>(null);
   const dragFrom = useRef<number | null>(null);
   const [dropAt, setDropAt] = useState<number | null>(null);
   // the column being moved by its grip (tinted, header and cells)
@@ -273,7 +279,8 @@ function ObjectTableFor({ object }: { object: string }) {
   // resizing or reordering columns doesn't fetch the records again.
   const assocKey = [...new Set(columns.filter((c) => c.type === 'association').map((c) => (c as { object: string }).object))].sort().join(',');
   const propKey = schema
-    ? [...new Set(columns.filter((c) => c.type === 'property' && schema.properties.some((p) => p.api_name === c.property)).map((c) => (c as { property: string }).property))].sort().join(',')
+    ? [...new Set(columns.flatMap((c) => c.type === 'property' ? [c.property] : c.type === 'address' ? groupMembers(groupOfColumn(c) ?? { object, street_1: c.street }) : [])
+      .filter((n) => schema.properties.some((p) => p.api_name === n)))].sort().join(',')
     : '';
 
   // schemas of objects shown in association columns (for record names)
@@ -804,9 +811,9 @@ function ObjectTableFor({ object }: { object: string }) {
     );
   }
 
-  function startEdit(e: React.MouseEvent, record: CrmRecord, property: Property) {
+  function startEdit(e: React.MouseEvent, record: CrmRecord, property: Property, group?: AddressGroup) {
     setSel(null);
-    setEditing({ record, property, rect: (e.currentTarget as HTMLElement).closest('td')!.getBoundingClientRect() });
+    setEditing({ record, property, group, rect: (e.currentTarget as HTMLElement).closest('td')!.getBoundingClientRect() });
   }
 
   // ---- cell selection: drag over cells, then copy them as TSV like a spreadsheet
@@ -822,6 +829,13 @@ function ObjectTableFor({ object }: { object: string }) {
 
   function cellText(r: CrmRecord, c: Column, col: number, forCopy = true): string {
     if (c.type === 'association') return associatedItems(r, c).map((a) => displayName(a.properties, a.id)).join(', ');
+    if (c.type === 'address') {
+      const g = groupOfColumn(c);
+      return g && schema ? addressLine(g, (n) => {
+        const p = schema.properties.find((x) => x.api_name === n);
+        return p ? formatValue(p, r.properties[n]) : '';
+      }) : '';
+    }
     const prop = schema?.properties.find((p) => p.api_name === c.property);
     if (!prop) return '';
     if (prop.api_name === 'name') return recordName(r);
@@ -1124,6 +1138,10 @@ function ObjectTableFor({ object }: { object: string }) {
     if (c.type === 'association') {
       const other = objectByName.get(c.object);
       return other ? [{ column: c, index, label: associationColumnLabel(c, other, labels, object, objectByName) }] : [];
+    }
+    if (c.type === 'address') {
+      const g = groupOfColumn(c);
+      return g ? [{ column: c, index: Math.max(index, 1), label: groupLabel(g) }] : [];
     }
     const p = schema.properties.find((x) => x.api_name === c.property);
     return p && !NAME_PARTS.has(p.api_name) && !(HIDDEN_PROPS[object]?.includes(p.api_name)) ? [{ column: c, index: Math.max(index, 1), label: p.label }] : [];
@@ -1483,6 +1501,20 @@ function ObjectTableFor({ object }: { object: string }) {
                   />
                 </th>
                 {columns.map((c, i) => {
+                  if (c.type === 'address') {
+                    const g = groupOfColumn(c);
+                    if (!g) return null;
+                    const hp = headerProps(i);
+                    return (
+                      <th key={i} {...hp}>
+                        {headerHandles(i)}
+                        <div className="dg-head">
+                          <span className="dg-label" title="Street, city, state/province, zip/postal code and country. Sort or filter by one part (City, Zip/Postal code) instead.">{groupLabel(g)}</span>
+                          <ColumnMenu onRemove={() => changeView({ columns: columns.filter((_, j) => j !== i) })} />
+                        </div>
+                      </th>
+                    );
+                  }
                   if (c.type === 'association') {
                     const other = objectByName.get(c.object);
                     if (!other) return null;
@@ -1529,6 +1561,23 @@ function ObjectTableFor({ object }: { object: string }) {
                     <input type="checkbox" aria-label={`Select ${recordName(r)}`} checked={picked.has(r.id)} onChange={() => undefined} onClick={(e) => pickRow(e, ri)} />
                   </td>
                   {columns.map((c, i) => {
+                    if (c.type === 'address') {
+                      const g = groupOfColumn(c);
+                      const street = g && schema.properties.find((p) => p.api_name === g.street_1);
+                      if (!g || !street) return null;
+                      const canChange = !archived && schema.permissions.edit && groupProperties(g, schema.properties).some(isEditable);
+                      const extra = [canChange ? 'editable' : '', editing?.record.id === r.id && editing.group === g ? 'editing' : ''].filter(Boolean);
+                      return (
+                        <td key={i} {...cellProps(ri, i, c, extra)}>
+                          {cellText(r, c, i, false) || <EmptyValue />}
+                          {canChange && (
+                            <button className="dg-edit" onClick={(e) => startEdit(e, r, street, g)} aria-label={`Edit ${groupLabel(g).toLowerCase()}`} title={`Edit ${groupLabel(g).toLowerCase()}`}>
+                              <Pencil size={13} />
+                            </button>
+                          )}
+                        </td>
+                      );
+                    }
                     if (c.type === 'association') {
                       const other = objectByName.get(c.object);
                       if (!other) return null;
@@ -1614,7 +1663,19 @@ function ObjectTableFor({ object }: { object: string }) {
         )}
       </div>
 
-      {editing && (
+      {editing?.group && (
+        <AddressCellEditor
+          key={`${editing.record.id}:${editing.group.street_1}`}
+          object={object}
+          group={editing.group}
+          properties={schema.properties}
+          record={editing.record}
+          rect={editing.rect}
+          onClose={() => setEditing((cur) => (cur === editing ? null : cur))}
+          onSaved={recordSaved}
+        />
+      )}
+      {editing && !editing.group && (
         <CellEditor
           key={`${editing.record.id}:${editing.property.api_name}`}
           object={object}
@@ -1707,7 +1768,8 @@ function ObjectTableFor({ object }: { object: string }) {
             status: archived ? 'archived' : undefined,
             sorts,
             // property columns in the order shown
-            properties: [...new Set(columns.flatMap((c) => (c.type === 'property' && schema.properties.some((p) => p.api_name === c.property) ? [c.property] : [])))],
+            properties: [...new Set(columns.flatMap((c) => c.type === 'property' ? [c.property] : c.type === 'address' ? groupMembers(groupOfColumn(c) ?? { object, street_1: c.street }) : [])
+              .filter((n) => schema.properties.some((p) => p.api_name === n)))],
             total: data?.total ?? null,
             picked: shown.filter((r) => picked.has(r.id)).map((r) => r.id)
           }}
@@ -1735,6 +1797,7 @@ function ObjectTableFor({ object }: { object: string }) {
       )}
       {showColumns && (
         <ColumnPicker
+          addresses
           schema={schema}
           labels={labels}
           columns={columns}
@@ -1995,6 +2058,93 @@ function CellEditor({ object, record, property, rect, onClose, onSaved }: {
           )}
         </div>
       )}
+    </div>,
+    document.body
+  );
+}
+
+// An address column's editor: one line per part, saved together with Save
+// (Enter in a line) and closed with Cancel or Escape. A click outside with
+// nothing changed closes it; with changes it stays open so nothing typed is lost.
+function AddressCellEditor({ object, group, properties, record, rect, onClose, onSaved }: {
+  object: string; group: AddressGroup; properties: Property[]; record: CrmRecord; rect: DOMRect; onClose: () => void; onSaved: (r: CrmRecord) => void;
+}) {
+  const { toast } = useApp();
+  const parts = groupProperties(group, properties);
+  const [start] = useState(() => Object.fromEntries(parts.map((p) => [p.api_name, toInput(p, record.properties[p.api_name])])));
+  const [values, setValues] = useState(start);
+  const [error, setError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const boxRef = useRef<HTMLDivElement>(null);
+  const changed = JSON.stringify(values) !== JSON.stringify(start);
+
+  async function save() {
+    if (saving) return;
+    const out: Record<string, unknown> = {};
+    for (const p of parts) {
+      if (!isEditable(p)) continue;
+      const text = values[p.api_name] ?? '';
+      const problem = inputProblem(p, text);
+      if (problem) {
+        setError(`${p.label}: ${problem}`);
+        return;
+      }
+      const v = fromInput(p, text);
+      if (JSON.stringify(v) !== JSON.stringify(record.properties[p.api_name] ?? null)) out[p.api_name] = v;
+    }
+    if (Object.keys(out).length === 0) {
+      onClose();
+      return;
+    }
+    setSaving(true);
+    setError(null);
+    try {
+      onSaved(await api<CrmRecord>('PATCH', `/v1/objects/${object}/${record.id}`, { properties: out }));
+      onClose();
+      toast('Address saved');
+    } catch (err) {
+      setSaving(false);
+      setError((err as Error).message);
+    }
+  }
+
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as HTMLElement;
+      if (boxRef.current?.contains(t) || t.closest?.('.select-menu, .address-menu')) return;
+      if (!changed) onClose();
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) onClose();
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [changed, onClose]);
+
+  const width = Math.min(Math.max(rect.width, 340), window.innerWidth - 16);
+  const style: React.CSSProperties = {
+    top: Math.max(8, Math.min(rect.top, window.innerHeight - 520)),
+    left: Math.max(8, Math.min(rect.left, window.innerWidth - width - 8)),
+    width
+  };
+  return createPortal(
+    <div className="grid-editor address-grid-editor" ref={boxRef} style={style}>
+      <AddressEditor object={object} group={group} properties={properties} values={values} autoFocus canEdit={isEditable}
+        onChange={(v) => { setValues(v); setError(null); }} onEnter={() => void save()} />
+      <div className="grid-editor-foot">
+        {error && <span className="error-text">{error}</span>}
+        {saving && <span className="muted small">Saving…</span>}
+        {!saving && (
+          <>
+            <button className="btn small" onClick={onClose}>Cancel</button>
+            <button className="btn small primary" onClick={() => void save()} disabled={!changed}>Save</button>
+          </>
+        )}
+      </div>
     </div>,
     document.body
   );

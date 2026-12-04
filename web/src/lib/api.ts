@@ -210,6 +210,8 @@ export interface AssociationLabel {
 export type Column = (
   | { type: 'property'; property: string }
   | { type: 'association'; object: string; label_id: string | null }
+  // an address group as one column, named by its street property (components/AddressField.tsx)
+  | { type: 'address'; street: string }
 ) & { width?: number };
 
 export interface Sort {

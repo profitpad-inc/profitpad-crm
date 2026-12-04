@@ -12,6 +12,8 @@ import { Select } from './Select';
 import '../editors.css';
 import './form-builder.css';
 import { confirmDialog } from './confirm';
+import { GROUP_ORDER, groupLabel, useAddressGroups, type AddressGroup } from './AddressInput';
+import type { AddressBlock } from '../public/public-api';
 
 // Form builder on a form's record page. Edits the form's definition (see
 // api/src/forms.ts for the format and the rules the API enforces on save):
@@ -119,6 +121,59 @@ function formProperties(schema: ObjectDef | undefined): Property[] {
     ['text', 'number', 'dropdown', 'date', 'datetime', 'email', 'phone'].includes(p.type) && p.options.auto_append_users !== true);
 }
 
+// A field that fills a property, named contact_<property> or ticket_<property>.
+function makeField(object: FormObject, prop: Property, required = false): Field {
+  const type = typeFor(prop);
+  const format: Format | undefined = type === 'text' || type === 'textarea'
+    ? prop.type === 'email' || prop.type === 'phone' ? prop.type : /email/.test(prop.api_name) ? 'email' : /phone/.test(prop.api_name) ? 'phone' : undefined
+    : undefined;
+  return {
+    name: `${object === 'contacts' ? 'contact' : 'ticket'}_${prop.api_name}`,
+    label: prop.label,
+    type,
+    required,
+    property: { object, name: prop.api_name },
+    ...(format ? { format } : {}),
+    ...(prop.type === 'dropdown' ? { options: optionsOf(prop) } : {})
+  };
+}
+
+// ---- addresses (Settings > Google Maps address groups) ----
+// An address is added as one "Address" choice and shown as a block with a
+// switch per part, so a form can ask for the whole address or only some
+// parts (just the zip, or city and state). Each part is still its own field.
+
+type FormGroup = { object: FormObject; group: AddressGroup; parts: Property[] };
+// parts a new Address starts with: everything but county
+const DEFAULT_OFF = new Set(['county']);
+const partKey = (g: AddressGroup, name: string) => GROUP_ORDER.find((k) => g[k] === name);
+
+// Runs of fields in a row that are parts of one group (a run of one shows
+// its block too, so the other parts can be switched back on).
+function fieldRuns(fields: Field[], groups: FormGroup[]): Map<number, { g: FormGroup; names: string[] }> {
+  const out = new Map<number, { g: FormGroup; names: string[] }>();
+  let start = -1;
+  let cur: FormGroup | undefined;
+  fields.forEach((f, i) => {
+    const g = f.property ? groups.find((x) => x.object === f.property!.object && x.parts.some((p) => p.api_name === f.property!.name)) : undefined;
+    if (g && g === cur) {
+      out.get(start)!.names.push(f.name);
+      return;
+    }
+    cur = g;
+    start = i;
+    if (g) out.set(i, { g, names: [f.name] });
+  });
+  return out;
+}
+
+// What the form page draws as one Address block (as api/src/forms.ts
+// addressBlocksOf does): two or more asked parts of one group in a row.
+function blocksOf(fields: Field[], groups: FormGroup[]): AddressBlock[] {
+  const asked = fields.filter((f) => !f.hidden && !f.from_url);
+  return [...fieldRuns(asked, groups).values()].filter((r) => r.names.length >= 2).map((r) => ({ label: groupLabel(r.g.group), fields: r.names }));
+}
+
 function typeFor(p: Property): FieldType {
   if (p.type === 'number') return 'number';
   if (p.type === 'date') return 'date';
@@ -180,6 +235,18 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
       .catch((err) => setError((err as Error).message));
   }, []);
 
+  // address groups whose parts a form can fill (two or more of them)
+  const contactGroups = useAddressGroups('contacts');
+  const ticketGroups = useAddressGroups('tickets');
+  const formGroups = useMemo((): FormGroup[] => (['contacts', 'tickets'] as FormObject[]).flatMap((o) => {
+    const eligible = formProperties(schemas[o]);
+    return (o === 'contacts' ? contactGroups : ticketGroups).map((group) => ({
+      object: o, group,
+      parts: GROUP_ORDER.map((k) => eligible.find((p) => p.api_name === group[k])).filter((p): p is Property => !!p)
+    })).filter((g) => g.parts.length >= 2);
+  }), [schemas, contactGroups, ticketGroups]);
+  const groupKey = (g: FormGroup) => `address:${g.object}:${g.group.street_1}`;
+  const inGroup = (o: FormObject, name: string) => formGroups.some((g) => g.object === o && g.parts.some((p) => p.api_name === name));
   // the form asks for a street address (the first part of an address group)
   const hasStreet = def.address_lookup === true || def.fields.some((f) => !f.hidden && f.property && /street_1$/.test(f.property.name));
   const [maps, setMaps] = useState<MapOption[]>([]);
@@ -219,34 +286,48 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
   const updateField = (name: string, patch: Partial<Field>) =>
     change({ ...def, fields: def.fields.map((f) => (f.name === name ? { ...f, ...patch } : f)) });
 
+  // contacts are matched by email, so a form with contact fields asks for it
+  function withEmail(fields: Field[], object: FormObject, apiName?: string): Field[] {
+    if (object !== 'contacts' || apiName === 'email' || fields.some(isContactEmail)) return fields;
+    const email = schemas.contacts?.properties.find((x) => x.api_name === 'email');
+    return email ? [...fields, makeField('contacts', email, true)] : fields;
+  }
+
   function addProperty(object: FormObject, apiName: string) {
+    const g = formGroups.find((x) => groupKey(x) === apiName);
+    if (g) {
+      // an Address: its parts not on the form yet, county left for the creator to switch on
+      const fields = withEmail([...def.fields], object);
+      const added = g.parts.filter((p) => !used.has(`${object}.${p.api_name}`) && !DEFAULT_OFF.has(partKey(g.group, p.api_name) ?? ''))
+        .map((p) => makeField(object, p));
+      if (!added.length) return;
+      change({ ...def, fields: [...fields, ...added] });
+      setOpen(null);
+      return;
+    }
     const p = schemas[object]?.properties.find((x) => x.api_name === apiName);
     if (!p) return;
-    const fields = [...def.fields];
-    const make = (prop: Property, required = false): Field => {
-      const type = typeFor(prop);
-      const format: Format | undefined = type === 'text' || type === 'textarea'
-        ? prop.type === 'email' || prop.type === 'phone' ? prop.type : /email/.test(prop.api_name) ? 'email' : /phone/.test(prop.api_name) ? 'phone' : undefined
-        : undefined;
-      return {
-        name: `${object === 'contacts' ? 'contact' : 'ticket'}_${prop.api_name}`,
-        label: prop.label,
-        type,
-        required,
-        property: { object, name: prop.api_name },
-        ...(format ? { format } : {}),
-        ...(prop.type === 'dropdown' ? { options: optionsOf(prop) } : {})
-      };
-    };
-    // contacts are matched by email, so a form with contact fields asks for it
-    if (object === 'contacts' && apiName !== 'email' && !fields.some(isContactEmail)) {
-      const email = schemas.contacts?.properties.find((x) => x.api_name === 'email');
-      if (email) fields.push(make(email, true));
-    }
-    const field = make(p, object === 'contacts' && apiName === 'email');
+    const fields = withEmail([...def.fields], object, apiName);
+    const field = makeField(object, p, object === 'contacts' && apiName === 'email');
     fields.push(field);
     change({ ...def, fields });
     setOpen(field.name);
+  }
+
+  // A part switched on goes into its address's block, in address order; off removes its field.
+  async function togglePart(g: FormGroup, names: string[], part: Property, on: boolean) {
+    if (!on) {
+      const f = def.fields.find((x) => x.property?.object === g.object && x.property.name === part.api_name);
+      if (f) await remove(f);
+      return;
+    }
+    const order = (name: string) => GROUP_ORDER.indexOf(partKey(g.group, name)!);
+    const runFields = def.fields.filter((f) => names.includes(f.name));
+    const before = runFields.filter((f) => order(f.property!.name) < order(part.api_name)).pop();
+    const at = before ? def.fields.indexOf(before) + 1 : def.fields.indexOf(runFields[0]);
+    const fields = [...def.fields];
+    fields.splice(at, 0, makeField(g.object, part));
+    change({ ...def, fields });
   }
 
   function addQuestion(choice: string) {
@@ -333,10 +414,11 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
       return;
     }
     if (html && !(await confirmDialog('Your edits to it are lost.', { title: 'Replace the custom HTML with markup generated from the fields?', confirmLabel: 'Replace', danger: true }))) return;
-    void setHtml(formHtml({ ...def, fields: def.fields.map(resolved) }));
+    void setHtml(formHtml({ ...def, fields: def.fields.map(resolved) }, blocksOf(def.fields, formGroups)));
   }
 
   const used = new Set(def.fields.filter((f) => f.property).map((f) => `${f.property!.object}.${f.property!.name}`));
+  const runs = fieldRuns(def.fields, formGroups);
   const status = Array.isArray(record.properties.status) ? record.properties.status[0] : record.properties.status;
   // live: published and reachable (it has a public key); published with no key yet is not live
   const hasKey = typeof record.properties.public_key === 'string' && !!record.properties.public_key;
@@ -394,6 +476,7 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
       {preview ? (
         <Preview
           def={{ ...def, fields: def.fields.filter((f) => !f.hidden && !isBroken(f)).map(resolved) }}
+          blocks={blocksOf(def.fields.filter((f) => !isBroken(f)), formGroups)}
           html={dirty ? null : html}
           name={publicName.trim() || textOf(record.properties.name)}
           description={description.trim() || null}
@@ -450,7 +533,10 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
                   <Plus size={14} aria-hidden="true" />
                   <Select value="" onChange={(v) => v && addProperty(o, v)} aria-label={`Add ${OBJECT_LABEL[o].toLowerCase()} property`}>
                     <option value="">{OBJECT_LABEL[o]} property</option>
-                    {formProperties(schemas[o]).filter((p) => !used.has(`${o}.${p.api_name}`)).map((p) => (
+                    {formGroups.filter((g) => g.object === o && g.parts.some((p) => !used.has(`${o}.${p.api_name}`))).map((g) => (
+                      <option key={groupKey(g)} value={groupKey(g)}>{groupLabel(g.group)}</option>
+                    ))}
+                    {formProperties(schemas[o]).filter((p) => !used.has(`${o}.${p.api_name}`) && !inGroup(o, p.api_name)).map((p) => (
                       <option key={p.api_name} value={p.api_name}>{p.label}</option>
                     ))}
                   </Select>
@@ -472,7 +558,9 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
               </EmptyState>
             ) : (
               <ol className="ed-items">
-                {def.fields.map((f, i) => isBroken(f) ? (
+                {def.fields.map((f, i) => [runs.get(i) && (
+                  <AddressBlockHead key={`address-${i}`} run={runs.get(i)!} used={used} onToggle={(part, on) => void togglePart(runs.get(i)!.g, runs.get(i)!.names, part, on)} />
+                ), isBroken(f) ? (
                   <li key={`broken-${i}`} className="ed-item has-error broken">
                     <div className="ed-item-head">
                       <span className="ed-item-num" aria-hidden="true">{i + 1}</span>
@@ -512,7 +600,7 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
                     onMove={(by) => move(i, by)}
                     onRemove={() => remove(f)}
                   />
-                ))}
+                )])}
               </ol>
             )}
             <p className="ed-note ed-tracking">
@@ -555,7 +643,7 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
                         onChange={(e) => { const { address_lookup: _a, ...rest } = def; change(e.target.checked ? { ...rest, address_lookup: true } : rest); }} />
                       {' '}{def.address_lookup ? 'On' : 'Off'}
                     </label>
-                    <p className="muted small">The Street 1 box suggests addresses from Google Maps as the visitor types, and a picked address fills the city, state, zip and country questions on this form. It works once a Google Maps key is saved in Settings &gt; Google Maps, and each search is billed to that Google account. A territory map that routes by address places leads more reliably with it on.</p>
+                    <p className="muted small">The Street 1 box suggests addresses from Google Maps as the visitor types, and a picked address fills the city, state, zip, county and country questions on this form. It works once a Google Maps key is saved in Settings &gt; Google Maps, and each search is billed to that Google account. A territory map that routes by address places leads more reliably with it on.</p>
                   </div>
                 </div>
               </div>
@@ -653,6 +741,32 @@ function RoutingSection({ def, maps, onChange }: { def: Definition; maps: MapOpt
         )}
       </div>
     </section>
+  );
+}
+
+// The head of an address's fields: its name and a switch per part, so the
+// form asks for all of it or only some parts (just the zip, or city and state).
+function AddressBlockHead({ run, used, onToggle }: {
+  run: { g: FormGroup; names: string[] }; used: Set<string>; onToggle: (part: Property, on: boolean) => void;
+}) {
+  const { g } = run;
+  const on = (p: Property) => used.has(`${g.object}.${p.api_name}`);
+  return (
+    <li className="ed-address-block">
+      <div className="ed-address-head">
+        <span className="ed-item-label">{groupLabel(g.group)}</span>
+        <span className="ed-item-kind">{OBJECT_LABEL[g.object]} address. Pick the parts to ask for; each one below can be renamed or made required.</span>
+      </div>
+      <div className="ed-address-parts" role="group" aria-label={`Parts of ${groupLabel(g.group).toLowerCase()} to ask for`}>
+        {g.parts.map((p) => (
+          <label key={p.api_name}>
+            <input type="checkbox" role="switch" checked={on(p)} onChange={(e) => onToggle(p, e.target.checked)}
+              disabled={on(p) && g.parts.filter(on).length === 1} />
+            {' '}{p.label}
+          </label>
+        ))}
+      </div>
+    </li>
   );
 }
 
@@ -1060,11 +1174,12 @@ function SurveySettings({ survey, score, onChange, onScore }: {
 
 // The real renderer, fed the unsaved definition (and the saved custom HTML,
 // when the definition has no unsaved changes); nothing is sent.
-function Preview({ def, html, name, description, primary }: { def: Definition; html: string | null; name: string; description: string | null; primary: string }) {
+function Preview({ def, html, name, description, primary, blocks }: { def: Definition; html: string | null; name: string; description: string | null; primary: string; blocks: AddressBlock[] }) {
   const ref = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState('');
   const [run, setRun] = useState(0);
-  const form = useMemo(() => ({ name, description: null, html, definition: def, theme: { primary } }), [def, html, name, primary]);
+  const blockKey = JSON.stringify(blocks);
+  const form = useMemo(() => ({ name, description: null, html, definition: def, theme: { primary }, address_blocks: blocks }), [def, html, name, primary, blockKey]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!ref.current) return;
     injectFormCss();

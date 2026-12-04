@@ -7,7 +7,7 @@ import { browserOrigins, propertyAccess, requireScope, type Principal } from '..
 import { getObject } from '../registry.js';
 import { cleanSlug, onWrite, SLUG_RE, updateRecord, type CreateContext } from '../records.js';
 import { checkPhone } from '../phone.js';
-import { addressFields, applySubmission, cleanAnswers, publicDefinition, readDefinition, type FormDefinition } from '../forms.js';
+import { addressBlocks, addressFields, applySubmission, cleanAnswers, publicDefinition, readDefinition, type FormDefinition } from '../forms.js';
 import { placeAddress, suggestAddresses } from '../address.js';
 import { renderPdf, renderTemplate, templateFor, type TemplateRow } from '../templates.js';
 import { invoicePayable, publicPayment, quotePayable, type PublicPayment } from '../payments/state.js';
@@ -640,9 +640,11 @@ export async function publicRoutes(app: FastifyInstance) {
     // question, greets the contact, or only thanks them inside the re-survey window
     const personal = draft ? null : await personalSurvey(form, req.query.t);
     const addressParts = draft ? null : await addressFields(form.definition).catch(() => null);
+    const blocks = await addressBlocks(form.definition).catch(() => []);
     return {
       name: form.name, description: form.description, html: form.html || null, definition: publicDefinition(form.definition), theme: await theme(),
       ...(addressParts ? { address_fields: addressParts } : {}),
+      ...(blocks.length ? { address_blocks: blocks } : {}),
       ...(draft ? { draft: true } : {}),
       ...(personal
         ? { personal: { first_name: personal.firstName, answered_at: personal.answeredAt, skip: [...personalSkip(form.definition)] } }
