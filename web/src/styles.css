@@ -667,10 +667,10 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
    starts; with the full inset it stopped about 14px short and the page showed through the gap */
 @media (display-mode: standalone) {
   .hotbar-sheet-backdrop { bottom: calc(56px + max(calc(env(safe-area-inset-bottom) - 14px), 8px)); }
-  /* the installed iOS app tints its status bar to match the top of the page, on its own timer: with the dim
-     reaching the top, the status bar went grey after the page on open and white after it on close. The top
-     few pixels stay undimmed (they blend into the status bar), so it keeps its colour and nothing lags */
-  .hotbar-sheet-backdrop { top: 6px; }
+  /* the installed iOS app tints its status bar to match the top of the page, on its own timer, so a dim
+     turned the status bar grey after the page on open and white after it on close. Here the page is not
+     dimmed at all (the sheet's shadow sets it apart); a tap outside still closes it */
+  .hotbar-sheet-backdrop { background: transparent; animation: none; }
 }
 .hotbar-sheet {
   width: 100%; max-height: 70dvh; overflow-y: auto; background: var(--raised); border-radius: var(--radius-lg) var(--radius-lg) 0 0;
@@ -1075,6 +1075,18 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
 .address-line { display: flex; flex-direction: column; gap: 2px; min-width: 0; margin: 0; }
 .address-line-label { font-size: 12px; color: var(--muted-text); }
 .address-line > :is(input, .select) { width: 100%; }
+/* the parts have no box of their own inside the editing frame: a hairline under each line shows where to tap */
+.address-editor .address-line { border-bottom: 1px solid var(--border); padding-bottom: 2px; }
+.address-editor .address-line:focus-within { border-bottom-color: var(--primary); }
+/* phones: the frame is pinned at the top and the address scrolls inside it,
+   above the keyboard (lib/pin-editor.ts sets --pin-room); room at the end
+   lets the last line reach the top, with space for its suggestions below */
+@media (max-width: 767px) {
+  :is(.record-page, .list-props) .prop-row.editing.address-row .prop-edit {
+    max-height: calc(var(--pin-room, 60vh) - 64px); overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch;
+  }
+  :is(.record-page, .list-props) .prop-row.editing.address-row .address-editor::after { content: ''; flex: none; height: calc(var(--pin-room, 60vh) - 150px); }
+}
 .address-add-county { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; }
 
 /* Show more / less (components/ShowMore.tsx): long values cut to --clamp-lines */

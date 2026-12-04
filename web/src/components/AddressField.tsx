@@ -60,6 +60,15 @@ export function AddressEditor({ object, group, properties, values, onChange, aut
       className="address-editor"
       role="group"
       aria-label={group.label?.trim() || 'Address'}
+      // a line taking focus moves to the top of the editor when the editor
+      // scrolls inside itself (a phone, keyboard up), leaving room below it
+      // for its suggestions
+      onFocus={(e) => {
+        const box = e.currentTarget.closest<HTMLElement>('.prop-edit');
+        const line = (e.target as HTMLElement).closest<HTMLElement>('.address-line');
+        if (!box || !line || box.scrollHeight <= box.clientHeight) return;
+        box.scrollTop += line.getBoundingClientRect().top - box.getBoundingClientRect().top;
+      }}
       onKeyDown={(e) => {
         if (e.key !== 'Enter' || !onEnter || e.defaultPrevented) return;
         const t = e.target as HTMLElement;
@@ -72,7 +81,9 @@ export function AddressEditor({ object, group, properties, values, onChange, aut
       {shown.map((p) => {
         const editable = canEdit?.(p) ?? true;
         return (
-          <label key={p.api_name} className="address-line">
+          // a div, not a <label>: iOS offers AutoFill Contact on boxes labelled
+          // Street, Zip, Country, and these hold someone else's address
+          <div key={p.api_name} className="address-line">
             <span className="address-line-label">{p.label}</span>
             {editable ? (
               <PropertyInput
@@ -91,7 +102,7 @@ export function AddressEditor({ object, group, properties, values, onChange, aut
             ) : (
               <span className="address-line-readonly">{values[p.api_name] || <EmptyValue />}</span>
             )}
-          </label>
+          </div>
         );
       })}
       {countyName && parts.some((p) => p.api_name === countyName) && !shown.some((p) => p.api_name === countyName) && (
