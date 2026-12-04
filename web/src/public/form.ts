@@ -7,7 +7,7 @@ import './book.css';
 import { applyTheme } from '../lib/theme';
 import { el, keyFromHash, publicApi, queryParamsFromLocation } from './public-api';
 import { injectFormCss, renderForm } from './form-renderer';
-import { mountBooking } from './book-app';
+import { mountBookingInShadow } from './booking-shadow';
 
 // Hosted form page: /p/form/#<form key>. Embedded forms use embed.js instead.
 
@@ -35,19 +35,25 @@ async function load(): Promise<void> {
       ? el('div', { class: 'pcrm-form' }, el('div', { class: 'pcrm-done', role: 'status' },
         `We already have your answer from ${new Date(personal.answered_at).toLocaleDateString(undefined, { dateStyle: 'long' })}. Thank you!`))
       : null;
-    root.replaceChildren(el('main', { class: 'pp-page' },
-      el('div', { class: 'pp-card pp-form-card' },
+    const card = el('div', { class: 'pp-card pp-form-card' },
         el('h1', {}, form.name ?? 'Form'),
         personal?.first_name && !already ? el('p', { class: 'pp-intro' }, `Hi ${personal.first_name},`) : null,
         form.description && !already ? el('p', { class: 'pp-muted pp-intro' }, form.description) : null,
-        el('div', { class: 'pp-form-body' }, already ?? holder))));
+        el('div', { class: 'pp-form-body' }, already ?? holder));
+    const main = el('main', { class: 'pp-page' }, card);
+    root.replaceChildren(main);
     if (!already) {
       renderForm(holder, {
         apiBase: API_BASE, key, form, token,
-        // a form with territory routing: the lead's booking page, under the thank-you message
-        onNext: (next, nextHolder, prefill) => mountBooking(nextHolder, {
-          apiBase: API_BASE, key: next.booking_key, embedded: true, styleTarget: document, onTheme: () => undefined, prefill
-        })
+        // a form with territory routing: the lead's booking page, under the
+        // thank-you message, in a shadow root so the form's button and field
+        // styles stay off the calendar; the card widens to fit it, and the
+        // booking draws no second card inside it
+        onNext: (next, nextHolder, prefill) => {
+          main.classList.add('pp-page-booking');
+          card.classList.add('pp-form-card-booking');
+          mountBookingInShadow(nextHolder, { apiBase: API_BASE, key: next.booking_key, prefill, bare: true });
+        }
       });
     }
   } catch (err) {

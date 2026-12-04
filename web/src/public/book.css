@@ -3,7 +3,7 @@
    day carries a bar showing how much of it is still free, and the day's times are
    laid out as a timetable, grouped into morning, afternoon and evening. */
 
-.bk-page { max-width: 900px; }
+.bk-page { max-width: 900px; container-type: inline-size; }
 .bk-page h1 { font-size: 28px; }
 .bk-facts { display: flex; gap: 6px 8px; flex-wrap: wrap; margin-top: 12px; }
 .bk-fact { font-size: 13px; font-weight: 500; color: var(--text); padding: 3px 10px; border-radius: 999px; background: var(--surface); }
@@ -124,6 +124,15 @@ button.bk-step-pill:hover { border-color: var(--primary); color: var(--primary);
 
 @media (max-width: 720px) {
   .bk-split { display: block; }
+  .bk-side { margin: 28px 0 0; padding: 24px 0 0; border-left: 0; border-top: 1px solid var(--border); }
+  .bk-side-inner { position: static; }
+  .bk-times { max-height: 360px; }
+  .bk-part-times { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+/* the same when the booking sits in a narrow box on a wide screen (under a
+   form's thank-you message, or in a website's sidebar) */
+@container (max-width: 620px) {
+  .bk-split { display: block; min-height: 0; }
   .bk-side { margin: 28px 0 0; padding: 24px 0 0; border-left: 0; border-top: 1px solid var(--border); }
   .bk-side-inner { position: static; }
   .bk-times { max-height: 360px; }

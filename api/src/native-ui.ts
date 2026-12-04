@@ -20,8 +20,8 @@ const CREATE_FIELDS: Record<string, string[]> = {
   tasks: ['name', 'task_type', 'status', 'priority', 'due_at', 'owner'],
   users: ['first_name', 'last_name', 'email', 'phone', 'status'],
   // the builder, the link card and Status on the record page do the rest;
-  // the type (custom form, CSAT or NPS survey) is picked here and never changes
-  forms: ['name', 'form_type', 'description'],
+  // the type (standard form, CSAT or NPS survey) is picked here and never changes
+  forms: ['name', 'public_name', 'form_type', 'description'],
   // the rest is filled in on the record page; they start as drafts
   quotes: ['name', 'expiration_date'],
   invoices: ['name', 'due_date'],
@@ -39,6 +39,11 @@ const STARTS_AS_ME = ['owner', 'host'];
 // creates a record with all of them blank.
 const REQUIRED_ONE_OF: Record<string, { fields: string[]; hint: string }> = {
   contacts: { fields: ['first_name', 'last_name', 'email', 'phone'], hint: 'Give a name, an email or a phone.' }
+};
+// The create form waits (Create greyed out) until every one of these has a
+// value; the hint under the title says so. Only the form asks this.
+const REQUIRED: Record<string, { fields: string[]; hint: string }> = {
+  forms: { fields: ['name', 'public_name', 'form_type'], hint: 'Give a name, a public name and a form type.' }
 };
 // Values every new record of the object starts with, not asked.
 const STARTS_WITH: Record<string, Record<string, unknown>> = {
@@ -69,11 +74,14 @@ export function createForm(obj: ObjectDef, p?: Principal) {
     : [can.find((pr) => pr.api_name === 'name'), ...can.filter((pr) => !pr.is_base).slice(0, 6)].filter((pr): pr is PropertyDef => !!pr);
   const oneOf = REQUIRED_ONE_OF[obj.api_name];
   const oneOfShown = oneOf ? oneOf.fields.filter((n) => fields.some((pr) => pr.api_name === n)) : [];
+  const all = REQUIRED[obj.api_name];
+  const allShown = all ? all.fields.filter((n) => fields.some((pr) => pr.api_name === n)) : [];
   return {
     fields: fields.map((pr) => pr.api_name),
     starts_as_me: fields.filter((pr) => STARTS_AS_ME.includes(pr.api_name)).map((pr) => pr.api_name),
     starts_with: STARTS_WITH[obj.api_name] ?? {},
-    ...(oneOf && oneOfShown.length ? { required_one_of: oneOfShown, hint: oneOf.hint } : {})
+    ...(oneOf && oneOfShown.length ? { required_one_of: oneOfShown, hint: oneOf.hint } : {}),
+    ...(all && allShown.length ? { required: allShown, hint: all.hint } : {})
   };
 }
 
@@ -88,7 +96,7 @@ export function describeCreateForm(obj: ObjectDef, p: Principal) {
   return {
     object: obj.api_name,
     title: `Create ${obj.label_singular.toLowerCase()}`,
-    shown_as: 'a side panel: a card floating on the right of the page that pushes the table over (the whole screen on phones). Header: the title, a muted hint line (hint, when there is one) and a Close button. Body: one column of fields in this order, the first focused, each drawn like a property on the record page (small grey label over a borderless value, "--" when empty, the editing frame around the one being typed in). Footer: "⌘+Enter to create" (Ctrl+Enter off a Mac) on the left, Cancel and Create on the right; Create is greyed out until required_one_of is met',
+    shown_as: 'a side panel: a card floating on the right of the page that pushes the table over (the whole screen on phones). Header: the title, a muted hint line (hint, when there is one) and a Close button. Body: one column of fields in this order, the first focused, each drawn like a property on the record page (small grey label over a borderless value, "--" when empty, the editing frame around the one being typed in). Footer: "⌘+Enter to create" (Ctrl+Enter off a Mac) on the left, Cancel and Create on the right; Create is greyed out until required and required_one_of are met',
     keys: 'Enter moves to the next field (landing on a dropdown opens its list; after the last field it lands on Create). Shift+Enter moves back up, except in multi-line text, where it is a new line. Cmd+Enter (Mac) or Ctrl+Enter creates from anywhere in the panel. Tab from an email or phone box opens its label menu. Escape closes, asking "Discard it?" when something was typed. A custom view gets all of this from the kit: SidePanel with onSubmit (view_guide topic ui_kit)',
     fields: form.fields.map((n) => {
       const pr = obj.byName.get(n)!;
@@ -100,9 +108,12 @@ export function describeCreateForm(obj: ObjectDef, p: Principal) {
         ...(form.starts_as_me.includes(n) ? { starts_as: 'the signed-in user' } : {})
       };
     }),
-    required: [],
+    required: form.required ?? [],
+    ...(form.required ? { hint: form.hint } : {}),
     ...(form.required_one_of ? { required_one_of: form.required_one_of, hint: form.hint } : {}),
-    required_note: form.required_one_of
+    required_note: form.required
+      ? `The form waits until every one of ${form.required.join(', ')} has a value; hint is the line under the title that says so. The API itself requires none of them. Unique properties (like a page address) are refused when the value is taken.`
+      : form.required_one_of
       ? `The form waits until at least one of ${form.required_one_of.join(', ')} has a value (an email or phone list counts once it has an entry); hint is the line under the title that says so. The API itself requires none of them. Unique properties (like a page address) are refused when the value is taken.`
       : 'No field is required: the API creates a record with any of them blank. Unique properties (like a page address) are refused when the value is taken.',
     ...(Object.keys(form.starts_with).length ? { starts_with: form.starts_with } : {}),

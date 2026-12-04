@@ -160,7 +160,8 @@ export function CreateRecordPanel({ object, onClose, onCreated, associations, co
   const [picks, setPicks] = useState<Record<string, Picked | null>>({});
   // lists: a name and an object before Create; a static list has no refresh schedule
   const isList = object.api_name === 'lists';
-  const required = isList ? ['name', 'list_object'] : [];
+  // forms: a name, a public name and a form type (api/src/native-ui.ts REQUIRED)
+  const required = isList ? ['name', 'list_object'] : (form.required ?? []).filter((n) => fields.some((p) => p.api_name === n));
   const has = (name: string) => {
     const p = fields.find((x) => x.api_name === name);
     const v = values[name] ?? '';
@@ -171,11 +172,11 @@ export function CreateRecordPanel({ object, onClose, onCreated, associations, co
   const oneOf = (form.required_one_of ?? []).filter((n) => fields.some((p) => p.api_name === n));
   // every other object: something filled in, so Create never makes a record with nothing in it
   const typed = (name: string) => has(name) && (autoDefaults[name] === undefined || values[name] !== autoDefaults[name]);
-  const blank = !isList && oneOf.length === 0 && fields.length > 0 && !fields.some((p) => typed(p.api_name));
+  const blank = !isList && oneOf.length === 0 && required.length === 0 && fields.length > 0 && !fields.some((p) => typed(p.api_name));
   // a number box holding something that is not a number ("12abc"); the box says so
   const badNumber = fields.find((p) => inputProblem(p, values[p.api_name] ?? '') !== null);
   const missing = required.some((n) => !has(n)) || (oneOf.length > 0 && !oneOf.some(has)) || blank || !!badNumber;
-  const hint = isList ? 'Give the list a name and pick its object.' : oneOf.length ? form.hint : blank ? 'Fill in at least one of these.' : badNumber ? `Enter a number for ${badNumber.label}.` : undefined;
+  const hint = isList ? 'Give the list a name and pick its object.' : oneOf.length || required.length ? form.hint : blank ? 'Fill in at least one of these.' : badNumber ? `Enter a number for ${badNumber.label}.` : undefined;
   const listStatic = isList && values.list_type === 'static';
 
   // what the form opened with, so closing only asks when something was typed

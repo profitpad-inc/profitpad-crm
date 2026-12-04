@@ -776,6 +776,7 @@ export async function applySubmission(
     submission_values: JSON.stringify(values),
     summary: JSON.stringify(summarize(def, values)),
     ...surveyColumns(def, values),
+    ...routingColumns(routed, booking),
     origin: meta.origin,
     ip_address: meta.ip,
     user_agent: meta.userAgent
@@ -787,6 +788,19 @@ export async function applySubmission(
   ]);
   if (contact && meta.visitorId) await identifyVisitor(client, meta.visitorId, contact);
   return { submission, contact, ticket, routed, bookingKey: booking };
+}
+
+// Where a form with territory routing sent the lead (migration 0203): the
+// territory ("Everywhere else" when the map's fallback was used), the owner,
+// and the booking page offered after sending (only when one was shown).
+export function routingColumns(routed: RouteResult | null, bookingKey: string | null): Record<string, unknown> {
+  if (!routed) return {};
+  const territory = routed.territory ?? (routed.status === 'no_route' || routed.status === 'error' ? null : 'Everywhere else');
+  return {
+    ...(territory ? { routed_territory: territory } : {}),
+    ...(routed.owner ? { routed_owner: routed.owner } : {}),
+    ...(bookingKey && routed.booking_page_id ? { routed_booking_page_id: routed.booking_page_id } : {})
+  };
 }
 
 // The submission's survey columns (migration 0193), for survey forms.
@@ -881,9 +895,9 @@ export function checkFormHtml(raw: string, def: FormDefinition): { html: string;
 }
 
 const one = (v: unknown) => (Array.isArray(v) ? v[0] : v);
-const typeOfForm = (v: unknown): 'custom' | SurveyType => {
+const typeOfForm = (v: unknown): 'standard' | SurveyType => {
   const t = one(v);
-  return t === 'csat' || t === 'nps' ? t : 'custom';
+  return t === 'csat' || t === 'nps' ? t : 'standard';
 };
 function definitionSurveyType(raw: unknown): SurveyType | null {
   try {
@@ -898,20 +912,20 @@ function definitionSurveyType(raw: unknown): SurveyType | null {
 // A form's type is picked when it is made and never changes (its scores
 // would mix). A new survey without a definition gets the starting one, and a
 // definition must be a survey of the form's own type (or no survey for a
-// custom form).
+// standard form).
 async function surveyType(properties: Record<string, unknown>, existing: Record<string, unknown> | null | undefined) {
   const type = existing ? typeOfForm(existing.form_type) : typeOfForm(properties.form_type);
   if (existing && 'form_type' in properties && typeOfForm(properties.form_type) !== type) {
-    throw badRequest(`a form's type cannot change (this one is ${type === 'custom' ? 'a custom form' : `a ${type.toUpperCase()} survey`}). Make a new form of the type you want.`);
+    throw badRequest(`a form's type cannot change (this one is ${type === 'standard' ? 'a standard form' : `a ${type.toUpperCase()} survey`}). Make a new form of the type you want.`);
   }
-  if (!existing && type !== 'custom' && (properties.definition === undefined || properties.definition === null || properties.definition === '')) {
+  if (!existing && type !== 'standard' && (properties.definition === undefined || properties.definition === null || properties.definition === '')) {
     properties = { ...properties, definition: JSON.stringify(await readDefinition(defaultSurveyDefinition(type), true)) };
   }
   if (properties.definition !== undefined && properties.definition !== null && properties.definition !== '') {
     const given = definitionSurveyType(properties.definition);
-    if ((type === 'custom' ? null : type) !== given) {
-      throw badRequest(type === 'custom'
-        ? 'this is a custom form, so its definition cannot be a survey. Make a new form with the type CSAT or NPS.'
+    if ((type === 'standard' ? null : type) !== given) {
+      throw badRequest(type === 'standard'
+        ? 'this is a standard form, so its definition cannot be a survey. Make a new form with the type CSAT or NPS.'
         : `this form is a ${type.toUpperCase()} survey, so its definition needs "survey": {"type": "${type}"} and the score question first`);
     }
   }

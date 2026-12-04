@@ -62,7 +62,7 @@ function formOut(r: { id: string; name: string | null; public_name?: string | nu
     public_name: r.public_name ?? null,
     description: r.description,
     status: r.status,
-    form_type: r.form_type ?? 'custom',
+    form_type: r.form_type ?? 'standard',
     published: r.status === 'published',
     key,
     embed: key ? `<div data-pcrm-form="${key}"></div>` : null,
@@ -119,7 +119,7 @@ export interface CreateFormInput {
   public_name?: string;
   slug?: string;
   description?: string;
-  form_type?: 'custom' | 'csat' | 'nps';
+  form_type?: 'standard' | 'csat' | 'nps';
   definition?: unknown;
 }
 
@@ -127,9 +127,9 @@ export interface CreateFormInput {
 export async function createForm(p: Principal, input: CreateFormInput) {
   requireScope(p, 'write');
   if (typeof input.name !== 'string' || !input.name.trim()) throw badRequest('a form needs a name');
-  const type = input.form_type ?? 'custom';
-  if (!['custom', 'csat', 'nps'].includes(type)) throw badRequest('form_type must be custom, csat or nps');
-  if (input.definition === undefined && type === 'custom') throw badRequest('definition is required: {"fields": [...], "submit_label": "...", "success_message": "..."}');
+  const type = input.form_type ?? 'standard';
+  if (!['standard', 'csat', 'nps'].includes(type)) throw badRequest('form_type must be standard, csat or nps');
+  if (input.definition === undefined && type === 'standard') throw badRequest('definition is required: {"fields": [...], "submit_label": "...", "success_message": "..."}');
   const definition = await readDefinition(input.definition ?? defaultSurveyDefinition(type as SurveyType), true);
   const obj = await getObject('forms');
   const id = await withTx({ principal: p, source: p.oauth ? 'mcp' : 'api' }, (c) =>

@@ -11,7 +11,7 @@ import './survey-results.css';
 // Results of a CSAT or NPS survey form (api/src/surveys.ts): the headline
 // score, the split into score groups, the score distribution, a 12 month
 // trend and the latest comments. Follow-up on low scores is an automation,
-// which the card suggests. Nothing shows for custom forms.
+// which the card suggests. Nothing shows for standard forms.
 
 type SurveyType = 'csat' | 'nps';
 interface Results {

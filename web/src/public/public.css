@@ -147,6 +147,9 @@ table.pp-lines { width: 100%; border-collapse: collapse; margin-top: 32px; }
 
 /* hosted form page; forms on these pages (and in the booking flow) follow the theme */
 .pp-form-card { max-width: 660px; margin: 0 auto; }
+/* a form with territory routing shows the lead's booking page after sending: room for its calendar and times side by side */
+.pp-page.pp-page-booking { max-width: 960px; }
+.pp-form-card.pp-form-card-booking { max-width: none; }
 .pp-form-card .pp-intro { margin: 12px 0 0; max-width: 60ch; }
 .pp-form-body { margin-top: 28px; padding-top: 28px; border-top: 1px solid var(--border); }
 .pp-page .pcrm-form { --pcrm-primary: var(--primary); --pcrm-text: var(--text); --pcrm-muted: var(--muted-text); --pcrm-border: var(--border); --pcrm-field: var(--page-background); }

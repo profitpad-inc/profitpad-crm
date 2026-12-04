@@ -77,7 +77,9 @@ export const FORM_CSS = `
 .pcrm-form button:focus-visible { outline: 2px solid var(--pcrm-primary); outline-offset: 2px; }
 .pcrm-form button:disabled { opacity: .6; cursor: default; }
 .pcrm-form .pcrm-hp { position: absolute !important; left: -10000px !important; width: 1px; height: 1px; overflow: hidden; }
-.pcrm-form .pcrm-next { margin-top: 20px; }
+.pcrm-form .pcrm-next { margin-top: 28px; }
+/* a booking page under the thank-you message takes the full width it is given */
+.pcrm-form.pcrm-has-next { max-width: none; }
 .pcrm-form .pcrm-address { position: relative; }
 .pcrm-form .pcrm-address-list { position: absolute; z-index: 20; left: 0; right: 0; top: calc(100% + 4px); margin: 0; padding: 4px; list-style: none; max-height: 260px; overflow-y: auto; background: var(--pcrm-bg, #fff); color: var(--pcrm-text, #111); border: 1px solid var(--pcrm-border, #d1d5db); border-radius: 8px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.12); }
 .pcrm-form .pcrm-address-list li { padding: 8px 10px; border-radius: 6px; cursor: pointer; font-size: 15px; line-height: 1.3; }
@@ -776,6 +778,7 @@ export function renderForm(container: HTMLElement, opts: {
           }
         }
         const holder = el('div', { class: 'pcrm-next' });
+        container.classList.add('pcrm-has-next');
         container.replaceChildren(done, holder);
         opts.onNext(next, holder, prefill);
       } else {

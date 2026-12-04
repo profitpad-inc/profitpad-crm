@@ -594,6 +594,8 @@ const NEVER_DEFAULT_COLUMNS = ['public_key', 'public_token', 'storage_key', 'che
 const DEFAULT_COLUMNS: Record<string, string[]> = {
   // files: name, type, size, uploaded by and date
   pc_0050: ['name', 'mime_type', 'size_bytes', 'created_by', 'created_at'],
+  // forms: name, type (standard, CSAT or NPS), public name, status, address and date
+  pc_0052: ['name', 'form_type', 'public_name', 'status', 'slug', 'created_at'],
   pc_0065: ['name', 'folder', 'status', 'state', 'run_count', 'last_run_at', 'first_run_at']
 };
 

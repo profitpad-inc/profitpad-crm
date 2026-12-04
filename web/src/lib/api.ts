@@ -156,7 +156,8 @@ export interface ObjectDef extends ObjectSummary {
   // the create form: fields in order, user pickers that start on the signed-in
   // user, and values every new record starts with (api/src/native-ui.ts)
   // required_one_of: Create waits for one of these (contacts: a name, an email or a phone), hint says so
-  create_form: { fields: string[]; starts_as_me: string[]; starts_with: Record<string, unknown>; required_one_of?: string[]; hint?: string };
+  // required: Create waits until every one of these has a value (forms: name, public name, form type)
+  create_form: { fields: string[]; starts_as_me: string[]; starts_with: Record<string, unknown>; required?: string[]; required_one_of?: string[]; hint?: string };
 }
 
 export interface AssociatedRecord {

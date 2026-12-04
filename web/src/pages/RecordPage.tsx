@@ -129,7 +129,8 @@ const ACTIVITY_PROPS: Record<string, string[]> = {
   files: ['size_bytes'],
   notes: ['name', 'body', 'created_at'],
   tasks: ['name', 'task_type', 'status', 'priority', 'due_at', 'body', 'created_at'],
-  form_submissions: ['name', 'submitted_at', 'summary', 'submission_values', 'created_at'],
+  // routed_*: where a form with territory routing sent the lead (shown only when set)
+  form_submissions: ['name', 'submitted_at', 'routed_territory', 'routed_owner', 'routed_booking_page_id', 'summary', 'submission_values', 'created_at'],
   // not activities, but read along: quote responses show in the stream, lines in their card
   quotes: ['status', 'responded_at', 'responder_name', 'responder_email', 'decline_reason',
     'customer_signed_at', 'requires_countersign', 'countersigned_at', 'countersigner_name'],
@@ -2848,6 +2849,22 @@ function EmailSendState({ emailId, status, scheduledAt, onChanged }: { emailId: 
 }
 
 const DETAIL_SKIP = new Set(['name', 'subject', 'body', 'summary', 'submission_values', 'created_at']);
+// fields an activity card leaves out when they are empty (a form without routing)
+const HIDE_WHEN_EMPTY = new Set(['routed_territory', 'routed_owner', 'routed_booking_page_id']);
+
+// A booking page by its ID, as a link with its name (a submission's routed
+// booking page); the ID alone when the page cannot be read.
+function BookingPageLink({ id }: { id: string }) {
+  const [name, setName] = useState<string | null>(null);
+  useEffect(() => {
+    let cancelled = false;
+    api<CrmRecord>('GET', `/v1/objects/booking_pages/${encodeURIComponent(id)}`)
+      .then((r) => { if (!cancelled) setName(recordName(r)); })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [id]);
+  return <Link to={`/objects/booking_pages/${encodeURIComponent(id)}`}>{name ?? id}</Link>;
+}
 
 // Email and note bodies are HTML from outside: render them in a sandboxed
 // frame with scripts, forms and plugins off. allow-same-origin (without
@@ -2959,10 +2976,12 @@ function ActivityExpanded({ object, id, initial, page, onPageAssociationChanged,
       {object === 'emails' && !showAttachments && !restricted && <EmailFiles emailId={id} reloadKey={associationsKey} />}
       {fields.length > 0 && (
         <dl className="activity-fields">
-          {fields.map((f) => (
+          {fields.filter((f) => !(HIDE_WHEN_EMPTY.has(f.api_name) && empty(p[f.api_name]))).map((f) => (
             <div key={f.api_name}>
               <dt>{f.label}</dt>
-              <dd>{empty(p[f.api_name]) ? <EmptyValue /> : displayValue(f, p[f.api_name])}</dd>
+              <dd>{empty(p[f.api_name]) ? <EmptyValue />
+                : f.api_name === 'routed_booking_page_id' && typeof p[f.api_name] === 'string' ? <BookingPageLink id={p[f.api_name] as string} />
+                : displayValue(f, p[f.api_name])}</dd>
             </div>
           ))}
         </dl>

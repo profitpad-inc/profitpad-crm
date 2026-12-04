@@ -26,8 +26,8 @@ begin
   delete from meta.calc_chain_notes;
 
   insert into crm.pc_0052 (name) values ('Plain form') returning pc_0052_id into v_form;
-  if (select form_type from crm.pc_0052 where pc_0052_id = v_form) is distinct from '{custom}' then
-    raise exception 'a new form is a custom form by default';
+  if (select form_type from crm.pc_0052 where pc_0052_id = v_form) is distinct from '{standard}' then
+    raise exception 'a new form is a standard form by default';
   end if;
 
   insert into crm.pc_0011 (name) values ('Survey Co') returning pc_0011_id into v_co;
