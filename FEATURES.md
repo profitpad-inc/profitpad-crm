@@ -46,6 +46,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Notification emails (tasks assigned, mentions)
 - Phone layout with a bottom hotbar and tabbed record pages; tablet layout
 - Light, dark and match-device themes; brand colors and logo
+- Settings > ProfitPad: who makes the CRM, why we built it, why it is free and how ProfitPad makes money (the same wording as the ProfitPad CRM landing page)
 
 ## Customization
 

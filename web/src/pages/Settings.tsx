@@ -3,7 +3,7 @@ import { useTabTitle } from '../lib/trail';
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Menu as MenuIcon, List, X, Search, Copy, ArrowDown, ArrowUp, Boxes, CalendarDays, Coins, CreditCard, Globe, GripVertical, IdCard, KeyRound, Palette, PanelLeft, Plug, Plus, ScrollText,
-  AlertTriangle, BellRing, Folder, Hash, Mail, MapPin, ShieldCheck, SlidersHorizontal, Trash2, Upload, User, Users, Webhook
+  AlertTriangle, BellRing, Info, Folder, Hash, Mail, MapPin, ShieldCheck, SlidersHorizontal, Trash2, Upload, User, Users, Webhook
 } from 'lucide-react';
 import { BrandMark } from '../components/Logo';
 import { api, can, type CrmRecord, type NavItem, type RolePermission, type SearchResult, type View } from '../lib/api';
@@ -24,6 +24,7 @@ import { RoleSettings, UserSettings } from './AccessSettings';
 import { ApiKeySettings, SecurityLog } from './SecuritySettings';
 import { StrictModeSettings } from './StrictModeSettings';
 import { ConnectedApps } from './ConnectedApps';
+import { ProfitPadSettings } from './ProfitPadSettings';
 import { CalendarSettings } from './CalendarSettings';
 import { PaymentSettings } from './PaymentSettings';
 import { PropertySettings } from './PropertySettings';
@@ -109,6 +110,9 @@ const GROUPS: { label: string; links: SettingsLink[] }[] = [
     { path: 'security', label: 'Security', icon: <Lock size={16} />, gate: ['security_log'], element: <StrictModeSettings /> },
     { path: 'api-keys', label: 'API keys', icon: <KeyRound size={16} />, gate: ['api_keys'], element: <ApiKeySettings /> },
     { path: 'security-log', label: 'Security log', icon: <ScrollText size={16} />, gate: ['security_log'], element: <SecurityLog /> }
+  ] },
+  { label: 'About', links: [
+    { path: 'profitpad', label: 'ProfitPad', icon: <Info size={16} />, gate: 'all', element: <ProfitPadSettings /> }
   ] }
 ];
 

@@ -11,7 +11,13 @@ MIT licensed.
 
 ## Setting up the CRM
 
-**The easy way: set it up with AI.** Download [SETUP_WITH_AI.md](SETUP_WITH_AI.md), attach it to a new conversation with an AI assistant (Claude, ChatGPT or another) and say "Set up my CRM". The assistant walks you through everything, one step at a time: buying the server, DNS, Google sign-in, the install, connecting the assistant to the CRM, your team, backups, Postmark email, address autocomplete and the rest. Once the CRM is connected, the assistant checks each step itself through the CRM's setup checklist.
+**The easy way: set it up with AI.** Start a new conversation with an AI assistant (Claude, ChatGPT or another), then copy this message and send it:
+
+```
+Help me setup the ProfitPad CRM. Here's the instructions: https://raw.githubusercontent.com/profitpad-inc/profitpad-crm/refs/heads/main/SETUP_WITH_AI.md
+```
+
+The assistant walks you through everything, one step at a time: buying the server, DNS, Google sign-in, the install, connecting the assistant to the CRM, your team, backups, Postmark email, address autocomplete and the rest. Once the CRM is connected, the assistant checks each step itself through the CRM's setup checklist.
 
 Or by hand:
 

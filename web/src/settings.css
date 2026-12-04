@@ -688,3 +688,10 @@ button.terr-row-pick:focus-visible { outline: 2px solid var(--primary); outline-
 .terr-upload-line { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-top: 8px; }
 .terr-upload-done { display: flex; align-items: flex-start; gap: 8px; max-width: 520px; margin: 10px 0 0; padding: 8px 12px; border: 1px solid var(--border); border-radius: var(--radius); background: color-mix(in srgb, var(--money) 6%, var(--page-background)); }
 .terr-upload-done svg { flex: none; margin-top: 2px; color: var(--money); }
+
+/* Settings > ProfitPad: the about page */
+.profitpad-about .settings-section p { margin: 0; font-size: 14px; line-height: 1.6; max-width: 68ch; }
+.profitpad-about .settings-section p + p { margin-top: 8px; }
+.profitpad-about-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; max-width: 68ch; }
+.profitpad-about-list li { display: flex; flex-direction: column; gap: 2px; font-size: 14px; line-height: 1.5; }
+.profitpad-about-list span { color: var(--muted-text); }
