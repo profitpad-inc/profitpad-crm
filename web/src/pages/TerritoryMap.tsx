@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Lasso, MapPinned } from 'lucide-react';
 import { api } from '../lib/api';
+import { useMediaQuery } from '../lib/use-mobile';
 import { useApp } from '../lib/app-context';
 import { EmptyState } from '../components/settings';
 import { Loading } from '../components/Loading';
@@ -67,7 +68,7 @@ function loadGoogle(key: string): Promise<G> {
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n.toLocaleString()} ${n === 1 ? one : many}`;
 
-export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = true, onChanged }: {
+export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit: allowed = true, onChanged }: {
   mapId: number; unit: 'zip' | 'county'; territories: MapTerritory[];
   // the territory picked in the list ('' for none): what a click adds to
   active: string;
@@ -107,6 +108,10 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
   const nearby = useRef<{ busy: boolean; next: { lat: number; lng: number; zoom: number } | null; off: boolean }>({ busy: false, next: null, off: false });
   // the Google objects, and the latest state for listeners added once
   const g = useRef<{ google: G; map: G; zipLayer: G; countyLayer: G; overlay: G; dots: G[]; loop: G | null; pin: G | null; fitted: boolean } | null>(null);
+  // Clicking shapes and drawing a lasso need a mouse or trackpad, so phones
+  // and tablets get a view-only map; List still edits there.
+  const fine = useMediaQuery('(pointer: fine)');
+  const canEdit = allowed && fine;
   const live = useRef({ geo, active, territories, busy, canEdit });
   live.current = { geo, active, territories, busy, canEdit };
 
@@ -529,6 +534,7 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
   // ---- the lasso ----
 
   const stopLasso = useCallback(() => { setLasso(false); setTrail([]); setCaught(null); }, []);
+  useEffect(() => { if (!canEdit) stopLasso(); }, [canEdit, stopLasso]);
   useEffect(() => {
     if (!lasso) return;
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') stopLasso(); };
@@ -583,6 +589,8 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
   const free = caught?.zips.filter((z) => z.territory_id === null) ?? [];
   const mine = caught?.zips.filter((z) => z.territory_id !== null && z.territory_id === to) ?? [];
   const others = caught?.zips.filter((z) => z.territory_id !== null && z.territory_id !== to) ?? [];
+  const heldIds = [...new Set([...mine, ...others].map((z) => z.territory_id))];
+  const fromWhere = heldIds.length === 1 ? nameOf(heldIds[0]) : `${heldIds.length.toLocaleString()} territories`;
   const otherNames = [...new Set(others.map((z) => z.territory_id))].map((id) => `${others.filter((z) => z.territory_id === id).length.toLocaleString()} in ${nameOf(id)}`);
 
   async function addCaught(list: LassoZip[]) {
@@ -595,7 +603,7 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
     const list = [...mine, ...others];
     const before = list.map((z) => ({ zip: z.zip, territory_id: z.territory_id }));
     stopLasso();
-    await act(() => dropZips(list.map((z) => z.zip)), `${plural(list.length, 'zip')} removed from the map`, () => restoreZips(before));
+    await act(() => dropZips(list.map((z) => z.zip)), `${plural(list.length, 'zip')} removed from ${fromWhere}`, () => restoreZips(before));
   }
 
   // Google's outline for each zip that has none yet, a batch at a time
@@ -624,7 +632,7 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
     }
   }, [mapId, loadGeo]);
   const toLocate = geo?.to_locate ?? 0;
-  const canLocate = canEdit && unit === 'zip' && !!config?.geocoding;
+  const canLocate = allowed && unit === 'zip' && !!config?.geocoding;
   useEffect(() => {
     if (canLocate && toLocate > 0 && !outlineError) void findOutlines();
   }, [canLocate, toLocate, outlineError, findOutlines]);
@@ -643,7 +651,8 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
   const activeName = active ? nameOf(active) : null;
   const tooFar = unit === 'zip' ? !zipLines : !countyLines;
   const hint = notice
-    ?? (!canEdit ? `Each colour is a territory. Hover a ${what} to see who gets its leads.`
+    ?? (allowed && !fine ? `Changing the map needs a mouse or trackpad. Switch to List to add ${many} by hand.`
+      : !canEdit ? `Each colour is a territory. Hover a ${what} to see who gets its leads.`
       : lasso ? 'Drag a loop around an area to pick every zip inside it. Press Esc to stop.'
         : !activeName ? `Pick a territory in the list, then click the ${many} it covers.`
           : `Click a ${what} to add it to ${activeName}. Click one it already has to remove it.${tooFar ? ` Zoom in to see ${what} outlines.` : ''}`);
@@ -690,7 +699,7 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
             )}
             {mine.length + others.length > 0 && (
               <button className="btn ghost danger-text" type="button" disabled={busy} onClick={removeCaught}>
-                Remove {(mine.length + others.length).toLocaleString()} from the map
+                Remove {(mine.length + others.length).toLocaleString()} from {fromWhere}
               </button>
             )}
             <button className="btn" type="button" onClick={() => setCaught(null)}>{caught.zips.length ? 'Cancel' : 'Draw again'}</button>
