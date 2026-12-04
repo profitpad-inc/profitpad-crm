@@ -110,6 +110,17 @@ async function remember(zip: string, listState: string, place: ZipPlace | null) 
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+// Google files the US territories as countries of their own, so a zip there is
+// asked for with its territory's code, not US
+const OWN_COUNTRY = new Set(['PR', 'VI', 'GU', 'AS', 'MP']);
+export function countryOf(state: string): string {
+  return OWN_COUNTRY.has(state) ? state : 'US';
+}
+
+async function ask(zips: { zip: string; state: string }[]): Promise<(ZipPlace | null)[]> {
+  return Promise.all(zips.map((z) => geocodeZip(z.zip, countryOf(z.state))));
+}
+
 // One run: up to RUN_MS of lookups. Answers whether there is more to do.
 async function runOnce(stopping: () => boolean): Promise<boolean> {
   const s = await loadSettings();
@@ -130,27 +141,51 @@ async function runOnce(stopping: () => boolean): Promise<boolean> {
          and city is not null and county is not null and state is not null`,
       [batch.map((z) => z.zip)]);
     const skip = new Set(known.map((k) => k.zip));
-    const ask = batch.filter((z) => !skip.has(z.zip));
+    const asking = batch.filter((z) => !skip.has(z.zip));
     let answers: (ZipPlace | null)[];
     try {
-      answers = await Promise.all(ask.map((z) => geocodeZip(z.zip)));
+      answers = await ask(asking);
     } catch (err) {
       // stop here; the same zips are asked again after RETRY_MS, or when a key is saved
       await pool.query(`update auth.zip_lookup set last_error = left($1, 500), last_error_at = now(), updated_at = now()`,
         [(err as Error).message || 'Google did not answer']);
       return false;
     }
-    for (let i = 0; i < ask.length; i++) await remember(ask[i].zip, ask[i].state, answers[i]);
+    for (let i = 0; i < asking.length; i++) await remember(asking[i].zip, asking[i].state, answers[i]);
     const found = answers.filter(Boolean).length;
     at += batch.length;
     await pool.query(
       `update auth.zip_lookup set cursor = $1, done = done + $2, found = found + $3, not_found = not_found + $4,
          skipped = skipped + $5, last_error = null, last_error_at = null, updated_at = now()`,
-      [batch[batch.length - 1].zip, batch.length, found, ask.length - found, skip.size]);
-    if (ask.length) await sleep(PAUSE_MS);
+      [batch[batch.length - 1].zip, batch.length, found, asking.length - found, skip.size]);
+    if (asking.length) await sleep(PAUSE_MS);
   }
   if (at >= zips.length) {
-    await pool.query(`update auth.zip_lookup set state = 'done', finished_at = now(), updated_at = now()`);
+    // the first version asked for territory zips as US ones and Google knew
+    // none of them: ask once more for those still without an outline
+    const territory = zips.filter((z) => OWN_COUNTRY.has(z.state));
+    const { rows: open } = await pool.query<{ zip: string }>(
+      `select zip from auth.zip_reference where zip = any($1) and place_id is null`, [territory.map((z) => z.zip)]);
+    const again = new Set(open.map((r) => r.zip));
+    const retry = territory.filter((z) => again.has(z.zip));
+    let found = 0;
+    for (let i = 0; i < retry.length && !stopping(); i += BATCH) {
+      const batch = retry.slice(i, i + BATCH);
+      let answers: (ZipPlace | null)[];
+      try {
+        answers = await ask(batch);
+      } catch (err) {
+        await pool.query(`update auth.zip_lookup set last_error = left($1, 500), last_error_at = now(), updated_at = now()`,
+          [(err as Error).message || 'Google did not answer']);
+        return false;
+      }
+      for (let k = 0; k < batch.length; k++) await remember(batch[k].zip, batch[k].state, answers[k]);
+      found += answers.filter(Boolean).length;
+      await sleep(PAUSE_MS);
+    }
+    if (stopping()) return false;
+    await pool.query(`update auth.zip_lookup set state = 'done', found = found + $1, not_found = greatest(0, not_found - $1),
+      finished_at = now(), updated_at = now()`, [found]);
     return false;
   }
   return true;

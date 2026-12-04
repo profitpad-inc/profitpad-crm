@@ -100,9 +100,14 @@ async function mapOut(db: Db, m: TerritoryMap) {
     `select pc_0000_id as id, name, record_status = 'active' as active from crm.pc_0000 where pc_0000_id = any ($1)`, [m.routes.map((r) => r.userId).filter(Boolean)]);
   const { rows: rotations } = await db.query(
     'select id, name, archived_at is not null as archived from auth.owner_rotations where id = any ($1)', [m.routes.map((r) => r.rotationId).filter((x) => x !== null)]);
+  const pageIds = m.routes.flatMap((r) => [r.bookingPageId, ...Object.values(r.memberPages ?? {})]).filter(Boolean);
   const { rows: pages } = await db.query(
-    `select pc_0054_id as id, coalesce(nullif(public_name, ''), name) as name, status[1] as status, host[1] as host, rotation_id, record_status = 'active' as active
-     from crm.pc_0054 where pc_0054_id = any ($1)`, [m.routes.map((r) => r.bookingPageId).filter(Boolean)]);
+    `select pc_0054_id as id, coalesce(nullif(public_name, ''), name) as name, status[1] as status, host[1] as host, rotation_id,
+            cardinality(array_remove(coalesce(co_hosts, '{}'), '')) > 0 as shared, record_status = 'active' as active
+     from crm.pc_0054 where pc_0054_id = any ($1)`, [pageIds]);
+  const { rows: members } = await db.query(
+    `select m.rotation_id, m.user_id, u.name from auth.owner_rotation_members m left join crm.pc_0000 u on u.pc_0000_id = m.user_id
+     where m.rotation_id = any ($1) order by m.position, m.id`, [m.routes.map((r) => r.rotationId).filter((x) => x !== null)]);
   const { rows: stats } = await db.query(
     `select count(*) filter (where created_at >= now() - interval '30 days')::int as month,
             count(*) filter (where created_at >= now() - interval '30 days' and not matched and (zip is not null or county is not null))::int as unmatched,
@@ -120,13 +125,31 @@ async function mapOut(db: Db, m: TerritoryMap) {
     if (r?.rotationId != null && (!rotation || rotation.archived)) warn(`${trackLabel(t.key)}: the owner rotation was archived.`);
     if (r?.bookingPageId && (!page || !page.active)) warn(`${trackLabel(t.key)}: the booking page was archived.`);
     else if (page && page.status !== 'published') warn(`${trackLabel(t.key)}: the booking page is not published, so leads are not offered it.`);
-    else if (page && r?.userId && page.host && page.host !== r.userId && !page.rotation_id) warn(`${trackLabel(t.key)}: the booking page's host is not the owner.`);
-    else if (page && r?.rotationId != null && page.rotation_id !== String(r.rotationId)) warn(`${trackLabel(t.key)}: the booking page does not use the same owner rotation, so the meeting may go to someone else.`);
+    else if (page && (page.rotation_id || page.shared)) warn(`${trackLabel(t.key)}: the booking page is shared by several people. Pick a one-on-one page of the owner.`);
+    else if (page && r?.userId && page.host !== r.userId) warn(`${trackLabel(t.key)}: the booking page's host is not the owner.`);
+    // a rotation: one-on-one page per member, all or none
+    const inRotation = r?.rotationId != null ? members.filter((x) => Number(x.rotation_id) === r.rotationId) : [];
+    const memberPages = r?.memberPages ?? {};
+    if (r?.rotationId != null && Object.keys(memberPages).length) {
+      for (const mem of inRotation) {
+        const mp = memberPages[mem.user_id];
+        const pg = mp ? pages.find((x) => x.id === mp) : null;
+        const who = mem.name || 'A member';
+        if (!mp) warn(`${trackLabel(t.key)}: ${who} has no booking page, so their leads are not offered one.`);
+        else if (!pg || !pg.active) warn(`${trackLabel(t.key)}: ${who}'s booking page was archived.`);
+        else if (pg.status !== 'published') warn(`${trackLabel(t.key)}: ${who}'s booking page is not published, so leads are not offered it.`);
+        else if (pg.host !== mem.user_id || pg.rotation_id || pg.shared) warn(`${trackLabel(t.key)}: ${who}'s booking page is not their own one-on-one page.`);
+      }
+    }
     return {
       track: t.key,
       user_id: r?.userId ?? null, user_name: user?.name ?? null,
       rotation_id: r?.rotationId ?? null, rotation_name: rotation?.name ?? null,
-      booking_page_id: r?.bookingPageId ?? null, booking_page_name: page?.name ?? null, booking_page_status: page?.status ?? null
+      booking_page_id: r?.bookingPageId ?? null, booking_page_name: page?.name ?? null, booking_page_status: page?.status ?? null,
+      member_pages: inRotation.map((mem) => {
+        const mp = memberPages[mem.user_id] ?? null;
+        return { user_id: mem.user_id as string, user_name: (mem.name as string | null) ?? null, booking_page_id: mp, booking_page_name: mp ? pages.find((x) => x.id === mp)?.name ?? null : null };
+      })
     };
   });
   const territories = m.territories.map((t) => {
@@ -474,14 +497,41 @@ export const territoryOps = {
         const { rows } = /^\d{1,18}$/.test(rotation) ? await c.query('select 1 from auth.owner_rotations where id = $1 and archived_at is null', [rotation]) : { rows: [] };
         if (!rows.length) throw badRequest('owner rotation not found', { field: 'rotation_id' });
       }
-      if (page) {
-        const { rows } = USER_ID_RE.test(page) ? await c.query("select 1 from crm.pc_0054 where pc_0054_id = $1 and record_status = 'active'", [page]) : { rows: [] };
-        if (!rows.length) throw badRequest('booking page not found', { field: 'booking_page_id' });
+      // territories offer one-on-one pages only: one host, no co-hosts, no owner rotation of its own
+      const oneOnOne = async (pageId: string, host: string | null, field: string, who: string) => {
+        const { rows } = USER_ID_RE.test(pageId) ? await c.query(
+          `select host[1] as host, rotation_id, cardinality(array_remove(coalesce(co_hosts, '{}'), '')) > 0 as shared
+           from crm.pc_0054 where pc_0054_id = $1 and record_status = 'active'`, [pageId]) : { rows: [] };
+        if (!rows.length) throw badRequest('booking page not found', { field });
+        if (rows[0].rotation_id || rows[0].shared) throw badRequest(`${who}: pick a one-on-one booking page. Round robin and group pages cannot be used for territories.`, { field });
+        if (host && rows[0].host !== host) throw badRequest(`${who}: the booking page must be the owner's own page.`, { field });
+      };
+      const memberPages: Record<string, string> = {};
+      if (rotation) {
+        if (page) throw badRequest('An owner rotation takes one booking page per member (member_pages), not booking_page_id.', { field: 'booking_page_id' });
+        const raw = b.member_pages ?? {};
+        if (typeof raw !== 'object' || Array.isArray(raw)) throw badRequest('member_pages must map user ids to booking page ids', { field: 'member_pages' });
+        for (const [u, pg] of Object.entries(raw as Record<string, unknown>)) if (!empty(pg)) memberPages[u] = String(pg);
+        if (Object.keys(memberPages).length) {
+          const { rows: mems } = await c.query(
+            `select m.user_id, u.name from auth.owner_rotation_members m left join crm.pc_0000 u on u.pc_0000_id = m.user_id where m.rotation_id = $1`, [rotation]);
+          for (const u of Object.keys(memberPages)) {
+            if (!mems.some((x) => x.user_id === u)) throw badRequest('member_pages names someone who is not in the owner rotation', { field: 'member_pages' });
+          }
+          for (const mem of mems) {
+            const who = mem.name || 'A member';
+            if (!memberPages[mem.user_id]) throw badRequest(`${who} needs a booking page: pick one for every member of the rotation, or none.`, { field: 'member_pages' });
+            await oneOnOne(memberPages[mem.user_id], mem.user_id, 'member_pages', who);
+          }
+        }
+      } else if (!empty(b.member_pages) && Object.keys(b.member_pages as object).length) {
+        throw badRequest('member_pages is only for a route to an owner rotation', { field: 'member_pages' });
       }
+      if (page) await oneOnOne(page, user, 'booking_page_id', 'Booking page');
       await c.query('delete from auth.territory_routes where map_id = $1 and coalesce(territory_id, 0) = $2 and track = $3', [id, territoryId ?? 0, b.track]);
       if (user || rotation || page) {
-        await c.query('insert into auth.territory_routes (map_id, territory_id, track, user_id, rotation_id, booking_page_id) values ($1, $2, $3, $4, $5, $6)',
-          [id, territoryId, b.track, user, rotation, page]);
+        await c.query('insert into auth.territory_routes (map_id, territory_id, track, user_id, rotation_id, booking_page_id, member_pages) values ($1, $2, $3, $4, $5, $6, $7)',
+          [id, territoryId, b.track, user, rotation, page, JSON.stringify(memberPages)]);
       }
       return mapOut(c, await loadMap(c, id));
     });
@@ -913,16 +963,26 @@ async function zipsNear(p: Principal, q: { lat?: string; lng?: string; step?: st
 // picker offers an owner only the pages that owner is on.
 async function bookingPagesForPicker(p: Principal) {
   canRead(p);
+  // one-on-one pages only (one host, no co-hosts, no owner rotation): a
+  // territory offers the lead its owner's own page, never a round robin
   const { rows } = await pool.query(
-    `select b.pc_0054_id as id, b.name, b.public_name, b.rotation_id,
-            array(select distinct u from unnest(coalesce(b.host, '{}') || coalesce(b.co_hosts, '{}')
-              || array(select m.user_id from auth.owner_rotation_members m where m.rotation_id::text = b.rotation_id)) u where u is not null and u <> '') as users
-     from crm.pc_0054 b where b.record_status = 'active' order by lower(b.name), b.pc_0054_id limit 500`);
+    `select b.pc_0054_id as id, b.name, b.public_name, b.host[1] as host
+     from crm.pc_0054 b where b.record_status = 'active' and coalesce(b.rotation_id, '') = ''
+       and cardinality(array_remove(coalesce(b.co_hosts, '{}'), '')) = 0 and coalesce(b.host[1], '') <> ''
+     order by lower(b.name), b.pc_0054_id limit 500`);
+  // each rotation's members, in order, so a rotation route picks a page per member
+  const { rows: members } = await pool.query(
+    `select m.rotation_id, m.user_id from auth.owner_rotation_members m join auth.owner_rotations r on r.id = m.rotation_id
+     where r.archived_at is null order by m.rotation_id, m.position, m.id`);
+  const rotations = new Map<string, string[]>();
+  for (const m of members) rotations.set(String(m.rotation_id), [...(rotations.get(String(m.rotation_id)) ?? []), m.user_id]);
   return {
     results: rows.map((r) => ({
       id: String(r.id), name: r.name as string | null, public_name: r.public_name as string | null,
-      rotation_id: r.rotation_id ? String(r.rotation_id) : null, users: r.users as string[]
-    }))
+      // kept for older clients: the one person who hosts it
+      rotation_id: null, users: [r.host as string], host: r.host as string
+    })),
+    rotations: [...rotations].map(([id, users]) => ({ id, users }))
   };
 }
 

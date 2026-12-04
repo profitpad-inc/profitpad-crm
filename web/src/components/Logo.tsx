@@ -21,7 +21,7 @@ export function BrandMark({ src, size = 24 }: { src: string | null | undefined; 
 }
 
 // Points the browser tab icon at the workspace's logo, or back at the CRM mark
-// in public/favicon.svg (the home screen icon in the default theme) when there
+// in public/favicon.svg (the squircle home screen icon, default theme) when there
 // is none. Signed in, setHomeScreenIcon replaces it with the home screen icon.
 const DEFAULT_FAVICON = '/favicon.svg';
 export function setFavicon(src: string | null | undefined) {
@@ -40,12 +40,12 @@ export function setFavicon(src: string | null | undefined) {
   }
 }
 
-// The home screen icon (apple-touch-icon), also used as the browser tab icon,
-// in the workspace's colors at the time it is added: the sidebar background
-// with the workspace's logo, or the CRM mark in the sidebar text colour, as
-// the sidebar shows them. iOS copies the icon
-// when the page is added, so a later theme change does not reach an icon
-// already on a home screen. public/apple-touch-icon.png (the default theme)
+// The home screen icon (apple-touch-icon), also used, cut to a squircle, as
+// the browser tab icon, in the workspace's colors at the time it is added: the
+// sidebar background with the workspace's logo, or the CRM mark in the sidebar
+// text colour, as the sidebar shows them. iOS copies the icon when the page is
+// added, so a later theme change does not reach an icon already on a home
+// screen. public/apple-touch-icon.png (the default theme)
 // stays as the fallback until this has drawn.
 const TOUCH_ICON_SIZE = 180;
 const TOUCH_ICON_INNER = 0.66; // share of the icon the mark or logo fills
@@ -113,8 +113,10 @@ export async function setHomeScreenIcon(logo: string | null | undefined, backgro
   if (!drawn) drawMark(ctx, color);
   if (run !== touchIconRun) return; // a newer theme or logo came in meanwhile
   let href: string;
+  let tabHref: string;
   try {
     href = canvas.toDataURL('image/png');
+    tabHref = squircle(canvas).toDataURL('image/png');
   } catch {
     return; // a tainted canvas keeps the icon it has
   }
@@ -124,6 +126,32 @@ export async function setHomeScreenIcon(logo: string | null | undefined, backgro
     link.rel = 'apple-touch-icon';
     document.head.appendChild(link);
   }
-  link.href = href;
-  setFavicon(href);
+  link.href = href; // square: iOS rounds it itself
+  setFavicon(tabHref);
+}
+
+// The icon cut to the iOS home screen shape (a superellipse, |x|^5 + |y|^5 = 1)
+// for the browser tab, the same shape as public/favicon.svg.
+function squircle(src: HTMLCanvasElement): HTMLCanvasElement {
+  const out = document.createElement('canvas');
+  out.width = src.width;
+  out.height = src.height;
+  const ctx = out.getContext('2d');
+  if (!ctx) return src;
+  const r = src.width / 2;
+  const steps = 96;
+  ctx.beginPath();
+  for (let i = 0; i < steps; i++) {
+    const t = (2 * Math.PI * i) / steps;
+    const c = Math.cos(t);
+    const s = Math.sin(t);
+    const x = r + r * Math.sign(c) * Math.abs(c) ** 0.4;
+    const y = r + r * Math.sign(s) * Math.abs(s) ** 0.4;
+    if (i) ctx.lineTo(x, y);
+    else ctx.moveTo(x, y);
+  }
+  ctx.closePath();
+  ctx.clip();
+  ctx.drawImage(src, 0, 0);
+  return out;
 }

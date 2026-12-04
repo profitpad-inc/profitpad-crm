@@ -27,6 +27,8 @@ export interface Route {
   userId: string | null;
   rotationId: number | null;
   bookingPageId: string | null;
+  // a rotation route: each member's own booking page, by user id
+  memberPages?: Record<string, string>;
 }
 
 export type Reroute = 'never' | 'if_unowned' | 'always';

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, CalendarDays, CheckCircle2, List, Map as MapIcon, MapPinned, Pencil, Plus, Trash2, Upload, UserRound } from 'lucide-react';
+import { AlertTriangle, CalendarDays, CheckCircle2, ExternalLink, List, Map as MapIcon, MapPinned, Pencil, Plus, Trash2, Upload, UserRound } from 'lucide-react';
 import { api, getSchema, type Property, type SearchResult } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { norm } from '../lib/use-dirty';
@@ -31,6 +31,8 @@ interface RouteOut {
   user_id: string | null; user_name: string | null;
   rotation_id: number | null; rotation_name: string | null;
   booking_page_id: string | null; booking_page_name: string | null; booking_page_status: string | null;
+  // a rotation: each member's own booking page
+  member_pages?: { user_id: string; user_name: string | null; booking_page_id: string | null; booking_page_name: string | null }[];
 }
 interface Territory {
   id: number; name: string; stamps: Record<string, unknown>; color: string | null; position: number;
@@ -228,16 +230,17 @@ export function TerritorySettings() {
 
 // choices: a dropdown property's active options, so a stamp is picked rather than typed
 interface StampProperty { api_name: string; label: string; choices: { value: string; label: string }[] | null }
-// users: the people who can host the page; rotation: the owner rotation it shares meetings over
-interface PageOption extends Option { users: string[]; rotation: string | null }
-interface Pickers { users: Option[]; rotations: Option[]; pages: PageOption[]; properties: StampProperty[] }
+// a one-on-one booking page (the server lists no round robin or group page) and its one host
+interface PageOption extends Option { host: string }
+// members: each owner rotation's people, in order
+interface Pickers { users: Option[]; rotations: Option[]; pages: PageOption[]; members: Record<string, string[]>; properties: StampProperty[] }
 
-// The booking pages an owner ("user:<id>", "rotation:<id>" or "" for nobody) is on:
-// a person's own pages (host, co-host or in the page's rotation), a rotation's
-// pages. Nobody picked: every page. The page already saved always stays listed.
+// The booking pages a person ("user:<id>", or "" for nobody) can offer: their
+// own one-on-one pages. Nobody picked: every page. The page already saved always stays listed.
 function pagesFor(pages: PageOption[], owner: string, saved: string): PageOption[] {
   const [kind, id] = owner.split(':');
-  return pages.filter((p) => p.id === saved || !owner || (kind === 'user' ? p.users.includes(id) : p.rotation === id));
+  if (kind === 'rotation') return [];
+  return pages.filter((p) => p.id === saved || !owner || p.host === id);
 }
 
 function usePickers(object: string): Pickers | null {
@@ -253,22 +256,23 @@ function usePickers(object: string): Pickers | null {
     Promise.all([
       api<SearchResult>('QUERY', '/v1/objects/users/search', { limit: 200, properties: ['name', 'first_name', 'last_name', 'email'], sorts: [{ property: 'name', direction: 'asc' }] }),
       api<{ results: Option[] }>('GET', '/v1/owner-rotations/options'),
-      api<{ results: { id: string; name: string | null; public_name: string | null; rotation_id: string | null; users: string[] }[] }>('GET', '/v1/territory-maps/booking-pages'),
+      api<{ results: { id: string; name: string | null; public_name: string | null; host: string }[]; rotations?: { id: string; users: string[] }[] }>('GET', '/v1/territory-maps/booking-pages'),
       getSchema(object)
     ]).then(([users, rotations, pages, schema]) => setP({
       users: names(users, 'User'), rotations: rotations.results,
       // the internal name, then the public name visitors see, since several pages can share one
       pages: pages.results.map((r) => {
         const name = r.name ?? '', shown = r.public_name ?? '';
-        return { id: r.id, name: name && shown && name !== shown ? `${name} (${shown})` : name || shown || `Booking page ${r.id}`, users: r.users, rotation: r.rotation_id };
+        return { id: r.id, name: name && shown && name !== shown ? `${name} (${shown})` : name || shown || `Booking page ${r.id}`, host: r.host };
       }),
+      members: Object.fromEntries((pages.rotations ?? []).map((r) => [r.id, r.users])),
       properties: (schema as unknown as { properties: Property[] }).properties.map((x) => ({
         api_name: x.api_name, label: x.label,
         choices: x.type === 'dropdown'
           ? (x.dropdown_options ?? []).filter((o) => o.record_status === 'active').sort((a, b) => a.display_order - b.display_order).map((o) => ({ value: o.api_value, label: o.label }))
           : null
       }))
-    })).catch(() => setP({ users: [], rotations: [], pages: [], properties: [] }));
+    })).catch(() => setP({ users: [], rotations: [], pages: [], members: {}, properties: [] }));
   }, [object]);
   return p;
 }
@@ -286,6 +290,7 @@ function Owners({ m, routes }: { m: TMap; routes: RouteOut[] }) {
         <span key={tr.key} className="terr-row-line">
           <UserRound size={12} aria-hidden /> {m.tracks.length > 1 && `${tr.label}: `}{ownerOf(r) ?? 'Nobody'}
           {r?.booking_page_id && <><CalendarDays size={12} aria-hidden className="terr-row-gap" /> {r.booking_page_name || 'Booking page'}</>}
+          {r?.rotation_id != null && r.member_pages?.some((x) => x.booking_page_id) && <><CalendarDays size={12} aria-hidden className="terr-row-gap" /> Each member's own page</>}
         </span>
       ))}
     </>
@@ -379,7 +384,8 @@ function TerritoryEditor({ m, target, pickers, busy, run, onDone }: {
     stamps: Object.entries(t?.stamps ?? {}).map(([k, v]) => ({ property: k, value: Array.isArray(v) ? v.join(';') : String(v) })),
     routes: Object.fromEntries(m.tracks.map((tr) => {
       const r = routes.find((x) => x.track === tr.key);
-      return [tr.key, { owner: ownerValue(r), page: r?.booking_page_id ?? '' }];
+      const members = Object.fromEntries((r?.member_pages ?? []).filter((x) => x.booking_page_id).map((x) => [x.user_id, x.booking_page_id as string]));
+      return [tr.key, { owner: ownerValue(r), page: r?.booking_page_id ?? '', members: members as Record<string, string> }];
     }))
   }), [m, t, target]); // eslint-disable-line react-hooks/exhaustive-deps
   const [v, setV] = useState(start);
@@ -410,7 +416,9 @@ function TerritoryEditor({ m, target, pickers, busy, run, onDone }: {
         const [kind, id] = now.owner.split(':');
         map = await api<TMap>('PUT', `/v1/territory-maps/${m.id}/routes`, {
           territory_id: isFallback ? null : tid, track: tr.key,
-          user_id: kind === 'user' ? id : null, rotation_id: kind === 'rotation' ? id : null, booking_page_id: now.page || null
+          user_id: kind === 'user' ? id : null, rotation_id: kind === 'rotation' ? id : null,
+          booking_page_id: kind === 'rotation' ? null : now.page || null,
+          ...(kind === 'rotation' ? { member_pages: membersOf(id).reduce<Record<string, string>>((o, u) => (now.members[u] ? { ...o, [u]: now.members[u] } : o), {}) } : {})
         });
       }
       return map;
@@ -428,11 +436,21 @@ function TerritoryEditor({ m, target, pickers, busy, run, onDone }: {
     if (out) onDone(out);
   }
 
+  // owner rotations first, so they are not lost below a long list of people
   const ownerOptions = [
     { value: '', label: 'Nobody' },
-    ...pickers.users.map((u) => ({ value: `user:${u.id}`, label: u.name })),
-    ...pickers.rotations.map((r) => ({ value: `rotation:${r.id}`, label: `${r.name} (rotation)` }))
+    ...pickers.rotations.map((r) => ({ value: `rotation:${r.id}`, label: `${r.name} (rotation)` })),
+    ...pickers.users.map((u) => ({ value: `user:${u.id}`, label: u.name }))
   ];
+  const membersOf = (rotationId: string) => pickers.members[rotationId] ?? [];
+  const userName = (id: string) => pickers.users.find((u) => u.id === id)?.name ?? `User ${id}`;
+  // a rotation takes a page for every member, or none
+  const partial = m.tracks.some((tr) => {
+    const [kind, id] = v.routes[tr.key].owner.split(':');
+    if (kind !== 'rotation') return false;
+    const n = membersOf(id).filter((u) => v.routes[tr.key].members[u]).length;
+    return n > 0 && n < membersOf(id).length;
+  });
   const pageOptions = (owner: string, saved: string) => {
     const fit = pagesFor(pickers.pages, owner, saved);
     return [{ value: '', label: fit.length || !owner ? 'No booking page' : 'No booking page (this owner has none)' }, ...fit.map((p) => ({ value: p.id, label: p.name }))];
@@ -441,8 +459,16 @@ function TerritoryEditor({ m, target, pickers, busy, run, onDone }: {
   const setOwner = (track: string, owner: string) => setV((now) => {
     const page = now.routes[track].page;
     const keep = !page || !owner || pagesFor(pickers.pages, owner, '').some((p) => p.id === page);
-    return { ...now, routes: { ...now.routes, [track]: { owner, page: keep ? page : '' } } };
+    return { ...now, routes: { ...now.routes, [track]: { ...now.routes[track], owner, page: keep ? page : '' } } };
   });
+  const setMember = (track: string, user: string, page: string) => setV((now) => ({
+    ...now, routes: { ...now.routes, [track]: { ...now.routes[track], members: { ...now.routes[track].members, [user]: page } } }
+  }));
+  const openLink = (page: string) => (
+    <a className="small" href={`/objects/booking_pages/${page}`} target="_blank" rel="noreferrer">
+      Open booking page <ExternalLink size={12} aria-hidden />
+    </a>
+  );
   const used = new Set(v.stamps.map((s) => s.property));
   const choicesOf = (apiName: string) => pickers.properties.find((p) => p.api_name === apiName)?.choices ?? null;
   const stampable = pickers.properties.filter((p) => p.api_name !== 'owner' && p.api_name !== m.key_property);
@@ -455,7 +481,7 @@ function TerritoryEditor({ m, target, pickers, busy, run, onDone }: {
       footer={<>
         {t && <button className="btn ghost danger-text terr-remove" type="button" disabled={busy} onClick={remove}><Trash2 size={14} /> Remove territory</button>}
         <button className="btn" type="button" onClick={() => onDone(null)}>Cancel</button>
-        <button className="btn primary" type="submit" disabled={busy || !dirty || (!isFallback && !v.name.trim())}>Save</button>
+        <button className="btn primary" type="submit" disabled={busy || !dirty || partial || (!isFallback && !v.name.trim())}>Save</button>
       </>}
     >
       {isFallback && <p className="muted">Leads from {what} that are not in any territory, and leads a territory has nobody for.</p>}
@@ -469,11 +495,39 @@ function TerritoryEditor({ m, target, pickers, busy, run, onDone }: {
       )}
       {m.tracks.map((tr) => (
         <SettingRow key={tr.key} label={m.tracks.length > 1 ? `${tr.label} leads go to` : 'Leads go to'}
-          hint="The person or owner rotation who becomes the owner, and the booking page the lead is offered after a form. Only that owner's booking pages are listed.">
+          hint="The person or owner rotation who becomes the owner, and the booking page the lead is offered after a form. Only one-on-one pages are listed: a person's own pages, and for a rotation one page for each member.">
           <Select aria-label={`${tr.label} owner`} value={v.routes[tr.key].owner} search options={ownerOptions}
             onChange={(x) => setOwner(tr.key, x)} />
-          <Select aria-label={`${tr.label} booking page`} value={v.routes[tr.key].page} search options={pageOptions(v.routes[tr.key].owner, v.routes[tr.key].page)}
-            onChange={(x) => setV({ ...v, routes: { ...v.routes, [tr.key]: { ...v.routes[tr.key], page: x } } })} />
+          {v.routes[tr.key].owner.startsWith('rotation:') ? (() => {
+            const rid = v.routes[tr.key].owner.split(':')[1];
+            const people = membersOf(rid);
+            if (!people.length) return <p className="muted small">This rotation has nobody in it yet.</p>;
+            const n = people.filter((u) => v.routes[tr.key].members[u]).length;
+            return (
+              <div className="terr-member-pages">
+                {people.map((u) => {
+                  const mine = v.routes[tr.key].members[u] ?? '';
+                  const fit = pickers.pages.filter((p) => p.host === u || p.id === mine);
+                  return (
+                    <div key={u} className="terr-member-page">
+                      <span className="terr-member-name">{userName(u)}</span>
+                      <Select aria-label={`${userName(u)} booking page`} value={mine} search
+                        options={[{ value: '', label: fit.length ? 'No booking page' : 'No booking page (has no one-on-one page)' }, ...fit.map((p) => ({ value: p.id, label: p.name }))]}
+                        onChange={(x) => setMember(tr.key, u, x)} />
+                      {mine && openLink(mine)}
+                    </div>
+                  );
+                })}
+                {n > 0 && n < people.length && <p className="rot-warn small">Pick a booking page for every member, or none.</p>}
+              </div>
+            );
+          })() : (
+            <>
+              <Select aria-label={`${tr.label} booking page`} value={v.routes[tr.key].page} search options={pageOptions(v.routes[tr.key].owner, v.routes[tr.key].page)}
+                onChange={(x) => setV({ ...v, routes: { ...v.routes, [tr.key]: { ...v.routes[tr.key], page: x } } })} />
+              {v.routes[tr.key].page && openLink(v.routes[tr.key].page)}
+            </>
+          )}
         </SettingRow>
       ))}
       {!isFallback && (

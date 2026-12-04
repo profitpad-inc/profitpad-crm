@@ -87,6 +87,8 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
   const [outlineError, setOutlineError] = useState<string | null>(null);
   const [zoom, setZoom] = useState(4);
   const [version, setVersion] = useState(0);
+  // the zip or county under the pointer, drawn light in the picked territory's colour
+  const [hoverId, setHoverId] = useState<string | null>(null);
   // the lasso: on, the loop being dragged (pixels in the map box), and what it caught
   const [lasso, setLasso] = useState(false);
   const [trail, setTrail] = useState<{ x: number; y: number }[]>([]);
@@ -271,6 +273,7 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
     if (!drawn(feature)) return hideCard();
     hovering.current = { feature, e };
     const tid = live.current.active;
+    setHoverId(feature.placeId ?? null);
     const zip = now.unit === 'zip' ? now.zips.find((z) => z.place_id === feature.placeId) : null;
     const county = now.unit === 'county' ? now.counties.find((c) => c.place_id === feature.placeId) : null;
     const held = zip ?? county;
@@ -296,6 +299,7 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   function hideCard() {
     hovering.current = null;
+    setHoverId(null);
     if (card.current) card.current.hidden = true;
   }
 
@@ -415,9 +419,15 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
     const held = new Map<string, number>();
     for (const z of geo.unit === 'zip' ? geo.zips : geo.counties) if (z.place_id) held.set(z.place_id, z.territory_id);
     const inLoop = new Set((caught?.zips ?? []).map((z) => z.place_id).filter(Boolean));
+    // hovering, with a territory picked: the light version of its colour, so a
+    // free or other territory's place previews being added, and one of its own previews being taken out
+    const preview = canEdit && active && hoverId ? colorOf(Number(active)) : null;
     const style = (lines: boolean) => (o: G) => {
       const tid = held.get(o.feature.placeId);
       const picked = inLoop.has(o.feature.placeId);
+      if (preview && o.feature.placeId === hoverId) {
+        return { fillColor: preview, fillOpacity: 0.32, strokeColor: picked ? '#111827' : preview, strokeWeight: picked ? 2 : 1, strokeOpacity: 0.9 };
+      }
       if (tid !== undefined) {
         const c = colorOf(tid);
         return { fillColor: c, fillOpacity: String(tid) === active ? 0.6 : 0.32, strokeColor: picked ? '#111827' : c, strokeWeight: picked ? 2 : 1, strokeOpacity: 0.9 };
@@ -451,7 +461,7 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
         x.map.fitBounds(bounds, 48);
       }
     }
-  }, [geo, active, version, territories, colorOf, caught, zipLines, countyLines]);
+  }, [geo, active, version, territories, colorOf, caught, zipLines, countyLines, hoverId, canEdit]);
 
   // the loop the lasso drew, kept on the map while its zips are being decided on
   useEffect(() => {

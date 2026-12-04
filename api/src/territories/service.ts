@@ -80,7 +80,8 @@ export async function loadMap(db: Db, id: string, lock = false): Promise<Territo
     territories: ts.map((t) => ({ id: Number(t.id), name: t.name, stamps: t.stamps ?? {}, color: t.color, position: t.position })),
     routes: rs.map((r) => ({
       id: Number(r.id), territoryId: r.territory_id === null ? null : Number(r.territory_id), track: r.track, userId: r.user_id,
-      rotationId: r.rotation_id === null ? null : Number(r.rotation_id), bookingPageId: r.booking_page_id
+      rotationId: r.rotation_id === null ? null : Number(r.rotation_id), bookingPageId: r.booking_page_id,
+      memberPages: r.member_pages ?? {}
     }))
   };
 }
@@ -314,7 +315,7 @@ export async function routeRecord(
     matchedBy: found.matchedBy, lat: point?.lat ?? null, lng: point?.lng ?? null, address, county: county?.name ?? null, countyState: county?.state ?? null,
     source, sourceId: opts.sourceId ?? null, objectTypeId: obj.object_type_id, recordId, recordName: rec.name, zipRaw, zip: found.zip, matched: found.matched,
     territoryId: found.territory?.id ?? null, territoryName: found.territory?.name ?? null, track: found.track, fallback: found.fallback,
-    previousOwner: rec.owner, bookingPageId: found.route?.bookingPageId ?? null
+    previousOwner: rec.owner, bookingPageId: found.route?.bookingPageId ?? null as string | null
   };
   const result = async (status: RouteResult['status'], owner: string | null, reason: string | null, rotationId: number | null = null): Promise<RouteResult> => {
     const id = await logRoute(client, map.id, { ...base, status, owner, reason, rotationId });
@@ -396,6 +397,8 @@ export async function routeRecord(
     return result('no_route', null, reason, rotation.id);
   }
   const owner = pick.member.userId;
+  // a rotation offers the booking page of the member it picked
+  base.bookingPageId = found.route.memberPages?.[owner] ?? null;
   const failed = await writeOwner(owner);
   if (failed) {
     await logAssignment(client, rotation.id, { ...rlog, owner: null, memberId: pick.member.id, status: 'error', reason: failed });

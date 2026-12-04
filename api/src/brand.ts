@@ -5,7 +5,7 @@ import { apiBaseUrl } from './auth.js';
 // The CRM logo on the API host, for apps that show it: MCP clients (the
 // server's icons, mcp.ts), sites that look up a domain's favicon, and the
 // OAuth consent page. favicon.svg is a copy of web/public/favicon.svg (the
-// home screen icon: the mark on the dark tile); the ICO and icon-512.png were
+// home screen icon: the mark on a dark squircle, clear outside it); the ICO and icon-512.png were
 // rendered from it. email-logo.png, the blue mark on a clear background, is
 // the logo at the top of transactional emails (routes/email.ts).
 

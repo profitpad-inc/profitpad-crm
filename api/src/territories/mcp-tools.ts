@@ -16,7 +16,7 @@ export const TERRITORIES_GUIDE = `Territories route records (contacts by default
 - A zip map: import_territory_zips adds zips, remove_territory_zips takes them off. A record is routed by the zip on it.
 - A county map: add_territory_counties adds counties by name and state code ("Alameda County", "CA"), remove_territory_counties takes them off. A record is routed by asking Google Geocoding which county its street address is in, or its zip when it has no street address (one lookup per record, billed by Google; a zip's county is remembered). It needs a Google Maps key with Geocoding API in Settings > Google Maps.
 - Tracks are kinds of lead, such as Inquirer and Referrer. The first track is the default. track_property names a record property, and track_rules say which of its values pick which track ({"value": "Professional", "track": "referrer"}). A form can also fix the track.
-- A route says, for one territory and one track, who owns the record (user_id, or rotation_id for an owner rotation) and which booking page the lead is offered (booking_page_id). set_territory_route with no territory_id sets the map's fallback for that track (the screen calls it "Everywhere else"), used for zips or counties that are not on the map and for territories with no route on that track.
+- A route says, for one territory and one track, who owns the record (user_id, or rotation_id for an owner rotation) and which booking page the lead is offered: booking_page_id for a person, or member_pages for an owner rotation (each member's own page, by user id, for every member or none). Only one-on-one booking pages can be used (one host, no co-hosts, no round robin), and a person's page must be their own. set_territory_route with no territory_id sets the map's fallback for that track (the screen calls it "Everywhere else"), used for zips or counties that are not on the map and for territories with no route on that track.
 - stamps are property values written to every record routed to a territory, such as {"region": "East Bay"}.
 - reroute: "never" routes only from forms and route_record_by_territory; "if_unowned" also routes any record whose zip (on a county map, zip or address) is set or changed, when it has no owner; "always" replaces the owner each time. A record that already has an owner keeps it unless reroute is "always" (it still gets the stamps). Only one map per object may reroute.
 - A form routes its contact when its definition has routing: {"map_id": 1, "track": "referrer" (optional, fixes the track), "booking": "always" | "never" | {"field": "<field name>", "values": ["Book a time"]}}. The form must fill the map's zip property (contacts: address_postalcode); on a county map a street address works too. After the submit the visitor is shown the route's booking page in place, when it is published.
@@ -136,14 +136,15 @@ export function registerTerritoryTools(server: McpServer, p: Principal): void {
 
   server.registerTool('set_territory_route', {
     title: 'Set a territory route',
-    description: 'Who gets a territory\'s records on one track, and the booking page leads are offered. Give user_id (find_users_to_mention or search_records on users) or rotation_id (list_owner_rotations), not both, and optionally booking_page_id (list_booking_pages). No territory_id: the map\'s fallback for that track. Giving none of the three clears the route. Replaces the route for that territory and track. Needs the Owner rotations permission.',
+    description: 'Who gets a territory\'s records on one track, and the booking page leads are offered. Give user_id (find_users_to_mention or search_records on users) or rotation_id (list_owner_rotations), not both, and optionally the booking page leads are offered: booking_page_id for a person (their own one-on-one page), or member_pages for a rotation ({"<member user id>": "<booking page id>"}, one one-on-one page per member, every member or none). Round robin and group pages are refused. No territory_id: the map\'s fallback for that track. Giving none of the three clears the route. Replaces the route for that territory and track. Needs the Owner rotations permission.',
     inputSchema: z.object({
       map_id: mapArg,
       territory_id: territoryArg.nullable().optional(),
       track: z.string(),
       user_id: z.string().nullable().optional(),
       rotation_id: z.string().nullable().optional(),
-      booking_page_id: z.string().nullable().optional()
+      booking_page_id: z.string().nullable().optional(),
+      member_pages: z.record(z.string(), z.string()).optional()
     }),
     annotations: write,
     scopeChallenge: writeChallenge

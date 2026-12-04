@@ -640,6 +640,10 @@ button.terr-row-pick:focus-visible { outline: 2px solid var(--primary); outline-
 .terr-row-name .muted { font-weight: 400; font-size: 12px; margin-left: 4px; white-space: nowrap; }
 .terr-row-line { display: block; font-size: 13px; color: var(--muted-text); }
 .terr-row-line.rot-warn { color: var(--warn); }
+/* a rotation route: one booking page per member */
+.terr-member-pages { display: flex; flex-direction: column; gap: 10px; }
+.terr-member-page { display: flex; flex-direction: column; gap: 4px; }
+.terr-member-name { font-size: 13px; font-weight: 500; }
 .terr-row-line svg { vertical-align: -2px; margin-right: 2px; }
 .terr-row-line svg.terr-row-gap { margin-left: 8px; }
 .terr-add { align-self: flex-start; margin: 8px 0 0 6px; }

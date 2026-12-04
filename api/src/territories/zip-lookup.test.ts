@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { nextIndex, parseZipList, zipList } from './zip-lookup.js';
+import { countryOf, nextIndex, parseZipList, zipList } from './zip-lookup.js';
 
 test('the zip list is read, cleaned and sorted', () => {
   const zips = parseZipList('zip,state\r\n02134,ma\n00501,NY\nbad,CA\n00501,NY\n99950,\n');
@@ -19,4 +19,11 @@ test('the list that ships with the app has every US zip with a state', () => {
   const zips = zipList();
   assert.ok(zips.length > 40000, `only ${zips.length} zips`);
   assert.ok(zips.every((z) => /^[0-9]{5}$/.test(z.zip) && /^[A-Z]{2}$/.test(z.state)));
+});
+
+test('zips in the US territories are asked for with their own country', () => {
+  assert.equal(countryOf('PR'), 'PR');
+  assert.equal(countryOf('GU'), 'GU');
+  assert.equal(countryOf('CA'), 'US');
+  assert.equal(countryOf(''), 'US');
 });
