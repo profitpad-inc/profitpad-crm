@@ -104,6 +104,15 @@ const CSS = `
   .rp-root { grid-template-columns: minmax(0, 1fr); }
   .rp-left { border-right: 0; border-bottom: 1px solid var(--border); }
   .rp-mid { padding: 16px; }
+  /* phones keep the header short, as the CRM's record page does: the quick actions are one row of
+     icon and label, no taller than 36px */
+  .rp-head { padding: 10px 14px 12px; }
+  .rp-avatar { width: 36px; height: 36px; font-size: 13px; }
+  .rp-name { font-size: 18px; }
+  .rp-actions { padding: 4px 6px; gap: 2px; }
+  .rp-action { flex-direction: row; justify-content: center; gap: 6px; min-height: 36px; }
+  .rp-action span { width: 28px; height: 28px; }
+  .rp-action span svg { width: 14px; height: 14px; }
 }
 `
 

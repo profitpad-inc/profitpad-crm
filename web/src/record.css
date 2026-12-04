@@ -890,31 +890,31 @@ button.le-tile:hover { border-color: var(--primary); }
   .record-quick-actions .quick-icon svg { width: 14px; height: 14px; }
   .record-page .history-filters .select-face, .record-page .history-filters .activity-search { flex: 1 1 100%; }
   .record-page .activity > .tabs-scroll > .tabs { gap: 16px; }
-  /* 44px touch targets (padding and hit areas, the icons keep their size): a property's edit, history and
+  /* 36px touch targets on phones (padding and hit areas, the icons keep their size): a property's edit, history and
      copy icons (negative block margins keep the label line's height), the header's Record actions, the
-     association cards' icon buttons, the quick actions, the tabs, and the composer Save and Cancel (an inline property edit's Save is a compact 32px) */
+     association cards' icon buttons, the quick actions, and the tabs. Boxed buttons (composer, card buttons) are a compact 36px; an inline property edit's Save is 32px */
   .prop-tools { gap: 0; opacity: 0.7; }
-  .prop-tool { width: 26px; height: 44px; margin-block: -11px; }
-  /* an email or phone list being edited: the star and trash sit close (28px wide, still 44px tall) and the
+  .prop-tool { width: 26px; height: 36px; margin-block: -7px; }
+  /* an email or phone list being edited: the star and trash sit close (28px wide, still 36px tall) and the
      label dropdown, which has no box here, keeps only a little left padding so it reads next to its value */
   :is(.record-page, .list-props) .mv-table.editing .mv-actions .icon-btn { min-width: 28px; width: 28px; padding-inline: 0; }
   :is(.record-page, .list-props) .prop-row.editing .mv-table.editing .mv-label .select-face { padding-left: 4px; }
   :is(.record-page, .list-props) .prop-row.editing .mv-table.editing .mv-value { padding-right: 2px; }
-  .record-page .icon-btn { min-width: 44px; min-height: 44px; }
-  .record-quick-actions button { min-height: 44px; }
+  .record-page .icon-btn { min-width: 36px; min-height: 36px; }
+  .record-quick-actions button { min-height: 36px; }
   .record-quick-actions .menu-anchor > button { width: 100%; }
-  .record-page .activity > .tabs-scroll > .tabs .tab > button:first-child { min-height: 44px; padding-block: 12px; }
+  .record-page .activity > .tabs-scroll > .tabs .tab > button:first-child { min-height: 36px; padding-block: 8px; }
   :is(.record-page, .list-props) .prop-edit-actions .btn.small { min-height: 32px; padding-inline: 12px; }
-  .record-page .composer .btn { min-height: 44px; }
+  .record-page .composer .btn { min-height: 36px; }
   /* the small buttons of the cards on a record page (quote link, signing, template) and the in-card back link */
-  .record-page .card .btn.small { min-height: 44px; }
-  /* association cards stay compact: the icon buttons keep their 44px hit area, but negative block margins
+  .record-page .card .btn.small { min-height: 36px; }
+  /* association cards stay compact: the icon buttons keep their 36px hit area, but negative block margins
      let it hang into the row padding so a row is only as tall as its name, not 62px */
   .assoc-card > .card-head { padding: 8px 4px 8px 12px; }
   .assoc-card > .card-row { padding: 10px 4px 10px 14px; }
-  .record-page .assoc-card > :is(.card-head, .card-row) .icon-btn { margin-block: -12px; }
+  .record-page .assoc-card > :is(.card-head, .card-row) .icon-btn { margin-block: -8px; }
   .card-empty { padding: 10px 14px 12px; }
-  .record-page .record-head-bar .back { display: inline-flex; align-items: center; min-height: 44px; margin-block: -8px; }
+  .record-page .record-head-bar .back { display: inline-flex; align-items: center; min-height: 36px; margin-block: -4px; }
 }
 /* the phone Call menu's trigger fills its quick action cell like the other buttons */
 .record-quick-actions .menu-anchor { display: flex; }
@@ -1349,7 +1349,7 @@ a.comment-author:hover { color: var(--primary); }
   color: var(--text); text-decoration: none;
 }
 .menu .menu-link:hover { background: var(--surface); }
-@media (max-width: 767px) { .menu .menu-link { min-height: 44px; } }
+@media (max-width: 767px) { .menu .menu-link { min-height: 38px; } }
 
 /* ---- one-click task complete (the stream's task rows) ------------------------------------- */
 /* a round check before the title: empty while open, filled green once completed */
@@ -1358,12 +1358,12 @@ a.comment-author:hover { color: var(--primary); }
   border: 1.5px solid var(--muted-text); border-radius: 999px; background: var(--page-background);
   color: transparent; cursor: pointer; position: relative;
 }
-/* the hit area reaches 32px (44px on phones) without a bigger circle */
+/* the hit area reaches 32px (36px on phones) without a bigger circle */
 .task-check::after { content: ''; position: absolute; inset: -6px; }
 .task-check:hover:not(:disabled) { border-color: var(--money); color: var(--money); }
 .task-check.done { border-color: var(--money); background: var(--money); color: var(--page-background); }
 .task-check:disabled { opacity: 0.6; cursor: default; }
-@media (max-width: 767px) { .task-check::after { inset: -12px; } }
+@media (max-width: 767px) { .task-check::after { inset: -8px; } }
 
 /* document signing (components/SigningCards.tsx) */
 .signing-card .card-head > .btn { margin-left: auto; }

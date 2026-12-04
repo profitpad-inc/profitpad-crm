@@ -347,20 +347,20 @@ body.dg-moving .dg-grip { visibility: hidden; }
   /* a pinned first column narrow enough to leave room for the rest */
   .data-grid .lead-col { width: 44vw !important; min-width: 0 !important; max-width: 44vw !important; }
   .table-empty { padding: 40px 16px; }
-  /* touch targets: every toolbar control is at least 44px (the icons keep their size) */
-  .table-head-actions .btn { height: 44px; }
-  .table-head-actions .btn.icon-only { width: 44px; }
+  /* phones: every boxed toolbar control is a compact 36px (the icons keep their size) */
+  .table-head-actions .btn { height: 36px; }
+  .table-head-actions .btn.icon-only { width: 36px; }
   .table-toolbar .table-search-btn, .table-toolbar .table-filters-btn.icon-only, .table-toolbar .table-filters-clear,
-  .table-toolbar .table-more, .table-toolbar .table-reset.icon-only { height: 44px; min-width: 44px; }
+  .table-toolbar .table-more, .table-toolbar .table-reset.icon-only { height: 36px; min-width: 36px; }
   .table-toolbar .table-search-btn, .table-toolbar .table-filters-btn.icon-only, .table-toolbar .table-filters-clear,
-  .table-toolbar .table-reset.icon-only { width: 44px; }
+  .table-toolbar .table-reset.icon-only { width: 36px; }
   .table-toolbar .table-filters-btn.icon-only:has(.af-count) { width: auto; }
-  .table-search { height: 44px; }
-  .table-search .icon-btn { padding: 0; width: 44px; height: 44px; display: grid; place-items: center; margin-right: -4px; }
-  .selection-bar .btn.small { height: 44px; }
-  .view-tab-name { padding-top: 12px; padding-bottom: 13px; }
-  .view-tab-menu { padding: 0; width: 44px; height: 44px; display: grid; place-items: center; margin-right: 0; }
-  .view-tab-add { min-height: 44px; }
+  .table-search { height: 36px; }
+  .table-search .icon-btn { padding: 0; width: 36px; height: 36px; display: grid; place-items: center; margin-right: -4px; }
+  .selection-bar .btn.small { height: 36px; }
+  .view-tab-name { padding-top: 8px; padding-bottom: 9px; }
+  .view-tab-menu { padding: 0; width: 36px; height: 36px; display: grid; place-items: center; margin-right: 0; }
+  .view-tab-add { min-height: 36px; }
 
   .colpick { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); height: 70dvh; }
   .colpick-pane { padding: 14px 16px; }
@@ -375,9 +375,9 @@ body.dg-moving .dg-grip { visibility: hidden; }
    five of the view's columns as label and value. Tapping opens the record; while picking (the Select button or a
    long press) tapping picks it instead. Nothing is edited here: Edit all in the selection bar, or the record page. */
 .table-phone-actions { display: flex; align-items: center; gap: 6px; margin-left: auto; }
-/* 44px: touch targets on phones (the icons stay small) */
-.table-phone-actions .btn { height: 44px; padding: 0 12px; }
-.table-phone-actions .btn.icon-only { width: 44px; padding: 0; justify-content: center; }
+/* phones: compact 36px boxed buttons (the icons stay small) */
+.table-phone-actions .btn { height: 36px; padding: 0 12px; }
+.table-phone-actions .btn.icon-only { width: 36px; padding: 0; justify-content: center; }
 .table-phone-actions .btn.icon-only svg { color: var(--muted-text); }
 .menu .sort-current { color: var(--primary); font-weight: 500; }
 .sort-option-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

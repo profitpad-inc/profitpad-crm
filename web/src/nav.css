@@ -37,8 +37,8 @@
 .palette-foot kbd { margin-right: 4px; }
 @media (max-width: 767px) {
   .palette-foot { display: none; }
-  /* rows are thumbs' targets on phones */
-  .palette-row, .palette-more { min-height: 48px; }
+  /* rows are a little taller for thumbs on phones */
+  .palette-row, .palette-more { min-height: 40px; }
 }
 
 /* keyboard shortcuts sheet */

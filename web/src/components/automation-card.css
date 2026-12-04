@@ -5,7 +5,7 @@
 .automation-card .btn.automation-off { color: var(--danger); border-color: color-mix(in srgb, var(--danger) 45%, var(--border)); margin-left: 12px; }
 .automation-card .btn.automation-off:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 8%, transparent); border-color: var(--danger); }
 @media (pointer: coarse), (max-width: 600px) {
-  .automation-card .card-head .btn.small { min-height: 44px; }
+  .automation-card .card-head .btn.small { min-height: 36px; }
 }
 
 /* Settings as plain rows, the JSON behind a disclosure */

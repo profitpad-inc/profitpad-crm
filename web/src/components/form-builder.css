@@ -8,11 +8,11 @@
   .form-builder .ed-add { flex: 1 1 auto; width: 100%; }
 }
 
-/* Move up, Move down and Remove reach a 44px touch target on touch screens,
+/* Move up, Move down and Remove reach a 36px touch target on touch screens,
    with a little space between them so a slip does not remove a field */
 @media (pointer: coarse), (max-width: 600px) {
   .form-builder .ed-item-actions { gap: 4px; }
-  .form-builder .ed-item-actions .icon-btn { min-width: 44px; min-height: 44px; }
+  .form-builder .ed-item-actions .icon-btn { min-width: 36px; min-height: 36px; }
 }
 
 /* a field the builder cannot read (no key, no type, or a property that is gone) */

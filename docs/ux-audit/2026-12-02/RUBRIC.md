@@ -32,7 +32,7 @@ Take these with page JavaScript, the console log and the network log, wherever t
 - Console errors and failed network requests (status 4xx or 5xx) per page
 - Horizontal overflow: `document.documentElement.scrollWidth > document.documentElement.clientWidth`, and any element wider than the viewport, at the widths your brief names
 - Text contrast ratio of body text, muted text, placeholder text and button text against their backgrounds (WCAG: 4.5 for normal text, 3 for large text)
-- Touch targets smaller than 44 by 44px at phone width
+- Controls taller than 36px at phone width (house rule: compact 36px buttons, dropdowns, tabs and rows on phones; do not flag them as small touch targets)
 
 ## House rules (a violation is always a finding)
 

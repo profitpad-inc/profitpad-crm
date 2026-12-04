@@ -396,7 +396,7 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
 /* the selected segment is raised and edged with the control edge (3 to 1 in dark; the same look as before in light) */
 .segmented button[aria-pressed='true'] { background: var(--raised); color: var(--text); box-shadow: 0 0 0 1px var(--control-edge), 0 1px 2px rgba(24, 32, 43, 0.06); }
 :root[data-mode='dark'] .segmented button[aria-pressed='true'] { box-shadow: 0 0 0 1px var(--control-edge), inset 0 -2px 0 var(--primary); }
-@media (max-width: 767px) { .segmented button { min-height: 44px; } }
+@media (max-width: 767px) { .segmented button { min-height: 36px; } }
 .segmented button:focus-visible { outline-offset: 0; }
 .menu-label { padding: 6px 10px 4px; font-size: 12px; font-weight: 500; color: var(--muted-text); }
 .select-face-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -662,6 +662,11 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
 @media (max-width: 359px) { .bottom-item { padding-left: 0; padding-right: 0; font-size: 10px; letter-spacing: -0.01em; } }
 .bottom-item.active { color: var(--primary); font-weight: 500; }
 .hotbar-sheet-backdrop { position: fixed; inset: 0; bottom: calc(56px + env(safe-area-inset-bottom)); z-index: 30; background: rgba(15, 18, 22, 0.3); display: flex; align-items: flex-end; animation: fade-in 0.15s ease; }
+/* as a home screen app the bar's bottom padding is smaller (above), so the sheet ends where the bar really
+   starts; with the full inset it stopped about 14px short and the page showed through the gap */
+@media (display-mode: standalone) {
+  .hotbar-sheet-backdrop { bottom: calc(56px + max(calc(env(safe-area-inset-bottom) - 14px), 8px)); }
+}
 .hotbar-sheet {
   width: 100%; max-height: 70dvh; overflow-y: auto; background: var(--raised); border-radius: var(--radius-lg) var(--radius-lg) 0 0;
   box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.18); padding: 12px 8px 8px; animation: sheet-up 0.18s ease;
@@ -689,8 +694,8 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
      Chrome on iPhone only pulls down to refresh when the page can scroll, so no overflow: hidden here */
   .app.mobile .bottom-bar { touch-action: none; }
   input, .select-face, textarea, .rich-box { font-size: 16px; } /* stops iOS zooming into fields */
-  /* a dropdown's closed button is a 44px touch target on phones (it was 39px) */
-  .select-face { min-height: 44px; }
+  /* a dropdown's closed button is a compact 36px on phones, like the buttons */
+  .select-face { min-height: 36px; }
   /* iOS zooms into any focused field under 16px, so no class may shrink one (the filter picker's search did,
      and the zoom's resize then closed the picker) */
   input:not([type=checkbox]):not([type=radio]), textarea, [contenteditable=true] { font-size: 16px !important; }
