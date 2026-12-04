@@ -2635,8 +2635,9 @@ function ThreadIgnoreButton({ threadId, ignored: known, onChange }: { threadId: 
     }
   }
   return (
-    <button className="btn small" disabled={busy} onClick={flip} title={ignored ? 'Log new emails in this thread again' : 'Stop logging new emails in this thread'}>
-      <BellOff size={14} /> {ignored ? 'Resume logging' : 'Stop logging thread'}
+    <button className="btn small" disabled={busy} onClick={flip} title={ignored ? 'Log new emails in this thread again' : 'Stop logging new emails in this thread'}
+      aria-label={ignored ? 'Resume logging' : 'Stop logging thread'}>
+      <BellOff size={14} /> <span className="btn-label">{ignored ? 'Resume logging' : 'Stop logging thread'}</span>
     </button>
   );
 }

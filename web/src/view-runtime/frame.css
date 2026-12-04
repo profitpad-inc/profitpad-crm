@@ -411,6 +411,8 @@ input[type='checkbox']:disabled { opacity: 0.5; cursor: default; }
 .v-prop-tool:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
 .v-prop-lock { flex: none; margin-left: auto; color: var(--muted-text); opacity: 0.55; }
 .v-prop-tools + .v-prop-lock { margin-left: 0; }
+/* the last icon lines up with the right edge, where the lock and the values end (22px button, 13px icon) */
+.v-prop-tools:last-child { margin-right: -4px; }
 .v-prop-value { font-size: 14px; line-height: 1.45; overflow-wrap: anywhere; }
 .v-prop-value > .muted { opacity: 0.7; }
 .v-prop-list { width: 100%; border-collapse: collapse; }

@@ -370,6 +370,9 @@
   .settings-rail {
     position: relative; z-index: 6; flex: none; height: auto; flex-direction: row; gap: 4px; overflow-x: auto;
     padding: 8px 12px 8px 0; border-right: 0; border-bottom: 1px solid var(--border); scrollbar-width: none;
+    /* like the bottom bar: a drag up or down on the tabs does nothing (no page pull, no bounce), a sideways
+       drag still scrolls them, and the sideways bounce stays in the strip */
+    touch-action: pan-x; overscroll-behavior-x: contain;
   }
   .settings-body { flex: 1; min-height: 0; overflow-y: auto; }
   /* the list button stays at the left while the tabs scroll beside it */
