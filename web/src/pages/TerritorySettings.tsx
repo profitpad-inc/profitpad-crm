@@ -11,6 +11,7 @@ import { ColorPicker } from '../components/ColorPicker';
 import { Loading } from '../components/Loading';
 import { confirmDialog } from '../components/confirm';
 import { TerritoryMap, territoryColor } from './TerritoryMap';
+import { pickRange } from '../lib/range-pick';
 import '../settings-access.css';
 
 // Settings -> Territories: maps that route records by where they are
@@ -576,6 +577,7 @@ function Zips({ m, busy, run, onChange, picked: pickedTerritory }: { m: TMap; bu
   const [total, setTotal] = useState(0);
   const [importing, setImporting] = useState(false);
   const [picked, setPicked] = useState<Set<string>>(new Set());
+  const lastPicked = useRef<number | null>(null);
   const [version, setVersion] = useState(0);
 
   const fetchPage = useCallback((offset: number) => {
@@ -587,6 +589,7 @@ function Zips({ m, busy, run, onChange, picked: pickedTerritory }: { m: TMap; bu
   useEffect(() => {
     setRows(null);
     setPicked(new Set());
+    lastPicked.current = null;
     fetchPage(0).then((r) => { setRows(r.results); setTotal(r.total); }).catch(() => setRows([]));
   }, [fetchPage, version]);
 
@@ -625,10 +628,14 @@ function Zips({ m, busy, run, onChange, picked: pickedTerritory }: { m: TMap; bu
             <table className="grid">
               <thead><tr><th /><th>Zip</th><th>Territory</th><th>City</th><th>County</th><th>State</th></tr></thead>
               <tbody>
-                {rows.map((z) => (
+                {rows.map((z, i) => (
                   <tr key={z.zip}>
-                    <td className="pick-cell"><input type="checkbox" aria-label={`Select ${z.zip}`} checked={picked.has(z.zip)}
-                      onChange={(e) => setPicked((s) => { const n = new Set(s); if (e.target.checked) n.add(z.zip); else n.delete(z.zip); return n; })} /></td>
+                    <td className="pick-cell"><input type="checkbox" aria-label={`Select ${z.zip}`} checked={picked.has(z.zip)} onChange={() => undefined}
+                      onClick={(e) => {
+                        const on = e.currentTarget.checked, shift = e.shiftKey, last = lastPicked.current;
+                        setPicked((s) => pickRange(s, rows.map((r) => r.zip), i, last, shift, on));
+                        lastPicked.current = i;
+                      }} /></td>
                     <td>{z.zip}</td><td>{z.territory}</td><td>{z.city}</td><td>{z.county}</td><td>{z.state}</td>
                   </tr>
                 ))}
@@ -708,9 +715,11 @@ function Counties({ m, busy, run, refresh, picked }: { m: TMap; busy: boolean; r
   const [search, setSearch, settled] = useUrlSearch();
   // rows picked for removal, by "state|name"
   const [chosen, setChosen] = useState<Set<string>>(new Set());
+  const lastChosen = useRef<number | null>(null);
   const keyOf = (c: CountyRow) => `${c.state}|${c.name}`;
   const load = useCallback(() => {
     setChosen(new Set());
+    lastChosen.current = null;
     api<{ results: CountyRow[] }>('GET', `/v1/territory-maps/${m.id}/counties`).then((r) => setRows(r.results)).catch(() => setRows([]));
   }, [m.id]);
   useEffect(load, [load, m]);
@@ -726,6 +735,8 @@ function Counties({ m, busy, run, refresh, picked }: { m: TMap; busy: boolean; r
     if (await run(() => api('POST', `/v1/territory-maps/${m.id}/counties/remove`, { counties: [{ name: c.name, state: c.state }] }), 'Removed')) { load(); refresh(); }
   }
   const q = settled.toLowerCase();
+  // a new search changes the rows in view, so a shift-click starts over
+  useEffect(() => { lastChosen.current = null; }, [q]);
   const shown = (rows ?? []).filter((c) => !q || `${c.name} ${c.state} ${c.territory}`.toLowerCase().includes(q));
   // only rows in view can be picked or removed
   const picks = shown.filter((c) => chosen.has(keyOf(c)));
@@ -772,14 +783,18 @@ function Counties({ m, busy, run, refresh, picked }: { m: TMap; busy: boolean; r
           <table className="grid">
             <thead><tr>
               <th className="pick-cell"><input type="checkbox" aria-label="Select every county shown" checked={all}
-                onChange={(e) => setChosen(e.target.checked ? new Set(shown.map(keyOf)) : new Set())} /></th>
+                onChange={(e) => { setChosen(e.target.checked ? new Set(shown.map(keyOf)) : new Set()); lastChosen.current = null; }} /></th>
               <th>County</th><th>State</th><th>Territory</th><th />
             </tr></thead>
             <tbody>
-              {shown.map((c) => (
+              {shown.map((c, i) => (
                 <tr key={keyOf(c)}>
-                  <td className="pick-cell"><input type="checkbox" aria-label={`Select ${c.name}, ${c.state}`} checked={chosen.has(keyOf(c))}
-                    onChange={(e) => setChosen((s) => { const n = new Set(s); if (e.target.checked) n.add(keyOf(c)); else n.delete(keyOf(c)); return n; })} /></td>
+                  <td className="pick-cell"><input type="checkbox" aria-label={`Select ${c.name}, ${c.state}`} checked={chosen.has(keyOf(c))} onChange={() => undefined}
+                    onClick={(e) => {
+                      const on = e.currentTarget.checked, shift = e.shiftKey, last = lastChosen.current;
+                      setChosen((s) => pickRange(s, shown.map(keyOf), i, last, shift, on));
+                      lastChosen.current = i;
+                    }} /></td>
                   <td>{c.name}</td><td>{c.state}</td><td>{c.territory}</td>
                   <td className="rot-actions"><button className="btn small ghost danger-text" disabled={busy} aria-label={`Remove ${c.name}`} title="Remove" onClick={() => remove(c)}><Trash2 size={14} /></button></td>
                 </tr>

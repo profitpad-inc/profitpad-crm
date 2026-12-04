@@ -19,6 +19,7 @@ import { decorateRegions, type PhoneRegions, type RawPhoneRegions } from '../pub
 import { dateTimeFmt, formatCompactNumber, friendlyDate, friendlyMonth, relativeTime } from '../lib/date-format';
 import { displayPhone } from '../lib/phone-display';
 import { usePinElement } from '../lib/pin-editor';
+import { pickRange } from '../lib/range-pick';
 import { enterToNext, shiftEnterUp, submitShortcut, SUBMIT_KEYS } from '../lib/field-keys';
 import { ArrowDown, ArrowUp, ArrowUpDown, Check, Copy, Lock, Pencil, Search, X } from 'lucide-react';
 
@@ -993,6 +994,8 @@ export function Table<Row extends Record<string, any>>({
   const [cellSel, setCellSel] = useState<{ anchor: CellPos; focus: CellPos } | null>(null);
   const dragging = useRef(false);
   const dragged = useRef(false);
+  // the row last ticked or unticked, for shift-click ranges
+  const lastPick = useRef<number | null>(null);
   // phones: checkboxes show only after Select (or a long press), as in the CRM's list
   const [selectMode, setSelectMode] = useState(false);
   const press = useRef<{ timer?: ReturnType<typeof setTimeout>; fired: boolean; x: number; y: number }>({ fired: false, x: 0, y: 0 });
@@ -1127,6 +1130,13 @@ export function Table<Row extends Record<string, any>>({
   const somePicked = !allPicked && ids.some((id) => pickedSet.has(id));
   function togglePick(id: string) {
     onPickedChange?.(pickedSet.has(id) ? (picked ?? []).filter((x) => String(x) !== id) : [...(picked ?? []), id]);
+  }
+  // a click ticks or unticks one row; a shift-click does the same to every row
+  // between it and the last one clicked, as in the CRM's object tables
+  function pickRow(row: number, on: boolean, shift: boolean) {
+    const next = pickRange((picked ?? []).map(String), ids, row, lastPick.current, shift, on);
+    lastPick.current = row;
+    onPickedChange?.([...next]);
   }
   const lift = follow && shift ? { transform: `translateY(${shift}px)` } : {};
   const colSpan = columns.length + (picking ? 1 : 0);
@@ -1271,8 +1281,9 @@ export function Table<Row extends Record<string, any>>({
                   } : undefined}
                   className={cx(onRowClick && 'clickable', (selected?.(r) || isPicked) && 'selected') || undefined}>
                   {picking && (
-                    <td className="v-pick-cell" onClick={(e) => { e.stopPropagation(); togglePick(id); }}>
-                      <input type="checkbox" aria-label="Select row" checked={isPicked} onClick={(e) => e.stopPropagation()} onChange={() => togglePick(id)} />
+                    <td className="v-pick-cell" onClick={(e) => { e.stopPropagation(); pickRow(i, !isPicked, e.shiftKey); }}>
+                      <input type="checkbox" aria-label="Select row" checked={isPicked} onChange={() => undefined}
+                        onClick={(e) => { e.stopPropagation(); pickRow(i, e.currentTarget.checked, e.shiftKey); }} />
                     </td>
                   )}
                   {columns.map((c, ci) => (

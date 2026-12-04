@@ -94,6 +94,11 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
   const holder = useRef<HTMLDivElement>(null);
   const card = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
+  // zips Google has named for the hover card, by place id (null: it named none)
+  const zipNames = useRef(new Map<string, string | null>());
+  // what the pointer is over now, so the card can be redrawn once a name arrives
+  const hovering = useRef<{ feature: G; e: G } | null>(null);
+  const naming = useRef<{ placeId: string; timer: number } | null>(null);
   // the Google objects, and the latest state for listeners added once
   const g = useRef<{ google: G; map: G; zipLayer: G; countyLayer: G; overlay: G; dots: G[]; loop: G | null; pin: G | null; fitted: boolean } | null>(null);
   const live = useRef({ geo, active, territories, busy, canEdit });
@@ -257,14 +262,20 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
     const now = live.current.geo;
     const dom: MouseEvent | undefined = e?.domEvent;
     if (!el || !box || !now || !dom || dragging.current) return;
+    // zoomed out past where outlines are drawn, a zip or county in no territory
+    // cannot be seen, so there is nothing to describe
+    if (!drawn(feature)) return hideCard();
+    hovering.current = { feature, e };
     const tid = live.current.active;
     const zip = now.unit === 'zip' ? now.zips.find((z) => z.place_id === feature.placeId) : null;
     const county = now.unit === 'county' ? now.counties.find((c) => c.place_id === feature.placeId) : null;
     const held = zip ?? county;
     const t = held ? live.current.territories.find((x) => x.id === held.territory_id) : null;
     const what = now.unit === 'zip' ? 'zip' : 'county';
-    const title = zip ? [zip.zip, [zip.city, zip.state].filter(Boolean).join(', ')].filter(Boolean).join(' · ') : county ? `${county.name}, ${county.state}` : `This ${what} is not in a territory`;
-    const where = t ? `${t.name}${t.owner ? `: leads go to ${t.owner}` : ': nobody gets its leads yet'}` : '';
+    const free = !held && now.unit === 'zip' ? zipName(feature) : null;
+    const title = zip ? [zip.zip, [zip.city, zip.state].filter(Boolean).join(', ')].filter(Boolean).join(' · ') : county ? `${county.name}, ${county.state}`
+      : free ? `Zip ${free}` : `This ${what} is not in a territory`;
+    const where = t ? `${t.name}${t.owner ? `: leads go to ${t.owner}` : ': nobody gets its leads yet'}` : free ? 'Not in a territory' : '';
     const does = !live.current.canEdit ? ''
       : !tid ? 'Pick a territory in the list to change it'
         : held && String(held.territory_id) === tid ? `Click to remove it from ${nameOf(tid)}`
@@ -279,7 +290,45 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
     el.style.top = `${Math.min(y + 14, box.height - 90)}px`;
     el.hidden = false;
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
-  const hideCard = () => { if (card.current) card.current.hidden = true; };
+  function hideCard() {
+    hovering.current = null;
+    if (card.current) card.current.hidden = true;
+  }
+
+  // whether this zip or county is drawn at the current zoom: one in a territory
+  // always is, any other only once outlines show
+  function drawn(feature: G) {
+    const now = live.current.geo, map = g.current?.map;
+    if (!now || !map) return false;
+    if ((now.unit === 'zip' ? now.zips : now.counties).some((x) => x.place_id === feature.placeId)) return true;
+    return (map.getZoom() ?? 0) >= (now.unit === 'zip' ? ZIP_ZOOM : COUNTY_ZOOM);
+  }
+
+  // the zip under the pointer, for one in no territory: Google names it once the
+  // pointer rests on it, and the name is remembered for the session
+  function zipName(feature: G): string | null {
+    const placeId: string = feature.placeId;
+    const known = zipNames.current.get(placeId);
+    if (known !== undefined) return known;
+    if (naming.current?.placeId === placeId) return null;
+    if (naming.current) window.clearTimeout(naming.current.timer);
+    const timer = window.setTimeout(async () => {
+      let name: string | null = null;
+      try {
+        const place = await feature.fetchPlace();
+        const raw = typeof place?.displayName === 'string' ? place.displayName.trim().toUpperCase() : '';
+        name = /^[0-9A-Z][0-9A-Z -]{1,11}$/.test(raw) ? raw : null;
+      } catch {
+        name = null;
+      }
+      zipNames.current.set(placeId, name);
+      if (naming.current?.placeId === placeId) naming.current = null;
+      const h = hovering.current;
+      if (h && h.feature.placeId === placeId) showCard(h.feature, h.e);
+    }, 250);
+    naming.current = { placeId, timer };
+    return null;
+  }
 
   // ---- the map ----
 
@@ -303,13 +352,15 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
       overlay.onRemove = () => undefined;
       overlay.setMap(map);
       g.current = { google, map, zipLayer, countyLayer, overlay, dots: [], loop: null, pin: null, fitted: false };
-      map.addListener('zoom_changed', () => setZoom(Math.floor(map.getZoom() ?? 4)));
+      map.addListener('zoom_changed', () => { setZoom(Math.floor(map.getZoom() ?? 4)); hideCard(); });
       map.addListener('dragstart', () => { dragging.current = true; hideCard(); });
       map.addListener('dragend', () => { dragging.current = false; });
       const wire = (layer: G, mine: 'zip' | 'county', click: (f: G, at: G) => void) => {
         layer.addListener('click', (e: G) => {
           if (live.current.busy || live.current.geo?.unit !== mine || !e.features?.[0]) return;
           hideCard();
+          // a zip or county too small to be drawn at this zoom is not clicked by accident
+          if (!drawn(e.features[0])) return;
           click(e.features[0], e.latLng);
         });
         layer.addListener('mousemove', (e: G) => {
