@@ -22,8 +22,14 @@ export interface AddressGroup {
   city?: string;
   province?: string;
   postal_code?: string;
+  county?: string;
   country?: string;
+  // the field's name ("Address" when left out)
+  label?: string;
 }
+
+// every part of a group, in the order an address is written
+export type GroupPart = 'street_1' | 'street_2' | 'city' | 'province' | 'postal_code' | 'county' | 'country';
 
 interface AddressConfig { enabled: boolean; groups: AddressGroup[] }
 
@@ -34,6 +40,7 @@ export interface PlaceAddress {
   province_code: string;
   province_name: string;
   postal_code: string;
+  county?: string;
   country_code: string;
   country_name: string;
   formatted: string;
@@ -80,10 +87,10 @@ export type AddressPart = 'street_1' | 'city' | 'province' | 'postal_code' | 'co
 const SEARCH_PARTS: AddressPart[] = ['street_1', 'city', 'province', 'postal_code', 'country'];
 
 // What a picked place of each level fills (plus the box it was picked in).
-const FILLS: Record<AddressPart, (keyof Omit<AddressGroup, 'object'>)[]> = {
-  street_1: ['street_1', 'street_2', 'city', 'province', 'postal_code', 'country'],
+const FILLS: Record<AddressPart, GroupPart[]> = {
+  street_1: ['street_1', 'street_2', 'city', 'province', 'postal_code', 'county', 'country'],
   city: ['city', 'province', 'country'],
-  postal_code: ['postal_code', 'province', 'country'],
+  postal_code: ['postal_code', 'province', 'county', 'country'],
   province: ['province', 'country'],
   country: ['country']
 };
@@ -107,14 +114,28 @@ export function useAddressGroups(object: string | undefined): AddressGroup[] {
   return config?.groups.filter((g) => g.object === object) ?? [];
 }
 
-export const GROUP_ORDER = ['street_1', 'street_2', 'city', 'province', 'postal_code', 'country'] as const;
+export const GROUP_ORDER: readonly GroupPart[] = ['street_1', 'street_2', 'city', 'province', 'postal_code', 'county', 'country'];
+
+// The group's properties, street to country.
+export const groupMembers = (g: AddressGroup): string[] => GROUP_ORDER.map((k) => g[k]).filter((n): n is string => !!n);
+
+// The group a property belongs to, and which part of it it is.
+export function groupOfProperty(groups: AddressGroup[], property: string): { group: AddressGroup; part: GroupPart } | null {
+  for (const group of groups) {
+    const part = GROUP_ORDER.find((k) => group[k] === property);
+    if (part) return { group, part };
+  }
+  return null;
+}
+
+export const groupLabel = (g: AddressGroup): string => g.label?.trim() || 'Address';
 
 // Properties in their usual order, except that each address group's
 // properties sit together, street to country, where the first of them was.
 export function withAddressesTogether<P extends { api_name: string }>(props: P[], groups: AddressGroup[]): P[] {
   let out = props;
   for (const g of groups) {
-    const names = GROUP_ORDER.map((k) => g[k]).filter((n): n is string => !!n);
+    const names = groupMembers(g);
     const members = names.map((n) => out.find((p) => p.api_name === n)).filter((p): p is P => !!p);
     if (members.length < 2) continue;
     const at = out.findIndex((p) => members.includes(p));
@@ -167,6 +188,7 @@ export function addressValues(group: AddressGroup, a: PlaceAddress, properties: 
   if (a.street_2) text(group.street_2, a.street_2);
   text(group.city, a.city);
   text(group.postal_code, a.postal_code);
+  if (a.county) text(group.county, a.county);
   choice(group.province, a.province_code, a.province_name, a.province_code);
   choice(group.country, a.country_code, a.country_name, a.country_name);
   if (!out[group.street_1]) out[group.street_1] = fallback;
@@ -445,11 +467,20 @@ function unitText(s: string): string {
 //   Toronto, ON, M5A 0E9, Canada
 // Empty parts are skipped.
 export function addressText(group: AddressGroup, read: (property: string) => string): string {
-  const part = (k: keyof Omit<AddressGroup, 'object'>) => (group[k] ? read(group[k]!).trim() : '');
+  const part = (k: GroupPart) => (group[k] ? read(group[k]!).trim() : '');
   const street1 = part('street_1');
   const street2 = part('street_2');
   const province = part('province');
   const line1 = [street1 && shortStreet(street1), street2 && unitText(street2)].filter(Boolean).join(' ');
   const line2 = [part('city'), REGION_CODES[province.toLowerCase()] ?? province, part('postal_code').toUpperCase(), part('country')].filter(Boolean).join(', ');
   return [line1, line2].filter(Boolean).join('\n');
+}
+
+// The address on one line (table cells), county included when set.
+export function addressLine(group: AddressGroup, read: (property: string) => string): string {
+  const county = group.county ? read(group.county).trim() : '';
+  const [line1 = '', line2 = ''] = addressText(group, read).split('\n');
+  const parts = addressText(group, read).includes('\n') ? [line1, line2] : [line1];
+  if (county) parts.splice(parts.length === 2 ? 1 : parts.length, 0, county);
+  return parts.filter(Boolean).join(', ');
 }

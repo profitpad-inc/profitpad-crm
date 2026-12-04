@@ -27,10 +27,13 @@ export interface AddressGroup {
   city?: string;
   province?: string;
   postal_code?: string;
+  county?: string;
   country?: string;
+  // what the CRM calls the address shown as one field ("Address" when left out)
+  label?: string;
 }
 
-const PARTS = ['street_1', 'street_2', 'city', 'province', 'postal_code', 'country'] as const;
+const PARTS = ['street_1', 'street_2', 'city', 'province', 'postal_code', 'county', 'country'] as const;
 
 // Street 1 on contacts and companies with their built-in address properties
 // (migrations 0058 and 0059).
@@ -41,6 +44,7 @@ export const DEFAULT_GROUPS: AddressGroup[] = ['contacts', 'companies'].map((obj
   city: 'address_city',
   province: 'address_province',
   postal_code: 'address_postalcode',
+  county: 'address_county',
   country: 'address_country'
 }));
 
@@ -95,7 +99,7 @@ async function liveGroups(groups: AddressGroup[]): Promise<AddressGroup[]> {
       return !!p && p.record_status === 'active';
     };
     if (!ok(g.street_1)) continue;
-    const live: AddressGroup = { object: obj.api_name, street_1: g.street_1 };
+    const live: AddressGroup = { object: obj.api_name, street_1: g.street_1, ...(g.label ? { label: g.label } : {}) };
     for (const part of PARTS) if (part !== 'street_1' && ok(g[part])) live[part] = g[part];
     out.push(live);
   }
@@ -121,6 +125,10 @@ export async function checkGroups(raw: unknown): Promise<AddressGroup[]> {
       throw badRequest(`${at}: there is no object "${b.object}"`);
     }
     const group: AddressGroup = { object: obj.api_name, street_1: '' };
+    if (b.label !== undefined && b.label !== null && b.label !== '') {
+      if (typeof b.label !== 'string' || b.label.trim().length > 60) throw badRequest(`${at}: the label must be text of at most 60 characters`);
+      if (b.label.trim()) group.label = b.label.trim();
+    }
     for (const part of PARTS) {
       const name = b[part];
       if (name === undefined || name === null || name === '') {
@@ -155,6 +163,7 @@ export interface PlaceAddress {
   province_code: string;
   province_name: string;
   postal_code: string;
+  county: string;
   country_code: string;
   country_name: string;
   formatted: string;
@@ -220,6 +229,7 @@ export function addressFrom(res: any): PlaceAddress {
     province_code: get('administrative_area_level_1', true),
     province_name: get('administrative_area_level_1'),
     postal_code: get('postal_code'),
+    county: get('administrative_area_level_2'),
     country_code: get('country', true),
     country_name: get('country'),
     formatted: res?.formattedAddress ?? ''

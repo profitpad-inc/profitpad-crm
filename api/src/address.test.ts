@@ -13,6 +13,7 @@ test('place details become address parts', () => {
       { longText: 'Merivale Road', shortText: 'Merivale Rd', types: ['route'] },
       { longText: 'Ottawa', shortText: 'Ottawa', types: ['locality', 'political'] },
       { longText: 'Ontario', shortText: 'ON', types: ['administrative_area_level_1', 'political'] },
+      { longText: 'Ottawa', shortText: 'Ottawa', types: ['administrative_area_level_2', 'political'] },
       { longText: 'Canada', shortText: 'CA', types: ['country', 'political'] },
       { longText: 'K2C 3P4', shortText: 'K2C 3P4', types: ['postal_code'] }
     ]
@@ -24,6 +25,7 @@ test('place details become address parts', () => {
     province_code: 'ON',
     province_name: 'Ontario',
     postal_code: 'K2C 3P4',
+    county: 'Ottawa',
     country_code: 'CA',
     country_name: 'Canada',
     formatted: '400-1200 Merivale Rd, Ottawa, ON K2C 3P4, Canada'

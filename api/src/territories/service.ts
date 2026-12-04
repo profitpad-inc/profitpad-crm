@@ -236,12 +236,12 @@ export async function withoutAutoRouting<T>(client: pg.PoolClient, fn: () => Pro
   }
 }
 
-// City and state for a record whose own are empty, from what is known about its zip.
+// City, state and county for a record whose own are empty, from what is known about its zip.
 async function addressFill(db: Db, map: TerritoryMap, obj: ObjectDef, row: Record<string, unknown>, zip: string | null): Promise<Record<string, unknown>> {
   if (!map.fillAddress || !zip) return {};
   const group = await addressGroupOf(map, obj);
   if (!group) return {};
-  const { rows } = await db.query('select city, state from auth.zip_reference where zip = $1', [zip]);
+  const { rows } = await db.query('select city, state, county from auth.zip_reference where zip = $1', [zip]);
   const ref = rows[0];
   if (!ref) return {};
   const out: Record<string, unknown> = {};
@@ -251,6 +251,7 @@ async function addressFill(db: Db, map: TerritoryMap, obj: ObjectDef, row: Recor
   };
   fill(group.city, ref.city);
   fill(group.province, ref.state);
+  fill(group.county, ref.county);
   return out;
 }
 
