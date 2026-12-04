@@ -493,17 +493,16 @@ function TryBox({ m, onPin }: { m: TMap; onPin: (p: { lat: number; lng: number }
   const [out, setOut] = useState<LookupOut | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
-    setOut(null);
     setError(null);
-    onPin(null);
-    if (!settled) return;
+    if (!settled) { setOut(null); onPin(null); return; }
     // a postal code is a word or two with a digit in it; anything longer is an address
     const isZip = !settled.includes(',') && settled.split(/\s+/).length <= 2 && /\d/.test(settled) && settled.length <= 12;
     const q = new URLSearchParams(isZip ? { zip: settled } : { address: settled });
     let stale = false;
     api<LookupOut>('GET', `/v1/territory-maps/${m.id}/lookup?${q}`).then((x) => { if (!stale) { setOut(x); onPin(x.point); } }).catch((e) => { if (!stale) setError((e as Error).message); });
     return () => { stale = true; };
-  }, [m.id, settled]); // eslint-disable-line react-hooks/exhaustive-deps
+    // (asked again when the map's zips, counties or owners change, so the answer is never stale)
+  }, [m, settled]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const first = out?.tracks[0];
   const place = out ? (m.unit === 'county'

@@ -209,12 +209,11 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
     if (!county) {
       setBusy(true);
       try {
-        const place = await feature.fetchPlace();
-        const name = typeof place?.displayName === 'string' ? place.displayName.trim() : '';
-        // "Alameda County, CA, USA"
-        const state = (typeof place?.formattedAddress === 'string' ? place.formattedAddress : '').split(',').map((x: string) => x.trim()).find((x: string) => /^[A-Z]{2}$/.test(x)) ?? '';
-        if (!name || !state) throw new Error('Google did not name that county.');
-        county = { name, state, place_id: placeId };
+        // the server asks Geocoding which county the clicked point is in, so the
+        // county is named exactly as a lead's address will be
+        const out = await api<{ county: { name: string; state: string } | null }>('GET', `/v1/territory-maps/county-at?lat=${latLng.lat()}&lng=${latLng.lng()}`);
+        if (!out.county) throw new Error('Google did not name a county there.');
+        county = { ...out.county, place_id: placeId };
       } catch (e) {
         setBusy(false);
         return setError((e as Error).message);
@@ -345,7 +344,11 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
         return { fillColor: c, fillOpacity: String(tid) === active ? 0.6 : 0.32, strokeColor: picked ? '#111827' : c, strokeWeight: picked ? 2 : 1, strokeOpacity: 0.9 };
       }
       if (picked) return { fillColor: '#111827', fillOpacity: 0.12, strokeColor: '#111827', strokeWeight: 2, strokeOpacity: 0.9 };
-      return lines ? { fillColor: '#000000', fillOpacity: 0.01, strokeColor: '#6b7280', strokeWeight: 0.6, strokeOpacity: 0.55 } : null;
+      if (!lines) return null;
+      // counties are few and large, so their outlines can be drawn heavier than zips'
+      return geo.unit === 'county'
+        ? { fillColor: '#000000', fillOpacity: 0.01, strokeColor: '#374151', strokeWeight: 1.4, strokeOpacity: 0.85 }
+        : { fillColor: '#000000', fillOpacity: 0.01, strokeColor: '#4b5563', strokeWeight: 0.8, strokeOpacity: 0.7 };
     };
     x.zipLayer.style = geo.unit === 'zip' ? style(zipLines) : null;
     x.countyLayer.style = geo.unit === 'county' ? style(countyLines) : null;
@@ -356,11 +359,18 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
       icon: { path: x.google.maps.SymbolPath.CIRCLE, scale: String(z.territory_id) === active ? 6 : 5, fillColor: colorOf(z.territory_id), fillOpacity: 0.95, strokeColor: '#ffffff', strokeWeight: 1.5 }
     }));
 
+    // frame what is on the map, once, when it first loads (never again as zips are added)
     if (!x.fitted) {
-      const bounds = new x.google.maps.LatLngBounds();
-      let n = 0;
-      for (const z of [...geo.zips, ...geo.counties]) if (z.lat !== null && z.lng !== null) { bounds.extend({ lat: z.lat, lng: z.lng }); n++; }
-      if (n) { x.map.fitBounds(bounds, 48); x.fitted = true; }
+      x.fitted = true;
+      const pts = [...geo.zips, ...geo.counties].filter((z) => z.lat !== null && z.lng !== null).map((z) => ({ lat: z.lat as number, lng: z.lng as number }));
+      if (pts.length === 1) {
+        x.map.setCenter(pts[0]);
+        x.map.setZoom(geo.unit === 'zip' ? 11 : 7);
+      } else if (pts.length > 1) {
+        const bounds = new x.google.maps.LatLngBounds();
+        for (const p of pts) bounds.extend(p);
+        x.map.fitBounds(bounds, 48);
+      }
     }
   }, [geo, active, version, territories, colorOf, caught, zipLines, countyLines]);
 
@@ -383,7 +393,8 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
     if (!pin) return;
     x.pin = new x.google.maps.Marker({ map: x.map, position: pin, clickable: false, zIndex: 10 });
     x.map.panTo(pin);
-    if ((x.map.getZoom() ?? 4) < 9) x.map.setZoom(unit === 'zip' ? 11 : 8);
+    const z = x.map.getZoom() ?? 4;
+    if (unit === 'zip' ? z < 9 || z > 14 : z < 6 || z > 11) x.map.setZoom(unit === 'zip' ? 11 : 8);
   }, [pin?.lat, pin?.lng, version]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ---- the lasso ----
@@ -403,7 +414,7 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
   };
   const lassoDown = (e: React.PointerEvent) => {
     if (busy) return;
-    e.currentTarget.setPointerCapture(e.pointerId);
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* the loop still draws while the pointer stays over the map */ }
     setCaught(null);
     setTrail([at(e)]);
   };

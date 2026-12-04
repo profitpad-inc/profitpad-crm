@@ -317,6 +317,33 @@ export async function geocodeZip(zip: string, country = 'US'): Promise<ZipPlace 
   return zipPlaceFrom(zip, json.results?.[0]);
 }
 
+// The county a point is in (reverse Geocoding, the server key), named the way
+// Geocoding names it for an address, so a county picked on the map matches
+// the county a lead's address resolves to. null: no county there (open sea,
+// or a city that is in no county).
+export async function countyAt(lat: number, lng: number): Promise<{ name: string; state: string } | null> {
+  const s = await loadSettings();
+  if (!s.key) throw new ApiError(503, 'Add a Google Maps API key in Settings > Google Maps first.', 'google_maps_off');
+  await requireVendor('google_maps');
+  const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
+  url.searchParams.set('latlng', `${lat},${lng}`);
+  url.searchParams.set('result_type', 'administrative_area_level_2');
+  url.searchParams.set('key', s.key);
+  let json: any;
+  try {
+    const res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
+    json = await res.json();
+  } catch {
+    throw new ApiError(502, 'Google Geocoding did not answer. Try again.', 'geocoding_failed');
+  }
+  if (json?.status === 'ZERO_RESULTS') return null;
+  if (json?.status !== 'OK') {
+    throw new ApiError(502, `Google Geocoding refused the request: ${json?.error_message || json?.status || 'no reason given'}. The server key needs Geocoding API turned on.`, 'geocoding_failed');
+  }
+  const place = zipPlaceFrom('', json.results?.[0]);
+  return place?.county && place.state ? { name: place.county, state: place.state.toUpperCase() } : null;
+}
+
 export interface AddressPoint {
   lat: number; lng: number; precise: boolean; formatted: string | null;
   // what Google says the address is in: its county (as named, "Alameda County"), state code and postal code

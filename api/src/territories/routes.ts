@@ -6,7 +6,7 @@
 import type { FastifyInstance } from 'fastify';
 import { pool, withTx, type Db } from '../db.js';
 import { badRequest, notFound } from '../errors.js';
-import { geocodeAddress, geocodeZip } from '../address.js';
+import { countyAt, geocodeAddress, geocodeZip } from '../address.js';
 import type { Principal } from '../auth.js';
 import { getObject, type ObjectDef } from '../registry.js';
 import { canManage, canRead } from '../rotations/routes.js';
@@ -670,8 +670,24 @@ export const territoryOps = {
       }
       if (!zipClean) note = placed ? 'Google did not find a zip for that address.' : 'Google did not find that address.';
     }
-    const { rows: ref } = zipClean ? await pool.query('select city, county, state, kind, lat, lng from auth.zip_reference where zip = $1', [zipClean]) : { rows: [] };
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const ref: any[] = zipClean ? (await pool.query('select city, county, state, kind, lat, lng from auth.zip_reference where zip = $1', [zipClean])).rows : [];
     if (!point && ref[0]?.lat != null && ref[0]?.lng != null) point = { lat: ref[0].lat, lng: ref[0].lng };
+    // a zip the CRM has no point for: ask Google once, so the map can mark it (no key, no pin)
+    if (!point && zipClean && map.unit === 'zip') {
+      const place = await geocodeZip(zipClean).catch(() => null);
+      if (place && place.lat !== null && place.lng !== null) {
+        point = { lat: place.lat, lng: place.lng };
+        await pool.query(
+          `insert into auth.zip_reference (zip, place_id, lat, lng, city, county, state, source) values ($1, $2, $3, $4, $5, $6, $7, 'geocoding')
+           on conflict (zip) do update set place_id = coalesce(auth.zip_reference.place_id, excluded.place_id),
+             lat = coalesce(auth.zip_reference.lat, excluded.lat), lng = coalesce(auth.zip_reference.lng, excluded.lng),
+             city = coalesce(auth.zip_reference.city, excluded.city), county = coalesce(auth.zip_reference.county, excluded.county),
+             state = coalesce(auth.zip_reference.state, excluded.state), updated_at = now()`,
+          [zipClean, place.place_id, place.lat, place.lng, place.city, place.county, place.state]);
+        if (!ref[0]) ref.push({ city: place.city, county: place.county, state: place.state, kind: null, lat: place.lat, lng: place.lng });
+      }
+    }
     const out = [];
     for (const t of map.tracks.filter((x) => !track || x.key === track)) {
       const found = await lookup(pool, map, zipClean, { track: t.key, county });
@@ -851,6 +867,15 @@ async function importReference(p: Principal, b: Record<string, unknown>) {
   });
 }
 
+// A county clicked on the map: its name and state, asked of Geocoding at the
+// point clicked, so it is named exactly as a lead's address will be.
+async function countyAtPoint(p: Principal, q: { lat?: string; lng?: string }) {
+  canManage(p);
+  const lat = Number(q.lat), lng = Number(q.lng);
+  if (!q.lat || !q.lng || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) throw badRequest('lat and lng are needed', { field: 'lat' });
+  return { county: await countyAt(lat, lng) };
+}
+
 // names only, for pickers (the form builder): anyone who can sign in
 export async function mapsForPicker(db: Db) {
   const { rows } = await db.query('select id, name, tracks from auth.territory_maps where archived_at is null order by lower(name), id');
@@ -902,6 +927,7 @@ export async function territoryRoutes(app: FastifyInstance) {
     territoryOps.unmatched(req.principal!, req.params.id, req.query));
 
   app.get<Id>('/v1/territory-maps/:id/geo', async (req) => geo(req.principal!, req.params.id));
+  app.get<{ Querystring: { lat?: string; lng?: string } }>('/v1/territory-maps/county-at', async (req) => countyAtPoint(req.principal!, req.query));
   app.post<Id & Body>('/v1/territory-maps/:id/within', { bodyLimit: 512 * 1024 }, async (req) => within(req.principal!, req.params.id, req.body ?? {}));
   app.post<Id>('/v1/territory-maps/:id/locate', async (req) => locate(req.principal!, req.params.id));
   app.post<Body>('/v1/zip-reference', { bodyLimit: 8 * 1024 * 1024 }, async (req) => importReference(req.principal!, req.body ?? {}));
