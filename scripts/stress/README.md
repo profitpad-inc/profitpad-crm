@@ -7,7 +7,7 @@ Every fake record is tagged `created_by = 'system:stress_test'` (history `source
 ## Before you start
 
 - **Take a backup.** Loading writes millions of rows and history; see `CLAUDE.md` for the `pg_dump` command.
-- **Database access.** The SQL scripts connect to `localhost:5433` as `pc_migrator` (the SSH tunnel in `CLAUDE.md`). Point them elsewhere by editing the `psql` line.
+- **Database access.** The SQL scripts run `psql` with the standard `PGHOST`, `PGPORT`, `PGUSER` and `PGDATABASE` variables; set them to the database under test (as `pc_migrator`). `monitor.sh` needs `PCRM_DEPLOY_HOST`, the server's SSH host.
 - **Owners.** The loaders assign owners `0000000001` to `0000000007`; those users must exist in `crm.pc_0000`, or change the owner expression in `load_*.sql`.
 - **Disk.** The November run grew the database from 28 MB to 6.5 GB, most of it record history.
 

@@ -59,3 +59,13 @@ test('each box searches its own kind of place', () => {
   assert.equal(searchPart('__proto__'), 'street_1');
   assert.equal(searchPart(undefined), 'street_1');
 });
+
+test('the hover grid is nine points snapped to the step, so a second pass asks about the same points', async () => {
+  const { gridAround } = await import('./address.js');
+  const a = gridAround(37.9012, -122.6049, 0.02);
+  const b = gridAround(37.8991, -122.5951, 0.02);
+  assert.equal(a.length, 9);
+  assert.deepEqual(a, b);
+  assert.equal(a[0], '37.9000,-122.6000');
+  assert.ok(a.every((x) => /^-?[0-9]{1,2}\.[0-9]{4},-?[0-9]{1,3}\.[0-9]{4}$/.test(x)));
+});

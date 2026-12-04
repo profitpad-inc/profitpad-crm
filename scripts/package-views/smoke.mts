@@ -14,7 +14,7 @@ import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 const W = fileURLToPath(new URL('../../', import.meta.url)).replace(/\/$/, '');
-if (process.env.PGPORT === '5433' || !process.env.PGHOST) throw new Error('set PGHOST and PGPORT to the throwaway cluster: this never runs against the server');
+if (!process.env.PGHOST || !process.env.PGPORT || process.env.PGPORT === process.env.PCRM_LIVE_PGPORT) throw new Error('set PGHOST and PGPORT to the throwaway cluster: this never runs against the server');
 const webRequire = createRequire(`${W}/web/package.json`);
 const { transform } = createRequire(`${W}/api/package.json`)('sucrase');
 const React = webRequire('react');

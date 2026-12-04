@@ -94,6 +94,8 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
   const holder = useRef<HTMLDivElement>(null);
   const card = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
+  // when the boundary layer last said the pointer was over a zip or county
+  const overFeature = useRef(0);
   // zips Google has named for the hover card, by place id (null: it named none)
   const zipNames = useRef(new Map<string, string | null>());
   // what the pointer is over now, so the card can be redrawn once a name arrives
@@ -295,6 +297,27 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
     el.style.top = `${Math.min(y + 14, box.height - 90)}px`;
     el.hidden = false;
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // The pointer is over the map but over no zip (or county): Google has none
+  // there, for example in a national forest. Said only where outlines are drawn.
+  function showNone(e: G) {
+    const el = card.current, box = holder.current?.getBoundingClientRect();
+    const now = live.current.geo, map = g.current?.map;
+    const dom: MouseEvent | undefined = e?.domEvent;
+    if (!el || !box || !now || !dom || !map || dragging.current) return;
+    if ((map.getZoom() ?? 0) < (now.unit === 'zip' ? ZIP_ZOOM : COUNTY_ZOOM)) return hideCard();
+    hovering.current = null;
+    setHoverId(null);
+    const what = now.unit === 'zip' ? 'zip code' : 'county';
+    (el.children[0] as HTMLElement).textContent = `No ${what} here`;
+    (el.children[1] as HTMLElement).textContent = `Google has no ${what} for this area, so there is nothing to add.`;
+    (el.children[1] as HTMLElement).hidden = false;
+    (el.children[2] as HTMLElement).hidden = true;
+    const x = dom.clientX - box.left, y = dom.clientY - box.top;
+    el.style.left = `${Math.min(x + 14, box.width - 250)}px`;
+    el.style.top = `${Math.min(y + 14, box.height - 90)}px`;
+    el.hidden = false;
+  }
+
   function hideCard() {
     hovering.current = null;
     setHoverId(null);
@@ -319,11 +342,18 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
     if (at) askAround(at.lat(), at.lng());
     if (known !== undefined) return known;
     if (!asking.current.has(placeId)) {
+      // the CRM may know it already; if not Google names it, and the CRM keeps it for good
       asking.current.add(placeId);
-      Promise.resolve().then(() => feature.fetchPlace()).then((place: G) => {
+      const ask = async (): Promise<string | null> => {
+        const saved = await api<{ zip: string | null }>('GET', `/v1/zip-reference/place?place_id=${encodeURIComponent(placeId)}`).catch(() => ({ zip: null }));
+        if (saved.zip) return saved.zip;
+        const place = await feature.fetchPlace();
         const raw = typeof place?.displayName === 'string' ? place.displayName.trim().toUpperCase() : '';
-        named(placeId, /^[0-9A-Z][0-9A-Z -]{1,11}$/.test(raw) ? raw : null);
-      }, () => named(placeId, null)).finally(() => asking.current.delete(placeId));
+        if (!/^[0-9A-Z][0-9A-Z -]{1,11}$/.test(raw)) return null;
+        await api('POST', '/v1/zip-reference/learn', { zip: raw, place_id: placeId, lat: at?.lat(), lng: at?.lng() }).catch(() => undefined);
+        return raw;
+      };
+      ask().then((zip) => named(placeId, zip), () => named(placeId, null)).finally(() => asking.current.delete(placeId));
     }
     return null;
   }
@@ -336,7 +366,8 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
   }
 
   // the zips around a point: about 60 pixels apart at the current zoom, one
-  // request at a time (the newest point waits), each patch of map asked once
+  // request at a time (the newest point waits), each patch of map asked once a
+  // visit. The server keeps every answer, so Google is asked about a point only once.
   function askAround(lat: number, lng: number) {
     const n = nearby.current;
     const zoom = Math.round(g.current?.map.getZoom() ?? 0);
@@ -382,6 +413,17 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
       overlay.setMap(map);
       g.current = { google, map, zipLayer, countyLayer, overlay, dots: [], loop: null, pin: null, fitted: false };
       map.addListener('zoom_changed', () => { setZoom(Math.floor(map.getZoom() ?? 4)); hideCard(); });
+      // The boundary layer fires only over a zip or county. A map move with no
+      // layer move close behind it is over neither, so the card says so instead
+      // of still showing the last zip.
+      let noneTimer: number | undefined;
+      map.addListener('mousemove', (e: G) => {
+        window.clearTimeout(noneTimer);
+        noneTimer = window.setTimeout(() => {
+          if (performance.now() - overFeature.current > 100) showNone(e);
+        }, 80);
+      });
+      map.addListener('mouseout', () => window.clearTimeout(noneTimer));
       map.addListener('dragstart', () => { dragging.current = true; hideCard(); });
       map.addListener('dragend', () => { dragging.current = false; });
       const wire = (layer: G, mine: 'zip' | 'county', click: (f: G, at: G) => void) => {
@@ -393,7 +435,9 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
           click(e.features[0], e.latLng);
         });
         layer.addListener('mousemove', (e: G) => {
-          if (live.current.geo?.unit === mine && e.features?.[0]) showCard(e.features[0], e);
+          if (live.current.geo?.unit !== mine) return;
+          overFeature.current = performance.now();
+          if (e.features?.[0]) showCard(e.features[0], e);
         });
       };
       wire(zipLayer, 'zip', (f, at) => void onZip(f, at));

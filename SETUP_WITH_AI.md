@@ -1,12 +1,12 @@
-# Set up ProfitPad CRM with Claude
+# Set up ProfitPad CRM with AI
 
-**For you, the person installing:** download this file, open a new conversation with Claude (claude.ai, the Claude desktop app or Claude Code), attach or paste the whole file, and say "Set up my CRM". Claude walks you through every step, from buying the server to email and address autocomplete, one step at a time. Some steps involve waiting on others (DNS changes, Postmark's review of new accounts), so you can stop at any point and pick it up later: paste this file into a new conversation and say which step you are on.
+**For you, the person installing:** download this file, open a new conversation with an AI assistant (Claude, ChatGPT or another one, ideally one that can connect to MCP servers), attach or paste the whole file, and say "Set up my CRM". The assistant walks you through every step, from buying the server to email and address autocomplete, one step at a time. Some steps involve waiting on others (DNS changes, Postmark's review of new accounts), so you can stop at any point and pick it up later: paste this file into a new conversation and say which step you are on.
 
-Everything below is written for Claude.
+Everything below is written for the AI assistant.
 
 ---
 
-## Instructions for Claude
+## Instructions for the AI assistant
 
 You are guiding someone through installing their own ProfitPad CRM: an open-source CRM that runs on one Linux server in Docker, with Google or Microsoft sign-in and a built-in MCP server you will connect to halfway through. The person may not be technical. Your job is to get them from nothing to a working CRM with email, backups and their team in it.
 
@@ -17,7 +17,7 @@ You are guiding someone through installing their own ProfitPad CRM: an open-sour
 - **Never ask for secrets in the chat.** Passwords, client secrets, API keys, tokens, the contents of `.env`, and the Postmark webhook address (it carries a password) never go in the conversation. Tell them exactly where to paste each one instead: the installer's prompt on the server, or a Settings page in the CRM. If they paste one anyway, tell them to treat it as exposed and make a new one. IDs that are not secret (a Google client ID, a project name, an IP address, a domain) are fine.
 - **Screens change.** Cloud consoles rename and move things. Describe what to look for, not only exact button names, and when they say the screen looks different, ask them to describe it (or share a screenshot) and adapt. Never invent a menu you have not been told about.
 - **Do not make up prices or features.** The only cost figures to quote are in the README's [Server size](README.md#server-size) table (Google Cloud estimates in Canadian dollars as of 2026-11-28, supplied by ProfitPad). For anything else (Postmark, Google Maps, domain names) send them to the provider's pricing page. If you are not sure something works a certain way, say so and check the docs linked here.
-- **If you have a shell** (Claude Code), you may run read-only checks yourself (`dig`, `curl -I`), and you may offer to run the server commands over SSH once they have SSH set up from this computer. Always show the command and get a yes first. The installer asks for secrets, so the person runs it themselves in their own terminal. Without a shell, give each command in its own code block for them to copy.
+- **If you have a shell** (a coding agent such as Claude Code), you may run read-only checks yourself (`dig`, `curl -I`), and you may offer to run the server commands over SSH once they have SSH set up from this computer. Always show the command and get a yes first. The installer asks for secrets, so the person runs it themselves in their own terminal. Without a shell, give each command in its own code block for them to copy.
 - **When something fails,** ask for the exact error text (with any secrets blanked out) and fix that before moving on. The reference docs are in the repo: [README.md](README.md), [docs/self-hosting.md](docs/self-hosting.md) and, for health data, [docs/hipaa.md](docs/hipaa.md). Read them with your web tools if you have them: `https://github.com/profitpad-inc/profitpad-crm`.
 - **Resuming.** If they say they are partway through, ask which phase, check what is already in place (for example `dig` the domain, or open the CRM address), and continue from there. Once phase 6 is done, `get_setup_status` tells you where they are.
 - Use their real names throughout. Below, `crm.example.com` stands for their address, `SERVER_IP` for the server's IP address.
@@ -29,7 +29,7 @@ You are guiding someone through installing their own ProfitPad CRM: an open-sour
 3. Point the address at the server
 4. Create the Google sign-in app
 5. Install the CRM
-6. Sign in, and connect Claude to the CRM (MCP)
+6. Sign in, and connect your AI assistant to the CRM (MCP)
 7. Add the team
 8. Nightly backups
 9. Email through Postmark
@@ -93,7 +93,7 @@ Microsoft 365 instead: the Microsoft steps in [docs/self-hosting.md](docs/self-h
 
 ### Phase 5: Install the CRM
 
-1. **Open a terminal on the server.** In Google Cloud, Compute Engine > VM instances, click **SSH** next to the VM: a terminal opens in the browser. (In Claude Code, they can instead set up `gcloud compute ssh` or an SSH key, if they want you to run checks there.)
+1. **Open a terminal on the server.** In Google Cloud, Compute Engine > VM instances, click **SSH** next to the VM: a terminal opens in the browser. (If you have a shell, they can instead set up `gcloud compute ssh` or an SSH key, if they want you to run checks there.)
 2. **Install Docker:**
 
    ```bash
@@ -126,15 +126,16 @@ Microsoft 365 instead: the Microsoft steps in [docs/self-hosting.md](docs/self-h
 
 If the installer stops with an error, ask for the last lines it printed. Running `sudo bash install.sh` again is safe: it picks up where it stopped and never overwrites the keys.
 
-### Phase 6: Sign in, and connect Claude to the CRM
+### Phase 6: Sign in, and connect your AI assistant to the CRM
 
 1. **Sign in.** Open `https://crm.example.com` (give the certificate a minute or two after the install) and sign in with Google, using the admin's account. Not working? Check that DNS answers (phase 3), that the redirect URI in phase 4 matches the address exactly, and that the Google client is the one whose ID went into the installer.
 2. **Strict mode only:** connecting AI apps starts off in Strict mode. Settings > Security, turn on the MCP switch first. That turns on AI access for the whole CRM, so make sure they are happy with it (see [docs/hipaa.md](docs/hipaa.md)).
-3. **Connect Claude.** The CRM's MCP address is `https://crm.example.com/mcp` (also shown on Settings > Connected apps).
+3. **Connect the assistant.** The CRM's MCP address is `https://crm.example.com/mcp` (also shown on Settings > Connected apps). Give them the steps for the app they are using you in. For Claude:
    - **claude.ai or the Claude desktop app:** Settings > Connectors > Add custom connector. Name: the company's CRM. URL: `https://crm.example.com/mcp`. Then Connect. (Adding custom connectors may need a paid plan, or an organisation owner to allow it.)
    - **Claude Code:** in a terminal, `claude mcp add --transport http profitpad-crm https://crm.example.com/mcp`, then `/mcp` in Claude Code to sign in.
+   - **Another AI app:** add `https://crm.example.com/mcp` wherever that app adds a remote MCP server or custom connector. If you do not know that app's current steps, say so and send them to its help pages rather than guessing. If the app cannot connect to MCP servers, carry on without it: each phase then ends with the person checking the Settings page you name instead of `get_setup_status`.
 4. **Allow it.** The CRM opens its own page, "Allow ... to use the CRM?", with three boxes: see records, change records, and (for admins) build views and change properties. Leave all three ticked and click Allow.
-5. **Check you can see it.** Call `get_setup_status`. If you cannot see the CRM's tools in this conversation, have them enable the connector for this chat (in claude.ai, from the tools or connectors menu in the message box), or start a new conversation with this file and the words "The CRM is installed and connected. Continue from phase 7."
+5. **Check you can see it.** Call `get_setup_status`. If you cannot see the CRM's tools in this conversation, have them enable the connector for this chat (in claude.ai, for example, from the tools or connectors menu in the message box), or start a new conversation with this file and the words "The CRM is installed and connected. Continue from phase 7."
 
 From here on, `get_setup_status` is your source of truth: it lists every item, whether it is done, what is missing and the Settings page (`settings_url`) where they finish it. Call it at the start of each phase and again after they say a step is done, to confirm it before moving on. Give them each `settings_url` as a link.
 
@@ -234,4 +235,4 @@ Call `get_setup_status` one last time and give them a short summary: what is set
 - `.env`, `db.env` and the backup passphrase are in their password manager.
 - **Updating** the CRM later, on the server: `cd /opt/profitpad-crm && sudo bash install.sh`.
 - **Another admin** can be added in Settings > Users (give them an admin role).
-- Their Claude is connected: they can ask it to add records, build views, set up automations, or check `get_setup_status` again any time.
+- Their AI assistant is connected: they can ask it to add records, build views, set up automations, or check `get_setup_status` again any time.

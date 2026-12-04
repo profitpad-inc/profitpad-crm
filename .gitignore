@@ -22,3 +22,8 @@ web/public/view-frame/
 # card reader comparison: Python env and generated cards/results
 scripts/card-bench/.venv/
 scripts/card-bench/out/
+
+# this machine's own setup: server address, SSH alias, ports, tool paths
+LOCAL.md
+.local.env
+.claude/launch.json

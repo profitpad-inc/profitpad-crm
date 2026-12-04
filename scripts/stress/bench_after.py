@@ -46,7 +46,7 @@ lines.append('rollback;')
 script = os.path.join(here, 'bench_after_run.sql')
 open(script, 'w').write('\n'.join(lines) + '\n')
 
-out = subprocess.run(['psql', '-h', 'localhost', '-p', '5433', '-U', 'pc_migrator', '-d', 'profitpad_crm_db', '-X', '-q', '-f', script],
+out = subprocess.run(['psql', '-X', '-q', '-f', script],
                      capture_output=True, text=True)
 os.remove(script)
 if out.returncode:

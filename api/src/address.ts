@@ -1,6 +1,5 @@
 import type { FastifyInstance } from 'fastify';
 import { pool } from './db.js';
-import { zipLookupKeySaved } from './territories/zip-lookup.js';
 import { ApiError, badRequest, forbidden } from './errors.js';
 import { hasPermission, requireRecentSignIn, requireScope } from './auth.js';
 import { getObject, getProperty, type ObjectDef } from './registry.js';
@@ -356,14 +355,13 @@ export async function countyAt(lat: number, lng: number): Promise<{ name: string
 }
 
 // The zips at a point and at the eight points around it, `step` degrees
-// apart (Geocoding, the server key, one call per point): the territory map's
-// hover card names an empty zip and its neighbours before the pointer gets
-// there. Remembered by rounded point, so a second pass over an area asks
-// Google nothing.
-const zipAtCache = new Map<string, ZipPlace | null>();
-async function zipAt(key: string, lat: number, lng: number): Promise<ZipPlace | null> {
-  const spot = `${lat.toFixed(3)},${lng.toFixed(3)}`;
-  if (zipAtCache.has(spot)) return zipAtCache.get(spot)!;
+// apart (reverse Geocoding, the server key): the territory map's hover card
+// names an empty zip and its neighbours before the pointer gets there. The
+// grid is snapped to multiples of `step`, so a second pass over an area at the
+// same zoom asks about the same points, and every answer is kept for good in
+// auth.zip_points: a point is asked of Google once, across restarts.
+type Asked = { place: ZipPlace | null } | 'failed';
+async function askGoogleAt(key: string, lat: number, lng: number): Promise<Asked> {
   const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
   url.searchParams.set('latlng', `${lat},${lng}`);
   url.searchParams.set('result_type', 'postal_code');
@@ -373,28 +371,59 @@ async function zipAt(key: string, lat: number, lng: number): Promise<ZipPlace | 
     const res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
     json = await res.json();
   } catch {
-    return null;
+    return 'failed';
   }
-  if (json?.status !== 'OK' && json?.status !== 'ZERO_RESULTS') {
+  if (json?.status === 'ZERO_RESULTS') return { place: null };
+  if (json?.status !== 'OK') {
     throw new ApiError(502, `Google Geocoding refused the request: ${json?.error_message || json?.status || 'no reason given'}. The server key needs Geocoding API turned on.`, 'geocoding_failed');
   }
   const result = json?.results?.[0];
   const code = (result?.address_components ?? []).find((c: any) => Array.isArray(c?.types) && c.types.includes('postal_code'))?.short_name;
-  const place = typeof code === 'string' && code ? zipPlaceFrom(code.trim().toUpperCase(), result) : null;
-  if (zipAtCache.size > 20000) zipAtCache.clear();
-  zipAtCache.set(spot, place);
-  return place;
+  return { place: typeof code === 'string' && code ? zipPlaceFrom(code.trim().toUpperCase(), result) : null };
 }
 
+// the grid of nine points around (lat, lng), snapped to multiples of step, as "lat,lng" at 4 decimals
+export function gridAround(lat: number, lng: number, step: number): string[] {
+  const lat0 = Math.round(lat / step) * step, lng0 = Math.round(lng / step) * step;
+  const out: string[] = [];
+  for (const dy of [0, -1, 1]) for (const dx of [0, -1, 1]) {
+    const a = lat0 + dy * step, b = lng0 + dx * step;
+    if (Math.abs(a) > 85 || Math.abs(b) > 180) continue;
+    const spot = `${a.toFixed(4)},${b.toFixed(4)}`.replace(/-0\.0000/g, '0.0000');
+    if (!out.includes(spot)) out.push(spot);
+  }
+  return out;
+}
+
+const ZIP_ANSWER = /^[0-9A-Z][0-9A-Z -]{1,11}$/;
+
 export async function zipsAround(lat: number, lng: number, step: number): Promise<ZipPlace[]> {
-  const s = await loadSettings();
-  if (!s.key) throw new ApiError(503, 'Add a Google Maps API key in Settings > Google Maps first.', 'google_maps_off');
-  await requireVendor('google_maps');
-  const points: [number, number][] = [];
-  for (const dy of [0, -1, 1]) for (const dx of [0, -1, 1]) points.push([lat + dy * step, lng + dx * step]);
-  const found = await Promise.all(points.filter(([a, b]) => Math.abs(a) <= 90 && Math.abs(b) <= 180).map(([a, b]) => zipAt(s.key!, a, b)));
+  const spots = gridAround(lat, lng, step);
+  const { rows } = await pool.query<{ spot: string; zip: string | null; place_id: string | null; lat: number | null; lng: number | null; city: string | null; county: string | null; state: string | null; country: string | null }>(
+    `select p.spot, p.zip, r.place_id, r.lat, r.lng, r.city, r.county, r.state, r.country
+     from auth.zip_points p left join auth.zip_reference r on r.zip = p.zip where p.spot = any($1)`, [spots]);
   const byZip = new Map<string, ZipPlace>();
-  for (const z of found) if (z?.place_id && !byZip.has(z.zip)) byZip.set(z.zip, z);
+  const keep = (z: ZipPlace | null) => { if (z?.place_id && !byZip.has(z.zip)) byZip.set(z.zip, z); };
+  const known = new Set(rows.map((r) => r.spot));
+  for (const r of rows) if (r.zip) keep({ zip: r.zip, place_id: r.place_id, lat: r.lat, lng: r.lng, city: r.city, county: r.county, state: r.state, country: r.country });
+  const missing = spots.filter((x) => !known.has(x));
+  if (missing.length) {
+    const s = await loadSettings();
+    if (!s.key) throw new ApiError(503, 'Add a Google Maps API key in Settings > Google Maps first.', 'google_maps_off');
+    await requireVendor('google_maps');
+    const answers = await Promise.all(missing.map((spot) => {
+      const [a, b] = spot.split(',').map(Number);
+      return askGoogleAt(s.key!, a, b);
+    }));
+    for (let i = 0; i < missing.length; i++) {
+      const got = answers[i];
+      // Google did not answer: not kept, asked again next time
+      if (got === 'failed') continue;
+      const zip = got.place && ZIP_ANSWER.test(got.place.zip) ? got.place.zip : null;
+      await pool.query('insert into auth.zip_points (spot, zip) values ($1, $2) on conflict (spot) do nothing', [missing[i], zip]);
+      if (zip) keep(got.place);
+    }
+  }
   return [...byZip.values()];
 }
 
@@ -633,8 +662,6 @@ export async function addressRoutes(app: FastifyInstance) {
     }
     await pool.query('update auth.address_settings set maps_browser_key = $1, maps_map_id = $2 where id', mapParams);
     cached = null;
-    // a new key starts (or retries) the one-time lookup of every US zip
-    if (keyChange?.sealed) await zipLookupKeySaved().catch(() => undefined);
     await logEvent(req, 'settings.updated', {
       target: { type: 'setting', id: 'address_autocomplete' },
       details: {

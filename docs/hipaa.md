@@ -77,9 +77,14 @@ Each of these sends CRM data to another company. With PHI in the CRM, each needs
 
 ## 6. Backups
 
-- [ ] **Nightly encrypted backups** to a bucket under the same BAA, in the same region: `PCRM_BACKUP_TARGET` in `.env` ([self-hosting.md, Backups](self-hosting.md#backups)). The installer asks for the bucket.
-- [ ] **The passphrase** (`PCRM_BACKUP_PASSPHRASE`) is in the client's password manager, away from the server. Without it no backup can be restored.
+- [ ] **Nightly encrypted backups** to a bucket under the same BAA, in the same region: `PCRM_BACKUP_TARGET` in `.env` ([self-hosting.md, Backups](self-hosting.md#backups)). The installer asks where backups go.
+- [ ] **A copy of `.env` and `db.env`** is in the client's password manager, away from the server, and is updated whenever either file changes. Backups hold only the database and stored files, not these settings. `.env` holds the backup passphrase (`PCRM_BACKUP_PASSPHRASE`), without which no backup can be restored, and the keys (`MASTER_ENCRYPTION_KEY`, `FILES_URL_KEY`), without which a restored CRM cannot read its saved secrets or keep shared file links working. Check the copy at each quarterly restore test: the test restores with it.
 - [ ] **The bucket:** private, versioning or object lock on if the client's policy asks for it, and the server's credentials can write but not change bucket settings.
+- [ ] **Or Google Drive or OneDrive** ([self-hosting.md, Google Drive or OneDrive](self-hosting.md#google-drive-or-onedrive)), only if all of these hold:
+  - a BAA covers that service. Whether the Google Workspace BAA covers Google Drive, and which Microsoft 365 services Microsoft's BAA covers, is **unverified** here: check the provider's covered list. A personal Google or Microsoft account is never covered;
+  - the account is the client's business account, and the backups sit in a shared drive, a SharePoint site or an account used only for backups, never one employee's own drive;
+  - that account has MFA and as few people as possible can sign in to it: there is no object lock, so anyone signed in can delete the backups, and the server's sign-in can read every file the account can reach;
+  - the client's compliance advisor has agreed to it. The backups are encrypted with the passphrase before upload; whether that changes what the BAA needs to cover is their call.
 - [ ] **A restore test every quarter**, written down (date, backup used, who checked, result): [self-hosting.md, Quarterly restore test](self-hosting.md#quarterly-restore-test).
 
 ## 7. Logs and alerts

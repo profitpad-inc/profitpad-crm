@@ -2,7 +2,7 @@
 
 How to run your own copy of ProfitPad on one Linux server, from published images: nothing to clone or build. Any server with Docker works (a Google Cloud, AWS or other VM, or your own machine).
 
-Rather be walked through it? [SETUP_WITH_CLAUDE.md](../SETUP_WITH_CLAUDE.md) is a file to give Claude: it guides you through all of this, step by step, and once the CRM is connected to Claude it checks each step through the MCP's setup checklist.
+Rather be walked through it? [SETUP_WITH_AI.md](../SETUP_WITH_AI.md) is a file to give an AI assistant: it guides you through all of this, step by step, and once the CRM is connected to the assistant it checks each step through the MCP's setup checklist.
 
 Storing health records (PHI)? Work through [hipaa.md](hipaa.md) as well: it is the checklist for the cloud account, the server, sign-in, Strict mode and integrations.
 
@@ -19,7 +19,7 @@ Everything runs in Docker, from `docker-compose.yml`:
 | `migrate` | sets up the database and applies new migrations on every start, then exits; the API waits for it |
 | `db` | Postgres 15, reachable only inside Docker |
 | `renderer` | headless Chromium; prints quote PDFs and renders custom views, with no internet access |
-| `backup`, `backup-bucket`, `restore` | nightly encrypted backups to your bucket, and restoring them ([Backups](#backups)); never started by `up`, the backup timer runs them |
+| `backup`, `backup-bucket`, `restore` | nightly encrypted backups to your bucket (or Google Drive or OneDrive), and restoring them ([Backups](#backups)); never started by `up`, the backup timer runs them |
 | `export` | one archive of everything (CSV per object, associations, the stored files, a `pg_dump`, a README) for a client who leaves ([offboarding.md](offboarding.md)); never started by `up` |
 
 Images come from `ghcr.io/profitpad-inc/profitpad-crm-*`. Data lives in Docker volumes: `pcrm_db_data` (the database), `pcrm_files` (uploads), `pcrm_caddy_data` (certificates), `pcrm_backup` (backups on their way to or from your bucket) and `pcrm_backup_status` (the last backup's result).
@@ -130,7 +130,7 @@ Always update through compose (or the installer), never by restarting single con
 
 ## Backups
 
-The database and the stored files are backed up together, every night, encrypted, to a bucket you own. Keep `.env` and `db.env` safe as well: a backup cannot be restored without `PCRM_BACKUP_PASSPHRASE`.
+The database and the stored files are backed up together, every night, encrypted, to a bucket you own, or to a Google Drive or OneDrive account you own ([Google Drive or OneDrive](#google-drive-or-onedrive)). Backups hold only the data, not the install's settings: keep a copy of `.env` and `db.env` in a password manager, away from the server, and update it whenever they change. A backup cannot be restored without `PCRM_BACKUP_PASSPHRASE`, and without the old `MASTER_ENCRYPTION_KEY` and `FILES_URL_KEY` a restored CRM cannot read its saved secrets or keep shared file links working. The installer reminds you at the end of the first setup.
 
 ### How it works
 
@@ -145,13 +145,13 @@ The staging volume needs free disk space about the size of one backup.
 
 ### Setting up
 
-The installer asks for the bucket on first setup. Later, set these in `.env` and run `sudo bash install.sh`:
+The installer asks where backups go on first setup. Later, set these in `.env` and run `sudo bash install.sh`:
 
 | Setting | What it does |
 |---|---|
-| `PCRM_BACKUP_TARGET` | `s3://bucket/folder` (AWS S3 or S3-compatible storage) or `gs://bucket/folder` (Google Cloud Storage). Empty turns backups off and removes the timer |
+| `PCRM_BACKUP_TARGET` | `s3://bucket/folder` (AWS S3 or S3-compatible storage), `gs://bucket/folder` (Google Cloud Storage), `drive://folder` (Google Drive) or `onedrive://folder` (OneDrive or SharePoint). Empty turns backups off and removes the timer |
 | `PCRM_BACKUP_PASSPHRASE` | encrypts the backups; the installer makes one. Keep a copy in a password manager, away from the server. Changing it does not re-encrypt older backups: keep the old one for as long as they are kept |
-| `PCRM_BACKUP_RETENTION_DAYS` | days to keep backups in the bucket (default 30; `0` keeps everything) |
+| `PCRM_BACKUP_RETENTION_DAYS` | days to keep backups there (default 30; `0` keeps everything) |
 | `PCRM_BACKUP_TIME` | when the backup runs, UTC (default `02:30`) |
 | `PCRM_BACKUP_S3_ENDPOINT` | S3-compatible storage only: its endpoint, e.g. `https://s3.example.com`. Empty is AWS |
 | `PCRM_BACKUP_S3_REGION` | the bucket's region, e.g. `us-east-1` |
@@ -167,6 +167,24 @@ The bucket:
 - with object lock or a retention policy on the bucket, deleting old backups fails: the backup still succeeds, with a warning in its status, and the bucket's own rules decide what is kept.
 
 Without systemd (rare on a server), `install.sh` prints the line to run from cron instead.
+
+### Google Drive or OneDrive
+
+For a client with no cloud account of their own, backups can go to a folder in Google Drive, OneDrive or a SharePoint site instead of a bucket. For health data, only with an agreement (BAA) that covers that service: [hipaa.md](hipaa.md#6-backups).
+
+1. Set `PCRM_BACKUP_TARGET=drive://CRM backups` (or `onedrive://CRM backups`; any folder path) in `.env` and run `sudo bash install.sh`. On a terminal it offers to sign in to the account right away. Later, or to switch accounts: `sudo docker compose run --rm backup-bucket connect`.
+2. `connect` asks rclone's own setup questions. The first is a line such as `rclone authorize "drive" "..."`: install rclone on your own computer ([rclone.org/install](https://rclone.org/install/); the server uses 1.68.2, and rclone recommends the same version), run that line there, sign in in the browser with the account that will hold the backups, and paste the line it prints (it starts with `{`).
+3. Then Google Drive asks whether to use a shared drive (answer `true`, then pick it), and OneDrive asks for the type (OneDrive, or a SharePoint site) and which drive.
+4. `connect` creates the folder and says where backups will go. Run a backup now to check: `sudo systemctl start profitpad-crm-backup`.
+
+Things to know:
+
+- **Use an account the client owns that no one person depends on:** a shared drive, a SharePoint site, or an account kept only for backups. The sign-in belongs to that account: if it is disabled, its password is reset or rclone's access is removed, backups stop. The failed night shows in Settings > Security > Backups.
+- **The sign-in can read and change every file that account can reach**, not only the backup folder (rclone asks Google for full Drive access, and Microsoft for read and write access to all files plus reading SharePoint sites). Another reason for a dedicated account or shared drive.
+- **It is kept on the server**, in the `pcrm_backup_remote` volume, not in `.env`. rclone saves each refreshed sign-in there. A new server (a restore, the quarterly test) needs `connect` again.
+- **rclone signs in through its own app** at Google and Microsoft. An organization that only allows approved apps may have to allow rclone first; how depends on the client's Google Workspace or Microsoft admin settings.
+- **Nothing like object lock:** anyone signed in to that account can delete the backups. Keep the account's own sign-in strict (MFA, few people).
+- **Old backups go to the trash** (Google Drive) or **recycle bin** (OneDrive), where the provider keeps them for a while, and they may count toward the account's storage until then.
 
 ### Running and checking
 
@@ -231,7 +249,7 @@ Decrypting a backup by hand, anywhere with gpg: `gpg --decrypt profitpad_crm_db_
 A backup counts once it has been restored. Every quarter, restore the latest one somewhere other than the live CRM and check it, and write down the date, the backup used, who checked and what they found.
 
 1. Start a throwaway VM in the same account and region (for health data, under the same BAA), with Docker.
-2. Install there with the live server's `.env` settings, but its own address, and `PCRM_BACKUP_TARGET` pointing at the live bucket. Remove the backup timer right away so it never writes to the live bucket: `sudo systemctl disable --now profitpad-crm-backup.timer`. Better, give it read-only bucket credentials.
+2. Install there with the `.env` settings from the password manager copy (not copied from the live server, so the test also proves that copy works), but its own address, and `PCRM_BACKUP_TARGET` pointing at the live bucket. Remove the backup timer right away so it never writes to the live bucket: `sudo systemctl disable --now profitpad-crm-backup.timer`. Better, give it read-only bucket credentials. For Google Drive or OneDrive, sign in with `sudo docker compose run --rm backup-bucket connect`.
 3. `fetch latest`, stop `api` and `web`, `restore latest`, `up -d`, as above.
 4. Sign in (add the throwaway address to the sign-in app's redirect URIs first, or check through `sudo docker compose run --rm migrate psql`): record counts look right, a few recent records and their files open, and the newest change is from the night before.
 5. Delete the VM and its disks.
@@ -316,7 +334,7 @@ The installer refuses to start a new install whose names are already used on the
 sudo docker compose run --rm migrate psql
 ```
 
-opens a superuser shell on the server. To reach the database from your own computer, publish `db` on `127.0.0.1:5434` with an override like the one above and tunnel to it over SSH.
+opens a superuser shell on the server. To reach the database from your own computer, publish `db` on a local port (`127.0.0.1:<port>`) with an override like the one above and tunnel to it over SSH.
 
 ## Optional features
 

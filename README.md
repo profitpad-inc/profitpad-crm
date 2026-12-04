@@ -11,7 +11,7 @@ MIT licensed.
 
 ## Setting up the CRM
 
-**The easy way: set it up with Claude.** Download [SETUP_WITH_CLAUDE.md](SETUP_WITH_CLAUDE.md), attach it to a new conversation with Claude (claude.ai, the desktop app or Claude Code) and say "Set up my CRM". Claude walks you through everything, one step at a time: buying the server, DNS, Google sign-in, the install, connecting Claude to the CRM, your team, backups, Postmark email, address autocomplete and the rest. Once the CRM is connected, Claude checks each step itself through the CRM's setup checklist.
+**The easy way: set it up with AI.** Download [SETUP_WITH_AI.md](SETUP_WITH_AI.md), attach it to a new conversation with an AI assistant (Claude, ChatGPT or another) and say "Set up my CRM". The assistant walks you through everything, one step at a time: buying the server, DNS, Google sign-in, the install, connecting the assistant to the CRM, your team, backups, Postmark email, address autocomplete and the rest. Once the CRM is connected, the assistant checks each step itself through the CRM's setup checklist.
 
 Or by hand:
 

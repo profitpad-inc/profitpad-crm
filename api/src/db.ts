@@ -14,7 +14,7 @@ pg.types.setTypeParser(1082, (v) => v);
 // (checkDbLogin, strict-mode.ts).
 const config: pg.ClientConfig = {
   host: process.env.PGHOST ?? 'localhost',
-  port: Number(process.env.PGPORT ?? 5433),
+  port: Number(process.env.PGPORT ?? 5432),
   user: process.env.PGUSER ?? 'pc_api_login',
   database: process.env.PGDATABASE ?? 'profitpad_crm_db',
   options: "-c role=pc_api -c statement_timeout=30000 -c timezone=UTC",

@@ -1,5 +1,5 @@
 -- Removes every stress-test record, association, history row and helper table. Not run automatically.
--- psql -h localhost -p 5433 -U pc_migrator -d profitpad_crm_db -v ON_ERROR_STOP=1 -f cleanup.sql
+-- psql -v ON_ERROR_STOP=1 -f cleanup.sql
 -- Afterwards: vacuum (full) on the large tables to give the disk space back (locks them while it runs).
 begin;
 set local crm.skip_history = 'on';

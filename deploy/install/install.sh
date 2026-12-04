@@ -7,9 +7,9 @@
 #   sudo bash install.sh
 #
 # First run: asks for the address, the sign-in provider, Strict mode (for
-# health records, docs/hipaa.md), a bucket for nightly backups and the first
-# admin, writes .env and db.env with new random passwords and keys, and starts
-# everything. Later runs fetch the release's docker-compose.yml, pull the new
+# health records, docs/hipaa.md), where nightly backups go (a bucket, Google
+# Drive or OneDrive) and the first admin, writes .env and db.env with new
+# random passwords and keys, and starts everything. Later runs fetch the release's docker-compose.yml, pull the new
 # images and restart; .env and db.env are never overwritten. Safe to run again
 # after a failed start: it picks up where it stopped.
 #
@@ -41,6 +41,8 @@
 # systemd timer, profitpad-crm-backup.timer (profitpad-crm-<instance>-backup
 # for a named install), that backs up and uploads every night at
 # PCRM_BACKUP_TIME (UTC, default 02:30). Without it, the timer is removed.
+# A drive:// or onedrive:// target also needs its account signed in once; on a
+# terminal the installer offers to do that (backup-bucket connect).
 #
 # sudo bash install.sh --destroy       deletes this install from the server for
 #                                      good (containers, volumes, .env, the
@@ -70,7 +72,7 @@ env_value() { [[ -f .env ]] && grep -E "^$1=" .env | tail -n 1 | cut -d= -f2- ||
 # ---- install.sh --destroy (docs/offboarding.md) -----------------------------
 # Deletes this install from this server for good: its containers (with their
 # Docker logs), volumes (database, stored files, backup staging and status,
-# Caddy's certificates) and networks, a PCRM_FILES_DIR folder, the backup
+# the Drive or OneDrive sign-in, Caddy's certificates) and networks, a PCRM_FILES_DIR folder, the backup
 # timer, .env, db.env, the GCS key file and export archives in this folder.
 # It always asks for the install's address to be typed on a terminal first;
 # nothing skips that. It does not touch the backup bucket, the server's disk
@@ -116,7 +118,7 @@ destroy_install() {
       docker ps -a --filter "label=com.docker.compose.project.working_dir=$PWD" --format '{{.Names}}' || true
     } | sort -u)
   for v in "$db_volume" "pcrm${inst:+_$inst}_files" "pcrm${inst:+_$inst}_caddy_data" "pcrm${inst:+_$inst}_caddy_config" \
-           "pcrm${inst:+_$inst}_backup" "pcrm${inst:+_$inst}_backup_status"; do
+           "pcrm${inst:+_$inst}_backup" "pcrm${inst:+_$inst}_backup_status" "pcrm${inst:+_$inst}_backup_remote"; do
     docker volume inspect "$v" >/dev/null 2>&1 && volumes+=("$v")
   done
   for v in db_net web_net renderer_net; do
@@ -372,11 +374,12 @@ if [[ ! -f .env ]]; then
   yes_no "$(ask 'Turn on Strict mode? [y/N]: ')" && strict=1
 
   echo
-  echo "Nightly backups: the database and the stored files, encrypted, uploaded to a"
-  echo "bucket you own: s3://bucket/folder (AWS S3 or S3-compatible storage) or"
-  echo "gs://bucket/folder (Google Cloud Storage). Leave blank to set up later"
+  echo "Nightly backups: the database and the stored files, encrypted, uploaded to"
+  echo "storage you own: s3://bucket/folder (AWS S3 or S3-compatible storage),"
+  echo "gs://bucket/folder (Google Cloud Storage), drive://folder (Google Drive) or"
+  echo "onedrive://folder (OneDrive or SharePoint). Leave blank to set up later"
   echo "(docs/self-hosting.md, Backups)."
-  backup_target="$(ask 'Backup bucket: ')"
+  backup_target="$(ask 'Backups go to: ')"
   s3_endpoint=""; s3_region=""; s3_key=""; s3_secret=""; gcs_key_file=""
   case "$backup_target" in
     "") ;;
@@ -391,7 +394,8 @@ if [[ ! -f .env ]]; then
       [[ -z "$gcs_key_file" || -f "$gcs_key_file" ]] || die "$gcs_key_file not found"
       [[ -z "$gcs_key_file" ]] || chmod 600 "$gcs_key_file"
       ;;
-    *) die "the bucket must look like s3://bucket/folder or gs://bucket/folder" ;;
+    drive://*|onedrive://*) ;;
+    *) die "backups must go to s3://bucket/folder, gs://bucket/folder, drive://folder or onedrive://folder" ;;
   esac
 
   site_address="$domain"
@@ -434,13 +438,14 @@ MICROSOFT_CLIENT_SECRET=$ms_secret
 # 1 is on. Read when the API starts: after changing it, sudo docker compose up -d
 PCRM_STRICT_MODE=$strict
 
-# Nightly backups (docs/self-hosting.md, Backups): s3://bucket/folder or
-# gs://bucket/folder; empty is off. After changing these: sudo bash install.sh
+# Nightly backups (docs/self-hosting.md, Backups): s3://bucket/folder,
+# gs://bucket/folder, drive://folder or onedrive://folder; empty is off.
+# After changing these: sudo bash install.sh
 PCRM_BACKUP_TARGET=$backup_target
 # Encrypts every backup. Keep a copy away from this server (a password
 # manager): without it no backup can be restored.
 PCRM_BACKUP_PASSPHRASE=$(openssl rand -hex 32)
-# days to keep backups in the bucket (0 keeps everything)
+# days to keep backups there (0 keeps everything)
 PCRM_BACKUP_RETENTION_DAYS=30
 # when the backup runs, UTC
 PCRM_BACKUP_TIME=02:30
@@ -534,8 +539,9 @@ setup_backups() {
   if [[ -z "$(env_value PCRM_BACKUP_PASSPHRASE)" ]]; then
     printf '\n# Encrypts every backup. Keep a copy away from this server: without it no\n# backup can be restored.\nPCRM_BACKUP_PASSPHRASE=%s\n' "$(openssl rand -hex 32)" >> .env
     echo
-    echo "Wrote a new PCRM_BACKUP_PASSPHRASE to .env. Copy it somewhere safe, away"
-    echo "from this server (a password manager): without it no backup can be restored."
+    echo "Wrote a new PCRM_BACKUP_PASSPHRASE to .env. Save a new copy of .env and db.env"
+    echo "in a password manager, away from this server: without the passphrase no"
+    echo "backup can be restored."
     echo
   fi
   local when; when="$(env_value PCRM_BACKUP_TIME)"; when="${when:-02:30}"
@@ -584,6 +590,31 @@ EOF
 }
 setup_backups
 
+# Google Drive and OneDrive: the account is signed in once, on the
+# pcrm_backup_remote volume (docker-compose.yml, backup-bucket "connect").
+# Offered on a terminal while no account is connected; asked on every run
+# until one is, and skipped with Enter.
+backup_connected() {
+  docker compose run --rm -T --entrypoint sh backup-bucket \
+    -c "grep -q '^token = ' /config/rclone/rclone.conf 2>/dev/null" </dev/null >/dev/null 2>&1
+}
+backup_needs_connect=""
+case "$(env_value PCRM_BACKUP_TARGET)" in
+  drive://*|onedrive://*)
+    if ! backup_connected; then
+      backup_needs_connect=1
+      if { : </dev/tty; } 2>/dev/null; then
+        echo
+        echo "Backups go to $(env_value PCRM_BACKUP_TARGET), which needs the account signed in"
+        echo "once. You will need rclone on your own computer (https://rclone.org/install/)."
+        if yes_no "$(ask 'Sign in now? [y/N]: ')"; then
+          docker compose run --rm backup-bucket connect </dev/tty && backup_needs_connect="" || true
+        fi
+      fi
+    fi
+    ;;
+esac
+
 # The first admin: asked for until there is one (also after a failed first
 # start, when the run that wrote .env stopped before getting here).
 admins="$(docker compose run --rm -T migrate psql -Atc \
@@ -609,12 +640,21 @@ if [[ "$admins" == 0 ]]; then
   if [[ "$(env_value PCRM_STRICT_MODE)" == 1 ]]; then
     echo "Strict mode is on. Work through docs/hipaa.md before any health data goes in."
   fi
+  echo "Save a copy of .env and db.env (in $PWD) in a password manager, away from this"
+  echo "server. Backups hold only the data: restoring one needs the passphrase and keys in"
+  echo "these files, and without the keys saved secrets and shared file links stop working."
   if [[ -z "$(env_value PCRM_BACKUP_TARGET)" ]]; then
     echo "Backups are not set up yet: docs/self-hosting.md, Backups."
+  fi
+  if [[ -n "$backup_needs_connect" ]]; then
+    echo "Backups need the account signed in: sudo docker compose run --rm backup-bucket connect"
   fi
   if [[ -z "$(env_value GOOGLE_CLIENT_ID)" && -z "$(env_value MICROSOFT_CLIENT_ID)" ]]; then
     echo "Nobody can sign in yet: fill in the Google or Microsoft keys in .env, then: docker compose up -d"
   fi
 else
   echo "Updated."
+  if [[ -n "$backup_needs_connect" ]]; then
+    echo "Backups need the account signed in: sudo docker compose run --rm backup-bucket connect"
+  fi
 fi

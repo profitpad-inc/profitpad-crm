@@ -8,7 +8,8 @@
 #   db        Postgres
 #   renderer  headless Chromium for custom view previews and quote PDFs
 #   backup, backup-bucket, restore
-#             nightly encrypted backups to your bucket and restoring them;
+#             nightly encrypted backups to your bucket (or Google Drive or
+#             OneDrive) and restoring them;
 #             never started by "up", run by the timer install.sh sets up
 #             (docs/self-hosting.md, "Backups")
 #   export    one archive of everything for a client who leaves; never
@@ -294,11 +295,16 @@ services:
 
   # Uploads what backup staged to PCRM_BACKUP_TARGET (s3://bucket/folder for
   # AWS S3 and S3-compatible storage, gs://bucket/folder for Google Cloud
-  # Storage), then deletes backups there older than PCRM_BACKUP_RETENTION_DAYS
+  # Storage, drive://folder for Google Drive, onedrive://folder for OneDrive or
+  # SharePoint), then deletes backups there older than PCRM_BACKUP_RETENTION_DAYS
   # (0 keeps everything). Also:
   #   docker compose run --rm backup-bucket list            backups in the bucket
   #   docker compose run --rm backup-bucket fetch [latest|<stamp>]
   #                                                  download one for restore
+  #   docker compose run --rm backup-bucket connect  Drive and OneDrive only:
+  #                       sign in to the account once (rclone's own questions);
+  #                       the sign-in lives on the pc_backup_remote volume,
+  #                       where rclone also saves each refreshed token
   backup-bucket:
     image: rclone/rclone:1.68.2
     profiles: [backup]
@@ -317,6 +323,9 @@ services:
       # GCS: a service account key file (path relative to this folder), or
       # none for the VM's own service account
       - ${PCRM_BACKUP_GCS_KEY_FILE:-/dev/null}:/run/pcrm/gcs-key.json:ro
+      # Drive and OneDrive: rclone.conf from "connect" (a folder, not a file:
+      # rclone saves it by writing a new file and renaming it)
+      - pc_backup_remote:/config/rclone
     networks:
       - db_net
     logging: *logging
@@ -327,8 +336,10 @@ services:
         set -uf
         umask 077
         eval "$$PCRM_BACKUP_STATUS_SH"
-        # everything comes from the environment, there is no rclone.conf
+        # buckets: everything comes from the environment, there is no
+        # rclone.conf. Drive and OneDrive: the one "connect" wrote.
         export RCLONE_CONFIG=/dev/null
+        conf=/config/rclone/rclone.conf
         cmd=$${1:-upload}; [ $$# -gt 0 ] && shift
         started_at= db_file= db_bytes= files_file= files_bytes=
         fail() { echo "backup-bucket: $$1" >&2; [ "$$cmd" != upload ] || status error "$$1"; exit 1; }
@@ -337,11 +348,10 @@ services:
         days=$${PCRM_BACKUP_RETENTION_DAYS:-30}
         [ -n "$$target" ] || fail "PCRM_BACKUP_TARGET is not set in .env"
         case "$$days" in ''|*[!0-9]*) fail "PCRM_BACKUP_RETENTION_DAYS must be a number of days" ;; esac
-        export RCLONE_CONFIG_DEST_ENV_AUTH=true
         case "$$target" in
           s3://*)
             path=$${target#s3://}
-            export RCLONE_CONFIG_DEST_TYPE=s3 RCLONE_CONFIG_DEST_NO_CHECK_BUCKET=true
+            export RCLONE_CONFIG_DEST_ENV_AUTH=true RCLONE_CONFIG_DEST_TYPE=s3 RCLONE_CONFIG_DEST_NO_CHECK_BUCKET=true
             prov=$${PCRM_BACKUP_S3_PROVIDER:-}
             [ -n "$$prov" ] || { [ -n "$${PCRM_BACKUP_S3_ENDPOINT:-}" ] && prov=Other || prov=AWS; }
             export RCLONE_CONFIG_DEST_PROVIDER="$$prov"
@@ -354,13 +364,77 @@ services:
             ;;
           gs://*)
             path=$${target#gs://}
-            export RCLONE_CONFIG_DEST_TYPE="google cloud storage" RCLONE_CONFIG_DEST_BUCKET_POLICY_ONLY=true
+            export RCLONE_CONFIG_DEST_ENV_AUTH=true RCLONE_CONFIG_DEST_TYPE="google cloud storage" \
+              RCLONE_CONFIG_DEST_BUCKET_POLICY_ONLY=true
             if [ -s /run/pcrm/gcs-key.json ]; then
               export RCLONE_CONFIG_DEST_ENV_AUTH=false RCLONE_CONFIG_DEST_SERVICE_ACCOUNT_FILE=/run/pcrm/gcs-key.json
             fi
             ;;
-          *) fail "PCRM_BACKUP_TARGET must start with s3:// or gs://" ;;
+          drive://*) path=$${target#drive://} type=drive ;;
+          onedrive://*) path=$${target#onedrive://} type=onedrive ;;
+          *) fail "PCRM_BACKUP_TARGET must start with s3://, gs://, drive:// or onedrive://" ;;
         esac
+        # Drive and OneDrive: sign in once, through rclone's own questions
+        # (its --non-interactive mode: each step answers with JSON holding the
+        # next question, a tab-indented field per line)
+        if [ "$$cmd" = connect ]; then
+          [ -n "$${type:-}" ] || fail "connect is only for drive:// and onedrive:// targets; buckets use the keys in .env"
+          [ -t 0 ] || fail "connect asks questions: run it without -T"
+          export RCLONE_CONFIG="$$conf"
+          if grep -q '^token = ' "$$conf" 2>/dev/null; then
+            printf 'An account is already connected. Replace it? [y/N]: '
+            read -r ans || exit 1
+            case "$$ans" in y|Y|yes|Yes) ;; *) echo "kept the connected account"; exit 0 ;; esac
+          fi
+          rm -f "$$conf"
+          set --; [ "$$type" = drive ] && set -- scope drive
+          # jget KEY TABS: a field's value (strings without their quotes)
+          jget() {
+            printf '%s\n' "$$out" | awk -v k="$$1" -v d="$$2" '
+              index($$0, d "\"" k "\": ") == 1 && substr($$0, length(d) + 1, 1) == "\"" {
+                v = substr($$0, length(d) + length(k) + 5); sub(/,$$/, "", v)
+                if (v ~ /^".*"$$/) v = substr(v, 2, length(v) - 2)
+                print v; exit }'
+          }
+          unesc() { sed -e 's/\\n/\n/g' -e 's/\\t/  /g' -e 's/\\"/"/g' -e 's/\\u0026/\&/g' -e 's/\\u003c/</g' -e 's/\\u003e/>/g' -e 's/\\\\/\\/g'; }
+          t1=$$(printf '\t'); t2="$$t1$$t1"; t4="$$t2$$t2"
+          out=$$(rclone config create dest "$$type" "$$@" config_is_local=false --non-interactive 2>&1) \
+            || { printf '%s\n' "$$out" >&2; fail "rclone could not start setting up the account"; }
+          while :; do
+            name=$$(jget Name "$$t2")
+            [ -n "$$name" ] || break
+            state=$$(jget State "$$t1"); err=$$(jget Error "$$t1"); def=$$(jget DefaultStr "$$t2")
+            echo
+            [ -z "$$err" ] || { printf 'That did not work: %s\n\n' "$$err" | unesc; }
+            jget Help "$$t2" | unesc
+            if [ "$$name" = config_token ]; then
+              echo "On your own computer: install rclone (https://rclone.org/install/), run the"
+              echo "line above in a terminal, sign in with the account that should hold the"
+              echo "backups, and paste what it prints (one line starting with {) here."
+            fi
+            printf '%s\n' "$$out" | awk -v d="$$t4" '
+              index($$0, d "\"Value\": ") == 1 { v = $$0; sub(/^[\t ]*"Value": "?/, "", v); sub(/"?,?$$/, "", v) }
+              index($$0, d "\"Help\": ") == 1 { h = $$0; sub(/^[\t ]*"Help": "/, "", h); sub(/",?$$/, "", h)
+                gsub(/\\n/, " ", h); printf "  %s  %s\n", v, h }'
+            printf '%s> ' "$${def:+[$$def] }"
+            read -r ans || fail "stopped before the account was connected"
+            [ -n "$$ans" ] || ans=$$def
+            out=$$(rclone config create dest "$$type" --continue --state "$$state" --result "$$ans" --non-interactive 2>&1) \
+              || { printf '%s\n' "$$out" >&2; fail "rclone could not finish setting up the account"; }
+          done
+          err=$$(jget Error "$$t1" | unesc)
+          if [ -n "$$err" ]; then rm -f "$$conf"; fail "the account was not connected: $$err"; fi
+          grep -q '^token = ' "$$conf" 2>/dev/null || fail "no account was connected"
+          rclone mkdir "dest:$${path%/}" || fail "connected, but could not create the folder $$path there"
+          echo
+          echo "backup-bucket: connected; backups go to $$target"
+          exit 0
+        fi
+        if [ -n "$${type:-}" ]; then
+          export RCLONE_CONFIG="$$conf"
+          grep -q '^token = ' "$$conf" 2>/dev/null \
+            || fail "no account connected for $$target yet: sudo docker compose run --rm backup-bucket connect"
+        fi
         dest="dest:$${path%/}"
         names="--include profitpad_crm_db_*.dump.gpg --include profitpad_crm_files_*.tar.gpg"
         case "$$cmd" in
@@ -396,7 +470,7 @@ services:
             [ -f "/backup/restore/profitpad_crm_db_$$want.dump.gpg" ] || fail "no backup $$want in $$target (list shows them)"
             echo "backup-bucket: fetched backup $$want; restore it with: docker compose run --rm restore $$want"
             ;;
-          *) fail "unknown command $$cmd (upload, list or fetch)" ;;
+          *) fail "unknown command $$cmd (upload, list, fetch or connect)" ;;
         esac
       - backup-bucket
 
@@ -466,6 +540,9 @@ volumes:
     name: pcrm${PCRM_INSTANCE:+_${PCRM_INSTANCE}}_backup
   pc_backup_status:
     name: pcrm${PCRM_INSTANCE:+_${PCRM_INSTANCE}}_backup_status
+  # Drive and OneDrive: the account's sign-in (rclone.conf), from "connect"
+  pc_backup_remote:
+    name: pcrm${PCRM_INSTANCE:+_${PCRM_INSTANCE}}_backup_remote
 
 networks:
   db_net:

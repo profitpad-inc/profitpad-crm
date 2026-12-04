@@ -74,9 +74,10 @@ Most integrations are optional and only matter for an install that turned them o
 - **Why:** automatic currency rates for multi-currency reporting.
 - **If down:** the last stored rates stay in use, and the CRM tries again every hour.
 
-### Backup bucket: S3, S3-compatible or Google Cloud Storage
+### Backup storage: S3, S3-compatible, Google Cloud Storage, Google Drive or OneDrive
 - **Why:** off-server copies of the nightly encrypted database and file backups.
 - **If down:** the upload retries, then the Setup checklist shows the failure. The CRM keeps running.
+- **Google Drive and OneDrive:** also depend on the account's sign-in (rclone's own app at Google or Microsoft). If it is revoked or the account is disabled, uploads fail until someone runs `backup-bucket connect` again.
 - **Note:** on 2026-12-02, `profitpad-vm` had neither the CRM's backup timer nor a root crontab, so this nightly backup does not appear to be set up there.
 
 ### Automation history export to S3

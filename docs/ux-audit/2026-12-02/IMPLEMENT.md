@@ -2,14 +2,14 @@
 
 Ten workers implement the audit's findings at the same time, in one checkout. Read this whole file, then your own section, then the parts of `REPORT.md` and the `raw/` reports your section points to.
 
-Repository root: `/Users/riipen/Desktop/profitpad_crm/.claude/worktrees/ux-audit` (a git worktree). Web app in `web/src` (React, TypeScript, plain CSS files), API in `api/src` (Fastify, TypeScript, Postgres), public pages in `web/p` and `web/src/public`.
+Repository root: `<repo>/.claude/worktrees/ux-audit` (a git worktree). Web app in `web/src` (React, TypeScript, plain CSS files), API in `api/src` (Fastify, TypeScript, Postgres), public pages in `web/p` and `web/src/public`.
 
 ## Rules for working side by side
 
 - **Edit only the files your section lists as yours.** Other workers are editing the rest right now. If a fix needs a change in someone else's file, do not make it: write it under "Needs another owner" in your change log, with the exact file, place and change.
 - New files are fine if they sit beside your own files and nobody else would create the same one.
 - Use absolute paths. Do not `cd` out of the repository root. Never run `git commit`, `git stash`, `git checkout`, `git reset` or any other git command that changes state (`git diff` and `git status` are fine).
-- Do not start dev servers, do not open a browser, do not run `npm run build` (it writes one shared `dist/`). Check your work with `npm --prefix /Users/riipen/Desktop/profitpad_crm/.claude/worktrees/ux-audit/web run typecheck` (web) or `npm --prefix /Users/riipen/Desktop/profitpad_crm/.claude/worktrees/ux-audit/api run typecheck` (API). Typecheck errors in files that are not yours may be another worker mid-edit: wait a minute and rerun, and only fix your own.
+- Do not start dev servers, do not open a browser, do not run `npm run build` (it writes one shared `dist/`). Check your work with `npm --prefix <repo>/.claude/worktrees/ux-audit/web run typecheck` (web) or `npm --prefix <repo>/.claude/worktrees/ux-audit/api run typecheck` (API). Typecheck errors in files that are not yours may be another worker mid-edit: wait a minute and rerun, and only fix your own.
 - `HANDOFF.md` is 670KB: never read it whole; grep it if you need history. Do not edit `HANDOFF.md`, `FEATURES.md` or `REPORT.md`.
 - No database changes and no migrations unless your section says you may.
 - Never touch the live CRM or its database.
@@ -204,7 +204,7 @@ Read: `raw/UXT-15.md` (all of it), `raw/UXT-02.md`, `raw/UXT-04.md`, `raw/UXT-09
 ## W10: API
 
 Yours: everything under `api/src` and `api/test` (or wherever API tests live), and `db/migrations` (you are the only worker who may add a migration; use the next free number after `ls db/migrations | tail`, one file per change, and never edit an existing migration).
-Read: `raw/UXT-05.md`, `raw/UXT-08.md`, `raw/UXT-10.md`, `raw/UXT-14.md` (error and empty states), `raw/VERIFY-1.md`, `raw/VERIFY-2.md`, `raw/VERIFY-3.md`. Run `npm --prefix /Users/riipen/Desktop/profitpad_crm/.claude/worktrees/ux-audit/api test` before you finish and report the result; do not run `db/test-local.sh` (the coordinator will).
+Read: `raw/UXT-05.md`, `raw/UXT-08.md`, `raw/UXT-10.md`, `raw/UXT-14.md` (error and empty states), `raw/VERIFY-1.md`, `raw/VERIFY-2.md`, `raw/VERIFY-3.md`. Run `npm --prefix <repo>/.claude/worktrees/ux-audit/api test` before you finish and report the result; do not run `db/test-local.sh` (the coordinator will).
 
 1. Error messages people see are plain sentences that say how to fix the problem: a missing record ("This contact no longer exists."), an unknown object, a property label already in use ("A property with this name already exists on contacts. Pick another name."), min above max, invalid signing fields. Keep error codes and status codes as they are; keep machine detail in a separate field if the API has one. Update tests that assert the old text.
 2. New invoices get the next invoice number automatically, in the format the seed data uses, unless one is given. Find how seed invoices were numbered and whether a sequence exists; add a migration only if needed.

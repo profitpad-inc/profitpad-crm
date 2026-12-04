@@ -763,7 +763,7 @@ const draftSaved = async (v: ViewRow, withCode = false) => ({
 const editsArg = z.array(z.object({ old_str: z.string(), new_str: z.string() }))
   .describe('Find-and-replace edits to the current draft source, applied in order; each old_str must match exactly one place (copy it from get_view, with enough surrounding code to be unique). Use instead of source for changes.');
 
-// Setting up a new install (SETUP_WITH_CLAUDE.md): the checklist and a test
+// Setting up a new install (SETUP_WITH_AI.md): the checklist and a test
 // email. Admins only, with or without the schema scope.
 function registerSetupTools(server: McpServer, p: Principal, req?: FastifyRequest) {
   const writeChallenge = requireScopes('read', 'write');

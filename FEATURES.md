@@ -118,7 +118,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 
 - MCP server: connect Claude or another AI client to the CRM, acting as the signed-in user
 - Connect Claude: a step-by-step guide (account menu > Connect Claude, or Settings > Connected apps) for Free/Pro/Max, Team/Enterprise and Claude Code, with the MCP address to copy, whether you are already connected, and a notice when AI access is off
-- Guided setup with Claude: SETUP_WITH_CLAUDE.md walks a new installer from buying the server to email and address autocomplete; once connected, the MCP's setup checklist (get_setup_status) checks each step and links its Settings page, and send_setup_test_email checks Postmark
+- Guided setup with AI: SETUP_WITH_AI.md walks a new installer from buying the server to email and address autocomplete; once connected, the MCP's setup checklist (get_setup_status) checks each step and links its Settings page, and send_setup_test_email checks Postmark
 - Admins customize the CRM (views, automations, landing pages, forms, templates, properties) through their AI
 - The AI can archive an automation or a form it made (asking first; undone by restoring the record in the CRM) and delete a connection that has no key or that nothing uses
 - Knowledge base: articles about the business that people and AI agents read

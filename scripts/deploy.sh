@@ -20,11 +20,14 @@
 # 4. checks that every container of that install runs that commit
 #
 # DEPLOY_DRY_RUN=1 stops after step 2. DEPLOY_TIMEOUT_MIN (default 30) caps
-# the wait. Needs gh (signed in) and the SSH alias profitpad_claude_profitpad_crm.
+# the wait. Needs gh (signed in) and PCRM_DEPLOY_HOST, the server's SSH host
+# (set in the environment or in the gitignored .local.env at the repo root).
 set -euo pipefail
 
 repo=profitpad-inc/profitpad-crm
-host=profitpad_claude_profitpad_crm
+root="$(cd "$(dirname "$0")/.." && pwd)"
+if [[ -z "${PCRM_DEPLOY_HOST:-}" && -f "$root/.local.env" ]]; then set -a; . "$root/.local.env"; set +a; fi
+host=${PCRM_DEPLOY_HOST:?set PCRM_DEPLOY_HOST to the SSH host of the server, or put it in .local.env}
 timeout_min=${DEPLOY_TIMEOUT_MIN:-30}
 
 say() { printf '%s  %s\n' "$(date +%H:%M:%S)" "$*"; }

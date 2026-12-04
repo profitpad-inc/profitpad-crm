@@ -10,7 +10,7 @@ path = sys.argv[1] if len(sys.argv) > 1 and sys.argv[1].endswith('.sql') else os
 only = [a for a in sys.argv[1:] if not a.endswith('.sql')]
 text = open(path).read()
 queries = re.findall(r'^-- Q:(\S+)[^\n]*\n(.*?;)\s*$', text, re.M | re.S)
-PSQL = ['psql', '-h', 'localhost', '-p', '5433', '-U', 'pc_migrator', '-d', 'profitpad_crm_db', '-X', '-At', '-v', 'ON_ERROR_STOP=1']
+PSQL = ['psql', '-X', '-At', '-v', 'ON_ERROR_STOP=1']
 
 for name, sql in queries:
     if only and name not in only:

@@ -113,7 +113,7 @@ Deleting a volume or a file removes it from the filesystem; it does not wipe the
 
 Save the script's output (the `tee` file above) somewhere the certificate can point to, then delete it from the server.
 
-## 5. Backup bucket
+## 5. Backup bucket (or Google Drive or OneDrive)
 
 The backups are in `PCRM_BACKUP_TARGET` (write it down before step 4 deletes `.env`), named `profitpad_crm_db_<time>.dump.gpg` and `profitpad_crm_files_<time>.tar.gpg`. They are encrypted with `PCRM_BACKUP_PASSPHRASE`, but encrypted copies of the data are still copies: delete them.
 
@@ -129,6 +129,13 @@ The backups are in `PCRM_BACKUP_TARGET` (write it down before step 4 deletes `.e
    - S3-compatible storage: the provider's own tools; ask them how versions and locks behave.
 3. **Delete the bucket** if it was only for this install, and the credentials the server used for it (the access key, or the role or service account binding).
 4. **Check**: list again with versions (`list-object-versions`, or `gcloud storage ls --all-versions`) and record that nothing from the install is left. Where a lock or retention date stops deletion, record which objects and the date they can be deleted, delete them on that date, and add that to the certificate.
+
+**Google Drive or OneDrive** (`drive://` or `onedrive://`), signed in as the account that held the backups:
+
+1. Delete the backup folder, then empty it from the trash (Google Drive) or the recycle bin (OneDrive, and for SharePoint also the site collection's second-stage recycle bin). Old backups the CRM removed over time are in there too.
+2. Check the account for file version history, retention policies or legal holds set by the client's admins (Google Vault, Microsoft Purview), which can keep deleted files. Whether those can be cleared, and when, is the client admin's call; record what remains and when it goes.
+3. Remove rclone's access to the account (Google: the account's third-party connections; Microsoft: the account's app permissions, or the admin center for the organization), and delete the account if it was only for these backups. `install.sh --destroy` already deletes the server's copy of the sign-in (the `pcrm_backup_remote` volume).
+4. **Check**: the folder, trash and recycle bin hold nothing from the install, and record that.
 
 ## 6. Logs shipped elsewhere
 

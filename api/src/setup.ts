@@ -16,7 +16,7 @@ import { backupStatus } from './routes/security.js';
 import { STRICT_MODE, securitySettings, vendorAllowed, type Vendor } from './strict-mode.js';
 
 // The setup checklist for a new install (MCP get_setup_status): every step of
-// SETUP_WITH_CLAUDE.md that the CRM can see, whether it is done, and the
+// SETUP_WITH_AI.md that the CRM can see, whether it is done, and the
 // Settings page where the admin finishes it. Admins only. It never returns a
 // secret (tokens, keys, the Postmark webhook address with its password): the
 // admin pastes and copies those on the Settings page itself.
@@ -121,7 +121,7 @@ export async function setupStatus(p: Principal, req: FastifyRequest | undefined)
     detail: !backup ? 'No backup has run yet (PCRM_BACKUP_TARGET is not set in .env, or the first night has not come).'
       : `Target ${backup.target ?? 'unknown'}, last run ${backup.state ?? 'unknown'}${backup.error ? ` (${backup.error})` : ''}, last good backup ${backup.last_success_at ?? 'never'}.`,
     next_step: backupState === 'done' ? null : !backup
-      ? 'Create a private bucket, set PCRM_BACKUP_TARGET (and its keys) in .env on the server, run sudo bash install.sh there, then sudo systemctl start profitpad-crm-backup to take the first one now.'
+      ? 'Create a private bucket (or pick a Google Drive or OneDrive folder), set PCRM_BACKUP_TARGET (and its keys) in .env on the server, run sudo bash install.sh there (for Drive or OneDrive it offers to sign in to the account), then sudo systemctl start profitpad-crm-backup to take the first one now.'
       : 'Read the backup log on the server: sudo journalctl -u profitpad-crm-backup.',
     settings_url: page('security')
   });

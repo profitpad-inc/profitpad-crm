@@ -2,12 +2,12 @@
 # Applies db/migrations/*.sql in order, each in its own transaction, and records
 # them in meta.migrations. Safe to re-run: applied files are skipped.
 #
-# Connection comes from the usual libpq env vars, defaulting to the SSH tunnel:
-#   PGHOST=localhost PGPORT=5433 PGUSER=pc_migrator PGDATABASE=profitpad_crm_db ./db/migrate.sh
+# Connection comes from the usual libpq env vars, defaulting to a local database:
+#   PGHOST=localhost PGPORT=5432 PGUSER=pc_migrator PGDATABASE=profitpad_crm_db ./db/migrate.sh
 set -euo pipefail
 
 export PGHOST="${PGHOST:-localhost}"
-export PGPORT="${PGPORT:-5433}"
+export PGPORT="${PGPORT:-5432}"
 export PGUSER="${PGUSER:-pc_migrator}"
 export PGDATABASE="${PGDATABASE:-profitpad_crm_db}"
 

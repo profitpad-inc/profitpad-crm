@@ -4,9 +4,9 @@
 
 | Piece | Where | Address |
 |---|---|---|
-| UI, API, files | the server (34.130.249.246): the `pc-web` container (Caddy) on 127.0.0.1:8081 behind the host's nginx, `pc-api` behind it | `https://crm.profitpad.com` (also `https://api.crm.profitpad.com`) |
-| Database | the server, `pc-db` container | `profitpad_crm_db` on 127.0.0.1:5434 (SSH tunnel) |
-| Everything else | `/opt/profitpad-crm`: `docker-compose.yml`, `docker-compose.override.yml` (port 8081, db on 5434), `.env`, `db.env` | |
+| UI, API, files | the server: the `pc-web` container (Caddy) on a local port behind the host's nginx, `pc-api` behind it | `https://crm.profitpad.com` (also `https://api.crm.profitpad.com`) |
+| Database | the server, `pc-db` container | `profitpad_crm_db`, published on a local port for the SSH tunnel |
+| Everything else | `/opt/profitpad-crm`: `docker-compose.yml`, `docker-compose.override.yml` (web and db ports), `.env`, `db.env` | |
 
 Update: `cd /opt/profitpad-crm && sudo bash install.sh` once the Images workflow has published `:main`.
 
@@ -15,7 +15,7 @@ Hostnames use hyphens: underscores are not valid in hostnames for TLS certificat
 ## 1. DNS (at the profitpad.com DNS provider)
 
 - `crm.profitpad.com`: CNAME to `profitpad-inc.github.io` (repo: github.com/profitpad-inc/profitpad-crm)
-- `api.crm.profitpad.com`: A record to `34.130.249.246` (the same server as the `*.demo.profitpad.com` sites)
+- `api.crm.profitpad.com`: A record to the server's address (the same server as the `*.demo.profitpad.com` sites)
 
 ## 2. GitHub
 
@@ -49,7 +49,7 @@ curl -s https://api.crm.profitpad.com/health
 Updating the API later: `/srv/profitpad_crm` is a git checkout of `main` (public repo, cloned over HTTPS, so no key is needed; `pull.ff only`). It deploys what is on GitHub, not local uncommitted work. From the Mac:
 
 ```bash
-ssh -o ClearAllForwardings=yes profitpad_claude_profitpad_crm "cd /srv/profitpad_crm && git pull && cd deploy && docker compose up -d --build"
+ssh -o ClearAllForwardings=yes "$PCRM_DEPLOY_HOST" "cd /srv/profitpad_crm && git pull && cd deploy && docker compose up -d --build"
 ```
 
 Apply any new migrations (`./db/migrate.sh`, through the tunnel) before this, since new API code may call new database functions. `ClearAllForwardings` skips the alias's database tunnel. `deploy/.env` is gitignored, so pulls never touch it. The server has no rsync. Database migrations still run from a machine with the SSH tunnel: `./db/migrate.sh`. API keys for the live site: `docker exec pc-api node --import tsx src/cli/create-key.ts --name "..." --scopes admin --user <id>`.
@@ -232,7 +232,7 @@ Moves the database out of n8n's `postgres` container into this project's own `pc
 Lessons from the real run (2026-11-04):
 - Make the dump on the server with the old container's own `pg_dump` (`docker exec postgres pg_dump -U n8n -d test_crm -Fc > file`). A dump from the Mac's libpq 18 `pg_dump` has a newer file format that Postgres 15's `pg_restore` refuses.
 - Before restoring, create every role the dump's grants mention, or `pg_restore --exit-on-error` stops at the very end and leaves every table, view and function without its grants (data, indexes and policies are fine). Recovery: pull the ACL entries out of the dump (`pg_restore -l | grep -E ' (ACL|DEFAULT ACL) '`, then `-L` and `-f`), rename `test_crm_*` to `pc_*` with sed, and run them without stopping on errors.
-- Copy only the role memberships whose grantee is one of the copied roles; the old server also had `super_admin` (member: the `snappeas` login) and `super_reader`. `snappeas` now gets `pc_admin` directly.
+- Copy only the role memberships whose grantee is one of the copied roles; the old server also had `super_admin` (member: the admin's own login) and `super_reader`. That login now gets `pc_admin` directly.
 - The files folder had to move at the same time as the switch: the compose file mounts `/srv/profitpad_crm_files`, and Docker creates a missing bind folder as root, so the API failed with EACCES. The nginx `alias` for `/_pcrm_files/` moved with it.
 
 Code on `main` after this change expects the new names, so do not `git pull` on the server until step 4.
@@ -255,7 +255,7 @@ Order matters: every migration before 0088 must already be applied while the rol
       ```
       Renaming a login role clears its MD5 password; if `pg_dumpall` shows `MD5` hashes, set `pc_api_login`'s password again (`\password pc_api_login`). SCRAM hashes survive.
    4. Run `db/bootstrap/000_superuser.sql`, `001_api_login.sql` and `002_view_reader.sql` (database-level grants and settings are not in a `pg_dump`), plus: `alter database profitpad_crm_db set timezone = 'UTC'; revoke create on schema public from public; grant create, usage on schema public to claude_admin; revoke temp on database profitpad_crm_db from public;`
-4. **Migrate and start**: point the Mac's SSH alias at the new port (rename it `profitpad_claude_profitpad_crm`, `LocalForward 5433 127.0.0.1:5434`; update `~/.pgpass` to `profitpad_crm_db`), then `./db/migrate.sh` (applies 0088). Check: `select count(*) from pg_proc where prosrc ~ 'test_crm'` and `select count(*) from pg_policies where qual ~ 'test_crm'` both 0. Update `deploy/.env`: `PGDATABASE=profitpad_crm_db`, `PGUSER=pc_api_login`, `CORS_ORIGINS` with `https://crm.profitpad.com`. Stop the old `test-crm-api` and `test-crm-renderer` containers (`docker rm -f`), then `docker compose up -d --build`.
+4. **Migrate and start**: point the Mac's SSH alias at the new port (its `LocalForward` to the db's published port; update `~/.pgpass` to `profitpad_crm_db`), then `./db/migrate.sh` (applies 0088). Check: `select count(*) from pg_proc where prosrc ~ 'test_crm'` and `select count(*) from pg_policies where qual ~ 'test_crm'` both 0. Update `deploy/.env`: `PGDATABASE=profitpad_crm_db`, `PGUSER=pc_api_login`, `CORS_ORIGINS` with `https://crm.profitpad.com`. Stop the old `test-crm-api` and `test-crm-renderer` containers (`docker rm -f`), then `docker compose up -d --build`.
 5. **Server paths**: stop the stack, `sudo mv /srv/test_crm /srv/profitpad_crm` and `sudo mv /srv/test_crm_files /srv/profitpad_crm_files`, start it from the new path. (The `pc_db_data` volume is named by the compose project, which is the folder name `deploy`, so moving the parent folder keeps it; check with `docker volume ls` before and after.)
 6. **Hosts**: DNS for `crm.profitpad.com` (CNAME to GitHub Pages) and `api.crm.profitpad.com` (A record); install `deploy/nginx-api.conf`, `certbot --nginx -d api.crm.profitpad.com`; turn the old `api.test-crm.profitpad.com` site into a 301 to the new host. GitHub: Pages custom domain `crm.profitpad.com`, repo variable `VITE_API_URL=https://api.crm.profitpad.com`, rerun the Pages workflow. Then update everything outside that points at the old hosts: Google and Microsoft OAuth redirect URIs (section 4), Google API key restrictions, the MCP connector URL in Claude, n8n flows and webhook senders calling `api.test-crm`, and embed snippets on client sites (`/p/embed.js`).
 7. **After**: create and archive a test property; run a custom view as a non-admin and check row-level security still hides records; open a public quote link and a form embed on the new host. Leave the old `test_crm` database in n8n's container for a week, then drop it (ask first, back up first).
@@ -311,7 +311,7 @@ Users send email from record pages as themselves through the organization's Goog
 
 ## 24. Reinstall from prebuilt images on one address (done 2026-11-08)
 
-What happened, beyond the steps below: 8080 was Foundry/ERPNext's, so the web container is on **8081**; the first install stopped on that port, which led to install.sh picking free ports and resuming after a failed start. The `api.crm.profitpad.com` site was rewritten to forward to 8081 (its old file still pointed at `127.0.0.1:3100`), `api.test-crm.profitpad.com` now redirects to `crm.profitpad.com`, and `DOCS_PUBLIC=true` was added to the new `.env`. Backups of the old nginx sites are in the admin's home folder on the server.
+What happened, beyond the steps below: 8080 was taken by another app on the server, so the web container is on the next free port; the first install stopped on that port, which led to install.sh picking free ports and resuming after a failed start. The `api.crm.profitpad.com` site was rewritten to forward to that port (its old file still pointed at `127.0.0.1:3100`), `api.test-crm.profitpad.com` now redirects to `crm.profitpad.com`, and `DOCS_PUBLIC=true` was added to the new `.env`. Backups of the old nginx sites are in the admin's home folder on the server.
 
 The server is reinstalled from scratch with the published images, the same way as [self-hosting.md](self-hosting.md) (data was all dummy data, so the database is wiped rather than moved). The UI leaves GitHub Pages: the UI and the API are both served on `crm.profitpad.com` by the `web` container behind the host's nginx, which also keeps `api.crm.profitpad.com` as a second name for the same thing. The app lives in `/opt/profitpad-crm`, not the git checkout.
 
@@ -321,7 +321,7 @@ Before this, the server ran `deploy/docker-compose.yml` from `/srv/profitpad_crm
 
 1. **Images.** With `.github/workflows/images.yml` on `main`, the Images workflow publishes `:main` for all four images. After that first run, make each `profitpad-crm-*` package public (github.com/orgs/profitpad-inc/packages, the package, Package settings, Change visibility). Check from any machine: `docker pull ghcr.io/profitpad-inc/profitpad-crm-api:main`.
 2. **Google** (Cloud console, the OAuth client): add the redirect URIs `https://crm.profitpad.com/v1/auth/google/callback` and `https://crm.profitpad.com/v1/calendar/google/callback`. **Microsoft** (Entra, the app registration, Authentication): add `https://crm.profitpad.com/v1/auth/microsoft/callback` and `https://crm.profitpad.com/v1/calendar/microsoft/callback`. Keep the `api.crm` ones until everything works.
-3. **DNS**: change `crm.profitpad.com` from the CNAME to `profitpad-inc.github.io` to an A record for `34.130.249.246`. Then, in the repo's Settings > Pages, remove the custom domain. Wait until `dig +short crm.profitpad.com` shows the server's address before step 8 (certbot needs it).
+3. **DNS**: change `crm.profitpad.com` from the CNAME to `profitpad-inc.github.io` to an A record for the server's address. Then, in the repo's Settings > Pages, remove the custom domain. Wait until `dig +short crm.profitpad.com` shows the server's address before step 8 (certbot needs it).
 
 ### On the server
 
@@ -345,11 +345,11 @@ Before this, the server ran `deploy/docker-compose.yml` from `/srv/profitpad_crm
    ```
    Address: `crm.profitpad.com`. Sign-in: both; IDs and secrets from `~/old_profitpad_crm.env`. Then the first admin (your email). 8080 was already taken on this server (2026-11-08), so the installer picks the next free port and says which: use that port in step 8. If a start fails, fix the cause and run `install.sh` again; it carries on (port, admin) without touching `.env`.
    Copy any optional settings from the old file into `/opt/profitpad-crm/.env` (`GOOGLE_ALLOWED_DOMAINS`, `MICROSOFT_ALLOWED_DOMAINS`, `MICROSOFT_TENANT`, `CALENDAR_GOOGLE_DOMAINS`, `DOCS_PUBLIC`, `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `MCP_ALLOWED_ORIGINS`), but not `UI_URL`, `PUBLIC_API_URL`, `CORS_ORIGINS`, `VITE_API_URL` (`PCRM_URL` replaces them) or the database and key lines (new ones were generated). Then `sudo docker compose up -d`.
-7. **The database tunnel** (`CLAUDE.md`): add the `db` service to `/opt/profitpad-crm/docker-compose.override.yml`, below the `web` lines install.sh wrote:
+7. **The database tunnel** (the SSH tunnel in `LOCAL.md`): add the `db` service to `/opt/profitpad-crm/docker-compose.override.yml`, below the `web` lines install.sh wrote:
    ```yaml
      db:
        ports:
-         - "127.0.0.1:5434:5432"
+         - "127.0.0.1:<db port>:5432"
    ```
    then `sudo docker compose up -d`, and give `pc_migrator` the password that is in `~/.pgpass` on your Mac: `sudo docker compose run --rm migrate psql`, then `\password pc_migrator`.
 8. **nginx**: both names forward everything to the port from step 6 (shown in `/opt/profitpad-crm/docker-compose.override.yml`; `nginx-proxy.conf` says 8080, change it to match).
