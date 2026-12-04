@@ -425,8 +425,8 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
   const used = new Set(def.fields.filter((f) => f.property).map((f) => `${f.property!.object}.${f.property!.name}`));
   const runs = fieldRuns(def.fields, formGroups);
   const status = Array.isArray(record.properties.status) ? record.properties.status[0] : record.properties.status;
-  // live: published and reachable (it has a public key); published with no key yet is not live
-  const hasKey = typeof record.properties.public_key === 'string' && !!record.properties.public_key;
+  // live: published and reachable by its page address (a form's only key, migration 0204)
+  const hasKey = typeof record.properties.slug === 'string' && !!record.properties.slug;
   const live = status === 'published' && hasKey;
 
   return (

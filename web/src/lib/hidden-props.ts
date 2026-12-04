@@ -2,7 +2,7 @@
 // signing cards) rather than as raw values. The record page leaves them out of
 // its property list, and phone cards on tables leave them out too.
 export const HIDDEN_PROPS: Record<string, string[]> = {
-  forms: ['definition', 'public_key', 'slug'],
+  forms: ['definition', 'slug'],
   quotes: ['public_key', 'slug', 'signing_fields', 'signed_fields', 'customer_signature', 'countersigner_signature'],
   invoices: ['public_key', 'slug'],
   form_submissions: ['summary', 'submission_values'],

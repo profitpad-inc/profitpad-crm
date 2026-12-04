@@ -191,7 +191,7 @@ export async function buildApp() {
     if (path === '/v1/stripe/webhook') return;
     // Postmark calls with basic auth, checked by the route (routes/email.ts)
     if (path === '/v1/postmark/webhook' || path === '/v1/postmark/inbound') return;
-    // customer-facing quote and form pages find records by their public key
+    // customer-facing quote and form pages find records by their public key or page address
     if (path.startsWith('/v1/public/')) return;
     // inbound webhook sources check their own secret (automations/webhook-sources.ts)
     if (req.method === 'POST' && path.startsWith('/v1/hooks/')) return;

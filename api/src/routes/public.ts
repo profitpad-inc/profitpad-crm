@@ -72,6 +72,8 @@ export function checkKey(key: string): string {
 // SQL that finds a record by its random key or its slug; a key match wins.
 const byKey = `(public_key = $1 or lower(slug) = lower($1)) and record_status = 'active'`;
 const keyFirst = 'order by public_key = $1 desc nulls last limit 1';
+// a form has only its page address (migration 0204)
+const bySlug = `lower(slug) = lower($1) and record_status = 'active' limit 1`;
 
 // ---- allowed origins ---------------------------------------------------------
 
@@ -473,7 +475,7 @@ const EMAIL_RE = /^(?!.*\.\.)[^\s@]+@[^\s@]+\.[^\s@]+$/;
 async function loadPublishedForm(key: string): Promise<{ id: string; name: string | null; description: string | null; html: string | null; definition: FormDefinition }> {
   const { rows } = await pool.query(
     `select pc_0052_id as id, coalesce(nullif(btrim(public_name), ''), name) as name, description, html, definition from crm.pc_0052
-     where ${byKey} and status @> '{published}' ${keyFirst}`,
+     where status @> '{published}' and ${bySlug}`,
     [checkKey(key)]
   );
   if (!rows[0]) throw notFound('form not found');
@@ -490,12 +492,12 @@ async function loadDraftFormForPage(key: string, pageSlug: unknown, token: unkno
   const page = await pageForFormPreview(pageSlug, token);
   if (!page) return null;
   const { rows } = await pool.query(
-    `select pc_0052_id as id, coalesce(nullif(btrim(public_name), ''), name) as name, description, html, definition, slug, public_key from crm.pc_0052
-     where ${byKey} ${keyFirst}`,
+    `select pc_0052_id as id, coalesce(nullif(btrim(public_name), ''), name) as name, description, html, definition, slug from crm.pc_0052
+     where ${bySlug}`,
     [checkKey(key)]
   );
   const r = rows[0];
-  if (!r || !draftEmbedsForm(page.draft_html, [r.slug, r.public_key])) return null;
+  if (!r || !draftEmbedsForm(page.draft_html, [r.slug])) return null;
   return { id: r.id, name: r.name, description: r.description, html: r.html, definition: await readDefinition(r.definition ?? '', false) };
 }
 
@@ -778,7 +780,8 @@ export async function publicRoutes(app: FastifyInstance) {
   // Staff: create or regenerate a record's public key (signed in, needs edit
   // access to the record). Regenerating a quote key revokes the old link.
   // Booking pages use form-sized keys (the page is public once published).
-  for (const [object, newKey] of [['quotes', newQuoteKey], ['invoices', newQuoteKey], ['forms', newFormKey], ['booking_pages', newFormKey]] as const) {
+  // Forms have no key, only their page address (migration 0204).
+  for (const [object, newKey] of [['quotes', newQuoteKey], ['invoices', newQuoteKey], ['booking_pages', newFormKey]] as const) {
     app.post<{ Params: { id: string } }>(`/v1/objects/${object}/:id/public-link`, async (req) => {
       const p = req.principal!;
       requireScope(p, 'write');

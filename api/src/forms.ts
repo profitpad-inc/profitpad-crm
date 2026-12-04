@@ -1,4 +1,5 @@
 import type pg from 'pg';
+import { randomBytes } from 'node:crypto';
 import { ApiError, badRequest } from './errors.js';
 import type { Principal } from './auth.js';
 import { getObject, type ObjectDef, type PropertyDef } from './registry.js';
@@ -945,10 +946,20 @@ async function surveyType(properties: Record<string, unknown>, existing: Record<
   return properties;
 }
 
+// A form's page address (slug) is its only key (migration 0204): a new form
+// without one gets a random one, 16 bytes as 32 hex characters, which the user
+// can change; it can never be emptied.
+export const newFormSlug = () => randomBytes(16).toString('hex');
+function pageAddress(properties: Record<string, unknown>, existing: Record<string, unknown> | null | undefined) {
+  if (!existing) return properties.slug ? properties : { ...properties, slug: newFormSlug() };
+  if ('slug' in properties && !properties.slug) throw badRequest('A form needs a page address. Change it instead of removing it.', { property: 'slug' });
+  return properties;
+}
+
 // Every write to a form: when the HTML or the definition changes and the form
 // has custom HTML, the HTML must still fit the definition. Stored cleaned.
 onWrite('forms', async (_client, input, existing) => {
-  const properties = await surveyType(cleanSlug(input), existing);
+  const properties = await surveyType(pageAddress(cleanSlug(input), existing), existing);
   if (!('html' in properties) && !('definition' in properties)) return properties;
   const html = 'html' in properties ? properties.html : existing?.html;
   if (typeof html !== 'string' || !html.trim()) return 'html' in properties ? { ...properties, html: null } : properties;

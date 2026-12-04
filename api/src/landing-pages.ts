@@ -329,8 +329,8 @@ export function formPreviewTokenOk(page: LandingPageRow, token: string): boolean
   return want.length === got.length && timingSafeEqual(want, got);
 }
 
-// Whether the HTML embeds a form under one of these keys (its slug or its
-// random key): data-pcrm-form="KEY" written in the HTML itself. Slugs match
+// Whether the HTML embeds a form under one of these keys (its page address,
+// migration 0204): data-pcrm-form="KEY" written in the HTML itself. Slugs match
 // in any case, like the form routes.
 export function draftEmbedsForm(html: string | null, keys: (string | null | undefined)[]): boolean {
   if (!html) return false;

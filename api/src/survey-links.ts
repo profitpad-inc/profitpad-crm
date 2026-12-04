@@ -115,11 +115,11 @@ export interface SurveyFormRow {
   survey: SurveyType | null;
 }
 
-// A survey form by id, page address or public key.
+// A survey form by id or page address.
 export async function findSurveyForm(idOrKey: string): Promise<SurveyFormRow | null> {
   const { rows } = await pool.query(
-    `select pc_0052_id as id, coalesce(nullif(slug, ''), public_key) as key, name, status[1] = 'published' as published, definition
-     from crm.pc_0052 where record_status = 'active' and (pc_0052_id = $1 or lower(slug) = lower($1) or public_key = $1)
+    `select pc_0052_id as id, slug as key, name, status[1] = 'published' as published, definition
+     from crm.pc_0052 where record_status = 'active' and (pc_0052_id = $1 or lower(slug) = lower($1))
      order by pc_0052_id = $1 desc limit 1`,
     [idOrKey]
   );
@@ -181,7 +181,7 @@ export async function surveyLinkFor(
 
 // ---- Liquid: {{ survey.<form>.url }}, {{ survey.<form>.buttons }}, {{ survey.<form>.due }}
 
-// <form> is the form's page address or public key: survey.nps_2026.url, or
+// <form> is the form's page address: survey.nps_2026.url, or
 // survey["nps-2026"].url when it has hyphens. Only the forms a template names
 // are looked up and signed.
 const SURVEY_REF = /\bsurvey(?:\.([A-Za-z0-9_]+)|\[\s*["']([^"'\]]{1,80})["']\s*\])/g;

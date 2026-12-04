@@ -49,21 +49,22 @@ export function surveyTypeOf(record: CrmRecord): SurveyType | null {
 
 // Results show once the survey is published or has at least one answer (any
 // time, not just the chosen period). null while that is still being checked.
-export function useSurveyResultsShown(record: CrmRecord): boolean | null {
-  const type = surveyTypeOf(record);
-  const status = Array.isArray(record.properties.status) ? record.properties.status[0] : record.properties.status;
+export function useSurveyResultsShown(record: CrmRecord | null): boolean | null {
+  const type = record ? surveyTypeOf(record) : null;
+  const status = !record ? null : Array.isArray(record.properties.status) ? record.properties.status[0] : record.properties.status;
   const published = status === 'published';
-  const version = useLiveVersion('forms', record.id);
+  const id = record?.id ?? '';
+  const version = useLiveVersion('forms', id);
   const [answered, setAnswered] = useState<boolean | null>(null);
 
   useEffect(() => {
     if (!type || published) return;
     let live = true;
-    api<Results>('GET', `/v1/objects/forms/${record.id}/survey-results?period=all`)
+    api<Results>('GET', `/v1/objects/forms/${id}/survey-results?period=all`)
       .then((r) => { if (live) setAnswered(r.responses > 0); })
       .catch(() => { if (live) setAnswered(false); });
     return () => { live = false; };
-  }, [type, published, record.id, version]);
+  }, [type, published, id, version]);
 
   if (!type) return false;
   return published || answered;
@@ -115,7 +116,7 @@ export function SurveyResultsCard({ record }: { record: CrmRecord }) {
       {data && data.responses === 0 && (
         <div className="card-empty">
           No answers {period === 'all' ? 'yet' : 'in this period'}. Send the survey by email with a personal link: in an email campaign template put
-          {' '}<code>{`{{ survey.${String(record.properties.slug || record.properties.public_key || 'form-key')}.buttons }}`}</code>{' '}
+          {' '}<code>{`{{ survey.${String(record.properties.slug || 'form-address')}.buttons }}`}</code>{' '}
           for one-click score buttons, or <code>.url</code> for the link. Automations get the link from
           {' '}<code>{`POST /v1/objects/forms/${record.id}/survey-link`}</code>.
         </div>

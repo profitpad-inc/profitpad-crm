@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react';
-import { Plus, Trash2 } from 'lucide-react';
+import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { Plus, Trash2, X } from 'lucide-react';
 import { api, getSchema, type ObjectDef, type Property } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { confirmDialog } from '../components/confirm';
@@ -7,6 +7,7 @@ import { EmptyState, SaveBar, SavedSecret, SettingRow, SettingsPage, SettingsSec
 import { Select } from '../components/Select';
 import { reloadAddressConfig, type AddressGroup, type GroupPart } from '../components/AddressInput';
 import '../settings-access.css';
+import '../components/email-composer.css';
 
 // Settings → Google Maps (admins; the page's address is still
 // /settings/address-autocomplete): the Google Maps API key, the territory
@@ -29,7 +30,7 @@ interface State {
   maps_map_id: string | null;
 }
 
-interface Draft { enabled: boolean; countries: string; groups: AddressGroup[]; defaults: boolean; mapsKey: string; mapId: string }
+interface Draft { enabled: boolean; countries: string[]; groups: AddressGroup[]; defaults: boolean; mapsKey: string; mapId: string }
 
 const PARTS: { key: GroupPart; label: string; choice?: boolean }[] = [
   { key: 'street_1', label: 'Street (suggests addresses)' },
@@ -41,8 +42,9 @@ const PARTS: { key: GroupPart; label: string; choice?: boolean }[] = [
   { key: 'country', label: 'Country', choice: true }
 ];
 
-const draftOf = (s: State): Draft => ({ enabled: s.enabled, countries: s.countries.join(', '), groups: s.groups, defaults: s.using_defaults, mapsKey: s.maps_browser_key ?? '', mapId: s.maps_map_id ?? '' });
-const countryList = (text: string) => text.split(/[\s,;]+/).map((c) => c.trim().toUpperCase()).filter(Boolean);
+const draftOf = (s: State): Draft => ({ enabled: s.enabled, countries: s.countries, groups: s.groups, defaults: s.using_defaults, mapsKey: s.maps_browser_key ?? '', mapId: s.maps_map_id ?? '' });
+const countryList = (text: string) => text.split(/[\s,;]+/).map((c) => c.trim().toUpperCase()).filter((c) => /^[A-Z]{2}$/.test(c));
+const MAX_COUNTRIES = 15;
 const sameGroups = (a: AddressGroup[], b: AddressGroup[]) => JSON.stringify(a) === JSON.stringify(b);
 
 // properties that can hold a part: text for all, single-value dropdowns for province and country
@@ -105,7 +107,7 @@ export function AddressSettings() {
   }
 
   const dirty = draft.enabled !== state.enabled
-    || countryList(draft.countries).join(',') !== state.countries.join(',')
+    || draft.countries.join(',') !== state.countries.join(',')
     || draft.defaults !== state.using_defaults
     || draft.mapsKey.trim() !== (state.maps_browser_key ?? '')
     || draft.mapId.trim() !== (state.maps_map_id ?? '')
@@ -114,7 +116,7 @@ export function AddressSettings() {
   const setGroup = (i: number, g: AddressGroup) => setDraft({ ...draft, defaults: false, groups: draft.groups.map((x, j) => (j === i ? g : x)) });
   const save = () => put({
     enabled: draft.enabled,
-    countries: countryList(draft.countries),
+    countries: draft.countries,
     groups: draft.defaults ? null : draft.groups,
     maps_browser_key: draft.mapsKey.trim(),
     maps_map_id: draft.mapId.trim()
@@ -175,8 +177,8 @@ export function AddressSettings() {
         <SettingRow label="Suggest addresses" hint={state.has_key ? 'Turn off to stop suggestions without removing the key.' : 'Add a key first.'}>
           <label><input type="checkbox" role="switch" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} /> {draft.enabled ? 'On' : 'Off'}</label>
         </SettingRow>
-        <SettingRow label="Countries" htmlFor="address-countries" hint="2-letter country codes, separated by commas (up to 15). Leave empty to suggest addresses anywhere.">
-          <input id="address-countries" value={draft.countries} placeholder="Anywhere" onChange={(e) => setDraft({ ...draft, countries: e.target.value })} />
+        <SettingRow label="Countries" htmlFor="address-countries" hint="2-letter country codes (up to 15). Each code becomes a pill as you type it. Leave empty to suggest addresses anywhere.">
+          <CountryChips id="address-countries" value={draft.countries} onChange={(countries) => setDraft({ ...draft, countries })} />
         </SettingRow>
       </SettingsSection>
 
@@ -274,5 +276,52 @@ export function AddressSettings() {
         <button className="btn primary" disabled={!dirty || busy} onClick={save}>Save</button>
       </SaveBar>
     </SettingsPage>
+  );
+}
+
+// Country codes as pills, like the email To box: two letters make a pill,
+// comma, space, Enter or leaving the box also add one, Backspace removes the last.
+function CountryChips({ id, value, onChange }: { id: string; value: string[]; onChange: (v: string[]) => void }) {
+  const [text, setText] = useState('');
+  const input = useRef<HTMLInputElement>(null);
+  const full = value.length >= MAX_COUNTRIES;
+
+  const add = (raw: string) => {
+    const next = [...value];
+    for (const c of countryList(raw)) if (!next.includes(c) && next.length < MAX_COUNTRIES) next.push(c);
+    if (next.length !== value.length) onChange(next);
+    setText('');
+  };
+
+  function onKey(e: KeyboardEvent<HTMLInputElement>) {
+    if (e.key === 'Enter' || e.key === ',' || e.key === ';' || e.key === ' ') {
+      e.preventDefault();
+      if (text.trim()) add(text);
+      return;
+    }
+    if (e.key === 'Backspace' && !text && value.length) onChange(value.slice(0, -1));
+  }
+
+  return (
+    <div className="country-chips" onClick={() => input.current?.focus()}>
+      {value.map((c) => (
+        <span key={c} className="ec-chip">
+          {c}
+          <button type="button" aria-label={`Remove ${c}`} onClick={(e) => { e.stopPropagation(); onChange(value.filter((x) => x !== c)); }}><X size={12} /></button>
+        </span>
+      ))}
+      {!full && (
+        <input ref={input} id={id} type="text" autoComplete="off" value={text} maxLength={40}
+          placeholder={value.length ? '' : 'Anywhere'}
+          onChange={(e) => {
+            const t = e.target.value;
+            // two letters alone are a whole code: make the pill now
+            if (/^[a-zA-Z]{2}$/.test(t.trim()) || /[\s,;]/.test(t)) add(t);
+            else setText(t.replace(/[^a-zA-Z]/g, ''));
+          }}
+          onKeyDown={onKey}
+          onBlur={() => { if (text.trim()) add(text); }} />
+      )}
+    </div>
   );
 }

@@ -27,7 +27,10 @@ export function PublicLinkCard({ object, record, onChanged }: {
   const savedSlug = typeof record.properties.slug === 'string' ? record.properties.slug : '';
   const [slug, setSlug] = useState(savedSlug);
   useEffect(() => setSlug(savedSlug), [savedSlug]);
-  const publicKey = typeof record.properties.public_key === 'string' ? record.properties.public_key : null;
+  // forms have no random key: their page address is made with the form and only
+  // ever changed, never removed (migration 0204)
+  const isForm = object === 'forms';
+  const publicKey = !isForm && typeof record.properties.public_key === 'string' ? record.properties.public_key : null;
   // what goes after the # in links and snippets: the slug when there is one
   const key = savedSlug || publicKey;
   const status = Array.isArray(record.properties.status) ? record.properties.status[0] : record.properties.status;
@@ -80,7 +83,7 @@ export function PublicLinkCard({ object, record, onChanged }: {
     setBusy(true);
     try {
       let props = record.properties;
-      if (!publicKey && !savedSlug) {
+      if (!isForm && !publicKey && !savedSlug) {
         const res = await api<{ public_key: string }>('POST', `/v1/objects/${object}/${record.id}/public-link`);
         props = { ...props, public_key: res.public_key };
         onChanged({ ...record, properties: props });
@@ -156,12 +159,13 @@ export function PublicLinkCard({ object, record, onChanged }: {
           <span className="public-link-prefix">/p/{PATH[object]}/#</span>
           <input value={slug} placeholder={SLUG_EXAMPLE[object]} maxLength={60} aria-label="Page address"
             onChange={(e) => setSlug(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, '-'))}
-            onKeyDown={(e) => e.key === 'Enter' && slug !== savedSlug && saveSlug()} />
-          {slug !== savedSlug && <button className="btn small" onClick={saveSlug}>Save</button>}
+            onKeyDown={(e) => e.key === 'Enter' && slug !== savedSlug && !(isForm && !slug.trim()) && saveSlug()} />
+          {slug !== savedSlug && <button className="btn small" onClick={saveSlug} disabled={isForm && !slug.trim()}>Save</button>}
         </div>
+        {isForm && <div className="small muted">Change it to change the form's link. Pages and websites that use the old address stop showing the form until their link or snippet is updated.</div>}
         {isDoc && <div className="small muted">Optional. Anyone who knows or guesses this address can open the {kind}; leave it empty to share only the random link.</div>}
       </label>
-      {!key && <div className="muted small">{isDoc ? `No link yet. Publish, or make one to share this ${kind} with the customer.` : isBooking ? 'No link yet. Publish, or make one to share this booking page.' : 'No key yet. Publish, or make one to host or embed this form.'}</div>}
+      {!key && <div className="muted small">{isDoc ? `No link yet. Publish, or make one to share this ${kind} with the customer.` : isBooking ? 'No link yet. Publish, or make one to share this booking page.' : 'No page address yet. Give it one above to host or embed this form.'}</div>}
       {pageUrl && (
         <div className="public-link-row url">
           <input readOnly value={pageUrl} onFocus={(e) => e.target.select()} aria-label="Link" />
@@ -181,7 +185,7 @@ export function PublicLinkCard({ object, record, onChanged }: {
       {hint && <div className="small muted">{hint}</div>}
       {error && <div className="error">{error}</div>}
       <div className="public-link-actions">
-        {!savedSlug && (
+        {!savedSlug && !isForm && (
           <button className="btn small" onClick={generate}>{publicKey ? (isDoc || isBooking ? 'New link' : 'New key') : (isDoc || isBooking ? 'Make link' : 'Make key')}</button>
         )}
         {snippet && <button className="btn small" onClick={() => copy(snippet, 'snippet')}>Copy snippet</button>}

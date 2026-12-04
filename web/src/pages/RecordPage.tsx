@@ -14,7 +14,8 @@ import { PublicLinkCard } from '../components/PublicLinkCard';
 import { QuoteTemplateCard } from '../components/QuoteTemplateCard';
 import { QuoteSigningCard } from '../components/QuoteSigningCard';
 import { PaymentConfirmCard } from '../components/PaymentConfirmCard';
-import { FormTabs } from '../components/FormTabs';
+import { FormBuilder } from '../components/FormBuilder';
+import { SurveyResultsCard, useSurveyResultsShown } from '../components/SurveyResultsCard';
 import { BookingPageEditor } from '../components/BookingPageEditor';
 import { FileCard } from '../components/FileCard';
 import { PageViewsCard, VisitItem, groupVisits, type PageViews, type Visit } from '../components/PageViewsCard';
@@ -95,7 +96,6 @@ interface ActivityPageResponse {
 // else the stream pages them in itself and loadAssociated skips them).
 function activityCards(object: string): string[] {
   if (object === 'comments') return [...ACTIVITY_OBJECTS];
-  if (object === 'forms') return ['form_submissions'];
   if (object === 'booking_pages' || object === 'form_submissions') return ['calls'];
   if (object === 'email_campaigns') return ['emails'];
   return [];
@@ -105,7 +105,8 @@ const NO_CALL_OR_EMAIL = ['products', 'files', 'lines', 'document_templates', 'e
 const DEFAULT_CARDS = ['contacts', 'companies', 'deals', 'tickets'];
 // objects whose pages show other cards by default
 const DEFAULT_CARDS_FOR: Record<string, string[]> = {
-  forms: ['form_submissions'],
+  // its submissions are the Form submissions tab
+  forms: [],
   booking_pages: ['calls'],
   // the lists it sends to, its email template, and the emails it sent (one per recipient)
   email_campaigns: ['lists', 'email_templates', 'emails'],
@@ -657,6 +658,8 @@ export function RecordPage() {
     }
     return <div className="page"><div className="error">{error}</div></div>;
   }
+  // a CSAT or NPS form's Results tab, once it is published or has an answer
+  const surveyShown = useSurveyResultsShown(object === 'forms' ? record : null);
   if (!schema || !record) return <RecordSkeleton />;
   const name = pageTitle(object, record, associated);
   const subtitle = ['email', 'domain', 'job_title'].map((k) => (k === 'email' ? primaryValue(record.properties[k]) : record.properties[k])).find((v) => typeof v === 'string' && v) as string | undefined;
@@ -668,9 +671,9 @@ export function RecordPage() {
   // every object that can hold line items (custom ones too) shows the card
   const lineCard = object !== 'products' && object !== 'lines' && associatesWith.includes('lines') ? ['lines'] : [];
   const cards = [...new Set([...(DEFAULT_CARDS_FOR[object] ?? DEFAULT_CARDS).filter((o) => o !== object && objectByName.has(o) && associatesWith.includes(o)), ...lineCard, ...associated.map((a) => a.object)])]
-    // a form lists its submissions, a booking page its meetings and a booking's submission its meeting
-    // as a card; elsewhere they are activities
-    .filter((o) => !(ACTIVITY_OBJECTS as readonly string[]).includes(o) || (object === 'forms' && o === 'form_submissions')
+    // a booking page lists its meetings and a booking's submission its meeting as a card;
+    // elsewhere they are activities (a form's submissions are its Form submissions tab)
+    .filter((o) => !(ACTIVITY_OBJECTS as readonly string[]).includes(o)
       || ((object === 'booking_pages' || object === 'form_submissions') && o === 'calls') || object === 'comments'
       // a campaign has no stream: the emails it sent are a card
       || (object === 'email_campaigns' && o === 'emails'))
@@ -824,7 +827,7 @@ export function RecordPage() {
   const userRoles = isUser && <UserRoles userId={record.id} onLoaded={(roles) => setUserSuperAdmin({ id: record.id, admin: roles.some((r) => r.is_admin) })} />;
   const archivedNote = (what: string, restoreTo: string) => <div className="card muted">Archived {what}. Restore this {restoreTo}.</div>;
   const editorPanel: { label: string; content: ReactNode } | null =
-    object === 'forms' ? { label: 'Builder', content: <FormTabs record={record} onSaved={setRecord} /> }
+    object === 'forms' ? { label: 'Form', content: <FormBuilder record={record} onSaved={setRecord} /> }
     : object === 'booking_pages' ? { label: 'Editor', content: <BookingPageEditor record={record} onSaved={setRecord} /> }
     : object === 'form_submissions' ? { label: 'Answers', content: <><SubmissionAnswers record={record} />{commentThread}</> }
     : object === 'email_campaigns' ? {
@@ -840,9 +843,15 @@ export function RecordPage() {
   // a page without an activity stream draws its tabs bare, without the preview tab: its preview (an
   // automation's flowchart and settings, ...) becomes the tab after Properties instead
   const previewPanel = !hasStream && preview && !editorPanel ? { label: object === 'automations' ? 'Automation' : 'Preview', content: preview } : null;
+  // a form: Form, then Form submissions (the stream's tab), then a survey's Results
+  const resultsPanel: StreamPanel[] = object === 'forms' && surveyShown ? [{ key: 'results', label: 'Results', content: <SurveyResultsCard record={record} /> }] : [];
+  const formPanels: StreamPanel[] = object === 'forms' && editorPanel ? [{ key: 'editor', ...editorPanel }, ...resultsPanel] : [];
+  // forms page their submissions in the stream's tab, without the Activity tab
+  const streamBare = !hasStream && object !== 'forms';
   const phonePanels: StreamPanel[] = phoneTabbed ? [
     { key: 'properties', label: 'Properties', content: <>{userRoles}<div className="record-right record-tab-panel">{ownCards}</div>{propertyList}</> },
     ...(editorPanel ? [{ key: 'editor' as const, ...editorPanel }] : previewPanel ? [{ key: 'editor' as const, ...previewPanel }] : []),
+    ...resultsPanel,
     ...(isUser ? [{ key: 'sign-ins' as const, label: 'Sign-in history', content: <SignInHistory id={record.id} /> }] : []),
     ...(noRight ? [] : [associationsPanel])
   ] : [];
@@ -851,7 +860,7 @@ export function RecordPage() {
   // records are tabs of the middle column instead of a row below both columns; the properties
   // stay on the left
   const editorTabbed = narrow && !mobile && !noRight && !assocTab && !!editorPanel;
-  const editorPanels: StreamPanel[] = editorTabbed && editorPanel ? [{ key: 'editor', ...editorPanel }, associationsPanel] : [];
+  const editorPanels: StreamPanel[] = editorTabbed && editorPanel ? [{ key: 'editor', ...editorPanel }, ...resultsPanel, associationsPanel] : [];
   const viewPanels: StreamPanel[] = isView ? [
     ...(viewTabbed ? [{ key: 'properties' as const, label: 'Properties', content: propertyList }] : []),
     {
@@ -1013,7 +1022,7 @@ export function RecordPage() {
       {phoneTabbed || editorTabbed ? (
         <section className="record-middle">
           {stageBar}
-          <ActivityStream {...streamProps} panels={phoneTabbed ? phonePanels : editorPanels} bare={!hasStream} />
+          <ActivityStream {...streamProps} panels={phoneTabbed ? phonePanels : editorPanels} bare={streamBare} />
         </section>
       ) : isUser ? (
         <section className="record-middle">
@@ -1023,7 +1032,7 @@ export function RecordPage() {
         <>
           <section className="record-middle">
             {object === 'forms' ? (
-              <FormTabs record={record} onSaved={setRecord} />
+              <ActivityStream {...streamProps} panels={formPanels} />
             ) : object === 'booking_pages' ? (
               <BookingPageEditor record={record} onSaved={setRecord} />
             ) : object === 'form_submissions' ? (
@@ -1723,7 +1732,7 @@ const HOLD_KEEP = '.prop-row.editing, .menu, .select-menu, .modal, [role="dialog
 
 type Tab = 'preview' | PanelTab | 'activity' | (typeof ACTIVITY_OBJECTS)[number] | 'page_views' | 'automations' | 'changes';
 // On phones the properties and the right column are tabs of the stream (RecordPage passes them in)
-type PanelTab = 'comments' | 'properties' | 'associations' | 'code' | 'editor' | 'sign-ins';
+type PanelTab = 'comments' | 'properties' | 'associations' | 'code' | 'editor' | 'results' | 'sign-ins';
 interface StreamPanel { key: PanelTab; label: string; count?: number; content: ReactNode }
 
 type HistoryVia = 'crm_ui' | 'api' | 'mcp' | 'calculation' | 'automation' | 'other';
@@ -1870,8 +1879,12 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   // which automations changed this record or have it enrolled (left of Changes)
   const showAutomations = object !== 'automations';
   const [automationCount, setAutomationCount] = useState(0);
+  // a form: its panels with Form submissions right after the Form (editor) tab, no Activity tab
+  const formSubs: Tab[] = object === 'forms' && objectByName.has('form_submissions') && associatesWith.includes('form_submissions') ? ['form_submissions'] : [];
   const tabs: Tab[] = bare
     ? [...panels.map((p) => p.key), ...(showAutomations ? ['automations' as const] : []), 'changes']
+    : object === 'forms'
+    ? [...panels.flatMap((p): Tab[] => (p.key === 'editor' ? [p.key, ...formSubs] : [p.key])), ...(showAutomations ? ['automations' as const] : []), 'changes']
     // automations have no activity (their runs are on the Automation tab)
     : [...(previewFirst && !propsLead ? ['preview' as const] : []), ...panels.flatMap((p) => (propsLead && previewFirst && p.key === 'properties' ? [p.key, 'preview' as const] : [p.key])), ...(object === 'automations' ? [] : ['activity' as const]), ...ACTIVITY_OBJECTS.filter((o) => objectByName.has(o) && associatesWith.includes(o)), ...(object === 'contacts' ? ['page_views' as const] : []), ...(showAutomations ? ['automations' as const] : []), 'changes'];
   const codeOf = (o: string) => objectByName.get(o)?.object_type_id ?? '';
@@ -1882,7 +1895,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   const lead: Tab | null = previewFirst && !bare && !propsLead ? 'preview' : panels[0]?.key ?? null;
   // a link to an automation run (?run=, from a record's Automations tab) opens on the Automation tab on phones
   const runLink: Tab | null = object === 'automations' && params.has('run') && tabs.includes('editor') ? 'editor' : null;
-  const tab: Tab = tabParam && tabs.includes(tabParam) ? tabParam : runLink ?? (lead && (!opened || bare) ? lead : 'activity');
+  const tab: Tab = tabParam && tabs.includes(tabParam) ? tabParam : runLink ?? (lead && (!opened || bare) ? lead : object === 'forms' ? 'form_submissions' : 'activity');
   const panel = panels.find((p) => p.key === tab);
   const searchFor = (t: Tab, o: string | null, rid?: string) => activitySearch(params, t, o ? { code: codeOf(o), id: rid ?? '' } : null, codes, lead);
   // opening/closing an activity replaces the history entry; tab clicks push one

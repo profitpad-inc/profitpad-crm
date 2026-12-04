@@ -1,4 +1,3 @@
-import { randomBytes } from 'node:crypto';
 import { pool, withTx } from './db.js';
 import { badRequest, notFound } from './errors.js';
 import { requireObjectPermission, requireScope, type Principal } from './auth.js';
@@ -47,14 +46,15 @@ export function formFields(raw: string | null) {
 export async function listForms(p: Principal) {
   requireObjectPermission(p, await getObject('forms'), 'read');
   const { rows } = await pool.query(
-    `select pc_0052_id as id, name, public_name, description, slug, public_key, status[1] as status, form_type[1] as form_type, definition, html is not null and html <> '' as custom_html, updated_at
+    `select pc_0052_id as id, name, public_name, description, slug, status[1] as status, form_type[1] as form_type, definition, html is not null and html <> '' as custom_html, updated_at
      from crm.pc_0052 where record_status = 'active' order by lower(name), pc_0052_id`
   );
   return rows.map((r) => formOut(r));
 }
 
-function formOut(r: { id: string; name: string | null; public_name?: string | null; description: string | null; slug: string | null; public_key: string | null; status: string | null; form_type?: string | null; definition: string | null; custom_html?: boolean; updated_at?: Date }) {
-  const key = embedKey(r);
+function formOut(r: { id: string; name: string | null; public_name?: string | null; description: string | null; slug: string | null; status: string | null; form_type?: string | null; definition: string | null; custom_html?: boolean; updated_at?: Date }) {
+  // a form's page address is its only key (migration 0204)
+  const key = r.slug || null;
   const { fields, problem } = formFields(r.definition);
   return {
     id: r.id,
@@ -71,7 +71,7 @@ function formOut(r: { id: string; name: string | null; public_name?: string | nu
     ...(problem ? { usable: false, problem: `This form has no usable fields (${problem}), so it cannot be shown or sent. Do not embed it: make a new form with create_form, or ask the user before repairing this one.` } : {}),
     ...(r.custom_html !== undefined ? { custom_html: r.custom_html } : {}),
     ...(r.updated_at ? { updated_at: r.updated_at } : {}),
-    ...(key ? {} : { note: 'No key yet: give it a slug (update_record) before embedding it.' })
+    ...(key ? {} : { note: 'No page address: give it a slug (update_record) before embedding it.' })
   };
 }
 
@@ -106,8 +106,8 @@ export async function listBookingPages(p: Principal) {
 
 async function loadForm(idOrKey: string) {
   const { rows } = await pool.query(
-    `select pc_0052_id as id, name, public_name, description, slug, public_key, status[1] as status, form_type[1] as form_type, definition from crm.pc_0052
-     where record_status = 'active' and (pc_0052_id = $1 or lower(slug) = lower($1) or public_key = $1) limit 1`,
+    `select pc_0052_id as id, name, public_name, description, slug, status[1] as status, form_type[1] as form_type, definition from crm.pc_0052
+     where record_status = 'active' and (pc_0052_id = $1 or lower(slug) = lower($1)) limit 1`,
     [idOrKey]
   );
   if (!rows[0]) throw notFound(`no form "${idOrKey}"`);
@@ -137,7 +137,8 @@ export async function createForm(p: Principal, input: CreateFormInput) {
       name: input.name!.trim(),
       public_name: input.public_name?.trim() || null,
       description: input.description ?? null,
-      ...(input.slug ? { slug: input.slug } : { public_key: randomBytes(16).toString('base64url') }),
+      // without one the form gets a random page address (forms.ts)
+      ...(input.slug ? { slug: input.slug } : {}),
       definition: JSON.stringify(definition),
       form_type: type,
       status: 'draft'
@@ -173,7 +174,7 @@ export async function archiveForm(p: Principal, idOrKey: string) {
   await withTx({ principal: p, source: p.oauth ? 'mcp' : 'api' }, (c) => c.query('select meta.set_record_status($1, $2, $3)', [obj.object_type_id, [form.id], 'archived']));
   const wasPublished = form.status === 'published';
   return {
-    archived: embedKey(form) ?? form.id,
+    archived: form.slug || form.id,
     name: form.name,
     was_published: wasPublished,
     ...(booking.length ? { booking_pages_using_it: booking.map((b) => b.name) } : {}),
