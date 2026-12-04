@@ -47,6 +47,28 @@ export function surveyTypeOf(record: CrmRecord): SurveyType | null {
   return t === 'csat' || t === 'nps' ? t : null;
 }
 
+// Results show once the survey is published or has at least one answer (any
+// time, not just the chosen period). null while that is still being checked.
+export function useSurveyResultsShown(record: CrmRecord): boolean | null {
+  const type = surveyTypeOf(record);
+  const status = Array.isArray(record.properties.status) ? record.properties.status[0] : record.properties.status;
+  const published = status === 'published';
+  const version = useLiveVersion('forms', record.id);
+  const [answered, setAnswered] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    if (!type || published) return;
+    let live = true;
+    api<Results>('GET', `/v1/objects/forms/${record.id}/survey-results?period=all`)
+      .then((r) => { if (live) setAnswered(r.responses > 0); })
+      .catch(() => { if (live) setAnswered(false); });
+    return () => { live = false; };
+  }, [type, published, record.id, version]);
+
+  if (!type) return false;
+  return published || answered;
+}
+
 export function SurveyResultsCard({ record }: { record: CrmRecord }) {
   const type = surveyTypeOf(record);
   const [params, setParams] = useSearchParams();
@@ -55,7 +77,6 @@ export function SurveyResultsCard({ record }: { record: CrmRecord }) {
   const version = useLiveVersion('forms', record.id);
   const [data, setData] = useState<Results | null>(null);
   const [error, setError] = useState<string | null>(null);
-
   useEffect(() => {
     if (!type) return;
     let live = true;

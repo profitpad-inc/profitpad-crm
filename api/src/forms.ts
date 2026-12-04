@@ -206,6 +206,11 @@ export async function readDefinition(raw: unknown, strict: boolean): Promise<For
     if (f.property !== undefined && f.property !== null) {
       const ref = f.property as { object?: unknown; name?: unknown };
       if (!FORM_OBJECTS.includes(ref.object as FormObject)) throw fail(`${where}: forms can only fill contact and ticket properties`);
+      // a survey answer is about the contact, never a new ticket
+      if (survey && ref.object === 'tickets') {
+        if (strict) throw fail(`${where}: CSAT and NPS surveys cannot fill ticket properties`);
+        continue;
+      }
       prop = formProperty(objects.get(ref.object as FormObject)!, String(ref.name));
       if (!prop) {
         if (strict) throw fail(`${where}: ${String(ref.object)} property "${String(ref.name)}" cannot be filled by a form`);
@@ -389,6 +394,14 @@ async function readRouting(raw: unknown, fields: FormField[], strict: boolean, f
   if (!map) return problem('the territory map was not found (it may have been archived)');
   const contacts = await getObject('contacts');
   if (map.objectTypeId !== contacts.object_type_id) return problem('the territory map does not route contacts');
+  // routing places the lead by where they are: the form must ask for the city,
+  // state/province or zip/postal code of a contact address (the property's
+  // part in an address group, Settings > Google Maps, not its label)
+  const places = new Set((await addressGroups()).filter((g) => g.object === 'contacts')
+    .flatMap((g) => [g.city, g.province, g.postal_code]).filter((n): n is string => !!n));
+  if (!fields.some((f) => !f.hidden && f.property?.object === 'contacts' && places.has(f.property.name))) {
+    return problem('the form needs a contact address field first: at least one of city, state/province or zip/postal code');
+  }
   if (!fields.some((f) => f.property?.object === 'contacts' && f.property.name === map.keyProperty)) {
     const label = contacts.byName.get(map.keyProperty)?.label ?? map.keyProperty;
     return problem(`the form needs the contact field "${label}", which the map reads the zip from`);

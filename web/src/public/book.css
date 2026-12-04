@@ -126,7 +126,9 @@ button.bk-step-pill:hover { border-color: var(--primary); color: var(--primary);
   .bk-split { display: block; }
   .bk-side { margin: 28px 0 0; padding: 24px 0 0; border-left: 0; border-top: 1px solid var(--border); }
   .bk-side-inner { position: static; }
-  .bk-times { max-height: 360px; }
+  /* stacked: the times grow with the page, so there is only one scrollbar */
+  .bk-times { max-height: none; overflow: visible; }
+  .bk-times-box::after { content: none; }
   .bk-part-times { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 /* the same when the booking sits in a narrow box on a wide screen (under a
@@ -135,7 +137,9 @@ button.bk-step-pill:hover { border-color: var(--primary); color: var(--primary);
   .bk-split { display: block; min-height: 0; }
   .bk-side { margin: 28px 0 0; padding: 24px 0 0; border-left: 0; border-top: 1px solid var(--border); }
   .bk-side-inner { position: static; }
-  .bk-times { max-height: 360px; }
+  /* stacked: the times grow with the page, so there is only one scrollbar */
+  .bk-times { max-height: none; overflow: visible; }
+  .bk-times-box::after { content: none; }
   .bk-part-times { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 @media (max-width: 400px) {

@@ -52,3 +52,7 @@
 .survey-followup { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--border, #cfd6df); font-size: 13px; }
 .survey-followup p { margin: 0 0 6px; }
 .survey-results .card-empty code, .survey-followup code { font-size: 12px; overflow-wrap: anywhere; }
+
+/* Form and Results tabs on a survey form's page (FormTabs.tsx) */
+.form-tabs-wrap { display: flex; flex-direction: column; gap: 16px; }
+.form-tabs { margin-bottom: 0; flex: none; }

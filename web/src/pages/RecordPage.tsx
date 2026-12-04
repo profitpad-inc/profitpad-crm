@@ -14,8 +14,7 @@ import { PublicLinkCard } from '../components/PublicLinkCard';
 import { QuoteTemplateCard } from '../components/QuoteTemplateCard';
 import { QuoteSigningCard } from '../components/QuoteSigningCard';
 import { PaymentConfirmCard } from '../components/PaymentConfirmCard';
-import { FormBuilder } from '../components/FormBuilder';
-import { SurveyResultsCard } from '../components/SurveyResultsCard';
+import { FormTabs } from '../components/FormTabs';
 import { BookingPageEditor } from '../components/BookingPageEditor';
 import { FileCard } from '../components/FileCard';
 import { PageViewsCard, VisitItem, groupVisits, type PageViews, type Visit } from '../components/PageViewsCard';
@@ -825,7 +824,7 @@ export function RecordPage() {
   const userRoles = isUser && <UserRoles userId={record.id} onLoaded={(roles) => setUserSuperAdmin({ id: record.id, admin: roles.some((r) => r.is_admin) })} />;
   const archivedNote = (what: string, restoreTo: string) => <div className="card muted">Archived {what}. Restore this {restoreTo}.</div>;
   const editorPanel: { label: string; content: ReactNode } | null =
-    object === 'forms' ? { label: 'Builder', content: <><SurveyResultsCard record={record} /><FormBuilder record={record} onSaved={setRecord} /></> }
+    object === 'forms' ? { label: 'Builder', content: <FormTabs record={record} onSaved={setRecord} /> }
     : object === 'booking_pages' ? { label: 'Editor', content: <BookingPageEditor record={record} onSaved={setRecord} /> }
     : object === 'form_submissions' ? { label: 'Answers', content: <><SubmissionAnswers record={record} />{commentThread}</> }
     : object === 'email_campaigns' ? {
@@ -1024,10 +1023,7 @@ export function RecordPage() {
         <>
           <section className="record-middle">
             {object === 'forms' ? (
-              <>
-                <SurveyResultsCard record={record} />
-                <FormBuilder record={record} onSaved={setRecord} />
-              </>
+              <FormTabs record={record} onSaved={setRecord} />
             ) : object === 'booking_pages' ? (
               <BookingPageEditor record={record} onSaved={setRecord} />
             ) : object === 'form_submissions' ? (

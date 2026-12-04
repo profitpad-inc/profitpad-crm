@@ -904,14 +904,16 @@ function Unmatched({ m, busy, run, onChange }: { m: TMap; busy: boolean; run: Ru
             <tbody>
               {rows.map((r) => (
                 <tr key={keyOf(r)}>
-                  <td>{nameOf(r)}</td>
-                  {!byCounty && <td>{[r.city, r.state].filter(Boolean).join(', ')}</td>}
-                  <td>{r.records}</td>
-                  <td>{when(r.last_at)}</td>
-                  <td className="rot-actions">
+                  <td className="rot-mid">{nameOf(r)}</td>
+                  {!byCounty && <td className="rot-mid">{[r.city, r.state].filter(Boolean).join(', ')}</td>}
+                  <td className="rot-mid">{r.records}</td>
+                  <td className="rot-mid">{when(r.last_at)}</td>
+                  <td className="rot-actions rot-mid">
+                    <div className="rot-add">
                     <Select aria-label={`Territory for ${nameOf(r)}`} value={to[keyOf(r)] ?? ''} search placeholder="Territory" onChange={(v) => setTo({ ...to, [keyOf(r)]: v })}
                       options={m.territories.map((t) => ({ value: String(t.id), label: t.name }))} />
                     <button className="btn small" disabled={busy || !to[keyOf(r)]} onClick={() => add(r)}>Add</button>
+                    </div>
                   </td>
                 </tr>
               ))}

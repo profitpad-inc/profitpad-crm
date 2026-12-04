@@ -249,6 +249,11 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
   const inGroup = (o: FormObject, name: string) => formGroups.some((g) => g.object === o && g.parts.some((p) => p.api_name === name));
   // the form asks for a street address (the first part of an address group)
   const hasStreet = def.address_lookup === true || def.fields.some((f) => !f.hidden && f.property && /street_1$/.test(f.property.name));
+  // routing needs to know where the lead is: an asked contact field that is the
+  // city, state/province or zip/postal part of a contact address group (its
+  // tie to the group, not its label)
+  const placeProps = useMemo(() => new Set(contactGroups.flatMap((g) => [g.city, g.province, g.postal_code]).filter((n): n is string => !!n)), [contactGroups]);
+  const hasPlace = def.fields.some((f) => !f.hidden && f.property?.object === 'contacts' && placeProps.has(f.property.name));
   const [maps, setMaps] = useState<MapOption[]>([]);
   useEffect(() => {
     api<{ results: MapOption[] }>('GET', '/v1/territory-maps/options').then((r) => setMaps(r.results)).catch(() => setMaps([]));
@@ -528,7 +533,7 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
               </p>
             </div>
             <div className="ed-add-bar">
-              {(['contacts', 'tickets'] as FormObject[]).map((o) => (
+              {(def.survey ? ['contacts'] as FormObject[] : ['contacts', 'tickets'] as FormObject[]).map((o) => (
                 <span key={o} className="ed-add">
                   <Plus size={14} aria-hidden="true" />
                   <Select value="" onChange={(v) => v && addProperty(o, v)} aria-label={`Add ${OBJECT_LABEL[o].toLowerCase()} property`}>
@@ -554,7 +559,7 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
 
             {def.fields.length === 0 ? (
               <EmptyState icon={<ListPlus size={18} />} title="No fields yet">
-                Add contact or ticket properties, or questions of your own, with the pickers above.
+                {def.survey ? 'Add contact properties' : 'Add contact or ticket properties'}, or questions of your own, with the pickers above.
               </EmptyState>
             ) : (
               <ol className="ed-items">
@@ -650,7 +655,7 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
             </section>
           )}
 
-          {(maps.length > 0 || def.routing) && <RoutingSection def={def} maps={maps} onChange={change} />}
+          {(maps.length > 0 || def.routing) && <RoutingSection def={def} maps={maps} ready={hasPlace} onChange={change} />}
         </>
       )}
     </div>
@@ -659,7 +664,7 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
 
 // Territory routing: the map that picks the contact's owner from the zip on
 // the form, and when the lead's booking page is shown after sending.
-function RoutingSection({ def, maps, onChange }: { def: Definition; maps: MapOption[]; onChange: (next: Definition) => void }) {
+function RoutingSection({ def, maps, ready, onChange }: { def: Definition; maps: MapOption[]; ready: boolean; onChange: (next: Definition) => void }) {
   const r = def.routing;
   const map = maps.find((m) => m.id === r?.map_id);
   const dropdowns = def.fields.filter((f) => (f.type === 'select' || f.type === 'multiselect') && !f.hidden && (f.options?.length ?? 0) > 0);
@@ -676,11 +681,16 @@ function RoutingSection({ def, maps, onChange }: { def: Definition; maps: MapOpt
         <h3>Routing</h3>
       </div>
       <p className="muted small">A territory map gives the contact an owner from the zip on this form, and can show the lead's booking page under the message after sending. Maps are kept in Settings &gt; Territories. The form needs the contact field the map reads the zip from.</p>
+      {!ready && (
+        <p className="ed-note">
+          {r ? 'Routing does not work until the form asks for' : 'Routing works once the form asks for'} a contact address: add its city, state/province or zip/postal code from the Contact property picker.
+        </p>
+      )}
       <div className="ed-rows">
         <div className="ed-row">
           <span className="ed-row-label">Territory map</span>
           <div className="ed-row-control">
-            <Select value={r?.map_id ?? ''} aria-label="Territory map" onChange={(v) => set(v ? { map_id: v, booking: 'always' } : undefined)}>
+            <Select value={r?.map_id ?? ''} aria-label="Territory map" disabled={!ready && !r} onChange={(v) => set(v ? { map_id: v, booking: 'always' } : undefined)}>
               <option value="">None</option>
               {r && !map && <option value={r.map_id}>A map that was archived</option>}
               {maps.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
