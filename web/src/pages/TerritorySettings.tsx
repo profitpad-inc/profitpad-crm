@@ -1080,8 +1080,11 @@ function ZipReference({ busy, run }: { busy: boolean; run: Run }) {
   return (
     <SettingsSection
       title="Zip data"
-      description="The lasso on the map picks zips by where they are, so the CRM needs a table of zips with the point at the centre of each. Upload one for the states you work in, with the columns zip, lat and lng (city, county and state are optional, and fill in addresses). Clicking zips one at a time works without it. It is shared by every territory map."
+      description="The lasso on the map picks zips by where they are, so the CRM keeps a table of zips with the point at the centre of each. Once a Google Maps server key is saved, the CRM looks up every US zip with Google by itself, in the background. You can also upload a table, for example for zips outside the US. It is shared by every territory map."
     >
+      <SettingRow label="Every US zip" hint="Looked up once with this CRM's own Google key (Settings > Google Maps), about ten zips a second. What Google answers is kept in this CRM only.">
+        <ZipLookupLine />
+      </SettingRow>
       <SettingRow label="Upload a table" hint="A CSV with a header row. It is saved as soon as you choose it. Nothing is put on a map, and what is already known about a zip is kept where the table says nothing.">
         <CsvButton label={saving !== null ? `Saving ${count(saving, 'zip')}…` : 'Upload a CSV'} disabled={busy || saving !== null} primary onText={upload} />
         {result?.ok && (
@@ -1093,6 +1096,45 @@ function ZipReference({ busy, run }: { busy: boolean; run: Run }) {
         {result && !result.ok && <p className="rot-warn small" role="alert">{result.text}</p>}
       </SettingRow>
     </SettingsSection>
+  );
+}
+
+interface LookupStatus {
+  state: 'no_key' | 'waiting' | 'running' | 'done';
+  total: number; done: number; found: number; not_found: number; skipped: number;
+  last_error: string | null; finished_at: string | null;
+}
+
+// Where the background lookup of every US zip is; asked again every 15 s while it runs
+function ZipLookupLine() {
+  const [s, setS] = useState<LookupStatus | null>(null);
+  useEffect(() => {
+    let gone = false;
+    let timer: number | undefined;
+    const load = () => api<LookupStatus>('GET', '/v1/zip-reference/lookup')
+      .then((r) => { if (gone) return; setS(r); if (r.state === 'running' || r.state === 'waiting') timer = window.setTimeout(load, 15_000); })
+      .catch(() => undefined);
+    void load();
+    return () => { gone = true; window.clearTimeout(timer); };
+  }, []);
+  if (!s) return <Loading />;
+  if (s.state === 'no_key') return <p className="muted">Starts once a Google Maps server key is saved in <Link to="/settings/address-autocomplete">Settings &gt; Google Maps</Link>.</p>;
+  if (s.state === 'waiting') return <p className="muted">Starting in a moment.</p>;
+  const known = s.found + s.skipped;
+  if (s.state === 'done') {
+    return (
+      <p className="terr-upload-done" role="status">
+        <CheckCircle2 size={16} aria-hidden />
+        <span><strong>Done.</strong> {count(known, 'zip')} known{s.not_found ? `, ${count(s.not_found, 'zip')} Google does not know` : ''}.</span>
+      </p>
+    );
+  }
+  const pct = s.total ? Math.floor((s.done / s.total) * 100) : 0;
+  return (
+    <>
+      <p className="muted" role="status">Looking up zips with Google: {s.done.toLocaleString()} of {s.total.toLocaleString()} ({pct}%).</p>
+      {s.last_error && <p className="rot-warn small" role="alert">Paused: {s.last_error} It tries again in ten minutes, or as soon as a key is saved.</p>}
+    </>
   );
 }
 

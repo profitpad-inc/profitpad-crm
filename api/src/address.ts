@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { pool } from './db.js';
+import { zipLookupKeySaved } from './territories/zip-lookup.js';
 import { ApiError, badRequest, forbidden } from './errors.js';
 import { hasPermission, requireRecentSignIn, requireScope } from './auth.js';
 import { getObject, getProperty, type ObjectDef } from './registry.js';
@@ -632,6 +633,8 @@ export async function addressRoutes(app: FastifyInstance) {
     }
     await pool.query('update auth.address_settings set maps_browser_key = $1, maps_map_id = $2 where id', mapParams);
     cached = null;
+    // a new key starts (or retries) the one-time lookup of every US zip
+    if (keyChange?.sealed) await zipLookupKeySaved().catch(() => undefined);
     await logEvent(req, 'settings.updated', {
       target: { type: 'setting', id: 'address_autocomplete' },
       details: {

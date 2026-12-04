@@ -7,6 +7,7 @@ import type { FastifyInstance } from 'fastify';
 import { pool, withTx, type Db } from '../db.js';
 import { badRequest, notFound } from '../errors.js';
 import { countyAt, geocodeAddress, geocodeZip, zipsAround } from '../address.js';
+import { zipLookupStatus } from './zip-lookup.js';
 import type { Principal } from '../auth.js';
 import { getObject, type ObjectDef } from '../registry.js';
 import { canManage, canRead } from '../rotations/routes.js';
@@ -982,6 +983,7 @@ export async function territoryRoutes(app: FastifyInstance) {
   app.post<Id & Body>('/v1/territory-maps/:id/within', { bodyLimit: 512 * 1024 }, async (req) => within(req.principal!, req.params.id, req.body ?? {}));
   app.post<Id>('/v1/territory-maps/:id/locate', async (req) => locate(req.principal!, req.params.id));
   app.post<Body>('/v1/zip-reference', { bodyLimit: 8 * 1024 * 1024 }, async (req) => importReference(req.principal!, req.body ?? {}));
+  app.get('/v1/zip-reference/lookup', async (req) => { canRead(req.principal!); return zipLookupStatus(); });
   app.post<Body>('/v1/zip-reference/learn', async (req) => learnZip(req.principal!, req.body ?? {}));
 
   // n8n and the API: route one record by the zip (or, on a county map, the address) on it
