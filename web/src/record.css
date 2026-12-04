@@ -84,6 +84,9 @@
 /* the last icon's glyph lines up with the right edge, where the lock and the values end: the row hangs
    into the padding by the button's inset (20px button, 13px icon); the gaps between icons stay */
 .prop-tools:last-child { margin-right: -3px; }
+/* the lock takes a slot as wide as an icon button (12px icon + 4px each side = 20px), hanging into the padding
+   the same way, so a read-only row's history and copy sit in the same columns as an editable row's */
+.prop-lock { box-sizing: content-box; padding: 0 4px; margin-right: -3px; }
 /* edit, history and copy, top right of a property on hover */
 .prop-tools { display: inline-flex; align-items: center; gap: 0; margin-block: -4px; opacity: 0; transition: opacity 80ms; }
 .prop-row:hover .prop-tools, .prop-tools:focus-within { opacity: 1; }
@@ -900,8 +903,7 @@ button.le-tile:hover { border-color: var(--primary); }
      copy icons (negative block margins keep the label line's height), the header's Record actions, the
      association cards' icon buttons, the quick actions, and the tabs. Boxed buttons (composer, card buttons) and an inline property edit's Save are a compact 30px */
   .prop-tools { gap: 0; opacity: 0.7; }
-  .prop-tool { width: 26px; height: 30px; margin-block: -4px; }
-  .prop-tools:last-child { margin-right: -6px; } /* 26px button, 13px icon */
+  .prop-tool { height: 30px; margin-block: -4px; } /* 20px wide, as on desktop and in views */
   /* an email or phone list being edited: the star and trash sit close (28px wide, still 30px tall) and the
      label dropdown, which has no box here, keeps only a little left padding so it reads next to its value */
   :is(.record-page, .list-props) .mv-table.editing .mv-actions .icon-btn { min-width: 28px; width: 28px; padding-inline: 0; }

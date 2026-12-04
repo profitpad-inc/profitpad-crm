@@ -1555,7 +1555,11 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
   const editActions = (p: Property) => (
     <div className="prop-edit-actions">
       {hasCancel(p) && <button className="btn small ghost" onClick={() => cancel(p)}>Cancel</button>}
-      <button className="btn small" onClick={() => commit(p)} disabled={JSON.stringify(fromInput(p, draft)) === startValue.current}>Save</button>
+      {(() => {
+        // primary once something changed, greyed out until then
+        const unchanged = JSON.stringify(fromInput(p, draft)) === startValue.current;
+        return <button className={`btn small${unchanged ? '' : ' primary'}`} onClick={() => commit(p)} disabled={unchanged}>Save</button>;
+      })()}
     </div>
   );
 
@@ -1569,10 +1573,15 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
       const prop = parts.find((x) => x.api_name === name);
       return prop ? formatValue(prop, record.properties[name]) : '';
     };
+    const unchanged = JSON.stringify(addressDraft) === addressStart.current;
+    // Clear empties every part this person may change (saved with Save)
+    const cleared = Object.fromEntries(Object.entries(addressDraft).map(([n, v]) => [n, parts.some((x) => x.api_name === n && editable(x)) ? '' : v]));
     const actions = (
       <div className="prop-edit-actions">
+        <button className="btn small ghost" onClick={() => { setAddressDraft(cleared); if (error?.property === key) setError(null); }}
+          disabled={JSON.stringify(cleared) === JSON.stringify(addressDraft)}>Clear</button>
         <button className="btn small ghost" onClick={() => { setEditing(null); setError(null); }}>Cancel</button>
-        <button className="btn small" onClick={() => void saveAddress(g)} disabled={JSON.stringify(addressDraft) === addressStart.current}>Save</button>
+        <button className={`btn small${unchanged ? '' : ' primary'}`} onClick={() => void saveAddress(g)} disabled={unchanged}>Save</button>
       </div>
     );
     return (

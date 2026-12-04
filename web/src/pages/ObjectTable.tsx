@@ -2024,6 +2024,7 @@ function CellEditor({ object, record, property, rect, onClose, onSaved }: {
     };
   }, [commit, onClose]);
 
+  const unchanged = norm(fromInput(property, draft)) === norm(record.properties[property.api_name]);
   // email and phone lists edit as a small table of rows
   const width = Math.min(Math.max(rect.width, property.type === 'email' || property.type === 'phone' ? 460 : 240), window.innerWidth - 16);
   const style: React.CSSProperties = {
@@ -2053,7 +2054,7 @@ function CellEditor({ object, record, property, rect, onClose, onSaved }: {
           {needsSave && !saving && (
             <>
               <button className="btn small" onClick={() => { done.current = true; onClose(); }}>Cancel</button>
-              <button className="btn small primary" onClick={() => commit()} disabled={norm(fromInput(property, draft)) === norm(record.properties[property.api_name])}>Save</button>
+              <button className={`btn small${unchanged ? '' : ' primary'}`} onClick={() => commit()} disabled={unchanged}>Save</button>
             </>
           )}
         </div>
@@ -2140,8 +2141,10 @@ function AddressCellEditor({ object, group, properties, record, rect, onClose, o
         {saving && <span className="muted small">Saving…</span>}
         {!saving && (
           <>
+            <button className="btn small" onClick={() => { setValues(Object.fromEntries(Object.entries(values).map(([n, v]) => [n, parts.some((x) => x.api_name === n && isEditable(x)) ? '' : v]))); setError(null); }}
+              disabled={parts.every((x) => !isEditable(x) || !(values[x.api_name] ?? '').trim())}>Clear</button>
             <button className="btn small" onClick={onClose}>Cancel</button>
-            <button className="btn small primary" onClick={() => void save()} disabled={!changed}>Save</button>
+            <button className={`btn small${changed ? ' primary' : ''}`} onClick={() => void save()} disabled={!changed}>Save</button>
           </>
         )}
       </div>

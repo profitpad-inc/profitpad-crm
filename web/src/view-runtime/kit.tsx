@@ -1600,7 +1600,8 @@ export function PropertyField({ label, description, type = 'text', value, option
   const actions = (
     <div className="v-prop-actions">
       <Button small className="v-btn-ghost" onClick={() => setEditing(false)}>Cancel</Button>
-      <Button small disabled={busy || !changed} onClick={() => void save()}>{busy ? 'Saving…' : 'Save'}</Button>
+      {/* primary once something changed, greyed out until then */}
+      <Button small variant={changed ? 'primary' : undefined} disabled={busy || !changed} onClick={() => void save()}>{busy ? 'Saving…' : 'Save'}</Button>
     </div>
   );
 

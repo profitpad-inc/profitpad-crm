@@ -57,13 +57,9 @@ function pinRow(row: HTMLElement): () => void {
     const page = scrollerOf(row);
     page.classList.add('pin-editing');
 
-    // iOS may scroll the visual viewport itself to show a focused box (the
-    // layout's top is then above the screen): the row goes to the top of what
-    // is visible, not of the layout
     const pin = (smooth: boolean) => {
       const top = page === document.scrollingElement ? 0 : page.getBoundingClientRect().top;
-      const seen = window.visualViewport?.offsetTop ?? 0;
-      const by = row.getBoundingClientRect().top - Math.max(top, seen, 0) - GAP;
+      const by = row.getBoundingClientRect().top - Math.max(top, 0) - GAP;
       if (Math.abs(by) > 1) page.scrollBy({ top: by, behavior: smooth ? 'smooth' : 'auto' });
     };
     // how much of the screen the row has (above the keyboard), as --pin-room,
@@ -79,7 +75,6 @@ function pinRow(row: HTMLElement): () => void {
     const vv = window.visualViewport;
     const again = () => { room(); pin(false); };
     vv?.addEventListener('resize', again);
-    vv?.addEventListener('scroll', again);
 
     const onTouch = (e: TouchEvent) => {
       if (!innerScroll(e.target, page)) e.preventDefault();
@@ -89,7 +84,6 @@ function pinRow(row: HTMLElement): () => void {
       page.classList.remove('pin-editing');
       row.style.removeProperty('--pin-room');
       vv?.removeEventListener('resize', again);
-      vv?.removeEventListener('scroll', again);
       document.removeEventListener('touchmove', onTouch);
     };
   }
