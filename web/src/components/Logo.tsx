@@ -20,8 +20,9 @@ export function BrandMark({ src, size = 24 }: { src: string | null | undefined; 
   return <img className="brand-logo" src={src} alt="" width={size} height={size} />;
 }
 
-// Points the browser tab icon at the workspace's logo (the same one as the
-// sidebar), or back at the CRM mark in public/favicon.svg when there is none.
+// Points the browser tab icon at the workspace's logo, or back at the CRM mark
+// in public/favicon.svg (the home screen icon in the default theme) when there
+// is none. Signed in, setHomeScreenIcon replaces it with the home screen icon.
 const DEFAULT_FAVICON = '/favicon.svg';
 export function setFavicon(src: string | null | undefined) {
   let link = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
@@ -39,9 +40,10 @@ export function setFavicon(src: string | null | undefined) {
   }
 }
 
-// The home screen icon (apple-touch-icon) in the workspace's colors at the time
-// it is added: the sidebar background with the workspace's logo, or the CRM mark
-// in the sidebar text colour, as the sidebar shows them. iOS copies the icon
+// The home screen icon (apple-touch-icon), also used as the browser tab icon,
+// in the workspace's colors at the time it is added: the sidebar background
+// with the workspace's logo, or the CRM mark in the sidebar text colour, as
+// the sidebar shows them. iOS copies the icon
 // when the page is added, so a later theme change does not reach an icon
 // already on a home screen. public/apple-touch-icon.png (the default theme)
 // stays as the fallback until this has drawn.
@@ -123,4 +125,5 @@ export async function setHomeScreenIcon(logo: string | null | undefined, backgro
     document.head.appendChild(link);
   }
   link.href = href;
+  setFavicon(href);
 }

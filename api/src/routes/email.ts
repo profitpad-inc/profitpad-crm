@@ -128,7 +128,7 @@ export async function sendTestEmail(p: Principal, req: FastifyRequest): Promise<
     subject: 'Test email from the CRM',
     html: await transactionalLayout(
       '<p style="margin:0">This test came from the CRM through Postmark. If you are reading it, transactional email works.</p>',
-      { logoUrl: `${apiBaseUrl(req)}/icon-512.png`, mailingAddress: s.mailing_address, footer: s.transactional_footer }
+      { logoUrl: `${apiBaseUrl(req)}/email-logo.png`, mailingAddress: s.mailing_address, footer: s.transactional_footer }
     ),
     text: 'This test came from the CRM through Postmark. If you are reading it, transactional email works.',
     tag: 'test'

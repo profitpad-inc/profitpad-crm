@@ -98,7 +98,11 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
   const zipNames = useRef(new Map<string, string | null>());
   // what the pointer is over now, so the card can be redrawn once a name arrives
   const hovering = useRef<{ feature: G; e: G } | null>(null);
-  const naming = useRef<{ placeId: string; timer: number } | null>(null);
+  // place ids being asked of Google now, and the patches of map already asked
+  // about (by zoom and grid cell), so each is asked once
+  const asking = useRef(new Set<string>());
+  const asked = useRef(new Set<string>());
+  const nearby = useRef<{ busy: boolean; next: { lat: number; lng: number; zoom: number } | null; off: boolean }>({ busy: false, next: null, off: false });
   // the Google objects, and the latest state for listeners added once
   const g = useRef<{ google: G; map: G; zipLayer: G; countyLayer: G; overlay: G; dots: G[]; loop: G | null; pin: G | null; fitted: boolean } | null>(null);
   const live = useRef({ geo, active, territories, busy, canEdit });
@@ -272,7 +276,7 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
     const held = zip ?? county;
     const t = held ? live.current.territories.find((x) => x.id === held.territory_id) : null;
     const what = now.unit === 'zip' ? 'zip' : 'county';
-    const free = !held && now.unit === 'zip' ? zipName(feature) : null;
+    const free = !held && now.unit === 'zip' ? zipName(feature, e?.latLng) : null;
     const title = zip ? [zip.zip, [zip.city, zip.state].filter(Boolean).join(', ')].filter(Boolean).join(' · ') : county ? `${county.name}, ${county.state}`
       : free ? `Zip ${free}` : `This ${what} is not in a territory`;
     const where = t ? `${t.name}${t.owner ? `: leads go to ${t.owner}` : ': nobody gets its leads yet'}` : free ? 'Not in a territory' : '';
@@ -304,30 +308,53 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
     return (map.getZoom() ?? 0) >= (now.unit === 'zip' ? ZIP_ZOOM : COUNTY_ZOOM);
   }
 
-  // the zip under the pointer, for one in no territory: Google names it once the
-  // pointer rests on it, and the name is remembered for the session
-  function zipName(feature: G): string | null {
+  // the zip under the pointer, for one in no territory. Google names it at
+  // once, and the server names the zips around the pointer too, so moving to a
+  // neighbour shows its number straight away. Names are remembered for the session.
+  function zipName(feature: G, at: G): string | null {
     const placeId: string = feature.placeId;
     const known = zipNames.current.get(placeId);
+    if (at) askAround(at.lat(), at.lng());
     if (known !== undefined) return known;
-    if (naming.current?.placeId === placeId) return null;
-    if (naming.current) window.clearTimeout(naming.current.timer);
-    const timer = window.setTimeout(async () => {
-      let name: string | null = null;
-      try {
-        const place = await feature.fetchPlace();
+    if (!asking.current.has(placeId)) {
+      asking.current.add(placeId);
+      Promise.resolve().then(() => feature.fetchPlace()).then((place: G) => {
         const raw = typeof place?.displayName === 'string' ? place.displayName.trim().toUpperCase() : '';
-        name = /^[0-9A-Z][0-9A-Z -]{1,11}$/.test(raw) ? raw : null;
-      } catch {
-        name = null;
-      }
-      zipNames.current.set(placeId, name);
-      if (naming.current?.placeId === placeId) naming.current = null;
-      const h = hovering.current;
-      if (h && h.feature.placeId === placeId) showCard(h.feature, h.e);
-    }, 250);
-    naming.current = { placeId, timer };
+        named(placeId, /^[0-9A-Z][0-9A-Z -]{1,11}$/.test(raw) ? raw : null);
+      }, () => named(placeId, null)).finally(() => asking.current.delete(placeId));
+    }
     return null;
+  }
+
+  // a name has arrived: keep it, and redraw the card if it is over that zip
+  function named(placeId: string, name: string | null) {
+    if (name || !zipNames.current.get(placeId)) zipNames.current.set(placeId, name);
+    const h = hovering.current;
+    if (h && h.feature.placeId === placeId) showCard(h.feature, h.e);
+  }
+
+  // the zips around a point: about 60 pixels apart at the current zoom, one
+  // request at a time (the newest point waits), each patch of map asked once
+  function askAround(lat: number, lng: number) {
+    const n = nearby.current;
+    const zoom = Math.round(g.current?.map.getZoom() ?? 0);
+    if (n.off || zoom < ZIP_ZOOM) return;
+    if (n.busy) { n.next = { lat, lng, zoom }; return; }
+    const step = (60 * 360) / (256 * 2 ** zoom);
+    const cell = `${zoom}:${Math.round(lat / step)}:${Math.round(lng / step)}`;
+    if (asked.current.has(cell)) return;
+    asked.current.add(cell);
+    n.busy = true;
+    api<{ zips: { zip: string; place_id: string }[] }>('GET', `/v1/territory-maps/zips-near?lat=${lat}&lng=${lng}&step=${step}`)
+      .then((r) => { for (const z of r.zips) named(z.place_id, z.zip); })
+      // no Google key, or Geocoding refused: stop asking; hovering still names the zip under the pointer
+      .catch(() => { n.off = true; })
+      .finally(() => {
+        n.busy = false;
+        const next = n.next;
+        n.next = null;
+        if (next) askAround(next.lat, next.lng);
+      });
   }
 
   // ---- the map ----

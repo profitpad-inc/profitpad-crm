@@ -6,7 +6,7 @@
 import type { FastifyInstance } from 'fastify';
 import { pool, withTx, type Db } from '../db.js';
 import { badRequest, notFound } from '../errors.js';
-import { countyAt, geocodeAddress, geocodeZip } from '../address.js';
+import { countyAt, geocodeAddress, geocodeZip, zipsAround } from '../address.js';
 import type { Principal } from '../auth.js';
 import { getObject, type ObjectDef } from '../registry.js';
 import { canManage, canRead } from '../rotations/routes.js';
@@ -883,6 +883,30 @@ async function countyAtPoint(p: Principal, q: { lat?: string; lng?: string }) {
   return { county: await countyAt(lat, lng) };
 }
 
+// The zips at a point on the map and around it, for the hover card. Each is
+// also remembered in the zip reference (outline, point, city, county, state),
+// filling only what it does not know yet, so the lasso can catch it later.
+async function zipsNear(p: Principal, q: { lat?: string; lng?: string; step?: string }) {
+  canManage(p);
+  const lat = Number(q.lat), lng = Number(q.lng);
+  if (!q.lat || !q.lng || !Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) throw badRequest('lat and lng are needed', { field: 'lat' });
+  const step = Math.min(0.5, Math.max(0.005, Number(q.step) || 0.05));
+  const found = (await zipsAround(lat, lng, step)).filter((z) => normalizeZip(z.zip) === z.zip);
+  for (const z of found) {
+    await pool.query(
+      `insert into auth.zip_reference (zip, place_id, lat, lng, city, county, state, country, source)
+       values ($1, $2, $3, $4, $5, $6, $7, coalesce($8, 'US'), 'geocoding')
+       on conflict (zip) do update set place_id = coalesce(auth.zip_reference.place_id, excluded.place_id),
+         lat = coalesce(auth.zip_reference.lat, excluded.lat), lng = coalesce(auth.zip_reference.lng, excluded.lng),
+         city = coalesce(auth.zip_reference.city, excluded.city), county = coalesce(auth.zip_reference.county, excluded.county),
+         state = coalesce(auth.zip_reference.state, excluded.state), updated_at = now()
+       where auth.zip_reference.place_id is null or auth.zip_reference.lat is null or auth.zip_reference.city is null
+         or auth.zip_reference.county is null or auth.zip_reference.state is null`,
+      [z.zip, z.place_id, z.lat, z.lng, z.city, z.county, z.state, z.country && /^[A-Z]{2}$/.test(z.country) ? z.country : null]).catch(() => undefined);
+  }
+  return { zips: found.map((z) => ({ zip: z.zip, place_id: z.place_id, city: z.city, state: z.state })) };
+}
+
 // Booking pages for the route picker, each with the people who can host it
 // (its host, its co-hosts and the members of its owner rotation), so the
 // picker offers an owner only the pages that owner is on.
@@ -953,6 +977,7 @@ export async function territoryRoutes(app: FastifyInstance) {
     territoryOps.unmatched(req.principal!, req.params.id, req.query));
 
   app.get<Id>('/v1/territory-maps/:id/geo', async (req) => geo(req.principal!, req.params.id));
+  app.get<{ Querystring: { lat?: string; lng?: string; step?: string } }>('/v1/territory-maps/zips-near', async (req) => zipsNear(req.principal!, req.query));
   app.get<{ Querystring: { lat?: string; lng?: string } }>('/v1/territory-maps/county-at', async (req) => countyAtPoint(req.principal!, req.query));
   app.post<Id & Body>('/v1/territory-maps/:id/within', { bodyLimit: 512 * 1024 }, async (req) => within(req.principal!, req.params.id, req.body ?? {}));
   app.post<Id>('/v1/territory-maps/:id/locate', async (req) => locate(req.principal!, req.params.id));

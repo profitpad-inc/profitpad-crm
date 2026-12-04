@@ -7,7 +7,7 @@ import {
   resolveMode, saveColorMode, systemPrefersDark, type ColorMode, type Mode, type Theme
 } from './theme';
 import { Loading } from '../components/Loading';
-import { setFavicon, setHomeScreenIcon } from '../components/Logo';
+import { setHomeScreenIcon } from '../components/Logo';
 
 // the portal's two palettes (Settings, Theme)
 export interface Themes { light: Theme; dark: Theme }
@@ -160,9 +160,8 @@ export function AppProvider({ me, onSignOut, children }: { me: Me; onSignOut: ()
     ]).finally(() => setReady(true));
   }, [reloadObjects, reloadNav, reloadCustomViews]);
 
-  // the tab icon follows the portal's logo, including the live preview in Settings, Theme
-  useEffect(() => setFavicon(logo), [logo]);
-  // the home screen icon follows the theme and logo in use when the page is added
+  // the home screen icon, which is also the tab icon, follows the theme and logo
+  // in use (including the live preview in Settings > Branding)
   useEffect(() => {
     const t = themes[mode];
     void setHomeScreenIcon(logo, t.sidebar_background, t.sidebar_text);

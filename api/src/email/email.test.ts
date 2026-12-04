@@ -108,8 +108,8 @@ test('Reply-To: the tracked address only while replies are on, else the default 
 });
 
 test('transactional emails get the CRM logo and the mailing address footer, no unsubscribe link', async () => {
-  const html = await transactionalLayout('<p>Hi</p>', { logoUrl: 'https://api.acme.com/icon-512.png', mailingAddress: '1 Main St\nTown' });
-  assert.match(html, /<img src="https:\/\/api\.acme\.com\/icon-512\.png"/);
+  const html = await transactionalLayout('<p>Hi</p>', { logoUrl: 'https://api.acme.com/email-logo.png', mailingAddress: '1 Main St\nTown' });
+  assert.match(html, /<img src="https:\/\/api\.acme\.com\/email-logo\.png"/);
   assert.match(html, /<p>Hi<\/p>/);
   assert.match(html, /1 Main St<br>Town/);
   assert.doesNotMatch(html, /Unsubscribe/);
