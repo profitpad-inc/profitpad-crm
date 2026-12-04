@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Lasso, LocateFixed, MapPinned } from 'lucide-react';
+import { Lasso, MapPinned } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { EmptyState } from '../components/settings';
@@ -21,7 +21,7 @@ import { confirmDialog } from '../components/confirm';
 //
 // Google names a clicked outline by place id, so the first click on a zip
 // also teaches the CRM that zip's place id (auth.zip_reference), which is
-// what colours it. Zips the CRM has a point for but no place id show as dots.
+// what colours it. Zips with no place id (no outline) are not drawn; they still route.
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type G = any;
@@ -38,8 +38,6 @@ export interface MapTerritory { id: number; name: string; color: string | null; 
 // country is some 33,000 zips, which drags. Ones a territory holds are coloured at any zoom.
 const ZIP_ZOOM = 8;
 const COUNTY_ZOOM = 5;
-// zips without an outline are drawn as dots, up to this many
-const MAX_DOTS = 3000;
 
 const PALETTE = ['#2563eb', '#dc2626', '#16a34a', '#d97706', '#7c3aed', '#0891b2', '#db2777', '#65a30d', '#ea580c', '#4f46e5', '#0d9488', '#b91c1c'];
 export const territoryColor = (t: { color: string | null }, index: number) => t.color || PALETTE[index % PALETTE.length];
@@ -442,11 +440,9 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
     x.zipLayer.style = geo.unit === 'zip' ? style(zipLines) : null;
     x.countyLayer.style = geo.unit === 'county' ? style(countyLines) : null;
 
+    // zips with no outline (often PO box zips) are not drawn: they still route leads
     for (const d of x.dots) d.setMap(null);
-    x.dots = geo.unit !== 'zip' ? [] : geo.zips.filter((z) => !z.place_id && z.lat !== null && z.lng !== null).slice(0, MAX_DOTS).map((z) => new x.google.maps.Marker({
-      map: x.map, position: { lat: z.lat, lng: z.lng }, clickable: false, title: z.zip,
-      icon: { path: x.google.maps.SymbolPath.CIRCLE, scale: String(z.territory_id) === active ? 6 : 5, fillColor: colorOf(z.territory_id), fillOpacity: 0.95, strokeColor: '#ffffff', strokeWeight: 1.5 }
-    }));
+    x.dots = [];
 
     // frame what is on the map, once, when it first loads (never again as zips are added)
     if (!x.fitted) {
@@ -670,17 +666,8 @@ export function TerritoryMap({ mapId, unit, territories, active, pin, canEdit = 
         )}
       </div>
 
-      {unit === 'zip' && geo && geo.unlocated > 0 && (
-        <p className="terr-foot muted small" aria-live="polite">
-          {finding !== null || (canLocate && toLocate > 0 && !outlineError)
-            ? <>Drawing zip outlines{finding !== null ? `, ${finding.toLocaleString()} left` : ''}. Until a zip has its outline it shows as a dot.</>
-            : outlineError
-              ? <>{plural(geo.unlocated, 'zip')} still {geo.unlocated === 1 ? 'shows' : 'show'} as a dot: {outlineError}{' '}
-                  <button className="btn small" type="button" onClick={() => setOutlineError(null)}><LocateFixed size={13} /> Try again</button></>
-              : toLocate > 0
-                ? <>{plural(geo.unlocated, 'zip')} on this map {geo.unlocated === 1 ? 'has' : 'have'} no outline yet, so {geo.unlocated === 1 ? 'it shows' : 'they show'} as a dot, or not at all.</>
-                : <>Google has no outline for {plural(geo.unlocated, 'zip')} on this map (often PO box zips), so {geo.unlocated === 1 ? 'it shows' : 'they show'} as a dot, or not at all. {geo.unlocated === 1 ? 'It still routes' : 'They still route'} leads.</>}
-        </p>
+      {unit === 'zip' && finding !== null && (
+        <p className="terr-foot muted small" aria-live="polite">Drawing zip outlines, {finding.toLocaleString()} left.</p>
       )}
     </div>
   );

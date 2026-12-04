@@ -48,6 +48,8 @@ interface TMap {
   reroute: Reroute; fill_address: boolean;
   territories: Territory[]; fallback: RouteOut[];
   warnings: { territory_id: number | null; track: string; message: string }[];
+  // written to records that go to Everywhere else
+  fallback_stamps?: Record<string, unknown>;
   zip_count: number; county_count: number; records_last_30_days: number; unmatched_last_30_days: number; last_record_at: string | null;
 }
 interface MapRow { id: number; name: string }
@@ -351,7 +353,7 @@ function MapTab({ m, busy, run, onChange, refresh }: { m: TMap; busy: boolean; r
                 {warningsFor(null).map((w, j) => <span key={j} className="terr-row-line rot-warn"><AlertTriangle size={12} aria-hidden /> {w.message}</span>)}
               </span>
             </div>
-            <button className="btn small ghost" type="button" disabled={busy} aria-label="Edit Everywhere else" title="Edit" onClick={() => setEditing('fallback')}><Pencil size={14} /></button>
+            <button className="btn small ghost" type="button" disabled={busy} aria-label="Edit Everywhere else" title="Edit" onClick={() => { setActive(''); setEditing('fallback'); }}><Pencil size={14} /></button>
           </div>
           {editing === null && <button className="btn terr-add" type="button" onClick={() => setEditing('new')}><Plus size={14} /> Add territory</button>}
         </aside>
@@ -381,7 +383,7 @@ function TerritoryEditor({ m, target, pickers, busy, run, onDone }: {
   const start = useMemo(() => ({
     name: t?.name ?? '',
     color: t?.color ?? '',
-    stamps: Object.entries(t?.stamps ?? {}).map(([k, v]) => ({ property: k, value: Array.isArray(v) ? v.join(';') : String(v) })),
+    stamps: Object.entries((target === 'fallback' ? m.fallback_stamps : t?.stamps) ?? {}).map(([k, v]) => ({ property: k, value: Array.isArray(v) ? v.join(';') : String(v) })),
     routes: Object.fromEntries(m.tracks.map((tr) => {
       const r = routes.find((x) => x.track === tr.key);
       const members = Object.fromEntries((r?.member_pages ?? []).filter((x) => x.booking_page_id).map((x) => [x.user_id, x.booking_page_id as string]));
@@ -399,8 +401,11 @@ function TerritoryEditor({ m, target, pickers, busy, run, onDone }: {
     const out = await run(async () => {
       let map = m;
       let tid: number | null = t?.id ?? null;
+      const stamps = Object.fromEntries(v.stamps.filter((s) => s.property && s.value.trim()).map((s) => [s.property, s.value.trim()]));
+      if (isFallback && norm(v.stamps) !== norm(start.stamps)) {
+        map = await api<TMap>('PATCH', `/v1/territory-maps/${m.id}`, { fallback_stamps: stamps });
+      }
       if (!isFallback) {
-        const stamps = Object.fromEntries(v.stamps.filter((s) => s.property && s.value.trim()).map((s) => [s.property, s.value.trim()]));
         const body = { name: v.name.trim(), color: v.color || null, stamps };
         if (tid === null) {
           map = await api<TMap>('POST', `/v1/territory-maps/${m.id}/territories`, body);
@@ -530,8 +535,9 @@ function TerritoryEditor({ m, target, pickers, busy, run, onDone }: {
           )}
         </SettingRow>
       ))}
-      {!isFallback && (
-        <SettingRow label="Also set" hint={`Values written to every ${one} routed here, such as a region.`}>
+      <SettingRow label="Also set" hint={isFallback
+          ? `Values written to every ${one} that goes to Everywhere else. A territory's own values win where both set the same property.`
+          : `Values written to every ${one} routed here, such as a region.`}>
           {v.stamps.map((s, i) => (
             <div key={i} className="field-row">
               <Select aria-label="Property" value={s.property} search placeholder="Property"
@@ -547,7 +553,6 @@ function TerritoryEditor({ m, target, pickers, busy, run, onDone }: {
           ))}
           <button className="btn small" type="button" onClick={() => setV({ ...v, stamps: [...v.stamps, { property: '', value: '' }] })}><Plus size={13} /> Add a value</button>
         </SettingRow>
-      )}
     </EditPanel>
   );
 }
@@ -603,7 +608,7 @@ function TryBox({ m, onPin }: { m: TMap; onPin: (p: { lat: number; lng: number }
                   {owner(t) ? <>The lead goes to <strong>{owner(t)}</strong></> : <span className="rot-warn">Nobody gets the lead</span>}
                   {t.matched && t.fallback && <span className="muted"> (from Everywhere else: the territory has nobody{out.tracks.length > 1 ? ' on this track' : ''})</span>}
                   {t.booking_page_id && (
-                    <>, and is offered <Link to={`/objects/booking_pages/${t.booking_page_id}`}>{t.booking_page_name || 'a booking page'}</Link>
+                    <>, and is offered <Link to={`/objects/booking_pages/${t.booking_page_id}`} target="_blank" rel="noreferrer">{t.booking_page_name || 'a booking page'}</Link>
                       {!t.booking_open && <span className="rot-warn"> (not published, so it is not shown)</span>}</>
                   )}
                   .
@@ -976,7 +981,7 @@ function Log({ m }: { m: TMap }) {
                     <td>
                       {x.owner_name ?? (x.owner ? `User ${x.owner}` : '')}
                       {x.owner_changed && <div className="rot-warn">Changed to {x.owner_changed.to_name ?? 'nobody'} {when(x.owner_changed.at)}</div>}
-                      {x.booking_page_id && <div className="muted">Offered <Link to={`/objects/booking_pages/${x.booking_page_id}`}>{x.booking_page_name || 'booking page'}</Link></div>}
+                      {x.booking_page_id && <div className="muted">Offered <Link to={`/objects/booking_pages/${x.booking_page_id}`} target="_blank" rel="noreferrer">{x.booking_page_name || 'booking page'}</Link></div>}
                     </td>
                     <td>{x.source === 'form' && x.source_id ? <Link to={`/objects/forms/${x.source_id}`}>{x.form_name || 'Form'}</Link> : LOG_SOURCE[x.source]}</td>
                   </tr>

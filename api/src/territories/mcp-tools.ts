@@ -98,6 +98,7 @@ export function registerTerritoryTools(server: McpServer, p: Principal): void {
       track_rules: rulesArg.optional(),
       reroute: rerouteArg.optional(),
       fill_address: z.boolean().optional(),
+      fallback_stamps: z.record(z.string(), z.unknown()).optional().describe('Values written to records that go to "Everywhere else" (no territory, or a territory with no route on the track), like a territory\'s stamps; a territory\'s own stamps win. {} clears them.'),
       unit: z.enum(['zip', 'county']).optional().describe('Only while the map has no zips or counties on it')
     }),
     annotations: write,

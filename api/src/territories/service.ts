@@ -54,6 +54,8 @@ export interface TerritoryMap {
   // route by the point of the record's street address, inside drawn shapes, before the zip
   useAddress: boolean;
   notifyUsers: string[];
+  // written to records that go to "Everywhere else"
+  fallbackStamps: Record<string, unknown>;
   territories: Territory[];
   routes: Route[];
 }
@@ -77,6 +79,7 @@ export async function loadMap(db: Db, id: string, lock = false): Promise<Territo
     id: Number(m.id), name: m.name, objectTypeId: m.object_type_id, keyProperty: m.key_property,
     tracks: m.tracks as Track[], trackProperty: m.track_property, trackRules: m.track_rules as TrackRule[],
     reroute: m.reroute, unit: m.unit === 'county' ? 'county' : 'zip', fillAddress: m.fill_address, useAddress: m.use_address === true, notifyUsers: m.notify_users ?? [],
+    fallbackStamps: m.fallback_stamps ?? {},
     territories: ts.map((t) => ({ id: Number(t.id), name: t.name, stamps: t.stamps ?? {}, color: t.color, position: t.position })),
     routes: rs.map((r) => ({
       id: Number(r.id), territoryId: r.territory_id === null ? null : Number(r.territory_id), track: r.track, userId: r.user_id,
@@ -325,8 +328,12 @@ export async function routeRecord(
     };
   };
 
-  // what is written with (or without) the owner: the territory's stamps, and city and state
-  const extras = { ...(found.territory?.stamps ?? {}), ...(await addressFill(client, map, obj, row, found.zip)) };
+  // what is written with (or without) the owner: Everywhere else's stamps when
+  // it is used, the territory's (which win), and city and state
+  const extras = {
+    ...(found.fallback || !found.territory ? map.fallbackStamps : {}), ...(found.territory?.stamps ?? {}),
+    ...(await addressFill(client, map, obj, row, found.zip))
+  };
   const write = async (properties: Record<string, unknown>): Promise<string | null> => {
     if (!Object.keys(properties).length) return null;
     await client.query('savepoint territory_route');

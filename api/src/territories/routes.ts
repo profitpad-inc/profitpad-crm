@@ -170,7 +170,7 @@ async function mapOut(db: Db, m: TerritoryMap) {
   return {
     id: m.id, name: m.name, unit: m.unit, object: obj.api_name, object_label: obj.label_plural, key_property: m.keyProperty,
     tracks: m.tracks, track_property: m.trackProperty, track_rules: m.trackRules, reroute: m.reroute, fill_address: m.fillAddress, use_address: m.useAddress,
-    notify_users: m.notifyUsers, territories, fallback, warnings,
+    notify_users: m.notifyUsers, territories, fallback, fallback_stamps: m.fallbackStamps, warnings,
     zip_count: counts.reduce((s, c) => s + c.n, 0), county_count: counties.length,
     records_last_30_days: stats[0].month, unmatched_last_30_days: stats[0].unmatched,
     last_record_at: stats[0].last_at ? new Date(stats[0].last_at).toISOString() : null
@@ -406,6 +406,10 @@ export const territoryOps = {
       if (b.fill_address !== undefined) {
         if (typeof b.fill_address !== 'boolean') throw badRequest('fill_address must be true or false', { field: 'fill_address' });
         set('fill_address', b.fill_address);
+      }
+      if (b.fallback_stamps !== undefined) {
+        const obj = await getObject(before.objectTypeId);
+        set('fallback_stamps', JSON.stringify(readStamps(b.fallback_stamps, obj, { keyProperty })));
       }
       if (b.notify_users !== undefined) {
         if (!Array.isArray(b.notify_users) || !b.notify_users.every((u) => typeof u === 'string' && USER_ID_RE.test(u))) throw badRequest('notify_users must be a list of user ids', { field: 'notify_users' });
@@ -750,7 +754,8 @@ export const territoryOps = {
         [r?.userId ?? null, r?.rotationId ?? null, r?.bookingPageId ?? null]);
       out.push({
         track: t.key, track_label: t.label, zip: found.zip, matched: found.matched, matched_by: found.matchedBy, territory_id: found.territory?.id ?? null,
-        territory: found.territory?.name ?? null, stamps: found.territory?.stamps ?? {}, fallback: found.fallback,
+        territory: found.territory?.name ?? null,
+        stamps: { ...(found.fallback || !found.territory ? map.fallbackStamps : {}), ...(found.territory?.stamps ?? {}) }, fallback: found.fallback,
         user_id: r?.userId ?? null, user_name: names[0].user_name, rotation_id: r?.rotationId ?? null, rotation_name: names[0].rotation_name,
         booking_page_id: r?.bookingPageId ?? null, booking_page_name: names[0].page_name,
         booking_open: (await bookingKey(pool, r?.bookingPageId ?? null)) !== null
