@@ -2,7 +2,7 @@ import { useCrumbLabel, useTrailBack } from '../lib/trail';
 import { friendlyDate } from '../lib/date-format';
 import { Fragment, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { Archive, ArrowDownLeft, ArrowRight, ArrowUpRight, AtSign, BellOff, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, EllipsisVertical, ExternalLink, File as FileIcon, History, Inbox, KeyRound, Link2, Lock, MapPin, MessageSquare, Mails, Paperclip, Pencil, Plus, Table2, Tag, Unlink, X } from 'lucide-react';
+import { Archive, ArrowDownLeft, ArrowRight, ArrowUpRight, AtSign, BellOff, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Ellipsis, EllipsisVertical, ExternalLink, File as FileIcon, History, Inbox, KeyRound, Link2, Lock, MapPin, MessageSquare, Mails, Paperclip, Pencil, Plus, Table2, Tag, Unlink, X } from 'lucide-react';
 import { fileInfo, formatBytes, uploadFile } from '../lib/files';
 import { api, ApiError, can, getAssociationLabels, getSchema, type AssociationLabel, type CrmRecord, type ObjectDef, type Property, type SearchResult } from '../lib/api';
 import { useApp } from '../lib/app-context';
@@ -51,6 +51,7 @@ import { loadCanSend, type SendStatus } from '../lib/mailbox';
 import { SnippetRecordProvider, TextArea } from '../lib/snippets';
 import { filterParam } from '../lib/filters';
 import { MentionText } from '../components/MentionText';
+import { avatarOf, parseAddresses, personLabel, shortLabel, readEmailHtml, trimEmailText, type Person } from '../lib/email-view';
 import { MENTION_TOKEN, encodeMentions, mentionsAsText, type MentionUser } from '../lib/text-complete';
 import { EmptyState, EmptyValue, StatusPill, TableSkeleton, type Tone } from '../components/settings';
 import { Select } from '../components/Select';
@@ -1826,7 +1827,19 @@ function plain(text: unknown): string {
   const stripped = text
     .replace(/<(style|script|head)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
     .replace(/<[^>]+>/g, ' ');
-  return decodeEntities(stripped).replace(/\s+/g, ' ').trim();
+  // invisible characters go first: newsletters pad their hidden preview text with
+  // "&nbsp;&zwnj;" over and over, and a zero-width character between the spaces
+  // kept them from collapsing into one (a long gap in the excerpt)
+  return decodeEntities(stripped).replace(/[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180E\u200B-\u200F\u202A-\u202E\u2060-\u2064\u206A-\u206F\u3164\uFEFF\uFFA0]/g, '').replace(/\s+/g, ' ').trim();
+}
+
+// An email's text for a one-line preview, without the quoted earlier conversation.
+function emailSnippet(body: unknown): string {
+  if (typeof body !== 'string' || !body.trim()) return '';
+  const text = /<[a-z][\s\S]*>/i.test(body) ? plain(readEmailHtml(body).trimmed) : plain(trimEmailText(body).trimmed);
+  // the stream sends a flattened excerpt, one line: cut at the reply header wherever it falls
+  const at = text.search(/\s(?:On\s[^]{4,200}?\swrote:|-{2,}\s*Original Message|From:\s[^]{1,200}?\sSent:)/i);
+  return at > 0 ? text.slice(0, at).trim() : text;
 }
 
 // &gt;, &amp;, &nbsp;, &#39; and the rest back to characters. The tags are
@@ -2336,6 +2349,16 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
     }
   }
 
+  // what an open thread's email cards need from the stream
+  const threadCards: ThreadCardProps = {
+    page: { object, id },
+    openedId: opened?.object === 'emails' ? opened.id : null,
+    onChanged: changed,
+    onCopyLink: (rid) => void copyLink('emails', rid),
+    highlightComment: params.get('comment'),
+    onCommentCount: (rid, n) => setCommentCounts((m) => ({ ...m, [`emails-${rid}`]: n }))
+  };
+
   const renderItem = ({ object: o, record: r, at, quoteResponse, text, signing }: StreamItem) => {
     const visit = o === 'page_views' ? visitById.get(r.id) : undefined;
     if (visit) return <VisitItem key={visit.id} visit={visit} />;
@@ -2400,7 +2423,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
       );
     }
     const title = o === 'emails' ? (p.subject as string) || 'Email' : o === 'notes' ? 'Note' : displayName(p, r.id);
-    const body = plain(o === 'tasks' ? p.body : p.body);
+    const body = o === 'emails' ? emailSnippet(p.body) : plain(p.body);
     const key = `${o}-${r.id}`;
     const open = openedKey === key;
     const toggle = () => go(open ? searchFor(tab, null) : searchFor(tab, o, r.id));
@@ -2448,7 +2471,8 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
                     <Mails size={12} strokeWidth={1.75} aria-hidden /> Thread ({threadSizes.get(threadOf(r))})
                   </button>
                 )}
-                {objectByName.get(o)?.label_singular}
+                {/* emails: dropped on phones, where the envelope icon and the direction already say it */}
+                <span className={o === 'emails' ? 'kind-email' : undefined}>{objectByName.get(o)?.label_singular}</span>
               </span>
             )}
             {at && <time className="ledger-time" dateTime={at}>{open ? when(at) : timeOf(at)}</time>}
@@ -2571,7 +2595,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
             <LedgerDay key={day} day={day}>
               {rows.map((g) => (g.rows.length === 1 && (threadSizes.get(g.thread) ?? 0) <= 1
                 ? renderItem(g.rows[0]!)
-                : <EmailThread key={`thread-${g.thread}`} threadId={g.thread} rows={g.rows} open={threadOpen(g.thread)} onToggle={() => toggleThread(g.thread)} renderItem={renderItem} />))}
+                : <EmailThread key={`thread-${g.thread}`} threadId={g.thread} rows={g.rows} open={threadOpen(g.thread)} onToggle={() => toggleThread(g.thread)} cards={threadCards} />))}
             </LedgerDay>
           )) : byDay(items, (x) => x.at).map(({ day, rows }) => (
             <LedgerDay key={day} day={day}>
@@ -2611,8 +2635,8 @@ function EmailDirection({ value }: { value: unknown }) {
   if (d !== 'inbound' && d !== 'outbound') return null;
   const Arrow = d === 'inbound' ? ArrowDownLeft : ArrowUpRight;
   return (
-    <span className={`email-direction ${d}`}>
-      <Arrow size={12} strokeWidth={2} aria-hidden /> {d === 'inbound' ? 'Incoming' : 'Outgoing'}
+    <span className={`email-direction ${d}`} title={d === 'inbound' ? 'Incoming' : 'Outgoing'}>
+      <Arrow size={12} strokeWidth={2} aria-hidden /> <span className="email-direction-text">{d === 'inbound' ? 'Incoming' : 'Outgoing'}</span>
     </span>
   );
 }
@@ -2661,11 +2685,22 @@ function ThreadIgnoreButton({ threadId, ignored: known, onChange }: { threadId: 
   );
 }
 
-// Several emails of one thread on the Emails tab: one entry with the newest
-// email's text; opened, every email of the thread here, oldest first, each
-// opening as usual, then the thread's emails associated elsewhere only.
-function EmailThread<T extends { record: CrmRecord; at: string }>({ threadId, rows, open, onToggle, renderItem }: {
-  threadId: string; rows: T[]; open: boolean; onToggle: () => void; renderItem: (row: T) => ReactNode;
+// Several emails of one thread on the Emails tab, like Gmail: one entry with
+// the newest email's subject, direction and text and a count; opened, the
+// thread's emails as a stack of cards, oldest at the top, the newest (or the
+// one a link opened) expanded, the others one line each. More than four:
+// the first, an "N older messages" bar, the last two. Then the thread's
+// emails associated elsewhere only.
+interface ThreadCardProps {
+  page: { object: string; id: string };
+  openedId: string | null;
+  onChanged: () => Promise<void>;
+  onCopyLink: (id: string) => void;
+  highlightComment: string | null;
+  onCommentCount: (id: string, n: number) => void;
+}
+function EmailThread<T extends { record: CrmRecord; at: string }>({ threadId, rows, open, onToggle, cards }: {
+  threadId: string; rows: T[]; open: boolean; onToggle: () => void; cards: ThreadCardProps;
 }) {
   const [all, setAll] = useState<{ ignored: boolean; results: ThreadEmail[] } | null>(null);
   useEffect(() => {
@@ -2679,10 +2714,32 @@ function EmailThread<T extends { record: CrmRecord; at: string }>({ threadId, ro
   const latest = rows[0]!;
   const oldest = rows[rows.length - 1]!;
   const subject = stripReplyPrefix(String(oldest.record.properties.subject ?? latest.record.properties.subject ?? '')) || 'Email thread';
-  const people = [...new Set(rows.map((x) => senderName(x.record.properties.from_address)).filter(Boolean))];
+  // who wrote in the thread, oldest first
+  const people = [...new Set([...rows].reverse().map((x) => senderName(x.record.properties.from_address)).filter(Boolean))];
   const here = new Set(rows.map((x) => x.record.id));
   const elsewhere = (all?.results ?? []).filter((e) => !here.has(e.id));
-  const snippet = plain(latest.record.properties.body);
+  const snippet = emailSnippet(latest.record.properties.body);
+
+  // which cards are expanded and which show their "to ... ⌄" box
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set([latest.record.id]));
+  const [details, setDetails] = useState<Set<string>>(new Set());
+  const [unfolded, setUnfolded] = useState(false);
+  // a new email in the thread opens, as Gmail shows the newest
+  useEffect(() => { setExpanded((s) => (s.has(latest.record.id) ? s : new Set(s).add(latest.record.id))); }, [latest.record.id]);
+  // an email a link opened is expanded and in view
+  const { openedId } = cards;
+  const openedHere = !!openedId && here.has(openedId);
+  useEffect(() => {
+    if (!openedHere || !openedId) return;
+    setExpanded((s) => (s.has(openedId) ? s : new Set(s).add(openedId)));
+    setUnfolded(true);
+  }, [openedHere, openedId]);
+  const flip = (set: React.Dispatch<React.SetStateAction<Set<string>>>, rid: string) =>
+    set((s) => { const n = new Set(s); if (n.has(rid)) n.delete(rid); else n.add(rid); return n; });
+
+  const ordered = [...rows].reverse();
+  const folded = !unfolded && ordered.length > 4;
+  const shown: (T | 'fold')[] = folded ? [ordered[0]!, 'fold', ...ordered.slice(-2)] : ordered;
   return (
     <div id={`thread-${threadId}`} className={`activity-item email-thread${open ? ' open' : ''}`}
       onClick={open ? undefined : () => { if (!window.getSelection()?.toString()) onToggle(); }}>
@@ -2692,18 +2749,25 @@ function EmailThread<T extends { record: CrmRecord; at: string }>({ threadId, ro
           <button className="activity-toggle" aria-expanded={open} onClick={(e) => { e.stopPropagation(); onToggle(); }}>
             <ChevronRight size={14} className="activity-chevron" aria-hidden="true" />
             <strong>{subject}</strong>
+            <span className="email-thread-count" title={`${rows.length} emails in this thread`}>{rows.length}</span>
           </button>
+          {!open && <EmailDirection value={latest.record.properties.direction} />}
           {open && all ? (
             <span className="activity-actions push-right"><ThreadIgnoreButton threadId={threadId} ignored={all.ignored} onChange={(ignored) => setAll((a) => (a ? { ...a, ignored } : a))} /></span>
-          ) : (
-            <span className="activity-kind push-right">{rows.length} emails</span>
-          )}
+          ) : <span className="push-right" />}
           <time className="ledger-time" dateTime={latest.at}>{timeOf(latest.at)}</time>
         </div>
-        {people.length > 0 && <div className="small muted email-thread-people">{people.slice(0, 4).join(', ')}{people.length > 4 ? ` and ${people.length - 4} more` : ''}</div>}
+        {!open && people.length > 0 && <div className="small muted email-thread-people">{people.slice(0, 4).join(', ')}{people.length > 4 ? ` and ${people.length - 4} more` : ''}</div>}
         {open ? (
           <div className="email-thread-items" onClick={(e) => e.stopPropagation()}>
-            {[...rows].reverse().map((x) => renderItem(x))}
+            {shown.map((x) => (x === 'fold' ? (
+              <button key="fold" type="button" className="email-thread-fold" onClick={() => setUnfolded(true)}>
+                <span>{ordered.length - 3} older messages</span>
+              </button>
+            ) : (
+              <EmailCard key={x.record.id} record={x.record} at={x.at} expanded={expanded.has(x.record.id)} detailsOpen={details.has(x.record.id)}
+                onToggle={() => flip(setExpanded, x.record.id)} onDetails={() => flip(setDetails, x.record.id)} {...cards} />
+            )))}
             {elsewhere.length > 0 && (
               <div className="email-thread-elsewhere">
                 <div className="small muted">Also in this thread, associated with other records:</div>
@@ -2721,6 +2785,111 @@ function EmailThread<T extends { record: CrmRecord; at: string }>({ threadId, ro
           snippet && <div className="activity-text">{snippet.length > 300 ? `${snippet.slice(0, 300)}…` : snippet}</div>
         )}
       </div>
+    </div>
+  );
+}
+
+// A date on a thread's card: "Dec 4, 2:15 PM" (the year too when it is not this one)
+const cardDate = (iso: string) => {
+  const d = localDate(iso);
+  return d.toLocaleString(undefined, { month: 'short', day: 'numeric', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}), hour: 'numeric', minute: '2-digit' });
+};
+
+function EmailAvatar({ label }: { label: string }) {
+  const { letter, color } = avatarOf(label);
+  return <span className="email-avatar" style={{ background: color }} aria-hidden>{letter}</span>;
+}
+
+// An opened email's sender line, like Gmail: avatar, sender (in a thread's
+// card a click collapses it) and "to Dave, Kim ⌄", which opens EmailPeopleBox.
+function EmailPeopleHead({ record: r, detailsOpen, onDetails, onCollapse, tools }: {
+  record: CrmRecord; detailsOpen: boolean; onDetails: () => void; onCollapse?: () => void; tools?: ReactNode;
+}) {
+  const p = r.properties;
+  const from = parseAddresses(p.from_address)[0] ?? null;
+  const fromLabel = from ? personLabel(from) : 'Unknown sender';
+  const toLine = [...parseAddresses(p.to_addresses), ...parseAddresses(p.cc_addresses)].map(shortLabel);
+  return (
+    <div className={`email-card-head${tools ? '' : ' no-tools'}`}>
+      <EmailAvatar label={fromLabel} />
+      {onCollapse ? (
+        <button type="button" className="email-card-from" aria-expanded onClick={onCollapse} title="Collapse">
+          <strong>{fromLabel}</strong>
+        </button>
+      ) : <span className="email-card-from"><strong>{fromLabel}</strong></span>}
+      {tools}
+      <button type="button" className="email-card-to" aria-expanded={detailsOpen} onClick={(e) => { e.stopPropagation(); onDetails(); }}>
+        <span>to {toLine.length ? toLine.join(', ') : 'no one'}</span>
+        <ChevronDown size={14} className={`email-card-caret${detailsOpen ? ' up' : ''}`} aria-hidden />
+      </button>
+    </div>
+  );
+}
+
+// The box "to ... ⌄" opens: From, To and Cc (name and address on a line each) and Date.
+function EmailPeopleBox({ record: r, at }: { record: CrmRecord; at: string | null }) {
+  const p = r.properties;
+  const from = parseAddresses(p.from_address)[0] ?? null;
+  const personRows = (label: string, list: Person[]) => list.length > 0 && (
+    <div>
+      <dt>{label}</dt>
+      <dd>{list.map((x, i) => (
+        <span key={i} className="email-person">{x.name && <strong>{x.name}</strong>}<span className="muted">{x.name ? ` <${x.email}>` : x.email}</span></span>
+      ))}</dd>
+    </div>
+  );
+  return (
+    <dl className="email-card-people">
+      {personRows('From', from ? [from] : [])}
+      {personRows('To', parseAddresses(p.to_addresses))}
+      {personRows('Cc', parseAddresses(p.cc_addresses))}
+      {at && <div><dt>Date</dt><dd>{when(at)}</dd></div>}
+    </dl>
+  );
+}
+
+// One email of an open thread. Collapsed: avatar, sender, date and a line of
+// its text. Expanded: the sender line (a click collapses it), "to ... ⌄"
+// (its From, To, Cc and Date box), the body with the quote behind "•••",
+// then the email's comments and associations as anywhere else.
+function EmailCard({ record: r, at, expanded, detailsOpen, onToggle, onDetails, page, openedId, onChanged, onCopyLink, highlightComment, onCommentCount }: {
+  record: CrmRecord; at: string; expanded: boolean; detailsOpen: boolean; onToggle: () => void; onDetails: () => void;
+} & ThreadCardProps) {
+  const p = r.properties;
+  const from = parseAddresses(p.from_address)[0] ?? null;
+  const fromLabel = from ? personLabel(from) : 'Unknown sender';
+  const preview = emailSnippet(p.body);
+  const key = `emails-${r.id}`;
+  if (!expanded) {
+    return (
+      <div id={`activity-${key}`} className="email-card">
+        <button type="button" className="email-card-row" aria-expanded={false} onClick={onToggle}>
+          <EmailAvatar label={fromLabel} />
+          <span className="email-card-main">
+            <span className="email-card-top">
+              <strong>{fromLabel}</strong>
+              {at && <time dateTime={at}>{cardDate(at)}</time>}
+            </span>
+            <span className="email-card-preview">{preview || 'No body'}</span>
+          </span>
+        </button>
+      </div>
+    );
+  }
+  const box = detailsOpen ? <EmailPeopleBox record={r} at={at} /> : null;
+  return (
+    <div id={`activity-${key}`} className={`email-card open${openedId === r.id ? ' linked' : ''}`}>
+      <EmailPeopleHead record={r} detailsOpen={detailsOpen} onDetails={onDetails} onCollapse={onToggle} tools={(
+        <span className="email-card-tools">
+          <EmailDirection value={p.direction} />
+          {at && <time dateTime={at}>{cardDate(at)}</time>}
+          <button className="btn small icon-only email-card-copy" onClick={() => onCopyLink(r.id)} aria-label="Copy link" title="Copy link"><Link2 size={14} /></button>
+          <Link className="btn small icon-only" to={`/objects/emails/${r.id}`} aria-label="Open email" title="Open email"><ArrowRight size={14} /></Link>
+        </span>
+      )} />
+      {EMAIL_SEND_STATES.includes(String(p.status)) && <EmailSendState emailId={r.id} status={String(p.status)} scheduledAt={p.scheduled_at as string | null} onChanged={onChanged} />}
+      <ActivityExpanded object="emails" id={r.id} initial={r} page={page} onPageAssociationChanged={onChanged}
+        onCommentCount={(n) => onCommentCount(r.id, n)} highlightComment={openedId === r.id ? highlightComment : null} card={{ details: box }} />
     </div>
   );
 }
@@ -2858,6 +3027,8 @@ function EmailSendState({ emailId, status, scheduledAt, onChanged }: { emailId: 
 }
 
 const DETAIL_SKIP = new Set(['name', 'subject', 'body', 'summary', 'submission_values', 'created_at']);
+// an email card's header already shows these (EmailCard)
+const CARD_HEAD = new Set(['from_address', 'to_addresses', 'cc_addresses', 'sent_at', 'direction', 'thread_id']);
 // fields an activity card leaves out when they are empty (a form without routing)
 const HIDE_WHEN_EMPTY = new Set(['routed_territory', 'routed_owner', 'routed_booking_page_id']);
 
@@ -2878,34 +3049,97 @@ function BookingPageLink({ id }: { id: string }) {
 // Email and note bodies are HTML from outside: render them in a sandboxed
 // frame with scripts, forms and plugins off. allow-same-origin (without
 // allow-scripts) only lets this page read the frame's height.
-function HtmlBody({ html }: { html: string }) {
+function HtmlBody({ html, email = false }: { html: string; email?: boolean }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(80);
+  // an email's quoted reply is hidden behind "•••", as in Gmail
+  const read = useMemo(() => (email ? readEmailHtml(html) : null), [email, html]);
+  const [showQuote, setShowQuote] = useState(false);
+  const shown = read ? (showQuote ? read.full : read.trimmed) : html;
   const fit = () => {
     const doc = frame.current?.contentDocument;
-    // capped at 500px in the stream; a longer body scrolls inside the frame
-    if (doc) setHeight(Math.min(500, Math.max(40, doc.documentElement.scrollHeight)));
+    if (!doc?.body) return;
+    // the content's own height (the page's scrollHeight never drops below the
+    // frame's current height, so the frame could grow but never shrink back
+    // when "•••" hides the quote again); capped at 500px in the stream, a
+    // longer body scrolls inside the frame
+    const body = doc.body;
+    const content = Math.ceil(body.getBoundingClientRect().bottom + (parseFloat(doc.defaultView?.getComputedStyle(body).marginBottom ?? '0') || 0));
+    setHeight(Math.min(500, Math.max(40, content)));
+  };
+  const loaded = () => {
+    fit();
+    // pictures load after the frame does: fit again as each one arrives
+    frame.current?.contentDocument?.querySelectorAll('img').forEach((img) => { if (!img.complete) img.addEventListener('load', fit, { once: true }); });
   };
   // a whole document (a campaign email as sent) is shown as it is, with links
   // still opening in a new tab; a fragment gets the reading styles
-  const whole = /^\s*(<!doctype|<html)/i.test(html);
+  const whole = /^\s*(<!doctype|<html)/i.test(shown);
   const doc = whole
-    ? (/<head\b[^>]*>/i.test(html) ? html.replace(/<head\b[^>]*>/i, (m) => `${m}<base target="_blank">`) : `<base target="_blank">${html}`)
+    ? (/<head\b[^>]*>/i.test(shown) ? shown.replace(/<head\b[^>]*>/i, (m) => `${m}<base target="_blank">`) : `<base target="_blank">${shown}`)
     : `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"><style>
     html, body { margin: 0; } body { padding: 14px 16px; font: 14px/1.55 Inter, system-ui, sans-serif; color: #1f2328; background: #fff; overflow-wrap: anywhere; }
     img { max-width: 100%; height: auto; } table { max-width: 100%; } pre { white-space: pre-wrap; }
-  </style></head><body>${html}</body></html>`;
+  </style></head><body>${shown}</body></html>`;
   return (
-    <iframe ref={frame} className="activity-html" title="Message body" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
-      srcDoc={doc} style={{ height }} onLoad={fit} />
+    <>
+      {read && read.missingImages > 0 && (
+        <div className="email-missing-images small muted">
+          {read.missingImages === 1 ? '1 inline picture was not synced and is left out.' : `${read.missingImages} inline pictures were not synced and are left out.`}
+        </div>
+      )}
+      {read?.cut ? (
+        // "•••" sits inside the message's white box, under the text, as in Gmail
+        <div className="activity-html activity-html-box">
+          <iframe ref={frame} title="Message body" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+            srcDoc={doc} style={{ height }} onLoad={loaded} />
+          <QuoteToggle open={showQuote} onToggle={() => setShowQuote((v) => !v)} />
+        </div>
+      ) : (
+        <iframe ref={frame} className="activity-html" title="Message body" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+          srcDoc={doc} style={{ height }} onLoad={loaded} />
+      )}
+    </>
+  );
+}
+
+// Gmail's "show trimmed content": a small pill under the body.
+function QuoteToggle({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  return (
+    <button type="button" className="email-quote-toggle" aria-expanded={open} onClick={(e) => { e.stopPropagation(); onToggle(); }}
+      title={open ? 'Hide the quoted text' : 'Show the quoted text'} aria-label={open ? 'Hide the quoted text' : 'Show the quoted text'}>
+      <Ellipsis size={16} aria-hidden />
+    </button>
+  );
+}
+
+// A plain-text email body with its quoted reply behind "•••".
+function PlainEmailText({ text, editable, onEdit }: { text: string; editable: boolean; onEdit: () => void }) {
+  const { trimmed, cut } = useMemo(() => trimEmailText(text), [text]);
+  const [showQuote, setShowQuote] = useState(false);
+  const shown = cut && !showQuote ? trimmed : text;
+  return (
+    <>
+      {editable ? (
+        <div className="activity-plain editable" role="button" tabIndex={0} title="Click to edit"
+          onClick={() => { if (!window.getSelection()?.toString()) onEdit(); }}
+          onKeyDown={(e) => { if (e.key === 'Enter' && e.target === e.currentTarget) { e.preventDefault(); onEdit(); } }}>
+          <MentionText text={shown} />
+        </div>
+      ) : <div className="activity-plain"><MentionText text={shown} /></div>}
+      {cut && <QuoteToggle open={showQuote} onToggle={() => setShowQuote((v) => !v)} />}
+    </>
   );
 }
 
 // An activity opened in place in the stream: the whole body, its fields and
 // what it is associated with.
-function ActivityExpanded({ object, id, initial, page, onPageAssociationChanged, onCommentCount, highlightComment, restricted = false }: {
+function ActivityExpanded({ object, id, initial, page, onPageAssociationChanged, onCommentCount, highlightComment, restricted = false, card }: {
   object: string; id: string; initial: CrmRecord; page: { object: string; id: string }; onPageAssociationChanged: () => Promise<void>;
   onCommentCount?: (n: number) => void; highlightComment?: string | null;
+  // an email card in a thread (EmailCard): its fields go in the card's
+  // "to ... ⌄" box, shown only while that is open, under the card's own people lines
+  card?: { details: ReactNode | null };
   // opened through an @mention (MentionedOnly): no associations with other records
   restricted?: boolean;
 }) {
@@ -2932,8 +3166,14 @@ function ActivityExpanded({ object, id, initial, page, onPageAssociationChanged,
 
   const p = record.properties;
   const body = typeof p.body === 'string' ? p.body.trim() : '';
+  // an email opened on its own (not a thread's card) gets the same sender
+  // line and "to ... ⌄" box as a card; its fields move into that box
+  const ownHead = object === 'emails' && !card;
+  const [peopleOpen, setPeopleOpen] = useState(false);
+  const details = card ? card.details : ownHead && peopleOpen ? <EmailPeopleBox record={record} at={activityTime('emails', record) || null} /> : null;
+  const boxed = !!card || ownHead;
   const fields = (ACTIVITY_PROPS[object] ?? [])
-    .filter((name) => !DETAIL_SKIP.has(name))
+    .filter((name) => !DETAIL_SKIP.has(name) && !(boxed && CARD_HEAD.has(name)))
     .map((name) => props.find((x) => x.api_name === name))
     .filter((x): x is Property => !!x);
   const empty = (v: unknown) => v === null || v === undefined || v === '' || (Array.isArray(v) && v.length === 0);
@@ -2957,8 +3197,22 @@ function ActivityExpanded({ object, id, initial, page, onPageAssociationChanged,
     await onPageAssociationChanged();
   }
 
+  const fieldList = fields.length > 0 && (
+    <dl className="activity-fields">
+      {fields.filter((f) => !(HIDE_WHEN_EMPTY.has(f.api_name) && empty(p[f.api_name])) && !(boxed && empty(p[f.api_name]))).map((f) => (
+        <div key={f.api_name}>
+          <dt>{f.label}</dt>
+          <dd>{empty(p[f.api_name]) ? <EmptyValue />
+            : f.api_name === 'routed_booking_page_id' && typeof p[f.api_name] === 'string' ? <BookingPageLink id={p[f.api_name] as string} />
+            : displayValue(f, p[f.api_name])}</dd>
+        </div>
+      ))}
+    </dl>
+  );
   return (
     <div className="activity-expanded">
+      {ownHead && <EmailPeopleHead record={record} detailsOpen={peopleOpen} onDetails={() => setPeopleOpen((v) => !v)} />}
+      {details && <div className="email-card-details" onClick={(e) => e.stopPropagation()}>{details}{fieldList}</div>}
       {error && <div className="error">{error}</div>}
       {object === 'form_submissions' ? (
         <Answers record={record} />
@@ -2966,7 +3220,8 @@ function ActivityExpanded({ object, id, initial, page, onPageAssociationChanged,
         <BodyEditor initial={body} mentions={object === 'notes'} placeholder={object === 'calls' ? 'Call notes…' : object === 'notes' ? 'Write a note…' : 'Notes…'}
           onSave={saveBody} onCancel={() => setEditing(false)} />
       ) : body ? (
-        isHtmlBody ? <HtmlBody html={showAttachments ? body.replace(ATTACHMENTS_LINE, '') : mentionsAsText(body)} />
+        isHtmlBody ? <HtmlBody email={object === 'emails'} html={showAttachments ? body.replace(ATTACHMENTS_LINE, '') : mentionsAsText(body)} />
+          : object === 'emails' ? <PlainEmailText text={body} editable={bodyEditable} onEdit={() => setEditing(true)} />
           : bodyEditable ? (
             <div className="activity-plain editable" role="button" tabIndex={0} title="Click to edit"
               onClick={() => { if (!window.getSelection()?.toString()) setEditing(true); }}
@@ -2983,18 +3238,7 @@ function ActivityExpanded({ object, id, initial, page, onPageAssociationChanged,
         <LoggedAttachments emailId={id} onFetched={async () => { setAssociationsKey((n) => n + 1); await onPageAssociationChanged(); }} />
       )}
       {object === 'emails' && !showAttachments && !restricted && <EmailFiles emailId={id} reloadKey={associationsKey} />}
-      {fields.length > 0 && (
-        <dl className="activity-fields">
-          {fields.filter((f) => !(HIDE_WHEN_EMPTY.has(f.api_name) && empty(p[f.api_name]))).map((f) => (
-            <div key={f.api_name}>
-              <dt>{f.label}</dt>
-              <dd>{empty(p[f.api_name]) ? <EmptyValue />
-                : f.api_name === 'routed_booking_page_id' && typeof p[f.api_name] === 'string' ? <BookingPageLink id={p[f.api_name] as string} />
-                : displayValue(f, p[f.api_name])}</dd>
-            </div>
-          ))}
-        </dl>
-      )}
+      {!boxed && fieldList}
       {COMMENT_TARGETS.includes(object) && (
         <Comments object={object} id={id} readOnly={record.record_status === 'archived'} onCount={onCommentCount} highlight={highlightComment} />
       )}

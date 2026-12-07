@@ -71,6 +71,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Native Gmail and Outlook (Google Workspace and Microsoft 365) integration
 - Write and send email from record pages as yourself or from shared mailboxes, with aliases, scheduling, attachments and templates
 - Automatic logging of email exchanged with contacts, grouped into threads
+- Gmail-style threads on the Emails tab: a count after the subject, the email cards oldest to newest with the newest open, older messages folded, a "to ... ⌄" box with From, To, Cc and Date, and quoted replies hidden behind "•••"
 - Email signatures
 - Email templates
 - Email campaigns through Postmark: multi-step, A/B variants, test sends, audience counts, tracking

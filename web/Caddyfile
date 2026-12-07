@@ -110,7 +110,32 @@ http://web {
 	}
 
 	@api path /v1/* /oauth/* /mcp /mcp/* /files/* /docs /docs/* /health /health/* /.well-known/oauth-*
-	header @api X-Robots-Tag "noindex, nofollow, noarchive"
+
+	# Search engines: nothing on a CRM belongs in an index (sign-in page, app,
+	# API, files, quotes, forms, invoices) except published landing pages at
+	# /p/page/<slug>, which carry their own title and description tags. Drafts
+	# (?draft=1) and preview links (?preview=<token>) stay out too. Done with a
+	# header rather than a disallow-all robots.txt: a crawler blocked by
+	# robots.txt never sees noindex, so pages it already knows stay listed.
+	@noindex {
+		not {
+			path_regexp ^/p/page/[a-z0-9][a-z0-9-]{1,58}[a-z0-9]/?$
+			not query draft=*
+			not query preview=*
+		}
+	}
+	header @noindex X-Robots-Tag "noindex, nofollow, noarchive"
+
+	# a real robots.txt (the app's HTML otherwise): crawling stays allowed so
+	# the header above is seen
+	handle /robots.txt {
+		header Content-Type "text/plain; charset=utf-8"
+		header Cache-Control "public, max-age=3600"
+		respond <<TXT
+			User-agent: *
+			Allow: /
+			TXT 200
+	}
 
 	# upload chunks (8 MB each)
 	@chunk path_regexp ^/v1/files/[0-9a-f]{10}/content$
