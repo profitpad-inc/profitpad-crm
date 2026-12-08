@@ -115,7 +115,8 @@ const ROLE_PERMISSIONS: { key: RolePermission; label: string; hint: string }[] =
   { key: 'integrations', label: 'Integrations', hint: 'Embed domains, webhooks, mailboxes, meetings, notification emails, payments, email, card scanner and address autocomplete.' },
   { key: 'api_keys', label: 'API keys', hint: 'Create, rotate and revoke API keys.' },
   { key: 'security_log', label: 'Security log', hint: 'See sign-ins, key and role changes, and exports.' },
-  { key: 'owner_rotations', label: 'Owner rotations', hint: 'Create and change owner rotations (who gets new records, time off, boosts, shares, pause) and see their log and report. Connected apps such as Claude can be given this one.' }
+  { key: 'owner_rotations', label: 'Owner rotations', hint: 'Create and change owner rotations (who gets new records, time off, boosts, shares, pause) and see their log and report. Connected apps such as Claude can be given this one.' },
+  { key: 'views', label: 'Views', hint: 'Create, change, publish and archive custom views, and build them with Claude. Everyone opens the views their audience allows. A view runs with the access of whoever opens it, so give this only to people you trust with everyone\'s data.' }
 ];
 
 // header checkbox that ticks or clears a whole column; shows a dash when only some rows are ticked
@@ -544,7 +545,9 @@ const draftOf = (r: Role): RoleDraft => ({
 const samePermissions = (a: RolePermission[], b: RolePermission[]) => a.length === b.length && a.every((x) => b.includes(x));
 
 export function RoleSettings() {
-  const { me, objects } = useApp();
+  const { me, objects: allObjects } = useApp();
+  // Views follow the Views permission below, not object access
+  const objects = allObjects.filter((o) => o.api_name !== 'views');
   const { roles, users, loaded, error, setError, reloadRoles } = useAccessData();
   const [selected, setSelected] = useState<string | null>(null);
   const [draft, setDraft] = useState<RoleDraft>(EMPTY_DRAFT);

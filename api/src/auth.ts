@@ -25,7 +25,7 @@ export interface ObjectPermission {
 
 // What a role may do besides objects (auth.roles.permissions). Super Admins
 // can do all of it.
-export const ROLE_PERMISSIONS = ['api_keys', 'integrations', 'users', 'roles', 'import', 'export', 'properties', 'security_log', 'owner_rotations'] as const;
+export const ROLE_PERMISSIONS = ['api_keys', 'integrations', 'users', 'roles', 'import', 'export', 'properties', 'security_log', 'owner_rotations', 'views'] as const;
 export type RolePermission = (typeof ROLE_PERMISSIONS)[number];
 
 // A role's sharing rule (migration 0012): records of `anchor` matching
@@ -397,6 +397,13 @@ async function loadPermissions(db: Db, userId: string): Promise<Permissions | nu
     });
   }
 
+  // View records (pc_0055: code, queries, audience) follow the Views
+  // permission, not object access (migration 0205): with it, all of them;
+  // without it, none. Opening views goes by their audience (api/src/views.ts).
+  objects.set('pc_0055', granted.has('views')
+    ? { read: true, create: true, edit: true, delete: true, readAll: true, editAll: true, deleteAll: true }
+    : NO_OBJECT_ACCESS);
+
   const propertyAccess = await loadPropertyAccess(db, roleIds);
 
   let teamUserIds: string[] = [userId];
@@ -494,7 +501,7 @@ const ONLY_FOR_ADMIN_APPS = new Set<RolePermission>(['integrations', 'properties
 
 const PERMISSION_LABELS: Record<RolePermission, string> = {
   api_keys: 'API keys', integrations: 'Integrations', users: 'Users', roles: 'Roles',
-  import: 'Import', export: 'Export', properties: 'Properties', security_log: 'Security log', owner_rotations: 'Owner rotations'
+  import: 'Import', export: 'Export', properties: 'Properties', security_log: 'Security log', owner_rotations: 'Owner rotations', views: 'Views'
 };
 
 // Whether the caller has a role permission. Super Admins have them all.

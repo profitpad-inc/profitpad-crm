@@ -4,7 +4,7 @@ import { badRequest } from '../errors.js';
 import { requireScope } from '../auth.js';
 import { ICON_NAMES } from '../icons.js';
 import {
-  allowWrites, canEditViews, createView, getViewSettings, listViewErrors, listViews, loadView, logViewErrors, openView, parseQueries, publishView, revertDraft, runQuery, runViewQuery,
+  allowWrites, canEditViews, requireViewEdit, createView, getViewSettings, listViewErrors, listViews, loadView, logViewErrors, openView, parseQueries, publishView, revertDraft, runQuery, runViewQuery,
   saveDraft, setViewSetting, viewOut, writesAllowed, type DraftInput
 } from '../views.js';
 
@@ -59,9 +59,9 @@ export async function viewRoutes(app: FastifyInstance) {
     }
   );
 
-  // The source and queries, draft and published (admins).
+  // The source and queries, draft and published (those who edit views).
   app.get<{ Params: SlugParams }>('/v1/views/:slug/code', async (req) => {
-    requireScope(req.principal!, 'schema');
+    requireViewEdit(req.principal!);
     return viewOut(await loadView(pool, req.params.slug));
   });
 
@@ -105,7 +105,7 @@ export async function viewRoutes(app: FastifyInstance) {
     return logViewErrors(p, req.params.slug, isDraft(req.query), req.body?.errors);
   });
 
-  // The reported errors (admins). Default: the draft's, since it was last saved.
+  // The reported errors (those who edit views). Default: the draft's, since it was last saved.
   app.get<{ Params: SlugParams; Querystring: { published?: string; since?: string; all?: string; limit?: string } }>(
     '/v1/views/:slug/errors',
     async (req) => {
@@ -123,7 +123,7 @@ export async function viewRoutes(app: FastifyInstance) {
   // building views). At most 50 rows.
   app.post<{ Body: { sql?: string; params?: unknown; values?: Record<string, unknown> } }>('/v1/views/try-query', async (req) => {
     const p = req.principal!;
-    requireScope(p, 'schema');
+    requireViewEdit(p);
     if (typeof req.body?.sql !== 'string') throw badRequest('sql is required');
     const spec = parseQueries({ try: { sql: req.body.sql, params: req.body.params ?? {} } }).try;
     return runQuery(p, 'try', spec, req.body.values ?? {}, 50);

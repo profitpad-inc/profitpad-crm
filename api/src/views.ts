@@ -4,7 +4,7 @@ import { transform } from 'sucrase';
 import type pg from 'pg';
 import { pool, withTx, type Db } from './db.js';
 import { ApiError, badRequest, forbidden, notFound } from './errors.js';
-import { propertyAccess, requireObjectPermission, requireScope, type Principal } from './auth.js';
+import { hasPermission, propertyAccess, requireObjectPermission, type Principal } from './auth.js';
 import { getProperty, getRegistry } from './registry.js';
 import { createRecord, onWrite, SLUG_RE } from './records.js';
 import { findIcons, ICON_NAMES } from './icons.js';
@@ -402,15 +402,21 @@ export async function listViews(p: Principal): Promise<ViewRow[]> {
 }
 
 const isAdmin = (p: Principal) => p.permissions === null;
-export const canEditViews = (p: Principal) => p.scopes.has('admin') || p.scopes.has('schema');
+// Creating, changing, publishing and archiving views: the schema scope (Super
+// Admins in the UI, admin keys and MCP connections), or a role with the Views
+// permission (migration 0205), which connected apps get too.
+export const canEditViews = (p: Principal) => p.scopes.has('admin') || p.scopes.has('schema') || hasPermission(p, 'views');
+export function requireViewEdit(p: Principal): void {
+  if (!canEditViews(p)) throw forbidden('this needs the Views permission');
+}
 
-// Drafts need the schema scope (admins in the UI, admin MCP connections);
-// a published view is open to admins, or to everyone when its audience says so.
+// Drafts are for those who edit views; a published view is open to them and
+// Super Admins, or to everyone when its audience says so.
 export function canOpen(p: Principal, v: ViewRow, draft: boolean): boolean {
   if (draft) return canEditViews(p);
   if (v.status !== 'published' || !v.source) return canEditViews(p) && !!v.draft_source;
   if (!(p.scopes.has('admin') || p.scopes.has('read'))) return false;
-  return v.audience === 'everyone' || isAdmin(p);
+  return v.audience === 'everyone' || isAdmin(p) || canEditViews(p);
 }
 
 export function viewParts(v: ViewRow, draft: boolean): { source: string | null; queries: Queries } {
@@ -549,7 +555,7 @@ export interface DraftInput {
 }
 
 export async function saveDraft(p: Principal, idOrSlug: string, input: DraftInput): Promise<ViewRow> {
-  requireScope(p, 'schema');
+  requireViewEdit(p);
   const v = await loadView(pool, idOrSlug);
   if (input.source !== undefined && input.edits !== undefined) throw badRequest('send either source or edits, not both');
   if (input.queries !== undefined && (input.set_queries !== undefined || input.remove_queries !== undefined)) {
@@ -579,7 +585,7 @@ export async function saveDraft(p: Principal, idOrSlug: string, input: DraftInpu
 }
 
 export async function publishView(p: Principal, idOrSlug: string): Promise<ViewRow> {
-  requireScope(p, 'schema');
+  requireViewEdit(p);
   const v = await loadView(pool, idOrSlug);
   if (!v.draft_source) throw badRequest('the draft has no code to publish');
   const queries = parseQueries(v.draft_queries);
@@ -596,7 +602,7 @@ export async function publishView(p: Principal, idOrSlug: string): Promise<ViewR
 
 // Throws the draft away: the draft becomes the published code and queries again.
 export async function revertDraft(p: Principal, idOrSlug: string): Promise<ViewRow> {
-  requireScope(p, 'schema');
+  requireViewEdit(p);
   const v = await loadView(pool, idOrSlug);
   if (v.status !== 'published' || !v.source) throw badRequest('this view has never been published, so there is nothing to go back to');
   await withTx({ principal: p, source: p.oauth ? 'mcp' : 'api' }, (c) =>
@@ -609,7 +615,7 @@ export async function createView(
   p: Principal,
   input: { name?: string; slug?: string; icon?: string; description?: string; audience?: string; source?: string; queries?: unknown }
 ): Promise<ViewRow> {
-  requireScope(p, 'schema');
+  requireViewEdit(p);
   if (typeof input.name !== 'string' || input.name.trim() === '') throw badRequest('a view needs a name');
   const queries = parseQueries(input.queries ?? {});
   await checkDraft(input.source ?? null, queries);
@@ -784,7 +790,7 @@ export async function logViewErrors(
 export async function listViewErrors(
   p: Principal, slug: string, opts: { published?: boolean; since?: string; all?: boolean; limit?: number } = {}
 ) {
-  requireScope(p, 'schema');
+  requireViewEdit(p);
   const v = await loadView(pool, slug);
   const draft = !opts.published;
   let since: Date | null = null;

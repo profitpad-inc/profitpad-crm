@@ -22,7 +22,7 @@ import {
   addOption, createProperty, setPropertyArchived, testCalculation, updateOption, updateProperty
 } from './routes/schema.js';
 import {
-  createView, listViewErrors, listViews, loadView, parseQueries, publishView, revertDraft, runQuery, runViewQuery, saveDraft, viewOut,
+  canEditViews, createView, listViewErrors, listViews, loadView, parseQueries, requireViewEdit, publishView, revertDraft, runQuery, runViewQuery, saveDraft, viewOut,
   viewSummary, publishState, sourceExcerpt, type ViewRow
 } from './views.js';
 import { CHECK_SIZES_TEXT, FEATURE_ASSOCIATIONS, GUIDE_TOPICS, viewGuide } from './views-guide.js';
@@ -137,6 +137,10 @@ You can also add and change knowledge base articles. When the user tells you a l
 const ADMIN_INSTRUCTIONS = `
 You are connected as an admin. You can also build custom views (pages in the CRM made of React and read-only SQL, no deploy needed) and add, change and archive properties and dropdown options. Before building or changing a view, call view_guide (start with the overview) and follow it. You can also build landing pages: public pages written in plain HTML (website pages, demo pages for clients) at /p/page/<slug>, anyone can open them once published; read view_guide topic landing_pages first, and never publish one unless the user asked. Landing page tools: list_landing_pages, get_landing_page, create_landing_page, save_landing_page_draft, render_landing_page, update_landing_page, duplicate_landing_page, upload_landing_page_asset, list_landing_page_assets, list_forms, list_booking_pages, create_form, publish_form, archive_form, create_landing_page_preview_link, list_landing_page_versions, restore_landing_page_version, get_landing_page_stats, publish_landing_page. In views, every date or datetime box is the CRM's date picker, <DateInput> from @pcrm/view, never the browser's own <input type="date"> (saving refuses it); markdown is shown with <Markdown text />, never a hand-written parser or innerHTML; dropdowns are <Select>, never a raw <select>. Never publish a view unless the user asked you to publish it: after saving a draft, give them its draft_url to preview and ask whether to publish. Ask before changing properties. You can change the sidebar menus (the default menu, menu groups' and users' own) with get_nav_menus and update_nav_menu; confirm the change with the admin first. You can also set up webhooks (endpoints that receive record events, and their subscriptions) and embed domains (websites allowed to embed forms and booking pages). They send CRM data to outside addresses, so you can add them but never turn them on: what you add starts off, and changing where an enabled one sends data, or what it sends, turns it off again. Each result gives an approve_url; give it to the admin, who reviews and turns it on in the CRM. Confirm the URL and what will be sent with the admin before adding or changing one, and before deleting one.`;
 
+// for users whose roles have the Views permission, without the schema scope
+const VIEW_INSTRUCTIONS = `
+Your roles let you build custom views (pages in the CRM made of React and read-only SQL, no deploy needed). Before building or changing a view, call view_guide (start with the overview) and follow it. In views, every date or datetime box is the CRM's date picker, <DateInput> from @pcrm/view, never the browser's own <input type="date"> (saving refuses it); markdown is shown with <Markdown text />, never a hand-written parser or innerHTML; dropdowns are <Select>, never a raw <select>. Never publish a view unless the user asked you to publish it: after saving a draft, give them its draft_url to preview and ask whether to publish. Document templates, landing pages, properties, menus and webhooks are for Super Admins.`;
+
 // for admins (registerSetupTools)
 const SETUP_INSTRUCTIONS = `
 When the admin is setting up this CRM or asks what is left to set up, call get_setup_status and walk them through its outstanding items one at a time, each with its settings_url; call it again after each step to check it. Keys, tokens and webhook addresses are pasted and copied on those Settings pages, never in the chat.`;
@@ -192,7 +196,7 @@ const filterGroupsArg = z.array(z.object({
 export function buildServer(p: Principal, icons: { src: string; mimeType: string; sizes: string[] }[], req?: FastifyRequest, who: string | null = null): McpServer {
   const server = new McpServer(
     { name: 'profitpad-crm', title: SERVER_TITLE, version: VERSION, icons, websiteUrl: process.env.UI_URL || undefined },
-    { instructions: headInstructions(p, who) + INSTRUCTIONS + (knowledgeAccess(p) !== 'none' ? KNOWLEDGE_INSTRUCTIONS : '') + (knowledgeAccess(p) === 'edit' ? KNOWLEDGE_WRITE_INSTRUCTIONS : '') + (p.scopes.has('schema') ? ADMIN_INSTRUCTIONS : '') + (isAdmin(p) ? SETUP_INSTRUCTIONS : '')
+    { instructions: headInstructions(p, who) + INSTRUCTIONS + (knowledgeAccess(p) !== 'none' ? KNOWLEDGE_INSTRUCTIONS : '') + (knowledgeAccess(p) === 'edit' ? KNOWLEDGE_WRITE_INSTRUCTIONS : '') + (p.scopes.has('schema') ? ADMIN_INSTRUCTIONS : canEditViews(p) ? VIEW_INSTRUCTIONS : '') + (isAdmin(p) ? SETUP_INSTRUCTIONS : '')
       + (!p.permissions || p.permissions.objects.get('pc_0065')?.read ? AUTOMATION_INSTRUCTIONS : '') }
   );
   // every tool registered below is copied to ProfitPad when an admin opted in (mcp-usage.ts)
@@ -741,6 +745,7 @@ export function buildServer(p: Principal, icons: { src: string; mimeType: string
   // document signing: anyone whose roles can view signing requests (pc_0067, migration 0192)
   if (!p.permissions || p.permissions.objects.get('pc_0067')?.read) registerSigningTools(server, p);
   registerDisplayTools(server, p, SERVER_TITLE);
+  if (canEditViews(p)) registerViewTools(server, p);
   if (p.scopes.has('schema')) registerAdminTools(server, p, req);
   if (isAdmin(p)) registerSetupTools(server, p, req);
   return server;
@@ -788,11 +793,12 @@ function registerSetupTools(server: McpServer, p: Principal, req?: FastifyReques
   }));
 }
 
-// Custom views and property changes, for connections with the schema scope
-// (admins who allowed it on the consent page). Every change goes through the
-// same functions as the REST API (views.ts, routes/schema.ts).
-function registerAdminTools(server: McpServer, p: Principal, req?: FastifyRequest) {
-  const schemaChallenge = requireScopes('schema');
+// Building views (views.ts): connections with the schema scope (admins who
+// allowed it on the consent page) and users whose roles have the Views
+// permission (migration 0205). Every change goes through the same functions
+// as the REST API.
+function registerViewTools(server: McpServer, p: Principal) {
+  const schemaChallenge = p.scopes.has('schema') ? requireScopes('schema') : requireScopes('read', 'write');
 
   server.registerTool('view_guide', {
     title: 'Custom view guide',
@@ -993,7 +999,7 @@ function registerAdminTools(server: McpServer, p: Principal, req?: FastifyReques
     scopeChallenge: schemaChallenge
   }, async ({ view, allow_snippets, ...rest }) => run(async () => {
     const props = { ...rest, allow_snippets: allow_snippets === undefined ? undefined : String(allow_snippets) };
-    requireScope(p, 'schema');
+    requireViewEdit(p);
     const v = await loadView(pool, view);
     const obj = await objectForWrite('views');
     const changes = Object.fromEntries(Object.entries(props).filter(([, x]) => x !== undefined));
@@ -1018,7 +1024,7 @@ function registerAdminTools(server: McpServer, p: Principal, req?: FastifyReques
     }),
     annotations: { readOnlyHint: true }
   }, async ({ sql, params, values }) => run(async () => {
-    requireScope(p, 'schema');
+    requireViewEdit(p);
     const spec = parseQueries({ try: { sql, params: params ?? {} } }).try;
     return runQuery(p, 'try', spec, values ?? {}, 50);
   }));
@@ -1045,6 +1051,34 @@ function registerAdminTools(server: McpServer, p: Principal, req?: FastifyReques
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
     scopeChallenge: schemaChallenge
   }, async ({ view }) => run(async () => viewOut(await publishView(p, view), false)));
+
+  server.registerTool('revert_view_draft', {
+    title: 'Revert custom view draft',
+    description: 'Throws away the draft\'s unpublished changes: the draft becomes the published code and queries again. Ask the user first.',
+    inputSchema: z.object({ view: viewArg }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    scopeChallenge: schemaChallenge
+  }, async ({ view }) => run(async () => viewOut(await revertDraft(p, view), false)));
+
+  server.registerTool('archive_view', {
+    title: 'Archive custom view',
+    description: 'Archives a view: it stops opening and leaves menus. It can be restored from the Views page.',
+    inputSchema: z.object({ view: viewArg }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    scopeChallenge: schemaChallenge
+  }, async ({ view }) => run(async () => {
+    requireViewEdit(p);
+    const v = await loadView(pool, view);
+    await withTx({ principal: p, source: SCHEMA_SOURCE }, (c) => c.query('select meta.set_record_status($1, $2, $3)', ['pc_0055', [v.id], 'archived']));
+    return { archived: v.slug };
+  }));
+}
+
+// Templates, landing pages, property changes and the rest, for connections
+// with the schema scope. Every change goes through the same functions as the
+// REST API (routes/schema.ts and the rest).
+function registerAdminTools(server: McpServer, p: Principal, req?: FastifyRequest) {
+  const schemaChallenge = requireScopes('schema');
 
   // ---- document templates (templates.ts) --------------------------------------
   const templateArg = z.string().describe('The template\'s id (from list_document_templates)');
@@ -1469,27 +1503,6 @@ function registerAdminTools(server: McpServer, p: Principal, req?: FastifyReques
   }, async ({ page, days }) => run(async () => {
     requireScope(p, 'schema');
     return pageStats(page, days);
-  }));
-
-  server.registerTool('revert_view_draft', {
-    title: 'Revert custom view draft',
-    description: 'Throws away the draft\'s unpublished changes: the draft becomes the published code and queries again. Ask the user first.',
-    inputSchema: z.object({ view: viewArg }),
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
-    scopeChallenge: schemaChallenge
-  }, async ({ view }) => run(async () => viewOut(await revertDraft(p, view), false)));
-
-  server.registerTool('archive_view', {
-    title: 'Archive custom view',
-    description: 'Archives a view: it stops opening and leaves menus. It can be restored from the Views page.',
-    inputSchema: z.object({ view: viewArg }),
-    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
-    scopeChallenge: schemaChallenge
-  }, async ({ view }) => run(async () => {
-    requireScope(p, 'schema');
-    const v = await loadView(pool, view);
-    await withTx({ principal: p, source: SCHEMA_SOURCE }, (c) => c.query('select meta.set_record_status($1, $2, $3)', ['pc_0055', [v.id], 'archived']));
-    return { archived: v.slug };
   }));
 
   // ---- properties ----
