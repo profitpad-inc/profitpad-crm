@@ -2,7 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { pool } from '../db.js';
 import { requireScope } from '../auth.js';
 import {
-  countView, createPage, createPreviewLink, draftPageOut, draftTokenOk, duplicatePage, getVersionHtml, listAssets, listPages, listPreviewLinks,
+  countView, createPage, createPreviewLink, draftLink, draftPageOut, draftTokenOk, duplicatePage, getVersionHtml, listAssets, listPages, listPreviewLinks,
   listVersions, loadPage, loadShellHtml, notFoundHtml, pageCsp, pageForPreview, pageOut, pageStats, preparePageHtml, publicPageOut, publishPage,
   restoreVersion, revertPageDraft, revokePreviewLink, sameOriginAllowed, savePageDraft, shellWithHead, unpublishPage, updatePageSettings,
   uploadAsset, type AssetInput, type LandingPageRow, type PageDraftInput, type PageSettingsInput
@@ -90,6 +90,11 @@ export async function landingPageRoutes(app: FastifyInstance) {
     const link = await createPreviewLink(req.principal!, req.params.slug, req.body ?? {});
     reply.code(201);
     return link;
+  });
+
+  // the page's own draft address (the record page's Preview button on phones)
+  app.post<{ Params: SlugParams }>('/v1/landing-pages/:slug/draft-link', async (req) => {
+    return draftLink(req.principal!, req.params.slug);
   });
 
   app.post<{ Params: SlugParams & { link: string } }>('/v1/landing-pages/:slug/preview-links/:link/revoke', async (req) => {

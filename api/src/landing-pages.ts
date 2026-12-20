@@ -395,6 +395,29 @@ export async function createPreviewLink(p: Principal, idOrSlug: string, input: {
   return { id: rows[0].id, page: page.slug, label, url: pagePreviewUrl(page.slug, token), expires_at: rows[0].expires_at };
 }
 
+// The page's own draft address: one secret preview link that never expires,
+// for the record page's Preview button on phones (it opens the draft in the
+// browser, where the CRM's sign-in may not be). The token is derived, not
+// stored, so asking again gives the same address; revoking it (it is listed
+// with the other preview links) gives the page a new one next time.
+export const DRAFT_LINK_LABEL = 'Draft address (Preview button)';
+export async function draftLink(p: Principal, idOrSlug: string) {
+  requireScope(p, 'schema');
+  const page = await loadPage(pool, idOrSlug);
+  if (!page.draft_html?.trim()) throw badRequest('the draft has no HTML to preview yet');
+  const { rows: [done] } = await pool.query(
+    `select count(*)::int as n from ui.landing_page_preview_links where page_id = $1 and label = $2 and revoked_at is not null`,
+    [page.id, DRAFT_LINK_LABEL]
+  );
+  const token = createHmac('sha256', draftKey()).update(`draft-link:${page.id}:${done.n as number}`).digest('base64url');
+  await pool.query(
+    `insert into ui.landing_page_preview_links (page_id, token_hash, label, expires_at, created_by)
+     values ($1, $2, $3, now() + interval '100 years', $4) on conflict (token_hash) do nothing`,
+    [page.id, hashToken(token), DRAFT_LINK_LABEL, p.actor]
+  );
+  return { page: page.slug, url: pagePreviewUrl(page.slug, token) };
+}
+
 export async function listPreviewLinks(idOrSlug: string) {
   const page = await loadPage(pool, idOrSlug);
   const { rows } = await pool.query(
@@ -689,9 +712,6 @@ export function pageCsp(sameOrigin: boolean, draft: boolean, strictDomains: stri
 
 // A small script put at the top of every page:
 // - tells the shell the page's title (it sits in an iframe)
-// - tells the shell the page's height, which the shell passes on to the CRM:
-//   the phone preview on the record page sizes its frame to the page, so the
-//   CRM's page is the only thing that scrolls (LandingPageCard)
 // - links open in the whole window (not inside the frame) unless they point
 //   inside the page or name their own target; /p/... links go to the CRM's
 //   public pages, wherever the HTML is served from. mailto:, tel: and sms:
@@ -716,15 +736,9 @@ var UI=${ui}||'';
 var framed=parent!==window;
 function post(m){try{framed&&parent.postMessage(m,UI||'*')}catch(e){}}
 function sendTitle(){post({pcrmPage:'title',title:document.title})}
-var lastH=0,hQueued=false;
-function measure(){hQueued=false;var b=document.body,d=document.documentElement;if(!b)return;var h=Math.ceil(Math.max(b.scrollHeight,d.getBoundingClientRect().height));if(h&&h!==lastH){lastH=h;post({pcrmPage:'height',height:h})}}
-function sendHeight(){if(!framed||hQueued)return;hQueued=true;if(window.requestAnimationFrame)requestAnimationFrame(measure);else setTimeout(measure,16)}
 var queued=false;
-function later(){if(queued)return;queued=true;setTimeout(function(){queued=false;sendTitle();mount();sendHeight()},100)}
-document.addEventListener('DOMContentLoaded',function(){sendTitle();mount();sendHeight();try{new MutationObserver(later).observe(document.documentElement,{childList:true,subtree:true})}catch(e){}try{var ro=new ResizeObserver(sendHeight);ro.observe(document.documentElement);ro.observe(document.body)}catch(e){}});
-window.addEventListener('load',sendHeight);
-window.addEventListener('resize',sendHeight);
-document.addEventListener('load',sendHeight,true);
+function later(){if(queued)return;queued=true;setTimeout(function(){queued=false;sendTitle();mount()},100)}
+document.addEventListener('DOMContentLoaded',function(){sendTitle();mount();try{new MutationObserver(later).observe(document.documentElement,{childList:true,subtree:true})}catch(e){}});
 var CARRY=[];
 try{new URLSearchParams(location.search).forEach(function(v,k){if(k!=='draft'&&k!=='preview'&&k!=='token')CARRY.push([k,v])})}catch(e){}
 function carry(a){

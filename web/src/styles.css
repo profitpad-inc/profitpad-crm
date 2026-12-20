@@ -864,7 +864,7 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
 .landing-tabs > .tabs { box-shadow: none; margin-bottom: 0; }
 .landing-tabs > .landing-which { flex: 1; }
 /* phones: the head's buttons on a row of their own (Copy link and Publish ran off
-   the screen), and the tab groups stacked, each with its own underline */
+   the screen), the tab groups stacked, each with its own underline */
 @media (max-width: 767px) {
   .landing-card > .card-head { flex-wrap: wrap; row-gap: 10px; }
   .landing-card > .card-head > .muted.small { white-space: nowrap; }
@@ -878,18 +878,10 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
   .landing-tabs > .landing-mode { margin-top: 4px; }
   .landing-which > .tab > button:first-child, .landing-mode > .tab > button:first-child { padding: 9px 10px; }
   .landing-which > :last-child:not(.tab) { margin-right: 0; }
+  /* the Preview button that opens the page in the browser, under the tabs */
+  .landing-tabs > .landing-open { justify-content: center; margin-top: 10px; }
 }
 .landing-body { height: min(640px, 75vh); margin-top: 10px; }
-/* the phone preview (FitFrame), below the card: the screen's full width, past the
-   column's padding (even on each side), as tall as the page, down to the
-   column's bottom edge */
-.landing-fit { position: relative; width: 100vw; margin: 16px 0 -32px calc(50% - 50vw); }
-.landing-fit > .landing-preview { height: 100%; border: 0; border-radius: 0; }
-/* the card ends with its tabs: no gap under them, and no grey line under the
-   last row right above the card's own edge (the active tab keeps its underline) */
-.landing-card.fit .landing-tabs { margin-bottom: -4px; }
-.landing-card.fit .landing-mode { box-shadow: none; }
-.landing-fit-loading { position: absolute; inset: 0; display: grid; place-items: start center; padding-top: 80px; background: var(--page-background); }
 .landing-preview { display: block; width: 100%; height: 100%; border: 1px solid var(--border); border-radius: 6px; background: #fff; }
 .landing-body > .code-block { height: 100%; }
 /* Mobile preview tab (DevicePreview): device picker, size and rotate, then the page at that device's size, scaled to fit */
@@ -913,6 +905,13 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
 /* a view's React code (ViewCode): under its own tabs, so no gap above */
 .landing-body.code-body { margin-top: 0; }
 .landing-body > .code-block > .view-code { height: 100%; max-height: none; box-sizing: border-box; }
+/* phones: the HTML as tall as it is, so the page is the only thing that scrolls
+   (long lines still scroll sideways in the box) */
+@media (max-width: 767px) {
+  .landing-card .landing-body:not(:has(> .code-editor)) { height: auto; }
+  .landing-card .landing-body > .code-block, .landing-card .landing-body > .code-block > .view-code { height: auto; }
+  .landing-card .landing-body > .code-block > .view-code { overflow-y: hidden; }
+}
 .view-code.numbered .code-line { display: grid; grid-template-columns: calc(var(--gutter) + 16px) 18px auto; }
 .view-code.numbered .ln { position: sticky; left: 0; padding: 0 4px 0 12px; text-align: right; color: var(--muted-text); background: var(--surface); user-select: none; }
 /* fold chevrons (components/CodeBlock.tsx): shown while hovering the code, always on a folded line, always on touch screens */

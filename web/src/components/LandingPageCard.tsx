@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Copy, ExternalLink, Pencil } from 'lucide-react';
 import { api, type CrmRecord } from '../lib/api';
 import { useApp } from '../lib/app-context';
@@ -48,58 +48,6 @@ function PreviewFrame({ src }: { src: string }) {
   );
 }
 
-// The phone preview: the page edge to edge and as tall as it is, so the CRM's
-// page is the only thing that scrolls. The page reports its height through the
-// shell (api/src/landing-pages.ts helperScript, web/src/public/page.ts). A
-// page sized by the screen's height (100vh) grows with its frame, a bit more
-// each time; seen twice in a row, the frame stays one screen tall and scrolls
-// inside instead.
-function FitFrame({ src }: { src: string }) {
-  const frame = useRef<HTMLIFrameElement>(null);
-  const [loaded, setLoaded] = useState(false);
-  const [height, setHeight] = useState(() => window.innerHeight);
-  const [scrolls, setScrolls] = useState(false);
-  useEffect(() => {
-    const base = window.innerHeight;
-    let current = base;
-    let lastGrow = 0;
-    let lockstep = 0;
-    let fixed = false;
-    setHeight(base);
-    setScrolls(false);
-    const onMessage = (e: MessageEvent) => {
-      if (fixed || e.origin !== window.location.origin || e.source !== frame.current?.contentWindow) return;
-      const d = e.data as { pcrmPage?: unknown; height?: unknown } | null;
-      if (d?.pcrmPage !== 'height' || typeof d.height !== 'number' || !Number.isFinite(d.height)) return;
-      const next = Math.max(base, Math.ceil(d.height));
-      if (Math.abs(next - current) < 2) return;
-      const grow = next - current;
-      lockstep = grow > 0 && Math.abs(grow - lastGrow) < 2 ? lockstep + 1 : 0;
-      lastGrow = grow;
-      if (lockstep >= 2) {
-        fixed = true;
-        current = base;
-        setScrolls(true);
-      } else {
-        current = next;
-      }
-      setHeight(current);
-    };
-    window.addEventListener('message', onMessage);
-    return () => window.removeEventListener('message', onMessage);
-  }, [src]);
-  return (
-    <div className="landing-fit" style={{ height }}>
-      {!loaded && (
-        <div className="landing-fit-loading">
-          <Loading label="Loading the preview…" />
-        </div>
-      )}
-      <iframe ref={frame} className="landing-preview" title="Page preview" src={src} scrolling={scrolls ? undefined : 'no'} onLoad={() => setLoaded(true)} />
-    </div>
-  );
-}
-
 const pagePath = (slug: string, draft = false) => `/p/page/${slug}${draft ? '?draft=1' : ''}`;
 
 // A landing page's record page: a preview and the HTML (draft and
@@ -116,8 +64,13 @@ export function LandingPageCard({ record, onChanged }: { record: CrmRecord; onCh
   const [wrap, setWrap] = useState(readWrap);
   const [editing, setEditing] = useState(false);
   const [draftHtml, setDraftHtml] = useState('');
-  // phones get Preview and HTML only: a phone screen is too small to preview any size but its own
+  // phones show the HTML, with a Preview button that opens the page in the
+  // browser: a phone screen is too small to preview the page inside the CRM
   const phone = useIsMobile();
+  // the draft's secret address for that button (no sign-in needed, so it opens
+  // in the phone's browser too); asked for once the draft is on screen, since
+  // a window opened after waiting on the API is blocked as a popup
+  const [draftUrl, setDraftUrl] = useState<string | null>(null);
 
   const load = (pg: LandingPageOut) => {
     setPage(pg);
@@ -133,6 +86,20 @@ export function LandingPageCard({ record, onChanged }: { record: CrmRecord; onCh
       live = false;
     };
   }, [record.id, record.properties.updated_at]);
+
+  const hasDraft = !!page?.draft_html?.trim();
+  useEffect(() => {
+    if (!phone || !hasDraft || draftUrl) return;
+    let live = true;
+    api<{ url: string }>('POST', `/v1/landing-pages/${record.id}/draft-link`)
+      .then((r) => live && setDraftUrl(r.url))
+      .catch(() => {
+        // the button stays greyed out
+      });
+    return () => {
+      live = false;
+    };
+  }, [phone, hasDraft, draftUrl, record.id]);
 
   // the preview (or HTML) runs down to the bottom of the record's middle column
   const { ref: bodyRef, height: bodyHeight } = useFillColumn<HTMLDivElement>([page, error, tab, which, editing]);
@@ -201,13 +168,12 @@ export function LandingPageCard({ record, onChanged }: { record: CrmRecord; onCh
   const previewSrc = which === 'draft' ? pagePath(page.slug, true) : pagePath(page.slug);
   const dirty = draftHtml !== (page.draft_html ?? '');
   // typing in the draft's HTML: Edit was pressed, or there are unsaved changes
-  const typing = which === 'draft' && tab === 'html' && (editing || dirty);
-  // phones: the preview sits below the card, the screen's full width (the card
-  // ends with the tabs, so the page is not cut out of the card's sides)
-  const fit = phone && tab !== 'html' && !typing && !!html;
+  // what the body shows: phones always the HTML
+  const view = phone ? 'html' : tab;
+  const typing = which === 'draft' && view === 'html' && (editing || dirty);
+  const previewHref = which === 'draft' ? draftUrl : pagePath(page.slug);
   return (
-    <>
-    <div className={`card landing-card${fit ? ' fit' : ''}`}>
+    <div className="card landing-card">
       <div className="card-head">
         <h3>Page</h3>
         <span className="muted small">
@@ -215,9 +181,9 @@ export function LandingPageCard({ record, onChanged }: { record: CrmRecord; onCh
         </span>
         <span className="landing-head-gap" />
         {/* phones: the links fill one row together, Unpublish and Publish split the next */}
-        {(page.draft_html || published) && (
+        {((page.draft_html && !phone) || published) && (
           <span className="landing-head-row">
-            {page.draft_html && <a className="btn small" href={pagePath(page.slug, true)} target="_blank" rel="noreferrer">Open draft <ExternalLink size={12} /></a>}
+            {page.draft_html && !phone && <a className="btn small" href={pagePath(page.slug, true)} target="_blank" rel="noreferrer">Open draft <ExternalLink size={12} /></a>}
             {published && <a className="btn small" href={pagePath(page.slug)} target="_blank" rel="noreferrer">Open <ExternalLink size={12} /></a>}
             {published && <button className="btn small" onClick={copyLink}><Copy size={12} /> Copy link</button>}
           </span>
@@ -233,15 +199,15 @@ export function LandingPageCard({ record, onChanged }: { record: CrmRecord; onCh
       </div>
       <McpNotice kind="landing_pages" />
       {error && <div className="error">{error}</div>}
-      {/* two groups on one line; phones stack them: Draft and Published with Edit, then Desktop, Mobile and HTML (Preview and HTML on phones) */}
+      {/* two groups on one line; phones stack them: Draft and Published with Edit, then a Preview button where the view tabs are */}
       <div className="landing-tabs">
         <div className="tabs landing-which">
           <div className={`tab${which === 'draft' ? ' active' : ''}`}><button onClick={() => setWhich('draft')}>Draft</button></div>
           <div className={`tab${which === 'published' ? ' active' : ''}`}><button onClick={() => setWhich('published')} disabled={!published}>Published</button></div>
           <span style={{ flex: 1 }} />
           {/* the preview is a draft: said here, beside the tabs, not over the page */}
-          {which === 'draft' && tab !== 'html' && html && <span className="muted small tabs-note">Draft preview</span>}
-          {tab === 'html' && !typing && (
+          {which === 'draft' && view !== 'html' && html && <span className="muted small tabs-note">Draft preview</span>}
+          {view === 'html' && !typing && (
             <label className="small muted code-wrap-toggle">
               <input type="checkbox" role="switch" checked={wrap} onChange={(e) => setWrap(e.target.checked)} /> Wrap lines
             </label>
@@ -250,17 +216,19 @@ export function LandingPageCard({ record, onChanged }: { record: CrmRecord; onCh
             <button className="btn small template-edit" onClick={() => { setTab('html'); setEditing(true); }}><Pencil size={13} /> Edit</button>
           )}
         </div>
-        <div className="tabs landing-mode">
-          {phone ? (
-            <div className={`tab${tab !== 'html' ? ' active' : ''}`}><button onClick={() => setTab('desktop')}>Preview</button></div>
-          ) : (
-            <>
-              <div className={`tab${tab === 'desktop' ? ' active' : ''}`}><button onClick={() => setTab('desktop')}>Desktop</button></div>
-              <div className={`tab${tab === 'mobile' ? ' active' : ''}`}><button onClick={() => setTab('mobile')}>Mobile</button></div>
-            </>
-          )}
-          <div className={`tab${tab === 'html' ? ' active' : ''}`}><button onClick={() => setTab('html')}>HTML</button></div>
-        </div>
+        {phone ? (
+          html && !typing && (
+            previewHref
+              ? <a className="btn landing-open" href={previewHref} target="_blank" rel="noreferrer">Preview <ExternalLink size={14} /></a>
+              : <button type="button" className="btn landing-open" disabled>Preview <ExternalLink size={14} /></button>
+          )
+        ) : (
+          <div className="tabs landing-mode">
+            <div className={`tab${tab === 'desktop' ? ' active' : ''}`}><button onClick={() => setTab('desktop')}>Desktop</button></div>
+            <div className={`tab${tab === 'mobile' ? ' active' : ''}`}><button onClick={() => setTab('mobile')}>Mobile</button></div>
+            <div className={`tab${tab === 'html' ? ' active' : ''}`}><button onClick={() => setTab('html')}>HTML</button></div>
+          </div>
+        )}
       </div>
       {typing ? (
         <>
@@ -291,18 +259,15 @@ export function LandingPageCard({ record, onChanged }: { record: CrmRecord; onCh
           <p className="muted">Nothing is published yet. Publish the draft to see it here.</p>
         )
       ) : (
-        fit ? null : (
-        <div ref={bodyRef} className="landing-body" style={bodyHeight ? { height: bodyHeight } : undefined}>
-          {tab === 'html'
+        // phones: the code as tall as it is, so the page is the only thing that scrolls
+        <div ref={bodyRef} className="landing-body" style={bodyHeight && !phone ? { height: bodyHeight } : undefined}>
+          {view === 'html'
             ? <CodeBlock text={html} wrap={wrap} lang="html" />
             : tab === 'mobile' && !phone
               ? <DevicePreview key={`${which}-m-${record.properties.updated_at as string}`} title="Mobile page preview" src={previewSrc} />
               : <PreviewFrame key={`${which}-${record.properties.updated_at as string}`} src={previewSrc} />}
         </div>
-        )
       )}
     </div>
-    {fit && <FitFrame key={`${which}-${record.properties.updated_at as string}`} src={previewSrc} />}
-    </>
   );
 }
