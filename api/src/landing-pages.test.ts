@@ -206,3 +206,18 @@ test('withFormPreview: only the form read on the CRM\'s own addresses', () => {
     ['not a url', 'GET']
   ]) assert.equal(lp.withFormPreview(url, method, page), url);
 });
+
+test('full height: vh units are rewritten to the window height, once', () => {
+  const html = lp.preparePageHtml('<html><head></head></html>');
+  const js = html.match(/<script data-pcrm-page>([\s\S]*?)<\/script>/)![1];
+  const body = js.slice(js.indexOf('var VHRE='), js.indexOf('function fixStyle'));
+  const fixVal = new Function(`${body}; return fixVal;`)() as (v: string) => string;
+  assert.equal(fixVal('100vh'), 'calc(100 * var(--pcrm-vh, 1vh))');
+  assert.equal(fixVal('calc(100dvh - 66px)'), 'calc(calc(100 * var(--pcrm-vh, 1vh)) - 66px)');
+  assert.equal(fixVal('.5svh'), 'calc(.5 * var(--pcrm-vh, 1vh))');
+  assert.equal(fixVal('100vw'), '100vw');
+  const once = fixVal('100vh');
+  assert.equal(fixVal(once), once);
+  // only once the CRM's page shell answers
+  assert.match(js, /pcrmShell!=='viewport'/);
+});
