@@ -10,6 +10,7 @@ import { Loading } from './Loading';
 import { McpNotice } from './McpNotice';
 import { useFillColumn } from '../lib/use-fill-column';
 import { useIsMobile } from '../lib/use-mobile';
+import { browserLink } from '../lib/browser-link';
 
 interface LandingPageOut {
   id: string;
@@ -183,8 +184,8 @@ export function LandingPageCard({ record, onChanged }: { record: CrmRecord; onCh
         {/* phones: the links fill one row together, Unpublish and Publish split the next */}
         {((page.draft_html && !phone) || published) && (
           <span className="landing-head-row">
-            {page.draft_html && !phone && <a className="btn small" href={pagePath(page.slug, true)} target="_blank" rel="noreferrer">Open draft <ExternalLink size={12} /></a>}
-            {published && <a className="btn small" href={pagePath(page.slug)} target="_blank" rel="noreferrer">Open <ExternalLink size={12} /></a>}
+            {page.draft_html && !phone && <a className="btn small" {...browserLink(pagePath(page.slug, true))}>Open draft <ExternalLink size={12} /></a>}
+            {published && <a className="btn small" {...browserLink(pagePath(page.slug))}>Open <ExternalLink size={12} /></a>}
             {published && <button className="btn small" onClick={copyLink}><Copy size={12} /> Copy link</button>}
           </span>
         )}
@@ -219,7 +220,7 @@ export function LandingPageCard({ record, onChanged }: { record: CrmRecord; onCh
         {phone ? (
           html && !typing && (
             previewHref
-              ? <a className="btn landing-open" href={previewHref} target="_blank" rel="noreferrer">Preview <ExternalLink size={14} /></a>
+              ? <a className="btn landing-open" {...browserLink(previewHref)}>Preview <ExternalLink size={14} /></a>
               : <button type="button" className="btn landing-open" disabled>Preview <ExternalLink size={14} /></button>
           )
         ) : (
