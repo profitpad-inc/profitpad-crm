@@ -1,4 +1,3 @@
-import { readFile } from 'node:fs/promises';
 import { chromium, type Browser, type ConsoleMessage } from 'playwright-core';
 import { pool } from './db.js';
 import { ApiError, badRequest } from './errors.js';
@@ -7,6 +6,8 @@ import { getViewSettings, loadView, openView, runViewQuery } from './views.js';
 import { checkPhone, DEFAULT_REGION, phoneRegions } from './phone.js';
 import { CONTENT_MAX_BYTES, fileSummaries, readFileBytes } from './files.js';
 import { checkExternalUrl } from './external-url.js';
+import { loadSettings as loadAddressSettings } from './address.js';
+import { coveredBy, frameCsp, frameParts, loadFrameHtml, urlHost, viewScriptDomains } from './view-outside-code.js';
 
 // render_view (MCP): draws a custom view in a headless Chromium as the
 // caller and reports what it looks like: a screenshot, the boxes of the
@@ -64,25 +65,9 @@ export async function slot<T>(fn: () => Promise<T>): Promise<T> {
 
 // ---- the frame's HTML ------------------------------------------------------------
 
-// The built view frame (web/public/view-frame, served by the UI). Read from
-// VIEW_FRAME_FILE, or fetched from VIEW_FRAME_URL or UI_URL; kept 5 minutes.
-let frameHtml: { html: string; at: number } | null = null;
-
-async function loadFrameHtml(): Promise<string> {
-  if (frameHtml && Date.now() - frameHtml.at < 5 * 60_000) return frameHtml.html;
-  let html: string;
-  if (process.env.VIEW_FRAME_FILE) {
-    html = await readFile(process.env.VIEW_FRAME_FILE, 'utf8');
-  } else {
-    const url = process.env.VIEW_FRAME_URL || (process.env.UI_URL ? `${process.env.UI_URL.replace(/\/$/, '')}/view-frame/index.html` : '');
-    if (!url) throw new ApiError(503, 'render_view cannot find the view frame (set VIEW_FRAME_URL or UI_URL)', 'not_configured');
-    const res = await fetch(url, { signal: AbortSignal.timeout(10_000) });
-    if (!res.ok) throw new ApiError(503, `render_view could not load the view frame (${url}: HTTP ${res.status})`, 'not_configured');
-    html = await res.text();
-  }
-  frameHtml = { html, at: Date.now() };
-  return html;
-}
+// The built view frame and its policy come from view-outside-code.ts, as the
+// CRM serves them (GET /v1/view-frame), so allowed view script domains load
+// here too and everything else is still refused.
 
 // The host page: an iframe like the CRM's (sandboxed, opaque origin) and the
 // page's side of the bridge (pages/CustomView.tsx), with calls that need the
@@ -356,7 +341,10 @@ export async function renderView(p: Principal, slug: string, o: RenderOptions = 
       crm_url: (process.env.UI_URL ?? '').replace(/\/$/, '')
     }
   };
-  const frame = await loadFrameHtml();
+  const built = frameParts(await loadFrameHtml());
+  const domains = await viewScriptDomains();
+  const frame = built.html;
+  const frameHeaders = { 'content-security-policy': frameCsp(built.scriptHashes, domains, null) };
 
   return slot(async () => {
     const b = await getBrowser();
@@ -381,11 +369,13 @@ export async function renderView(p: Principal, slug: string, o: RenderOptions = 
     };
     let blocked = 0;
     try {
-      // nothing leaves the browser: the two pages come from here, the rest is refused
+      // nothing leaves the browser but https requests to allowed view script
+      // domains (as in the CRM): the two pages come from here, the rest is refused
       await context.route('**/*', (route) => {
         const url = route.request().url();
         if (url === HOST_URL) return route.fulfill({ status: 200, contentType: 'text/html', body: hostHtml(init) });
-        if (url === FRAME_URL) return route.fulfill({ status: 200, contentType: 'text/html', body: frame });
+        if (url === FRAME_URL) return route.fulfill({ status: 200, contentType: 'text/html', headers: frameHeaders, body: frame });
+        if (url.startsWith('https://') && coveredBy(domains, urlHost(url))) return route.continue();
         blocked++;
         return route.abort('blockedbyclient');
       });
@@ -434,6 +424,12 @@ export async function renderView(p: Principal, slug: string, o: RenderOptions = 
             case 'navigate':
               navigations.push(`${method}(${args.map((a) => JSON.stringify(a)).join(', ')})`);
               return { ok: true, value: null };
+            // browser keys are public by design (view-outside-code.ts), so a map draws here too
+            case 'browserKey': {
+              if (args[0] !== 'google_maps') return { ok: false, error: { message: 'unknown browser key: google_maps is the only one' } };
+              const s = await loadAddressSettings();
+              return { ok: true, value: { key: s.mapsBrowserKey, map_id: s.mapsMapId } };
+            }
             // nothing is copied while rendering
             case 'copyText':
               return { ok: true, value: { copied: false } };

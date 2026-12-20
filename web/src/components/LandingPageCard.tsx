@@ -148,40 +148,54 @@ export function LandingPageCard({ record, onChanged }: { record: CrmRecord; onCh
   // typing in the draft's HTML: Edit was pressed, or there are unsaved changes
   const typing = which === 'draft' && tab === 'html' && (editing || dirty);
   return (
-    <div className="card">
+    <div className="card landing-card">
       <div className="card-head">
         <h3>Page</h3>
         <span className="muted small">
           {published ? (page.unpublished_changes ? 'Published, draft has changes' : 'Published') : page.html ? 'Not published (taken down)' : 'Draft, not published yet'}
         </span>
-        <span style={{ flex: 1 }} />
-        {page.draft_html && <a className="btn small" href={pagePath(page.slug, true)} target="_blank" rel="noreferrer">Open draft <ExternalLink size={12} /></a>}
-        {published && <a className="btn small" href={pagePath(page.slug)} target="_blank" rel="noreferrer">Open <ExternalLink size={12} /></a>}
-        {published && <button className="btn small" onClick={copyLink}><Copy size={12} /> Copy link</button>}
-        {published && <button className="btn small" disabled={busy} onClick={unpublish}>Unpublish</button>}
-        {page.unpublished_changes && page.draft_html && (
-          <button className="btn small primary" disabled={busy || dirty} title={dirty ? 'Save the draft first' : undefined} onClick={publish}>Publish</button>
+        <span className="landing-head-gap" />
+        {/* phones: the links fill one row together, Unpublish and Publish split the next */}
+        {(page.draft_html || published) && (
+          <span className="landing-head-row">
+            {page.draft_html && <a className="btn small" href={pagePath(page.slug, true)} target="_blank" rel="noreferrer">Open draft <ExternalLink size={12} /></a>}
+            {published && <a className="btn small" href={pagePath(page.slug)} target="_blank" rel="noreferrer">Open <ExternalLink size={12} /></a>}
+            {published && <button className="btn small" onClick={copyLink}><Copy size={12} /> Copy link</button>}
+          </span>
+        )}
+        {(published || (page.unpublished_changes && page.draft_html)) && (
+          <span className="landing-head-row">
+            {published && <button className="btn small" disabled={busy} onClick={unpublish}>Unpublish</button>}
+            {page.unpublished_changes && page.draft_html && (
+              <button className="btn small primary" disabled={busy || dirty} title={dirty ? 'Save the draft first' : undefined} onClick={publish}>Publish</button>
+            )}
+          </span>
         )}
       </div>
       <McpNotice kind="landing_pages" />
       {error && <div className="error">{error}</div>}
-      <div className="tabs">
-        <div className={`tab${which === 'draft' ? ' active' : ''}`}><button onClick={() => setWhich('draft')}>Draft</button></div>
-        <div className={`tab${which === 'published' ? ' active' : ''}`}><button onClick={() => setWhich('published')} disabled={!published}>Published</button></div>
-        <span style={{ flex: 1 }} />
-        {/* the preview is a draft: said here, beside the tabs, not over the page */}
-        {which === 'draft' && tab !== 'html' && html && <span className="muted small tabs-note">Draft preview</span>}
-        {tab === 'html' && !typing && (
-          <label className="small muted code-wrap-toggle">
-            <input type="checkbox" role="switch" checked={wrap} onChange={(e) => setWrap(e.target.checked)} /> Wrap lines
-          </label>
-        )}
-        {which === 'draft' && !typing && (
-          <button className="btn small template-edit" onClick={() => { setTab('html'); setEditing(true); }}><Pencil size={13} /> Edit</button>
-        )}
-        <div className={`tab${tab === 'desktop' ? ' active' : ''}`}><button onClick={() => setTab('desktop')}>Desktop</button></div>
-        <div className={`tab${tab === 'mobile' ? ' active' : ''}`}><button onClick={() => setTab('mobile')}>Mobile</button></div>
-        <div className={`tab${tab === 'html' ? ' active' : ''}`}><button onClick={() => setTab('html')}>HTML</button></div>
+      {/* two groups on one line; phones stack them: Draft and Published with Edit, then Desktop, Mobile and HTML */}
+      <div className="landing-tabs">
+        <div className="tabs landing-which">
+          <div className={`tab${which === 'draft' ? ' active' : ''}`}><button onClick={() => setWhich('draft')}>Draft</button></div>
+          <div className={`tab${which === 'published' ? ' active' : ''}`}><button onClick={() => setWhich('published')} disabled={!published}>Published</button></div>
+          <span style={{ flex: 1 }} />
+          {/* the preview is a draft: said here, beside the tabs, not over the page */}
+          {which === 'draft' && tab !== 'html' && html && <span className="muted small tabs-note">Draft preview</span>}
+          {tab === 'html' && !typing && (
+            <label className="small muted code-wrap-toggle">
+              <input type="checkbox" role="switch" checked={wrap} onChange={(e) => setWrap(e.target.checked)} /> Wrap lines
+            </label>
+          )}
+          {which === 'draft' && !typing && (
+            <button className="btn small template-edit" onClick={() => { setTab('html'); setEditing(true); }}><Pencil size={13} /> Edit</button>
+          )}
+        </div>
+        <div className="tabs landing-mode">
+          <div className={`tab${tab === 'desktop' ? ' active' : ''}`}><button onClick={() => setTab('desktop')}>Desktop</button></div>
+          <div className={`tab${tab === 'mobile' ? ' active' : ''}`}><button onClick={() => setTab('mobile')}>Mobile</button></div>
+          <div className={`tab${tab === 'html' ? ' active' : ''}`}><button onClick={() => setTab('html')}>HTML</button></div>
+        </div>
       </div>
       {typing ? (
         <>

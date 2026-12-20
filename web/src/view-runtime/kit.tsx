@@ -172,6 +172,83 @@ export const archiveOption = (object: string, property: string, value: string) =
 // interactive ones may be called while the viewer types.
 export const runAutomation = <T = unknown>(key: string, input?: unknown) =>
   call<{ run_id: string; status: string; output: T; error: string | null }>('runAutomation', [key, input ?? null]);
+// ---- outside code (api/src/view-outside-code.ts) ----------------------------------
+
+// Loads a script from an allowed view script domain (Settings > Security >
+// View script domains), once per address: a hosted SDK such as Google Maps
+// JavaScript. Resolves when it has run; rejects with a message naming the
+// setting when the domain is not allowed (the frame's policy refuses it).
+const scripts = new Map<string, Promise<void>>();
+export function loadScript(url: string, options: { module?: boolean } = {}): Promise<void> {
+  let host = '';
+  try {
+    const u = new URL(url);
+    if (u.protocol === 'https:') host = u.hostname;
+  } catch {
+    // not an address
+  }
+  if (!host) return Promise.reject(new Error(`loadScript takes a full https:// address (not "${String(url)}")`));
+  const key = `${options.module ? 'module:' : ''}${url}`;
+  const known = scripts.get(key);
+  if (known) return known;
+  const loading = new Promise<void>((resolve, reject) => {
+    let refused = false;
+    const onViolation = (e: SecurityPolicyViolationEvent) => {
+      if (e.blockedURI && (url.startsWith(e.blockedURI) || e.blockedURI.includes(host))) refused = true;
+    };
+    document.addEventListener('securitypolicyviolation', onViolation);
+    const el = document.createElement('script');
+    el.src = url;
+    el.async = true;
+    if (options.module) el.type = 'module';
+    el.onload = () => {
+      document.removeEventListener('securitypolicyviolation', onViolation);
+      resolve();
+    };
+    el.onerror = () => {
+      // the policy's report may come just after the error
+      window.setTimeout(() => {
+        document.removeEventListener('securitypolicyviolation', onViolation);
+        scripts.delete(key);
+        reject(new Error(refused
+          ? `${host} is not an allowed view script domain, so ${url} was not loaded. A Super Admin can allow it in Settings > Security > View script domains.`
+          : `${url} could not be loaded (the address, the network or ${host} itself; if ${host} is not an allowed view script domain, a Super Admin can allow it in Settings > Security > View script domains).`));
+      }, 50);
+    };
+    document.head.appendChild(el);
+  });
+  scripts.set(key, loading);
+  return loading;
+}
+
+// Browser keys the CRM keeps, so a view never has one in its code. Public by
+// design (restricted by website): for now google_maps, the browser key and
+// map id from Settings > Google Maps. key is null when none is set.
+export type BrowserKeyName = 'google_maps';
+export interface BrowserKey { key: string | null; map_id: string | null }
+const browserKeys = new Map<string, Promise<BrowserKey>>();
+export function getBrowserKey(name: BrowserKeyName): Promise<BrowserKey> {
+  let p = browserKeys.get(name);
+  if (!p) {
+    p = call<BrowserKey>('browserKey', [name]);
+    p.catch(() => browserKeys.delete(name));
+    browserKeys.set(name, p);
+  }
+  return p;
+}
+export function useBrowserKey(name: BrowserKeyName): BrowserKey & { loading: boolean; error: string | null } {
+  const [state, setState] = useState<BrowserKey & { loading: boolean; error: string | null }>({ key: null, map_id: null, loading: true, error: null });
+  useEffect(() => {
+    let live = true;
+    getBrowserKey(name).then(
+      (k) => live && setState({ ...k, loading: false, error: null }),
+      (err: Error) => live && setState({ key: null, map_id: null, loading: false, error: err.message })
+    );
+    return () => { live = false; };
+  }, [name]);
+  return state;
+}
+
 // Opens a web page (http or https only) in a new tab. Call it from a click:
 // the CRM opens the tab with the viewer's tap, and asks "You're leaving the
 // CRM for <domain>" unless the viewer said not to ask again for that domain.

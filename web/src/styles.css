@@ -857,6 +857,28 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
 /* line numbers: each line is a grid row; unwrapped, the number column sticks to the left while scrolling sideways */
 .view-code.numbered { padding: 10px 12px 10px 0; }
 /* landing page record page (LandingPageCard): the page as visitors see it */
+.landing-head-gap { flex: 1; }
+.landing-head-row { display: flex; align-items: center; gap: 8px; }
+/* the two tab groups share one underline on wide screens */
+.landing-tabs { display: flex; align-items: flex-end; box-shadow: inset 0 -1px 0 var(--border); margin-bottom: 12px; }
+.landing-tabs > .tabs { box-shadow: none; margin-bottom: 0; }
+.landing-tabs > .landing-which { flex: 1; }
+/* phones: the head's buttons on a row of their own (Copy link and Publish ran off
+   the screen), and the tab groups stacked, each with its own underline */
+@media (max-width: 767px) {
+  .landing-card > .card-head { flex-wrap: wrap; row-gap: 10px; }
+  .landing-card > .card-head > .muted.small { white-space: nowrap; }
+  .landing-head-gap { display: none; }
+  /* each row of buttons takes the full width, its buttons in equal shares */
+  .landing-head-row { flex: 1 1 100%; }
+  .landing-head-row > .btn { flex: 1 1 0; min-width: 0; justify-content: center; }
+  .landing-tabs { flex-direction: column; align-items: stretch; box-shadow: none; }
+  .landing-tabs > .tabs { box-shadow: inset 0 -1px 0 var(--border); scrollbar-width: none; }
+  .landing-tabs > .tabs::-webkit-scrollbar { display: none; }
+  .landing-tabs > .landing-mode { margin-top: 4px; }
+  .landing-which > .tab > button:first-child, .landing-mode > .tab > button:first-child { padding: 9px 10px; }
+  .landing-which > :last-child:not(.tab) { margin-right: 0; }
+}
 .landing-body { height: min(640px, 75vh); margin-top: 10px; }
 .landing-preview { display: block; width: 100%; height: 100%; border: 1px solid var(--border); border-radius: 6px; background: #fff; }
 .landing-body > .code-block { height: 100%; }
@@ -898,10 +920,15 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
 .code-block { position: relative; }
 .code-copy {
   position: absolute; top: 6px; right: 14px; display: flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0;
-  border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--muted-text); cursor: pointer; opacity: .7; transition: opacity .15s;
+  border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--muted-text); cursor: pointer;
+  /* solid, in a patch of the box's own colour that runs to the box's right edge:
+     a long line stops at the button instead of showing through it or past it */
+  box-shadow: 0 0 0 4px var(--surface), 14px 0 0 4px var(--surface); z-index: 1;
 }
-.code-block:hover .code-copy, .code-editor:hover .code-copy, .code-copy:focus-visible { opacity: 1; }
-.code-copy:hover { color: var(--text); }
+.code-copy:hover, .code-copy:focus-visible { color: var(--text); }
+/* room for the button at the end of each line: wrapped lines break before it,
+   and a long line scrolled to its end stops clear of it (CodeTextarea's textarea: below) */
+.code-block > .view-code, .code-block > .view-code.numbered { padding-right: 48px; }
 /* a Markdown code fence (components/Markdown.tsx) */
 .md-code { margin: 0 0 10px; }
 .view-code.numbered.wrap .code-line { grid-template-columns: calc(var(--gutter) + 16px) 18px minmax(0, 1fr); }
@@ -1126,7 +1153,7 @@ a.url-value { overflow-wrap: anywhere; }
   text-align: right; color: var(--muted-text); user-select: none;
 }
 .code-editor textarea {
-  flex: 1; min-width: 0; display: block; margin: 0; padding: 10px 12px 10px 0; resize: vertical;
+  flex: 1; min-width: 0; display: block; margin: 0; padding: 10px 48px 10px 0; resize: vertical;
   border: 0; border-radius: 0; outline: none; box-shadow: none; background: none; color: var(--text);
   font: inherit; white-space: pre; overflow: auto; tab-size: 2;
 }

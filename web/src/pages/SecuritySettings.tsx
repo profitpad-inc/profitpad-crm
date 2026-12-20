@@ -307,6 +307,8 @@ const EVENT_LABELS: Record<string, string> = {
   'notification_email.settings_changed': 'Notification email settings changed',
   'outbound_domain.added': 'Allowed domain added',
   'outbound_domain.removed': 'Allowed domain removed',
+  'view_script_domain.added': 'View script domain allowed',
+  'view_script_domain.removed': 'View script domain removed',
   'vendor_agreement.confirmed': 'Agreement with a service confirmed',
   'vendor_agreement.withdrawn': 'Agreement with a service withdrawn',
   'zoom.settings_changed': 'Zoom settings changed',
@@ -362,6 +364,7 @@ const EVENT_FILTERS: { value: string; label: string }[] = [
   { value: 'sign_in_as', label: 'Signing in as someone else' },
   { value: 'vendor_agreement', label: 'Outside service agreements' },
   { value: 'outbound_domain', label: 'Allowed domains' },
+  { value: 'view_script_domain', label: 'View script domains' },
   { value: 'contact', label: 'Contact erasure and data exports' },
   { value: 'export', label: 'Exports' }
 ];

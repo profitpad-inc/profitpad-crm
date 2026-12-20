@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
@@ -12,6 +13,26 @@ import react from '@vitejs/plugin-react';
 // img-src allow no hosts), so a view cannot send its data anywhere in a
 // request or an image URL; the page also stops a view that navigates its frame
 // (pages/CustomView.tsx), since CSP cannot forbid that.
+//
+// Views may also import npm packages by pinned URL from an allowed view script
+// domain (api/src/view-outside-code.ts, which serves this file with the CRM's
+// own policy). Such packages must share the frame's React, so an import map
+// sends their bare "react", "react-dom", ... imports to data: modules that
+// re-export the frame's own copies (globalThis.__pcrmShared, set by
+// src/view-runtime/main.tsx before any module loads). The map is fixed for a
+// React version, so it is built here and allowed by its hash.
+const SHARED = ['react', 'react/jsx-runtime', 'react-dom', 'react-dom/client'];
+function importMap(): string {
+  const require = createRequire(import.meta.url);
+  const imports: Record<string, string> = {};
+  for (const name of SHARED) {
+    const names = Object.keys(require(name) as object).filter((k) => k !== 'default' && /^[A-Za-z_$][\w$]*$/.test(k));
+    const code = `const m=globalThis.__pcrmShared[${JSON.stringify(name)}];export default m;${names.length ? `export const {${names.join(',')}}=m;` : ''}`;
+    imports[name] = `data:text/javascript;charset=utf-8,${encodeURIComponent(code)}`;
+  }
+  return JSON.stringify({ imports });
+}
+
 function singleHtml(): Plugin {
   return {
     name: 'pcrm-view-frame-html',
@@ -30,9 +51,13 @@ function singleHtml(): Plugin {
       js = js.replace(/<\/script/gi, '<\\/script');
       css = css.replace(/<\/style/gi, '<\\/style');
       const hash = createHash('sha256').update(js).digest('base64');
+      const map = importMap();
+      const mapHash = createHash('sha256').update(map).digest('base64');
+      // the policy when this file is opened as it is; the CRM serves it
+      // through the API with a header policy instead (view-outside-code.ts)
       const policy = [
         "default-src 'none'",
-        `script-src 'sha256-${hash}' 'unsafe-eval'`,
+        `script-src 'sha256-${hash}' 'sha256-${mapHash}' 'unsafe-eval'`,
         "style-src 'unsafe-inline'",
         "img-src data: blob:",
         "font-src data:",
@@ -49,6 +74,7 @@ function singleHtml(): Plugin {
 <meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="${policy}">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<script type="importmap">${map}</script>
 <style>${css}</style>
 </head>
 <body>

@@ -1,6 +1,7 @@
 import * as React from 'react';
 import * as jsxRuntime from 'react/jsx-runtime';
-import { createRoot } from 'react-dom/client';
+import * as ReactDOM from 'react-dom';
+import * as ReactDOMClient from 'react-dom/client';
 import { chartsModule } from './charts';
 import '@fontsource/inter/latin-400.css';
 import '@fontsource/inter/latin-500.css';
@@ -25,6 +26,46 @@ installNoAutofill();
 
 // recharts with straight lines, gaps for missing dates and CRM-style ticks (charts.tsx)
 const MODULES: Record<string, unknown> = { react: React, 'react/jsx-runtime': jsxRuntime, '@pcrm/view': kit, recharts: chartsModule };
+
+// Packages a view imports by URL (api/src/view-outside-code.ts) get the
+// frame's own React through the import map (vite.frame.config.ts), whose
+// data: modules read these. Set before any module loads.
+(globalThis as unknown as { __pcrmShared: Record<string, unknown> }).__pcrmShared = {
+  react: React, 'react/jsx-runtime': jsxRuntime, 'react-dom': ReactDOM, 'react-dom/client': ReactDOMClient
+};
+
+// import() through Function, so the bundler leaves it alone ('unsafe-eval'
+// already runs the view's own module)
+const importUrl = new Function('u', 'return import(u)') as (url: string) => Promise<Record<string, unknown>>;
+
+// esm.sh builds a package with React left out when asked, so it uses the
+// frame's (above) instead of a second copy that would break hooks
+function moduleUrl(url: string): string {
+  try {
+    const u = new URL(url);
+    if ((u.hostname === 'esm.sh' || u.hostname.endsWith('.esm.sh')) && !u.searchParams.has('external')) u.searchParams.set('external', 'react,react-dom');
+    return u.toString();
+  } catch {
+    return url;
+  }
+}
+
+// The view's pinned https:// imports, loaded before it starts; require()
+// then finds them in MODULES. Marked as ES modules so a default import gets
+// the module's default export, not the whole module.
+async function loadUrlImports(code: string): Promise<void> {
+  const urls = [...new Set([...code.matchAll(/\brequire\(\s*(['"])(https:\/\/[^'"]+)\1\s*\)/g)].map((m) => m[2]))];
+  await Promise.all(urls.map(async (url) => {
+    if (url in MODULES) return;
+    try {
+      const ns = await importUrl(moduleUrl(url));
+      MODULES[url] = { __esModule: true, ...ns };
+    } catch (err) {
+      const host = (() => { try { return new URL(url).hostname; } catch { return url; } })();
+      throw new Error(`could not import ${url} (${(err as Error).message}). If ${host} is not an allowed view script domain, a Super Admin can allow it in Settings > Security > View script domains.`);
+    }
+  }));
+}
 
 // what the view says about itself besides its component
 interface Loaded {
@@ -90,15 +131,16 @@ function installSnippets(): void {
   });
 }
 
-listen((msg) => {
+listen(async (msg) => {
   if (msg.snippets) installSnippets();
   applyFrameTheme(msg.theme, msg.mode);
   const el = document.getElementById('root')!;
   try {
+    await loadUrlImports(msg.module);
     const { View, fill } = load(msg.module);
     if (fill) document.documentElement.classList.add('v-fill');
     post({ type: 'pcrm:mode', fill });
-    createRoot(el).render(
+    ReactDOMClient.createRoot(el).render(
       <kit.ErrorBoundary>
         <View />
       </kit.ErrorBoundary>
@@ -106,7 +148,7 @@ listen((msg) => {
   } catch (err) {
     post({ type: 'pcrm:error', message: (err as Error).message });
     report('start', (err as Error).message, (err as Error).stack);
-    createRoot(el).render(<div className="v-page"><kit.ErrorBox error={`This view could not start: ${(err as Error).message}`} /></div>);
+    ReactDOMClient.createRoot(el).render(<div className="v-page"><kit.ErrorBox error={`This view could not start: ${(err as Error).message}`} /></div>);
   }
 });
 

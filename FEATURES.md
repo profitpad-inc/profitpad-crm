@@ -51,6 +51,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 ## Customization
 
 - Custom views: pages admins build through their AI, with no deploy (dashboards, tools, calculators, reports)
+- Custom views can use outside code from domains a Super Admin allows (Settings > Security > View script domains): hosted scripts with loadScript, npm packages imported by pinned URL sharing the view's React, and the CRM's browser keys (Google Maps); an AI building a view can ask for a domain but not add one
 - Customizable navigation: default menu, menus per group, personal menus, menu groups, More menu, mobile hotbar
 - Object and property settings, icons, aliases
 - Packages that add a whole industry setup at once (Defense, Healthcare)

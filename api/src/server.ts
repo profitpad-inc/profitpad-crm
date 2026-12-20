@@ -157,7 +157,8 @@ export async function buildApp() {
     // no-referrer browsers send Origin: null on a form POST
     if (!reply.hasHeader('referrer-policy')) reply.header('referrer-policy', 'no-referrer');
     // landing pages may be framed (their own frame-ancestors, landing-pages.ts)
-    if (!req.url.startsWith('/v1/public/pages/') && !req.url.startsWith('/p/page/')) reply.header('x-frame-options', 'DENY');
+    // and the view frame (its own frame-ancestors, view-outside-code.ts)
+    if (!req.url.startsWith('/v1/public/pages/') && !req.url.startsWith('/p/page/') && !/^\/v1\/view-frame(\?|$)/.test(req.url)) reply.header('x-frame-options', 'DENY');
     const type = String(reply.getHeader('content-type') ?? '');
     // stored files set their own (a sandbox, files.ts)
     if (!reply.hasHeader('content-security-policy')) {
@@ -195,6 +196,8 @@ export async function buildApp() {
     if (path.startsWith('/v1/public/')) return;
     // inbound webhook sources check their own secret (automations/webhook-sources.ts)
     if (req.method === 'POST' && path.startsWith('/v1/hooks/')) return;
+    // the custom view frame holds no data (routes/views.ts)
+    if ((req.method === 'GET' || req.method === 'HEAD') && path === '/v1/view-frame') return;
     // landing page shells at /p/page/<slug> (routes/landing-pages.ts)
     if ((req.method === 'GET' || req.method === 'HEAD') && path.startsWith('/p/page/')) return;
     // OAuth (oauth.ts) and the MCP server (mcp.ts, OAuth tokens only) check their own callers

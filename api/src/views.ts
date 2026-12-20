@@ -8,6 +8,7 @@ import { hasPermission, propertyAccess, requireObjectPermission, type Principal 
 import { getProperty, getRegistry } from './registry.js';
 import { createRecord, onWrite, SLUG_RE } from './records.js';
 import { findIcons, ICON_NAMES } from './icons.js';
+import { isUrlImport, MAX_URL_IMPORTS, urlImportProblem } from './view-outside-code.js';
 
 // Custom views (migration 0031): React (TSX) source plus named read-only SQL
 // queries over view_data, run as pc_view_reader so row-level security
@@ -172,8 +173,9 @@ export function checkInputs(source: string): void {
 }
 
 
-// TSX -> a CommonJS module whose require() only knows VIEW_MODULES and whose
-// default export is the page component. Cached by source hash.
+// TSX -> a CommonJS module whose require() only knows VIEW_MODULES (and pinned
+// https:// modules, loaded by the frame first) and whose default export is the
+// page component. Cached by source hash.
 export function compileSource(source: string): string {
   if (typeof source !== 'string' || source.trim() === '') throw badRequest('the view has no code');
   if (source.length > MAX_SOURCE) throw badRequest(`the code is longer than ${MAX_SOURCE} characters`);
@@ -192,10 +194,17 @@ export function compileSource(source: string): string {
     throw badRequest(`the code does not compile: ${(err as Error).message}`);
   }
   checkParses(source, code);
+  let urls = 0;
   for (const m of code.matchAll(/\brequire\(\s*(['"])([^'"]+)\1\s*\)/g)) {
-    if (!(VIEW_MODULES as readonly string[]).includes(m[2])) {
-      throw badRequest(`views can only import ${VIEW_MODULES.filter((x) => x !== 'react/jsx-runtime').join(', ')} (not "${m[2]}")`);
+    if ((VIEW_MODULES as readonly string[]).includes(m[2])) continue;
+    // npm packages by pinned URL from an allowed view script domain (view-outside-code.ts)
+    if (isUrlImport(m[2])) {
+      const problem = urlImportProblem(m[2]);
+      if (problem) throw badRequest(problem);
+      if (++urls > MAX_URL_IMPORTS) throw badRequest(`a view can import at most ${MAX_URL_IMPORTS} modules from the web`);
+      continue;
     }
+    throw badRequest(`views can only import ${VIEW_MODULES.filter((x) => x !== 'react/jsx-runtime').join(', ')} or a pinned https:// module from an allowed view script domain (not "${m[2]}"); see view_guide topic outside_code`);
   }
   if (!/\bexports\.\s*default\s*=/.test(code)) throw badRequest('the code must have a default export: the page component (export default function MyView() {...})');
   if (compiled.size > 500) compiled.clear();

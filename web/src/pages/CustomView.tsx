@@ -41,7 +41,9 @@ interface ViewPayload {
   allow_snippets?: boolean;
 }
 
-const FRAME_URL = `${import.meta.env.BASE_URL}view-frame/index.html`;
+// The frame comes from the API, which adds a Content-Security-Policy built from
+// Settings > Security > View script domains (api/src/view-outside-code.ts).
+const FRAME_URL = `${API_BASE}/v1/view-frame`;
 // the CRM's address for links views build (crmUrl in the kit)
 const CRM_URL = `${window.location.origin}${import.meta.env.BASE_URL}`.replace(/\/$/, '');
 
@@ -646,6 +648,10 @@ export function CustomView() {
       }
       case 'printDocument':
         return printDocument(String(args[0] ?? ''), typeof args[1] === 'string' && args[1] ? args[1] : latest.current.view?.name ?? 'Document');
+      case 'browserKey': {
+        const r = await api<{ key: string | null; map_id: string | null }>('GET', `/v1/view-browser-keys/${encodeURIComponent(str(args[0], 'name'))}`);
+        return { key: r.key, map_id: r.map_id };
+      }
       case 'copyText': {
         if (typeof args[0] !== 'string') throw new Error('copyText takes a string');
         if (args[0].length > 1_000_000) throw new Error('copyText takes at most 1,000,000 characters');

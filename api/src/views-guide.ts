@@ -2,6 +2,7 @@ import { getRegistry, isSingleValue, type ObjectDef, type PropertyDef } from './
 import { propertyAccess, type Principal } from './auth.js';
 import { MAX_QUERIES, MAX_SOURCE, PARAM_TYPES, ROW_CAP, VIEW_MODULES } from './views.js';
 import { exampleText, examplesCatalog } from './view-examples.js';
+import { viewScriptDomains } from './view-outside-code.js';
 
 // The guide the MCP server's view_guide tool returns (mcp.ts): everything an
 // AI needs to build a custom view. The runtime it describes is
@@ -21,7 +22,7 @@ export const CHECK_SIZES = [
 ] as const;
 export const CHECK_SIZES_TEXT = CHECK_SIZES.map((s) => `${s.width}x${s.height} (${s.name})`).join(', ');
 
-export const GUIDE_TOPICS = ['overview', 'runtime', 'ui_kit', 'styling', 'design', 'sql', 'schema', 'properties', 'outside_services', 'examples', 'document_templates', 'landing_pages'] as const;
+export const GUIDE_TOPICS = ['overview', 'runtime', 'ui_kit', 'styling', 'design', 'sql', 'schema', 'properties', 'outside_services', 'outside_code', 'examples', 'document_templates', 'landing_pages'] as const;
 export type GuideTopic = (typeof GUIDE_TOPICS)[number];
 
 const DOCUMENT_TEMPLATES = `# Document templates
@@ -117,7 +118,8 @@ A custom view is a page in the CRM built from React (TSX) plus named, read-only 
 - Upload files and set file properties (uploadFile or <FileInput>, then the ids in createRecord / updateRecord), and show or open files the viewer can open (useFileUrl, <FileImage>, openFile). Topic runtime, "Files".
 - Talk to outside services (an AI model, a lookup API, Slack) only through automations: runAutomation(key, input) (topic "outside_services", automations_guide).
 - Link to outside web pages (SAM.gov, a partner's site) only with <ExternalLink href> or openUrl(url) (or a plain <a href="https://...">, which the frame hands to openUrl): they open in a new tab, http and https only, and the viewer is asked to confirm the domain unless they said not to ask again for it.
-- No direct network access (fetch, XHR, websockets, external scripts, images, fonts or stylesheets are all blocked; images must be data: or blob: URLs, or SVG drawn in JSX), and a view that navigates its own frame to another page is stopped, no imports besides ${VIEW_MODULES.filter((m) => m !== 'react/jsx-runtime').join(', ')}, no localStorage or cookies (the view runs in a sandboxed frame with no origin of its own). Keep state in React, in the address params (useParams / setParams), or, for what a person picks and expects to find again (cards on their dashboard, quick links, a default filter, checklist progress), in useViewSetting.
+- Code from outside the CRM (a hosted browser SDK, an npm package) only from view script domains a Super Admin allowed, with loadScript(url) or a pinned import from a URL (topic "outside_code"); ask for a domain with request_view_domain.
+- No other network access (fetch, XHR, websockets, external scripts, images, fonts or stylesheets are blocked except from allowed view script domains; images must otherwise be data: or blob: URLs, or SVG drawn in JSX), and a view that navigates its own frame to another page is stopped, no imports besides ${VIEW_MODULES.filter((m) => m !== 'react/jsx-runtime').join(', ')} and pinned https:// modules (topic "outside_code"), no localStorage or cookies (the view runs in a sandboxed frame with no origin of its own). Keep state in React, in the address params (useParams / setParams), or, for what a person picks and expects to find again (cards on their dashboard, quick links, a default filter, checklist progress), in useViewSetting.
 - Views cannot create objects. Properties and dropdown options can be created, relabeled and archived with the property tools (topic "properties"), but always ask the admin before changing the CRM's setup. Nothing can be deleted through these tools; deletes are done by an admin in the CRM.
 - Audience: "admins" (default) or "everyone". Even with "everyone", people only see rows their roles allow.
 
@@ -166,6 +168,7 @@ Anything else fails to save.
 - uploadFile, getFiles, getFileBlob, openFile: files, below.
 - useViewSetting(key, fallback): like useState, but remembered on the server for this viewer in this view, on every device: const [cards, setCards, { loading }] = useViewSetting('cards', ['pipeline', 'weighted']). It is fallback until the saved value loads (loading true), saves a moment after the last change, and accepts a function like setState. Keys: 1 to 100 letters, digits, _ . : or -; values: any JSON up to 32 KB; at most 200 keys per viewer per view; setting null removes it. Per person only: never use it for data other people should see (that belongs in records), and nobody else, admins included, can read it. getViewSettings() and setViewSetting(key, value) are the plain calls behind it. Draft and published share the settings. API keys have no user, so it rejects for them. render_view reads your own saved settings and keeps changes for that render only.
 - runAutomation(key, input?): runs an automation (automations_guide) as the viewer, limited to the automation's scopes; its settings must have callable.from_views. Resolves with { run_id, status, output, error }, output being what the automation returned. The viewer is asked first, as for record changes, unless the automation is read-only (callable.read_only). Use it for server-side work a view can't do itself: the AI action (ai() inside the automation), outside APIs with stored credentials, several writes in one go. Call it from what the viewer clicks, or, for an interactive one (callable.interactive), from what they type (debounced); never on load.
+- loadScript(url, { module? }), useBrowserKey('google_maps') and getBrowserKey(name): outside code from allowed view script domains and the browser keys the CRM keeps (topic "outside_code").
 
 ## Files
 File properties (type file in describe_object, with max_files when limited) hold an array of file ids, like ["0a1b2c3d4e"]; in queries they are text[] columns. The frame has no network, so the CRM page uploads and reads files for the view, as the viewer.
@@ -621,6 +624,47 @@ async function schemaTopic(p: Principal, object?: string): Promise<string> {
   return `# The data (view_data)\n\nEvery object below is a view in view_data with these columns (plus name, created_at, updated_at). Call view_guide with topic "schema" and an object for dropdown values and descriptions. Also: currencies and currency_rates (exchange rates; convert money with convert_currency, topic sql), users, associations, objects, properties, property_options.\n\n${readable.map((o) => describeObject(o, p, false)).join('\n\n')}`;
 }
 
+const OUTSIDE_CODE = `# Outside code: hosted scripts and npm packages
+
+A view can use code from outside the CRM, but only from view script domains a Super Admin allowed (Settings > Security > View script domains). Each covers its subdomains, https only. From those domains a view may load scripts, styles, fonts, images and modules and send requests; everything else stays blocked. Scripts from an allowed domain can see the data the view shows, which is the trade the admin accepts.
+
+When to use what:
+- Server work with a secret key (an outside API, AI, Google Routes or Places with a server key): an automation, runAutomation (topic "outside_services"). Never put a server key in a view.
+- A hosted browser SDK that must run in the viewer's browser: loadScript(url).
+- A pure npm library (drag and drop, geometry, dates, CSV, charts beyond recharts): import it by pinned URL.
+
+## Asking for a domain
+
+Before writing code that loads from a domain, call list_view_domains. If it is missing, call request_view_domain (a preset when one fits: google_maps, esm_sh, jsdelivr) with the reason, and pass its message and link to the user. Nothing loads until a Super Admin allows it; save_view_draft answers with warnings while the code loads from a domain that is not allowed. In Strict mode a domain must also be on Settings > Security > Allowed domains.
+
+## loadScript(url, { module? })
+
+From @pcrm/view. Adds a <script> once per address and resolves when it has run; rejects with a message naming the setting when the domain is not allowed. Call it in an effect and keep the result in state; show <Loading /> until it resolves and an <ErrorBox> when it rejects.
+
+## Pinned imports
+
+import { DndContext } from 'https://esm.sh/@dnd-kit/core@6.1.0';
+import confetti from 'https://esm.sh/canvas-confetti@1.9.3';
+
+- https only, with an exact version (@1.2.3 or @1.2.3-beta.1): @latest, @1 and ranges are refused when saving. At most 20 per view.
+- The domain (esm.sh, cdn.jsdelivr.net) must be an allowed view script domain.
+- Prefer esm.sh. Packages that use React must share the view's React (two copies break hooks): on esm.sh the CRM adds ?external=react,react-dom by itself and maps react, react/jsx-runtime, react-dom and react-dom/client to the view's own. jsDelivr bundles its own React, so use it only for packages without React.
+- They load before the view starts; a failed import shows "This view could not start" with the reason.
+
+## Browser keys
+
+useBrowserKey('google_maps') (or await getBrowserKey('google_maps')) gives { key, map_id, loading, error }: the browser key and map id from Settings > Google Maps. Browser keys are public by design (Google restricts them by website), so never ask the user for one and never write one into the code. key is null when none is set: say so in the view.
+
+## Limits today
+
+- Views run in a sandboxed frame with no origin of its own: localStorage, cookies and IndexedDB throw. Some SDKs need an origin and fail. Google Maps JavaScript is one of them: it loads, but the map never draws (tested 2026-12-08). Do not build a Google map in a view until the CRM gives views a host of their own (docs/plans/view-outside-code.md, part 1); tell the user so instead.
+- render_view loads allowed domains too; a request the frame's policy refuses shows as a console error.`;
+
+async function outsideCodeTopic(): Promise<string> {
+  const domains = await viewScriptDomains();
+  return `${OUTSIDE_CODE}\n\nAllowed view script domains now: ${domains.length ? domains.join(', ') : 'none'}.`;
+}
+
 export async function viewGuide(p: Principal, topic: GuideTopic = 'overview', object?: string, example?: string): Promise<string> {
   switch (topic) {
     case 'overview': return `${OVERVIEW}\n\nTopics: ${GUIDE_TOPICS.join(', ')}.`;
@@ -632,6 +676,7 @@ export async function viewGuide(p: Principal, topic: GuideTopic = 'overview', ob
     case 'schema': return schemaTopic(p, object);
     case 'properties': return PROPERTIES;
     case 'outside_services': return OUTSIDE_SERVICES;
+    case 'outside_code': return outsideCodeTopic();
     case 'examples': return example ? exampleText(example) : examplesCatalog();
     case 'document_templates': return DOCUMENT_TEMPLATES;
     case 'landing_pages': return LANDING_PAGES;

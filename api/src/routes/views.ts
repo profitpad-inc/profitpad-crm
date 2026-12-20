@@ -3,6 +3,8 @@ import { pool } from '../db.js';
 import { badRequest } from '../errors.js';
 import { requireScope } from '../auth.js';
 import { ICON_NAMES } from '../icons.js';
+import { loadSettings as loadAddressSettings } from '../address.js';
+import { viewFrameResponse } from '../view-outside-code.js';
 import {
   allowWrites, canEditViews, requireViewEdit, createView, getViewSettings, listViewErrors, listViews, loadView, logViewErrors, openView, parseQueries, publishView, revertDraft, runQuery, runViewQuery,
   saveDraft, setViewSetting, viewOut, writesAllowed, type DraftInput
@@ -12,6 +14,30 @@ type SlugParams = { slug: string };
 const isDraft = (q: { draft?: string }) => q.draft === '1' || q.draft === 'true';
 
 export async function viewRoutes(app: FastifyInstance) {
+  // The view frame (CustomView.tsx frames it): the built HTML with a
+  // Content-Security-Policy header from Settings > Security > View script
+  // domains (view-outside-code.ts). No sign-in: it holds no data, and the
+  // page sends it everything over the bridge. Framed only by the CRM.
+  app.get('/v1/view-frame', async (_req, reply) => {
+    const { html, csp } = await viewFrameResponse();
+    reply.header('content-security-policy', csp);
+    // Google and other browser keys are restricted by website: send the CRM's address
+    reply.header('referrer-policy', 'strict-origin-when-cross-origin');
+    reply.header('cache-control', 'no-cache');
+    reply.type('text/html; charset=utf-8');
+    return html;
+  });
+
+  // Browser keys a view may use (useBrowserKey in @pcrm/view). They are
+  // public by design (restricted by website, not secret), so anyone signed
+  // in gets them; server keys stay in Settings > Connections.
+  app.get<{ Params: { name: string } }>('/v1/view-browser-keys/:name', async (req) => {
+    requireScope(req.principal!, 'read');
+    if (req.params.name !== 'google_maps') throw badRequest('unknown browser key: google_maps is the only one');
+    const s = await loadAddressSettings();
+    return { key: s.mapsBrowserKey, map_id: s.mapsMapId };
+  });
+
   // Lucide icon names a view may use (for the icon picker)
   app.get('/v1/ui/icons', async (req, reply) => {
     requireScope(req.principal!, 'read');

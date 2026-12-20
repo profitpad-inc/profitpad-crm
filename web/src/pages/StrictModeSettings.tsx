@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api, type SearchResult } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { confirmDialog, promptDialog } from '../components/confirm';
@@ -35,6 +36,9 @@ interface State {
   vendors: Vendor[];
   locked: string[];
   outbound_domains: { domain: string; added_by: string; added_at: string }[];
+  // domains custom views may load code from (api/src/view-outside-code.ts, migration 0206)
+  view_script_domains: ViewDomain[];
+  view_domain_presets: { id: string; label: string; domains: string[] }[];
   reporting_login: boolean;
   // who the reporting login reads as (migration 0181)
   reporting_scope: { user_id: string | null; user_name: string | null; access: 'all' | 'restricted' | 'none'; refreshed_at: string | null };
@@ -44,6 +48,19 @@ interface State {
   backup: BackupStatus | null;
   // files not marked as PHI (null: no PHI files in this CRM)
   files_not_phi: number | null;
+}
+
+interface ViewDomain {
+  domain: string;
+  status: 'requested' | 'allowed';
+  note: string | null;
+  requested_by: string | null;
+  requested_at: string | null;
+  added_by: string | null;
+  added_at: string | null;
+  // allowed, but Strict mode is on and it is not on Allowed domains
+  held_back: boolean;
+  used_by: { slug: string; name: string | null }[];
 }
 
 interface BackupStatus {
@@ -87,6 +104,8 @@ export function StrictModeSettings() {
   const [maxHours, setMaxHours] = useState<string>('');
   const [retention, setRetention] = useState<string>('');
   const [domain, setDomain] = useState('');
+  const [viewDomain, setViewDomain] = useState('');
+  const [preset, setPreset] = useState('');
   const [reportingUser, setReportingUser] = useState<string>('none');
   const [users, setUsers] = useState<{ id: string; name: string }[] | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -146,6 +165,34 @@ export function StrictModeSettings() {
     if (await confirmDialog(`Webhooks and automations can no longer reach ${d} while Strict mode is on. Remove it?`, { title: 'Remove domain', confirmLabel: 'Remove', danger: true })) {
       call('DELETE', `/v1/security/outbound-domains/${encodeURIComponent(d)}`, undefined, `${d} removed.`);
     }
+  }
+
+  async function allowViewDomain(d: ViewDomain) {
+    const ok = await confirmDialog(
+      `Custom views can then load scripts and other code from ${d.domain} and its subdomains. Those scripts can see the data in any view that loads them.${d.note ? ` Asked for: ${d.note}` : ''} Allow it?`,
+      { title: 'Allow view script domain', confirmLabel: 'Allow' }
+    );
+    if (ok) call('POST', '/v1/security/view-script-domains', { domain: d.domain }, `${d.domain} allowed.`);
+  }
+
+  async function removeViewDomain(d: ViewDomain) {
+    const ok = d.status === 'requested'
+      ? await confirmDialog(`Turn down the request for ${d.domain}?`, { title: 'Turn down request', confirmLabel: 'Turn down', danger: true })
+      : await confirmDialog(
+        `Custom views can no longer load code from ${d.domain}.${d.used_by.length ? ` ${d.used_by.length === 1 ? 'This view uses' : 'These views use'} it and will stop working: ${d.used_by.map((v) => v.name ?? v.slug).join(', ')}.` : ''} Remove it?`,
+        { title: 'Remove view script domain', confirmLabel: 'Remove', danger: true }
+      );
+    if (ok) call('DELETE', `/v1/security/view-script-domains/${encodeURIComponent(d.domain)}`, undefined, d.status === 'requested' ? `Request for ${d.domain} turned down.` : `${d.domain} removed.`);
+  }
+
+  async function allowPreset(id: string) {
+    const p = state?.view_domain_presets.find((x) => x.id === id);
+    if (!p) return;
+    const ok = await confirmDialog(
+      `Custom views can then load scripts and other code from ${p.domains.join(', ')} and their subdomains. Those scripts can see the data in any view that loads them. Allow ${p.label}?`,
+      { title: 'Allow view script domains', confirmLabel: 'Allow' }
+    );
+    if (ok) call('POST', '/v1/security/view-script-domains', { preset: id }, `${p.label} allowed.`).then(() => setPreset(''));
   }
 
   async function markAllPhi(n: number) {
@@ -337,6 +384,71 @@ export function StrictModeSettings() {
             <input aria-label="Domain" placeholder="hooks.example.com" value={domain} onChange={(e) => setDomain(e.target.value)} autoComplete="off" />
             <button className="btn primary" type="submit" disabled={busy || !domain.trim()}>Add domain</button>
           </form>
+        )}
+      </SettingsSection>
+
+      <SettingsSection
+        id="view-script-domains"
+        title="View script domains"
+        description={<>Custom views may load scripts, styles, fonts, images and npm packages from these domains and send requests to them (each covers its subdomains, https only). Scripts from a domain here can see the data in any view that loads them. An AI building a view can only ask for a domain; it is used once allowed here.{state.strict_mode ? ' Strict mode is on, so a domain must also be on Allowed domains above.' : ''}</>}
+      >
+        {state.view_script_domains.length === 0
+          ? <EmptyState compact title="No domains">Views load nothing from outside the CRM.</EmptyState>
+          : (
+            <div className="access-table">
+            <table className="grid">
+              <thead><tr><th>Domain</th><th>Status</th><th>Used by</th><th aria-label="Actions" /></tr></thead>
+              <tbody>
+                {state.view_script_domains.map((d) => (
+                  <tr key={d.domain}>
+                    <td>{d.domain}{d.note && <div className="muted" style={{ fontSize: 12 }}>{d.note}</div>}</td>
+                    <td>
+                      {d.status === 'requested'
+                        ? <><StatusPill tone="warn">Requested</StatusPill>{d.requested_at && <span className="muted"> {when(d.requested_at)}</span>}</>
+                        : d.held_back
+                          ? <StatusPill tone="warn">Held back by Strict mode</StatusPill>
+                          : <><StatusPill tone="on">Allowed</StatusPill>{d.added_at && <span className="muted"> {when(d.added_at)}</span>}</>}
+                    </td>
+                    <td>
+                      {d.used_by.length === 0
+                        ? <span className="muted">None</span>
+                        : d.used_by.map((v, i) => <span key={v.slug}>{i > 0 && ', '}<Link to={`/view/#${v.slug}`}>{v.name ?? v.slug}</Link></span>)}
+                    </td>
+                    <td className="actions" style={{ whiteSpace: 'nowrap' }}>
+                      {canEdit && d.status === 'requested' && <button className="btn" disabled={busy} onClick={() => allowViewDomain(d)}>Allow</button>}
+                      {canEdit && <button className="btn ghost danger-text" disabled={busy} onClick={() => removeViewDomain(d)}>{d.status === 'requested' ? 'Turn down' : 'Remove'}</button>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            </div>
+          )}
+        {canEdit && (
+          <>
+            <div className="key-row">
+              <Select
+                aria-label="Service"
+                style={{ flex: '1 1 220px', minWidth: 0 }}
+                value={preset}
+                placeholder="Pick a service"
+                onChange={setPreset}
+                options={state.view_domain_presets.map((p) => ({ value: p.id, label: p.label, hint: p.domains.join(', ') }))}
+              />
+              <button className="btn" type="button" disabled={busy || !preset} onClick={() => allowPreset(preset)}>Allow service</button>
+            </div>
+            <form
+              className="key-row"
+              onSubmit={(e) => {
+                e.preventDefault();
+                const d = viewDomain.trim();
+                if (d) call('POST', '/v1/security/view-script-domains', { domain: d }, `${d} allowed.`).then(() => setViewDomain(''));
+              }}
+            >
+              <input aria-label="View script domain" placeholder="cdn.example.com" value={viewDomain} onChange={(e) => setViewDomain(e.target.value)} autoComplete="off" />
+              <button className="btn primary" type="submit" disabled={busy || !viewDomain.trim()}>Allow domain</button>
+            </form>
+          </>
         )}
       </SettingsSection>
 

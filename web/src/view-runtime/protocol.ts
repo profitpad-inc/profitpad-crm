@@ -63,7 +63,9 @@ type BaseBridgeMethod = 'query' | 'openRecord' | 'navigate' | 'setParams' | 'cre
   // the browser's print dialog (and Save as PDF) over HTML the view made, drawn with no scripts and no outside requests
   | 'printDocument'
   // a sent quote's PDF (its document template, as the customer gets it) saved to the viewer's computer (never asked: they can download it on the record page)
-  | 'downloadQuotePdf';
+  | 'downloadQuotePdf'
+  // a browser key the CRM keeps (Settings > Google Maps), public by design (restricted by website); never asked
+  | 'browserKey';
 // openUrl: a web page in a new tab (external-url.ts says which); the page may ask the viewer first
 export type BridgeMethod = BaseBridgeMethod | 'openUrl';
 

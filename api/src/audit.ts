@@ -63,6 +63,8 @@ export type SecurityEvent =
   | 'vendor_agreement.withdrawn'
   | 'outbound_domain.added'
   | 'outbound_domain.removed'
+  | 'view_script_domain.added'
+  | 'view_script_domain.removed'
   | 'break_glass.used'
   | 'api_key.failed'
   | 'file.phi_changed'

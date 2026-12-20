@@ -68,6 +68,7 @@ import {
   createEndpoint, createSubscription, deleteEndpoint, deleteSubscription, EVENT_NAMES, EVENTS, listDeliveries, listEndpoints, testEndpoint,
   updateEndpoint, updateSubscription
 } from './webhooks.js';
+import { outsideCodeWarnings, requestViewDomains, VIEW_DOMAIN_PRESETS, viewScriptDomains } from './view-outside-code.js';
 
 // MCP server (Streamable HTTP at /mcp) for AI clients such as Claude. Callers
 // need an OAuth access token issued for this resource (oauth.ts); it acts as
@@ -759,11 +760,16 @@ const SCHEMA_SOURCE = 'mcp';
 
 // After a draft is saved the model shows the preview link and asks; it does
 // not publish on its own.
-const draftSaved = async (v: ViewRow, withCode = false) => ({
-  ...(withCode ? viewOut(v) : viewSummary(v)),
-  ...(await publishState(v)),
-  next_step: `Saved as a draft; the published version (if any) is unchanged. Before handing it over, check it with render_view at ${CHECK_SIZES_TEXT} (it must look right on phones unless the user said it is desktop only) and fix what you find. Then give the user this link to preview it: ${viewOut(v).draft_url} . After they open it, get_view_runtime_errors shows anything that went wrong in their browser. Your reply, in plain words and short: what the view shows and lets them do, the link, what you assumed (the period, who it is for), what you could not check (saving, dragging), and an offer to add it to their menu. Then ask whether to publish. Do not call publish_view unless they say yes.`
-});
+const draftSaved = async (v: ViewRow, withCode = false) => {
+  // outside code the view loads from domains views may not use yet (view-outside-code.ts)
+  const warnings = await outsideCodeWarnings(v.draft_source);
+  return {
+    ...(withCode ? viewOut(v) : viewSummary(v)),
+    ...(await publishState(v)),
+    ...(warnings.length ? { warnings } : {}),
+    next_step: `Saved as a draft; the published version (if any) is unchanged. Before handing it over, check it with render_view at ${CHECK_SIZES_TEXT} (it must look right on phones unless the user said it is desktop only) and fix what you find. Then give the user this link to preview it: ${viewOut(v).draft_url} . After they open it, get_view_runtime_errors shows anything that went wrong in their browser. Your reply, in plain words and short: what the view shows and lets them do, the link, what you assumed (the period, who it is for), what you could not check (saving, dragging), and an offer to add it to their menu. Then ask whether to publish. Do not call publish_view unless they say yes.`
+  };
+};
 
 const editsArg = z.array(z.object({ old_str: z.string(), new_str: z.string() }))
   .describe('Find-and-replace edits to the current draft source, applied in order; each old_str must match exactly one place (copy it from get_view, with enough surrounding code to be unique). Use instead of source for changes.');
@@ -1006,6 +1012,27 @@ function registerViewTools(server: McpServer, p: Principal) {
     await withTx({ principal: p, source: SCHEMA_SOURCE }, (c) => updateRecord(c, obj, p, v.id, changes));
     return viewOut(await loadView(pool, v.id), false);
   }));
+
+  server.registerTool('request_view_domain', {
+    title: 'Ask for a view script domain',
+    description: `Asks a Super Admin to let custom views load code from a domain (Settings > Security > View script domains): a hosted browser SDK (Google Maps JavaScript, a chart or editor library from a CDN) or npm packages by URL (import x from 'https://esm.sh/pkg@1.2.3'). Use a preset when one fits: ${Object.entries(VIEW_DOMAIN_PRESETS).map(([k, v]) => `${k} (${v.label}: ${v.domains.join(', ')})`).join('; ')}. It only records the request: nothing loads until a Super Admin allows it. Pass the answer's message to the user, with its link. Read view_guide topic outside_code first.`,
+    inputSchema: z.object({
+      domain: z.string().optional().describe('A domain such as cdn.example.com (covers its subdomains); not with preset'),
+      preset: z.enum(Object.keys(VIEW_DOMAIN_PRESETS) as [keyof typeof VIEW_DOMAIN_PRESETS, ...(keyof typeof VIEW_DOMAIN_PRESETS)[]]).optional(),
+      reason: z.string().max(500).describe('What the view needs it for, shown to the Super Admin')
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true }
+  }, async (input) => run(async () => {
+    requireViewEdit(p);
+    return requestViewDomains(p, input);
+  }));
+
+  server.registerTool('list_view_domains', {
+    title: 'List view script domains',
+    description: 'The domains custom views may load code from now (Settings > Security > View script domains, in Strict mode only those also on its allowed domains). Each covers its subdomains, https only.',
+    inputSchema: z.object({}),
+    annotations: { readOnlyHint: true }
+  }, async () => run(async () => ({ domains: await viewScriptDomains() })));
 
   server.registerTool('find_icons', {
     title: 'Find icons',

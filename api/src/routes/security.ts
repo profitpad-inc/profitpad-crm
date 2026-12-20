@@ -8,6 +8,9 @@ import { logEvent } from '../audit.js';
 import {
   STRICT_MODE, VENDORS, forgetSecuritySettings, isVendor, securitySettings, vendorsInUse, type Vendor
 } from '../strict-mode.js';
+import {
+  VIEW_DOMAIN_PRESETS, allowViewDomains, isViewDomainPreset, listViewDomains, normalizeDomain, removeViewDomain
+} from '../view-outside-code.js';
 
 // Settings > Security: Strict mode, agreements with outside services, allowed
 // domains, the MCP switch, campaign tracking and the idle timeout
@@ -39,7 +42,7 @@ export async function backupStatus(file = BACKUP_STATUS_FILE): Promise<Record<st
 }
 
 async function overview() {
-  const [s, agreed, domains, used, reporting, scope, backup, filesNotPhi] = await Promise.all([
+  const [s, agreed, domains, used, reporting, scope, backup, filesNotPhi, viewDomains] = await Promise.all([
     securitySettings(),
     pool.query('select vendor, confirmed_by, confirmed_at, note from auth.vendor_agreements'),
     pool.query('select domain, added_by, added_at from auth.outbound_domains order by domain'),
@@ -50,7 +53,9 @@ async function overview() {
     backupStatus(),
     // files not marked as PHI (migration 0176), for "Mark every file as PHI"
     pool.query(`select count(*)::int as n from crm.pc_0050 where record_status in ('active', 'archived') and not coalesce(contains_phi, '{}') @> '{true}'`)
-      .then((r) => r.rows[0].n as number, () => null)
+      .then((r) => r.rows[0].n as number, () => null),
+    // domains custom views may load code from (migration 0206)
+    listViewDomains()
   ]);
   const byVendor = new Map(agreed.rows.map((r) => [r.vendor as string, r]));
   const vendors = (Object.keys(VENDORS) as Vendor[]).map((id) => {
@@ -77,6 +82,8 @@ async function overview() {
     // services set up and in use that Strict mode stops sending to
     locked: vendors.filter((v) => v.locked && v.in_use).map((v) => v.id),
     outbound_domains: domains.rows,
+    view_script_domains: viewDomains,
+    view_domain_presets: Object.entries(VIEW_DOMAIN_PRESETS).map(([id, v]) => ({ id, label: v.label, domains: v.domains })),
     reporting_login: Boolean(reporting.rows[0]?.rolcanlogin),
     reporting_scope: scope,
     // the API's own database login, and what it can do beyond pc_api
@@ -191,6 +198,37 @@ export async function strictModeRoutes(app: FastifyInstance) {
     await pool.query('insert into auth.outbound_domains (domain, added_by) values ($1, $2) on conflict do nothing', [domain, p.actor]);
     forgetSecuritySettings();
     await logEvent(req, 'outbound_domain.added', { target: { type: 'domain', id: domain } });
+    return overview();
+  });
+
+  // Views: domains custom views may load scripts, styles, fonts, images and
+  // modules from (view-outside-code.ts). A domain, or a preset's domains;
+  // allowing a requested one is the same call.
+  app.post<{ Body: { domain?: unknown; preset?: unknown; note?: unknown } }>('/v1/security/view-script-domains', async (req) => {
+    const p = req.principal!;
+    requireSecurityAdmin(p);
+    const b = req.body ?? {};
+    const note = typeof b.note === 'string' && b.note.trim() ? b.note.trim().slice(0, 500) : null;
+    let domains: string[];
+    if (b.preset !== undefined) {
+      if (!isViewDomainPreset(b.preset)) throw badRequest('unknown preset');
+      domains = [...VIEW_DOMAIN_PRESETS[b.preset].domains];
+    } else {
+      domains = [normalizeDomain(b.domain)];
+    }
+    await allowViewDomains(domains, p.actor, note);
+    for (const d of domains) {
+      await logEvent(req, 'view_script_domain.added', { target: { type: 'domain', id: d }, details: { preset: b.preset ?? null } });
+    }
+    return overview();
+  });
+
+  // Removing a requested domain turns the request down.
+  app.delete<{ Params: { domain: string } }>('/v1/security/view-script-domains/:domain', async (req) => {
+    const p = req.principal!;
+    requireSecurityAdmin(p);
+    const domain = req.params.domain.toLowerCase();
+    if (await removeViewDomain(domain)) await logEvent(req, 'view_script_domain.removed', { target: { type: 'domain', id: domain } });
     return overview();
   });
 
