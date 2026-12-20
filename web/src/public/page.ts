@@ -122,6 +122,16 @@ async function load(): Promise<void> {
     const d = e.data as BridgeRequest & { pcrmPage?: string; title?: unknown } | null;
     // the page reports its <title> (it may change it while running)
     if (d?.pcrmPage === 'title' && typeof d.title === 'string' && d.title.trim()) document.title = d.title.trim().slice(0, 200);
+    // the page's height, passed on to the CRM's record page around this shell
+    // (its phone preview fits the frame to the page); only to this origin
+    const h = (d as { height?: unknown } | null)?.height;
+    if (d?.pcrmPage === 'height' && framed && typeof h === 'number' && Number.isFinite(h) && h > 0) {
+      try {
+        window.parent.postMessage({ pcrmPage: 'height', height: Math.min(Math.ceil(h), 200000) }, window.location.origin);
+      } catch {
+        // not framed by the CRM
+      }
+    }
     if (d?.pcrmBridge === 'fetch') void answer(d, e.source as Window);
     // a "Cookie settings" link in the page: parent.postMessage({ pcrmConsent: 'show' }, '*')
     if ((d as { pcrmConsent?: unknown } | null)?.pcrmConsent === 'show' && !draft && !previewToken) void showConsent(page.slug);

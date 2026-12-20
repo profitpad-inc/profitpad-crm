@@ -689,6 +689,9 @@ export function pageCsp(sameOrigin: boolean, draft: boolean, strictDomains: stri
 
 // A small script put at the top of every page:
 // - tells the shell the page's title (it sits in an iframe)
+// - tells the shell the page's height, which the shell passes on to the CRM:
+//   the phone preview on the record page sizes its frame to the page, so the
+//   CRM's page is the only thing that scrolls (LandingPageCard)
 // - links open in the whole window (not inside the frame) unless they point
 //   inside the page or name their own target; /p/... links go to the CRM's
 //   public pages, wherever the HTML is served from. mailto:, tel: and sms:
@@ -713,9 +716,15 @@ var UI=${ui}||'';
 var framed=parent!==window;
 function post(m){try{framed&&parent.postMessage(m,UI||'*')}catch(e){}}
 function sendTitle(){post({pcrmPage:'title',title:document.title})}
+var lastH=0,hQueued=false;
+function measure(){hQueued=false;var b=document.body,d=document.documentElement;if(!b)return;var h=Math.ceil(Math.max(b.scrollHeight,d.getBoundingClientRect().height));if(h&&h!==lastH){lastH=h;post({pcrmPage:'height',height:h})}}
+function sendHeight(){if(!framed||hQueued)return;hQueued=true;if(window.requestAnimationFrame)requestAnimationFrame(measure);else setTimeout(measure,16)}
 var queued=false;
-function later(){if(queued)return;queued=true;setTimeout(function(){queued=false;sendTitle();mount()},100)}
-document.addEventListener('DOMContentLoaded',function(){sendTitle();mount();try{new MutationObserver(later).observe(document.documentElement,{childList:true,subtree:true})}catch(e){}});
+function later(){if(queued)return;queued=true;setTimeout(function(){queued=false;sendTitle();mount();sendHeight()},100)}
+document.addEventListener('DOMContentLoaded',function(){sendTitle();mount();sendHeight();try{new MutationObserver(later).observe(document.documentElement,{childList:true,subtree:true})}catch(e){}try{var ro=new ResizeObserver(sendHeight);ro.observe(document.documentElement);ro.observe(document.body)}catch(e){}});
+window.addEventListener('load',sendHeight);
+window.addEventListener('resize',sendHeight);
+document.addEventListener('load',sendHeight,true);
 var CARRY=[];
 try{new URLSearchParams(location.search).forEach(function(v,k){if(k!=='draft'&&k!=='preview'&&k!=='token')CARRY.push([k,v])})}catch(e){}
 function carry(a){
