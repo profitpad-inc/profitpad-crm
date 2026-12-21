@@ -84,7 +84,7 @@ copy_keys() {
   for k in GOOGLE_CLIENT_SECRET MICROSOFT_CLIENT_SECRET PCRM_SANDBOX_ANTHROPIC_KEY PCRM_SANDBOX_GOOGLE_MAPS_KEY \
     PCRM_SANDBOX_MAPS_BROWSER_KEY PCRM_SANDBOX_MAPS_MAP_ID PCRM_SANDBOX_POSTMARK_TOKEN PCRM_SANDBOX_EMAIL_FROM; do
     v="$(env_of "$dir/.env" "$k")"
-    say "  $k: ${v:+found}${v:-MISSING}"
+    if [[ -n "$v" ]]; then say "  $k: found"; else say "  $k: MISSING"; fi
   done
 }
 

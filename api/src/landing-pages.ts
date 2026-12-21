@@ -809,63 +809,6 @@ function mount(){
   s.onload=s.onerror=function(){embedLoading=false};
   (document.head||document.documentElement).appendChild(s);
 }
-if(framed)fullHeight();
-function fullHeight(){
-var root=document.documentElement,on=false;
-var VHRE=/(-?(?:\\d+\\.?\\d*|\\.\\d+))[dsl]?vh\\b/g;
-function fixVal(v){return v.indexOf('--pcrm-vh')>=0?v:v.replace(VHRE,function(m,n){return 'calc('+n+' * var(--pcrm-vh, 1vh))'})}
-function fixStyle(s){if(!s)return;for(var j=0;j<s.length;j++){var p=s[j],v=s.getPropertyValue(p);if(v&&/vh\\b/.test(v)){var nv=fixVal(v);if(nv!==v)s.setProperty(p,nv,s.getPropertyPriority(p))}}}
-function fixRules(rules){for(var i=0;i<rules.length;i++){var r=rules[i],c=null;if(r.style)fixStyle(r.style);try{c=r.cssRules}catch(e){}if(c&&c.length)fixRules(c)}}
-function fixVh(){var ss=document.styleSheets,i,rl;for(i=0;i<ss.length;i++){rl=null;try{rl=ss[i].cssRules}catch(e){}if(rl)fixRules(rl)}var els=document.querySelectorAll('[style*="vh"]');for(i=0;i<els.length;i++)fixStyle(els[i].style)}
-function contentHeight(){
-  var b=document.body;if(!b)return 0;
-  var max=0,kids=b.children;
-  for(var i=0;i<kids.length;i++){var k=kids[i],cs=getComputedStyle(k);if(cs.position==='fixed'||cs.display==='none')continue;var bottom=k.getBoundingClientRect().bottom+(parseFloat(cs.marginBottom)||0);if(bottom>max)max=bottom}
-  var bs=getComputedStyle(b);
-  return Math.ceil(max+(parseFloat(bs.paddingBottom)||0)+(parseFloat(bs.borderBottomWidth)||0)+(parseFloat(bs.marginBottom)||0));
-}
-function background(){var c=getComputedStyle(document.body||root).backgroundColor;if(!c||c==='transparent'||/^rgba\\(.*,\\s*0\\)$/.test(c))c=getComputedStyle(root).backgroundColor;return c||''}
-var sentH=-1,sentBg=null;
-function sendSize(){if(!on||!document.body)return;var h=contentHeight(),bg=background();if(h===sentH&&bg===sentBg)return;sentH=h;sentBg=bg;post({pcrmPage:'size',height:h,background:bg})}
-function refresh(){fixVh();sendSize()}
-var waiting=false;
-function soon(){if(waiting)return;waiting=true;setTimeout(function(){waiting=false;refresh()},100)}
-// only once the shell answers (it sends the first viewport message): framed
-// anywhere else, the page keeps scrolling inside its frame as usual
-function start(){
-  if(on)return;on=true;
-  root.setAttribute('data-pcrm-framed','');
-  root.style.overflow='hidden';refresh();
-  try{new MutationObserver(soon).observe(root,{childList:true,subtree:true,attributes:true,attributeFilter:['style','class','open']})}catch(e){}
-  try{var ro=new ResizeObserver(sendSize);ro.observe(root);if(document.body)ro.observe(document.body)}catch(e){}
-  window.addEventListener('load',refresh);
-  setInterval(sendSize,1000);
-}
-function scrollToY(y,smooth){post({pcrmPage:'scrollTo',top:Math.max(0,Math.round(y)),smooth:smooth!==false})}
-function yOf(el){return el.getBoundingClientRect().top-(parseFloat(getComputedStyle(el).scrollMarginTop)||0)}
-document.addEventListener('click',function(e){
-  var t=e.target,a=t&&t.closest?t.closest('a[href^="#"]'):null;
-  if(!on||!a||e.defaultPrevented)return;
-  var id=a.getAttribute('href').slice(1),el=null;
-  try{id=decodeURIComponent(id)}catch(x){}
-  if(id&&id!=='top'){el=document.getElementById(id)||document.getElementsByName(id)[0];if(!el)return}
-  e.preventDefault();scrollToY(el?yOf(el):0);
-});
-var ownIntoView=Element.prototype.scrollIntoView,ownScrollTo=window.scrollTo;
-try{Element.prototype.scrollIntoView=function(o){if(!on)return ownIntoView.apply(this,arguments);scrollToY(yOf(this),!!(o&&typeof o==='object'&&o.behavior==='smooth'))}}catch(e){}
-try{window.scrollTo=function(x,y){if(!on)return ownScrollTo.apply(window,arguments);var top=x&&typeof x==='object'?x.top:y;if(typeof top==='number')scrollToY(top,!!(x&&typeof x==='object'&&x.behavior==='smooth'))}}catch(e){}
-var vhNow=0;
-window.addEventListener('message',function(e){
-  var d=e.data;
-  if(e.source!==parent||!d||d.pcrmShell!=='viewport')return;
-  var vh=+d.vh||0;
-  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',start);else start();
-  if(vh>0&&vh!==vhNow){vhNow=vh;root.style.setProperty('--pcrm-vh',vh/100+'px');setTimeout(sendSize,50)}
-  var vp={top:Math.max(0,+d.top||0),height:+d.height||0};
-  window.pcrmViewport=vp;
-  try{document.dispatchEvent(new CustomEvent('pcrm:viewport',{detail:vp}))}catch(x){}
-});
-}
 })();</script>`;
 }
 

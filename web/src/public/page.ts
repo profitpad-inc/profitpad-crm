@@ -37,11 +37,10 @@ const SANDBOX = [
 const ALLOW = 'autoplay; fullscreen; picture-in-picture; clipboard-write; encrypted-media; web-share; camera; microphone; geolocation; payment';
 
 const css = `
-html, body { margin: 0; }
+html, body { margin: 0; height: 100%; }
 body { font: 16px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif; color: #1f2937; background: #fff; }
-.lp-frame { display: block; width: 100%; height: 100vh; min-height: 100vh; border: 0; }
-.lp-probe { position: absolute; top: 0; left: 0; width: 0; height: 100vh; visibility: hidden; pointer-events: none; }
-.lp-message { min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px; box-sizing: border-box; text-align: center; background: #f8fafc; }
+.lp-frame { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; display: block; }
+.lp-message { min-height: 100%; display: flex; align-items: center; justify-content: center; padding: 24px; box-sizing: border-box; text-align: center; background: #f8fafc; }
 .lp-message h1 { font-size: 22px; margin: 0 0 6px; }
 .lp-message p { margin: 0; color: #6b7280; }
 .lp-badge { position: fixed; top: 10px; right: 10px; z-index: 2; pointer-events: none; padding: 4px 10px; border-radius: 999px;
@@ -117,69 +116,16 @@ async function load(): Promise<void> {
   }
   root.replaceChildren(...parts);
   if (!draft && !previewToken) void consentThenTrack(page.slug);
-  const viewport = followScroll(frame);
 
   window.addEventListener('message', (e) => {
     if (e.source !== frame.contentWindow) return;
     const d = e.data as BridgeRequest & { pcrmPage?: string; title?: unknown } | null;
     // the page reports its <title> (it may change it while running)
     if (d?.pcrmPage === 'title' && typeof d.title === 'string' && d.title.trim()) document.title = d.title.trim().slice(0, 200);
-    // the page reports its title once it has loaded: the answer tells it the
-    // shell is here, so it can grow to full height (followScroll)
-    if (d?.pcrmPage === 'title') viewport.send();
-    if (d?.pcrmPage === 'size') viewport.size(d as { height?: unknown; background?: unknown });
-    if (d?.pcrmPage === 'scrollTo') viewport.scrollTo(d as { top?: unknown; smooth?: unknown });
     if (d?.pcrmBridge === 'fetch') void answer(d, e.source as Window);
     // a "Cookie settings" link in the page: parent.postMessage({ pcrmConsent: 'show' }, '*')
     if ((d as { pcrmConsent?: unknown } | null)?.pcrmConsent === 'show' && !draft && !previewToken) void showConsent(page.slug);
   });
-}
-
-// ---- full height ---------------------------------------------------------------
-
-// The frame is as tall as the page in it, so the browser window itself scrolls
-// (a frame that scrolls inside the window keeps a phone's address bar from
-// hiding). The page's helper script (api/src/landing-pages.ts) reports its
-// height and asks for scrolls (#anchor links); this tells it where the window
-// is: top (how far the window has scrolled past the frame's top), the window's
-// height, and vh (what 100vh is in the window, which its vh units are changed to
-// use, since inside a frame as tall as the page 100vh would be the whole page).
-function followScroll(frame: HTMLIFrameElement) {
-  const probe = document.createElement('div');
-  probe.className = 'lp-probe';
-  document.body.append(probe);
-  const send = () => {
-    const w = frame.contentWindow;
-    if (!w) return;
-    const top = Math.max(0, -frame.getBoundingClientRect().top);
-    w.postMessage({ pcrmShell: 'viewport', top, height: window.innerHeight, vh: probe.offsetHeight || window.innerHeight }, '*');
-  };
-  let queued = false;
-  const soon = () => {
-    if (queued) return;
-    queued = true;
-    requestAnimationFrame(() => { queued = false; send(); });
-  };
-  window.addEventListener('scroll', soon, { passive: true });
-  window.addEventListener('resize', soon);
-  frame.addEventListener('load', send);
-  const reduced = () => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false;
-  return {
-    send,
-    size(d: { height?: unknown; background?: unknown }) {
-      const h = Number(d.height);
-      if (Number.isFinite(h) && h > 0) frame.style.height = `${Math.min(Math.ceil(h), 200_000)}px`;
-      // the page's background shows past its ends when a phone bounces the scroll
-      if (typeof d.background === 'string' && /^rgba?\([\d.,\s%]+\)$/.test(d.background)) document.documentElement.style.background = d.background;
-      send();
-    },
-    scrollTo(d: { top?: unknown; smooth?: unknown }) {
-      const y = Number(d.top);
-      if (!Number.isFinite(y)) return;
-      const top = frame.getBoundingClientRect().top + window.scrollY + Math.max(0, y);
-      window.scrollTo({ top, behavior: d.smooth !== false && !reduced() ? 'smooth' : 'auto' });
-    }
-  };
 }
 
 // The visitor's address params (?utm_source=..., form prefills), without the
