@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { Plus, Signature, Trash2 } from 'lucide-react';
 import { api, getSchema, type CrmRecord, type Property } from '../lib/api';
 import { useApp } from '../lib/app-context';
@@ -70,8 +71,17 @@ export function SigningFlowSettings() {
   const [props, setProps] = useState<Record<SaveTo, Property[]>>({ contacts: [], companies: [], deals: [] });
   const canEdit = me.is_admin;
 
+  // ?flow=<id> (the Edit button on a signing flow's own page) opens that flow once the list has loaded
+  const [params, setParams] = useSearchParams();
+  const openFlow = params.get('flow');
   const load = () => api<{ results: Flow[] }>('GET', '/v1/signing/flows')
-    .then((r) => { setList(r.results); setError(null); })
+    .then((r) => {
+      setList(r.results);
+      setError(null);
+      const f = openFlow && canEdit ? r.results.find((x) => x.id === openFlow) : undefined;
+      if (f) setDraft({ id: f.id, name: f.name ?? '', description: f.description ?? '', on: f.state === 'on', config: f.config });
+      if (openFlow) setParams((q) => { q.delete('flow'); return q; }, { replace: true });
+    })
     .catch((e: Error) => setError(e.message));
   useEffect(() => {
     void load();

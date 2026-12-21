@@ -232,6 +232,8 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
 .sandbox-banner svg { flex-shrink: 0; color: #6d4fd8; }
 :root[data-mode='dark'] .sandbox-banner { border-color: #4c3d8f; background: #1f1840; color: #ddd3ff; }
 :root[data-mode='dark'] .sandbox-banner svg { color: #b4a2ff; }
+/* a section whose controls are greyed in the sandbox (lib/sandbox.ts); adds no box of its own */
+.locked-fieldset { display: contents; }
 .sandbox-banner-short { display: none; }
 @media (max-width: 767px) {
   .sandbox-banner { padding: 5px 10px; font-size: 12px; text-align: left; }

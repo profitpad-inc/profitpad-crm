@@ -7,6 +7,7 @@ import { EmptyState, SettingsPage, StatusPill, TableSkeleton } from '../componen
 import { Select } from '../components/Select';
 import '../booking.css';
 import { confirmDialog } from '../components/confirm';
+import { SANDBOX_LOCKED, useSandbox } from '../lib/sandbox';
 import '../settings-access.css';
 
 // Settings -> Calendars: the user's Google and Microsoft calendars for the
@@ -66,6 +67,8 @@ export function CalendarSettings() {
   const [list, setList] = useState<Connection[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const locked = useSandbox();
+  const lockedTitle = locked ? SANDBOX_LOCKED : undefined;
 
   const load = useCallback(async () => {
     const [c, l] = await Promise.all([api<Config>('GET', '/v1/calendar/config'), api<{ results: Connection[] }>('GET', '/v1/calendar/connections')]);
@@ -111,8 +114,8 @@ export function CalendarSettings() {
 
   const providers = config && (
     <>
-      <button className="btn" onClick={() => connect('google')} disabled={!config.google}>Connect Google Calendar</button>
-      <button className="btn" onClick={() => connect('microsoft')} disabled={!config.microsoft}>Connect Microsoft Outlook</button>
+      <button className="btn" onClick={() => connect('google')} disabled={!config.google || locked} title={lockedTitle}>Connect Google Calendar</button>
+      <button className="btn" onClick={() => connect('microsoft')} disabled={!config.microsoft || locked} title={lockedTitle}>Connect Microsoft Outlook</button>
     </>
   );
 
@@ -150,7 +153,7 @@ export function CalendarSettings() {
                 {c.email && <div className="thing-sub">{c.email}</div>}
               </div>
               <div className="thing-actions">
-                {c.status === 'needs_reconnect' && <button className="btn primary small" onClick={() => connect(c.provider)}>Connect again</button>}
+                {c.status === 'needs_reconnect' && <button className="btn primary small" disabled={locked} title={lockedTitle} onClick={() => connect(c.provider)}>Connect again</button>}
                 {!c.use_for_new_events && c.status === 'active' && (
                   <button className="btn small" onClick={() => patch(c, { use_for_new_events: true }, 'New meetings go to this calendar')}>Use for new meetings</button>
                 )}

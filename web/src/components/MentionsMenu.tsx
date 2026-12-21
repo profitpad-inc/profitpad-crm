@@ -33,7 +33,8 @@ const ago = (iso: string) => {
   return new Date(iso).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
 };
 
-// objects listed in a record's activity stream (RecordPage's ACTIVITY_OBJECTS)
+// objects opened in place in a record's activity stream (RecordPage's ACTIVITY_OBJECTS,
+// less signing requests, which always open on their own page)
 const STREAM_OBJECTS = ['calls', 'emails', 'notes', 'tasks', 'form_submissions'];
 
 // The note, or the activity with the comment, opened in its record's activity

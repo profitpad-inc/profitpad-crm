@@ -6,6 +6,7 @@ import { confirmDialog } from '../components/confirm';
 import { EmptyState, SaveBar, SavedSecret, SettingRow, SettingsPage, SettingsSection, TableSkeleton } from '../components/settings';
 import { Select } from '../components/Select';
 import { reloadAddressConfig, type AddressGroup, type GroupPart } from '../components/AddressInput';
+import { SANDBOX_LOCKED, useSandbox } from '../lib/sandbox';
 import '../settings-access.css';
 import '../components/email-composer.css';
 
@@ -63,6 +64,7 @@ export function AddressSettings() {
   const [replacing, setReplacing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const locked = useSandbox();
 
   useEffect(() => {
     api<State>('GET', '/v1/address/settings')
@@ -128,14 +130,14 @@ export function AddressSettings() {
         <SettingRow
           label="Google Maps API key"
           htmlFor="google-key"
-          hint={state.has_key ? 'Stored encrypted. It is never shown again, only its last four characters.' : 'Checked with Google before it is saved, then stored encrypted.'}
+          hint={locked ? SANDBOX_LOCKED : state.has_key ? 'Stored encrypted. It is never shown again, only its last four characters.' : 'Checked with Google before it is saved, then stored encrypted.'}
         >
           {state.key_unreadable && <div className="error">The saved key can't be opened on this server (its encryption key changed). Save the API key again.</div>}
           {!state.can_store_secrets ? (
             <div className="callout warn">This server can't store secrets yet (MASTER_ENCRYPTION_KEY is not set).</div>
           ) : (
             state.has_key && !replacing ? (
-              <SavedSecret noun="Key" last={state.key_hint} busy={busy} onReplace={() => setReplacing(true)} onRemove={removeKey} />
+              <SavedSecret noun="Key" last={state.key_hint} busy={busy} locked={locked} onReplace={() => setReplacing(true)} onRemove={removeKey} />
             ) : (
               replacing ? (
                 <>
@@ -174,8 +176,8 @@ export function AddressSettings() {
             )
           )}
         </SettingRow>
-        <SettingRow label="Suggest addresses" hint={state.has_key ? 'Turn off to stop suggestions without removing the key.' : 'Add a key first.'}>
-          <label><input type="checkbox" role="switch" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} /> {draft.enabled ? 'On' : 'Off'}</label>
+        <SettingRow label="Suggest addresses" hint={locked ? SANDBOX_LOCKED : state.has_key ? 'Turn off to stop suggestions without removing the key.' : 'Add a key first.'}>
+          <label><input type="checkbox" role="switch" checked={draft.enabled} disabled={locked} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} /> {draft.enabled ? 'On' : 'Off'}</label>
         </SettingRow>
         <SettingRow label="Countries" htmlFor="address-countries" hint="2-letter country codes (up to 15). Each code becomes a pill as you type it. Leave empty to suggest addresses anywhere.">
           <CountryChips id="address-countries" value={draft.countries} onChange={(countries) => setDraft({ ...draft, countries })} />
@@ -263,11 +265,11 @@ export function AddressSettings() {
         title="Territory map"
         description="Settings > Territories > Map draws zip codes and counties on a Google map. That needs a second key, one the browser loads the map with: turn on Maps JavaScript API for it and restrict it to this CRM's web address (HTTP referrers). It also needs a Map ID (Google Cloud > Map Management, type JavaScript, Vector) whose map style has the Postal code and Administrative area level 2 boundary layers switched on. Finding where zips are uses the API key above, which needs Geocoding API turned on."
       >
-        <SettingRow label="Browser key" htmlFor="maps-browser-key" hint="Restricted by website, so it is not a secret: every browser that opens the map sees it.">
-          <input id="maps-browser-key" className="mono" autoComplete="off" value={draft.mapsKey} placeholder="AIza..." onChange={(e) => setDraft({ ...draft, mapsKey: e.target.value })} />
+        <SettingRow label="Browser key" htmlFor="maps-browser-key" hint={locked ? SANDBOX_LOCKED : 'Restricted by website, so it is not a secret: every browser that opens the map sees it.'}>
+          <input id="maps-browser-key" className="mono" autoComplete="off" disabled={locked} value={draft.mapsKey} placeholder="AIza..." onChange={(e) => setDraft({ ...draft, mapsKey: e.target.value })} />
         </SettingRow>
-        <SettingRow label="Map ID" htmlFor="maps-map-id">
-          <input id="maps-map-id" className="mono" autoComplete="off" value={draft.mapId} onChange={(e) => setDraft({ ...draft, mapId: e.target.value })} />
+        <SettingRow label="Map ID" htmlFor="maps-map-id" hint={locked ? SANDBOX_LOCKED : undefined}>
+          <input id="maps-map-id" className="mono" autoComplete="off" disabled={locked} value={draft.mapId} onChange={(e) => setDraft({ ...draft, mapId: e.target.value })} />
         </SettingRow>
       </SettingsSection>
 

@@ -6,6 +6,7 @@ import { SaveBar, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSk
 import { Select } from '../components/Select';
 import { confirmDialog } from '../components/confirm';
 import { ServerNotes } from '../components/ServerNotes';
+import { SANDBOX_LOCKED, useSandbox } from '../lib/sandbox';
 import '../settings-access.css';
 
 // Settings -> Payments (admins): the Stripe account customers pay into, and
@@ -60,6 +61,7 @@ export function PaymentSettings() {
   const [state, setState] = useState<State | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const locked = useSandbox();
   const [setup, setSetup] = useState({ country: 'CA', business_name: '', email: me.user?.email ?? '' });
   const [draft, setDraft] = useState<Settings | null>(null);
   // the settings as last loaded or saved, to tell whether there are unsaved changes
@@ -154,28 +156,29 @@ export function PaymentSettings() {
                   Makes a Stripe account for your business and opens Stripe to finish setting it up (business details and the bank
                   account payouts go to). Stripe charges its fees to that account.
                 </div>
+                {locked && <div className="thing-sub">{SANDBOX_LOCKED}</div>}
               </div>
             </div>
             <div className="thing-body payment-setup">
               <div className="field-row">
                 <label className="field">
                   <span>Country</span>
-                  <Select value={setup.country} onChange={(v) => setSetup({ ...setup, country: v })}>
+                  <Select value={setup.country} disabled={locked} onChange={(v) => setSetup({ ...setup, country: v })}>
                     <option value="CA">Canada</option>
                     <option value="US">United States</option>
                   </Select>
                 </label>
                 <label className="field grow">
                   <span>Business name</span>
-                  <input value={setup.business_name} maxLength={200} onChange={(e) => setSetup({ ...setup, business_name: e.target.value })} />
+                  <input value={setup.business_name} disabled={locked} maxLength={200} onChange={(e) => setSetup({ ...setup, business_name: e.target.value })} />
                 </label>
               </div>
               <label className="field">
                 <span>Contact email</span>
-                <input type="text" inputMode="email" autoCapitalize="none" value={setup.email} maxLength={254} onChange={(e) => setSetup({ ...setup, email: e.target.value })} />
+                <input type="text" inputMode="email" autoCapitalize="none" value={setup.email} disabled={locked} maxLength={254} onChange={(e) => setSetup({ ...setup, email: e.target.value })} />
               </label>
               <div className="actions">
-                <button className="btn primary" disabled={busy || !setup.business_name.trim() || !setup.email.trim()} onClick={onboard}>Set up Stripe payments</button>
+                <button className="btn primary" disabled={busy || locked || !setup.business_name.trim() || !setup.email.trim()} onClick={onboard}>Set up Stripe payments</button>
               </div>
             </div>
           </div>
@@ -191,7 +194,7 @@ export function PaymentSettings() {
                 <div className="thing-sub">{conn.account_id}</div>
               </div>
               <div className="thing-actions">
-                {(conn.status !== 'active' || todo.length > 0) && <button className="btn primary small" disabled={busy} onClick={onboard}>Continue setup on Stripe</button>}
+                {(conn.status !== 'active' || todo.length > 0) && <button className="btn primary small" disabled={busy || locked} onClick={onboard}>Continue setup on Stripe</button>}
                 <a className="btn small" href="https://dashboard.stripe.com" target="_blank" rel="noreferrer">Open Stripe Dashboard</a>
                 <button className="btn small ghost danger-text" onClick={remove}>Remove</button>
               </div>

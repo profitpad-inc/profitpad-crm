@@ -229,7 +229,8 @@ async function associatedRecord(code: string, id: string, reader: Principal): Pr
   return { path: `/objects/${l.api_name}/${l.other_record_id}`, label: String(l.label_singular).toLowerCase(), name };
 }
 
-// Objects shown in a record's activity stream (RecordPage's ACTIVITY_OBJECTS).
+// Objects opened in place in a record's activity stream (RecordPage's ACTIVITY_OBJECTS,
+// less signing requests, which always open on their own page).
 const STREAM_OBJECTS = ['calls', 'emails', 'notes', 'tasks', 'form_submissions'];
 
 // Where a notification about an activity opens, like the Mentions menu

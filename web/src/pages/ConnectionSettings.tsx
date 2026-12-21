@@ -8,6 +8,7 @@ import { Select } from '../components/Select';
 import { Menu, Modal } from '../components/ui';
 import { EmptyState, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
 import { friendlyDate } from '../lib/date-format';
+import { SANDBOX_LOCKED, useSandbox } from '../lib/sandbox';
 import '../settings-access.css';
 
 // Settings > Connections (api/src/automations/connections.ts): credentials
@@ -193,6 +194,9 @@ export function ConnectionSettings() {
   const [form, setForm] = useState({ name: '', type: 'bearer', description: '', hosts: '', settings: {} as Record<string, string>, secret: '' });
   const [busy, setBusy] = useState(false);
   const [keyFor, setKeyFor] = useState<Connection | null>(null);
+  // the sandbox: no new connections, and no keys for the ones there are
+  const locked = useSandbox();
+  const lockedTitle = locked ? SANDBOX_LOCKED : undefined;
 
   const load = () => api<{ results: Connection[] }>('GET', '/v1/connections').then((r) => setList(r.results)).catch((e: Error) => setError(e.message));
   useEffect(() => {
@@ -203,7 +207,7 @@ export function ConnectionSettings() {
     if (!focus || !list) return;
     document.getElementById(`connection-${focus}`)?.scrollIntoView({ block: 'center' });
     const c = list.find((x) => x.name === focus);
-    if (c && !c.ready) setKeyFor(c);
+    if (c && !c.ready && !locked) setKeyFor(c);
   }, [focus, list]);
 
   async function add() {
@@ -250,7 +254,7 @@ export function ConnectionSettings() {
     <SettingsPage
       title="Connections"
       description="Keys and passwords automations use for outside services. Paste keys here, never in a chat with an AI: automations use them by name, connection('name'), and never see them. Each key is only sent to the hosts listed."
-      actions={!adding && <button className="btn primary" onClick={() => setAdding(true)}><Plus size={14} /> Create connection</button>}
+      actions={!adding && <button className="btn primary" disabled={locked} title={lockedTitle} onClick={() => setAdding(true)}><Plus size={14} /> Create connection</button>}
     >
       {error && <div className="error">{error}</div>}
       {adding && (
@@ -333,7 +337,7 @@ export function ConnectionSettings() {
                     >
                       {(close) => (
                         <>
-                          <button onClick={() => { close(); setKeyFor(c); }}>
+                          <button disabled={locked} title={lockedTitle} onClick={() => { close(); setKeyFor(c); }}>
                             <KeyRound size={14} /> {c.ready ? `Replace ${nounOf(c.type, true)}` : `Paste ${nounOf(c.type, true)}`}
                           </button>
                           <div className="menu-sep" />

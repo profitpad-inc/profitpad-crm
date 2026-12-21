@@ -10,12 +10,12 @@ Send any document made from a document template for signature, with an optional 
 | Signing requests | `pc_0067` | One document sent for signature. Associated with its contacts, companies, deals, the signed PDF (files) and the emails sent for it. |
 | Signing recipients | `pc_0068` | One signer on one request: their link key, status and evidence. |
 
-Code: `api/src/signing.ts` (engine), `api/src/routes/signing.ts` (routes), `api/src/signing-mcp.ts` (MCP tools), `web/src/public/sign.ts` (the signer's page `/p/sign/#key`), `web/src/components/SigningCards.tsx` (CRM cards), `web/src/pages/SigningFlowSettings.tsx` (settings), migration `db/migrations/0192_document_signing.sql`.
+Code: `api/src/signing.ts` (engine), `api/src/routes/signing.ts` (routes), `api/src/signing-mcp.ts` (MCP tools), `web/src/public/sign.ts` (the signer's page `/p/sign/#key`), `web/src/components/SigningCards.tsx` (send dialog, request page), `web/src/components/SigningFlowCard.tsx` (a flow's page), `web/src/pages/SigningFlowSettings.tsx` (settings), migration `db/migrations/0192_document_signing.sql`.
 
 ## How a request goes
 
-1. **Send.** On a contact, company or deal, the Signatures card has "Send for signature". Pick a flow, the records, a contact for each outside signer and a user for each CRM signer, and fill any staff prefill fields (each can be locked so the customer sees it but cannot change it). The request is made and each outside signer gets a personal link. "Email link" opens the record page's composer with the flow's subject and body, sent from the user's mailbox; "Copy link" is there without a mailbox.
-2. **Form** (when the flow has one). The signer who fills the form opens the link and fills it. Status `awaiting_form`.
+1. **Send.** On a contact, company or deal, the Signing requests tab (between Tasks and Form submissions) has "Send for signature". Pick a flow, the records, a contact for each outside signer and a user for each CRM signer, and fill any staff prefill fields (each can be locked so the customer sees it but cannot change it). The request is made and each outside signer gets a personal link. "Email link" opens the record page's composer with the flow's subject and body, sent from the user's mailbox; "Copy link" is there without a mailbox.
+2. **Form** (when the flow has one). The signer who fills the form opens the link and fills it. Status `awaiting_form`. Each time the form is sent it is also kept as a form submission, associated with the form and the signer's contact (the form's Form submissions tab); fields tied to a property are not applied then, the flow's mappings write them at the end.
 3. **Review** (when `review_required`). Status `awaiting_review`; the owner gets a Signing notification. On the request page: Approve, Ask for changes (the note shows on the customer's link and the form opens again, status `changes_requested`) or Decline.
 4. **Fix the document.** After approval, or straight after the form without review, the template's published code is copied onto the request (`template_source`, `template_queries`, `template_page`). Later template edits never change a request that has been fixed. Status `awaiting_signatures`.
 5. **Sign.** Signers with the lowest unsigned `order` sign together; higher numbers wait. Outside signers sign on their link; CRM users get a notification and sign from the request page (Sign button). Every signature keeps the name typed, the drawn signature, signing fields, IP address, browser, the consent wording accepted, when the link was first opened and a SHA-256 fingerprint of the document HTML exactly as that signer saw it. If the document changed since the page loaded, signing is refused (409 `document_changed`) and the signer is asked to reload. Any signer declining ends the request (`declined`).
@@ -23,6 +23,11 @@ Code: `api/src/signing.ts` (engine), `api/src/routes/signing.ts` (routes), `api/
 7. **Lock.** Database triggers freeze a completed request's answers, document copy, signatures and PDF, and a signer's evidence once signed.
 
 Links expire after the flow's `link_expiry_days` (an hourly sweep sets `expired`). "New link" on the request page replaces a signer's link; the old one stops working. Void withdraws an unfinished request.
+
+## Where it shows
+
+- **Signing requests are activities** on the contacts, companies and deals they are saved to: in the Activity tab and in their own Signing requests tab, which sends new ones. An entry opens the request's page.
+- **A signing flow's page** (Settings > Signing flows, or the signing flows list) leads with a Signing flow tab: On or Off, how many requests it has sent by status, a flowchart of what happens when it is sent (drawn with the automations' `AutomationFlow`), the form and its fields, the template, the signers in order, the answers written to properties, the email and consent wording, and the latest requests (`GET /v1/signing/flows/:id/overview`, `web/src/components/SigningFlowCard.tsx`). Edit opens the flow in Settings.
 
 ## The three usual shapes
 
@@ -68,7 +73,7 @@ The document is drawn in a sandboxed frame: no scripts run.
 
 Public (the signer's key, no sign in, rate limited): `GET /v1/public/sign/:key`, `POST .../answers`, `.../sign`, `.../decline`, `.../phone`, `GET .../pdf`.
 
-Staff: `GET|POST /v1/signing/flows`, `GET|PUT /v1/signing/flows/:id`, `GET /v1/signing/flows/:id/prepare?object&record_id`, `POST /v1/signing/requests`, `GET /v1/signing/requests?object&record_id`, `GET /v1/signing/requests/:id`, `GET .../document`, `POST .../approve`, `.../request-changes`, `.../decline`, `.../void`, `.../sign`, `.../signers/:signer/new-link`, `.../finish`.
+Staff: `GET|POST /v1/signing/flows`, `GET|PUT /v1/signing/flows/:id`, `GET /v1/signing/flows/:id/overview`, `GET /v1/signing/flows/:id/prepare?object&record_id`, `POST /v1/signing/requests`, `GET /v1/signing/requests?object&record_id`, `GET /v1/signing/requests/:id`, `GET .../document`, `POST .../approve`, `.../request-changes`, `.../decline`, `.../void`, `.../sign`, `.../signers/:signer/new-link`, `.../finish`.
 
 MCP: `list_signing_flows`, `create_signing_flow`, `update_signing_flow`, `prepare_signing_request`, `send_signing_request` (returns the links, never emails), `get_signing_request`, `void_signing_request`.
 

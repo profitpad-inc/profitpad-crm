@@ -6,7 +6,7 @@ import { checkPhone } from '../phone.js';
 import { rateLimit, theme } from './public.js';
 import {
   approve, endRequest, findByKey, internalSign, listFlows, loadFlow, newLink, prepareSend, publicDecline, publicPdf, publicSign, publicView,
-  requestChanges, requestDetail, requestsFor, retryComplete, saveFlow, sendRequest, staffDocument, submitAnswers,
+  flowOverview, requestChanges, requestDetail, requestsFor, retryComplete, saveFlow, sendRequest, staffDocument, submitAnswers,
   type FlowInput, type SendInput, type SignInput
 } from '../signing.js';
 
@@ -27,7 +27,11 @@ export async function signingRoutes(app: FastifyInstance) {
 
   app.post<{ Params: { key: string }; Body: { values?: unknown } }>('/v1/public/sign/:key/answers', { bodyLimit: 256 * 1024 }, async (req) => {
     rateLimit(req, 'sign-write', 20);
-    await submitAnswers(req.params.key, req.body?.values);
+    await submitAnswers(req.params.key, req.body?.values, {
+      ip: req.ip,
+      userAgent: req.headers['user-agent'] ?? null,
+      origin: typeof req.headers.origin === 'string' ? req.headers.origin.slice(0, 200) : null
+    });
     return { signing: await publicView(req.params.key) };
   });
 
@@ -65,6 +69,7 @@ export async function signingRoutes(app: FastifyInstance) {
   // ---- flows ----
   app.get<{ Querystring: { on?: string } }>('/v1/signing/flows', async (req) => ({ results: await listFlows(req.principal!, req.query.on === '1') }));
   app.get<{ Params: Id }>('/v1/signing/flows/:id', async (req) => loadFlow(req.principal!, req.params.id));
+  app.get<{ Params: Id }>('/v1/signing/flows/:id/overview', async (req) => flowOverview(req.principal!, req.params.id));
   app.post<{ Body: FlowInput }>('/v1/signing/flows', async (req, reply) => {
     reply.code(201);
     return saveFlow(req.principal!, null, req.body ?? {});

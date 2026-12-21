@@ -59,7 +59,7 @@ function MicrosoftMark() {
 // again. If the browser blocks the popup, the whole page signs in instead.
 export function Login({ onSignedIn, reauth, onCancel }: { onSignedIn: (me?: Me) => void; reauth?: boolean; onCancel?: () => void }) {
   const [error, setError] = useState<string | null>(takeAuthError);
-  const [config, setConfig] = useState<{ google: boolean; microsoft: boolean; logo?: string | null }>({ google: false, microsoft: false });
+  const [config, setConfig] = useState<{ google: boolean; microsoft: boolean; logo?: string | null; sandbox?: boolean }>({ google: false, microsoft: false });
   const [checking, setChecking] = useState(true);
   // reauth: the popup is open and we are waiting for it
   const [waiting, setWaiting] = useState(false);
@@ -78,9 +78,9 @@ export function Login({ onSignedIn, reauth, onCancel }: { onSignedIn: (me?: Me) 
   }, [reauth, onSignedIn]);
 
   useEffect(() => {
-    api<{ google?: boolean; microsoft?: boolean; logo?: string | null }>('GET', '/v1/auth/config', undefined, null)
+    api<{ google?: boolean; microsoft?: boolean; logo?: string | null; sandbox?: unknown }>('GET', '/v1/auth/config', undefined, null)
       .then((c) => {
-        setConfig({ google: Boolean(c.google), microsoft: Boolean(c.microsoft), logo: c.logo ?? null });
+        setConfig({ google: Boolean(c.google), microsoft: Boolean(c.microsoft), logo: c.logo ?? null, sandbox: Boolean(c.sandbox) });
         setFavicon(c.logo);
       })
       .catch(() => setConfig({ google: false, microsoft: false }))
@@ -138,7 +138,10 @@ export function Login({ onSignedIn, reauth, onCancel }: { onSignedIn: (me?: Me) 
         ) : (
           <p className="muted">Sign-in is not configured. Contact an administrator.</p>
         )}
-        {hasAny && !reauth && <p className="login-note">Sign in with the account whose email your admin added to the CRM.</p>}
+        {hasAny && !reauth && <p className="login-note">{config.sandbox
+          // the public sandbox makes an admin account at the first sign-in (api/src/sandbox-mode.ts)
+          ? 'No account yet? One is created for you automatically when you sign in.'
+          : 'Sign in with the account whose email your admin added to the CRM.'}</p>}
         {error && <div className="error">{error}</div>}
         {onCancel && <button className="btn" onClick={onCancel}>Cancel</button>}
       </div>

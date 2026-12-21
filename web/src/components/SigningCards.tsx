@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Copy, Mail, PenLine, Plus, RefreshCw, Signature } from 'lucide-react';
+import { Copy, Mail, PenLine, RefreshCw } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { api, type CrmRecord } from '../lib/api';
 import { useApp } from '../lib/app-context';
@@ -15,8 +15,9 @@ import type { Flow } from '../pages/SigningFlowSettings';
 import '../editors.css';
 
 // Document signing in the CRM (api/src/signing.ts):
-//   SignaturesCard       on contacts, companies and deals: the requests there and "Send for signature"
 //   SendSignatureModal   pick a flow, the records, the signers and staff answers, then send
+//                        (opened from the Signing requests tab on contacts, companies and deals, RecordPage)
+//   SigningStatusPill    a request's status, also on its activity entries
 //   SigningRequestPanel  a request's own page: answers to review, signers and their evidence, the document
 // Links go out from the user's mailbox through the record page's email
 // composer (onEmail); without a mailbox the link can be copied.
@@ -38,7 +39,7 @@ const SIGNER_STATUS: Record<string, string> = { waiting: 'Waiting for others', r
 const when = (iso: string | null | undefined) => (iso ? friendlyDate(iso, true) : '');
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 
-function Pill({ status }: { status: string }) {
+export function SigningStatusPill({ status }: { status: string }) {
   const s = STATUS[status] ?? { label: status, tone: 'off' };
   return <span className={`status-pill ${s.tone}`}>{s.label}</span>;
 }
@@ -65,42 +66,7 @@ async function copy(text: string, toast: (m: string) => void) {
   }
 }
 
-// ---- on contacts, companies and deals -----------------------------------------------
-
-interface RequestRow { id: string; name: string | null; status: string; sent_at: string | null; completed_at: string | null; signers: number; signed: number }
-
-export function SignaturesCard({ object, record, onEmail }: { object: SaveTo; record: CrmRecord; onEmail: EmailStarter }) {
-  const [rows, setRows] = useState<RequestRow[] | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [sending, setSending] = useState(false);
-  const load = () => api<{ results: RequestRow[] }>('GET', `/v1/signing/requests?object=${object}&record_id=${record.id}`)
-    .then((r) => setRows(r.results)).catch((e: Error) => setError(e.message));
-  useEffect(() => { void load(); }, [object, record.id]);
-  if (error && !rows) return null; // no access to signing requests: no card
-  return (
-    <div className="card signing-card">
-      <div className="card-head">
-        <span className="card-icon"><Signature size={15} strokeWidth={1.75} /></span>
-        <h3>Signatures</h3>
-        {record.record_status !== 'archived' && <button className="btn small" onClick={() => setSending(true)}><Plus size={14} /> Send for signature</button>}
-      </div>
-      {!rows && <Loading inline />}
-      {rows && rows.length === 0 && <p className="muted small">Nothing sent for signature from here yet.</p>}
-      {rows && rows.length > 0 && (
-        <ul className="plain-list">
-          {rows.map((r) => (
-            <li key={r.id}>
-              <Link to={`/objects/signing_requests/${r.id}`}>{r.name ?? 'Signing request'}</Link>{' '}
-              <Pill status={r.status} />
-              <div className="small muted">{r.signed} of {r.signers} signed{r.sent_at ? `, sent ${when(r.sent_at)}` : ''}</div>
-            </li>
-          ))}
-        </ul>
-      )}
-      {sending && <SendSignatureModal object={object} record={record} onEmail={onEmail} onClose={() => setSending(false)} onSent={() => void load()} />}
-    </div>
-  );
-}
+// ---- sending from contacts, companies and deals (their Signing requests tab) ----------
 
 interface Prepared {
   flow: Flow;
@@ -327,7 +293,7 @@ export function SigningRequestPanel({ record, onEmail }: { record: CrmRecord; on
     <div className="signing-request">
       <div className="card">
         <div className="card-head">
-          <h3>{d.name ?? 'Signing request'} <Pill status={d.status} /></h3>
+          <h3>{d.name ?? 'Signing request'} <SigningStatusPill status={d.status} /></h3>
           {d.can_edit && open && (
             <button className="btn small ghost danger-text" disabled={busy} onClick={async () => {
               const why = await promptDialog('The links stop working and nobody can sign it. This cannot be undone.', { title: 'Void this request?', confirmLabel: 'Void', label: 'Reason' });

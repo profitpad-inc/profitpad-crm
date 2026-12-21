@@ -42,7 +42,8 @@ import { MergeRecordsModal } from '../components/MergeRecordsModal';
 import { COMMENT_TARGETS, Comments } from '../components/Comments';
 import { ActivityComposer, COMPOSE_OBJECTS, COMPOSE_VERB, type ComposeObject } from '../components/ActivityComposer';
 import type { Attachable, ComposeStart, Recipient } from '../components/EmailComposer';
-import { SignaturesCard, SigningRequestPanel } from '../components/SigningCards';
+import { SendSignatureModal, SigningRequestPanel, SigningStatusPill, type EmailStarter } from '../components/SigningCards';
+import { SigningFlowCard } from '../components/SigningFlowCard';
 
 type Compose = { object: ComposeObject; key: number; mode?: 'send'; to?: string[]; start?: ComposeStart };
 // the rich text editor is big: loaded when someone writes an email
@@ -83,7 +84,8 @@ export interface Associated {
   next?: string | null;
 }
 
-const ACTIVITY_OBJECTS = ['calls', 'emails', 'notes', 'tasks', 'form_submissions'] as const;
+// signing requests sit after tasks: their tab is where documents are sent for signature
+const ACTIVITY_OBJECTS = ['calls', 'emails', 'notes', 'tasks', 'signing_requests', 'form_submissions'] as const;
 // the activity stream's page (GET /v1/objects/:object/:id/activities, api/src/activities.ts)
 const STREAM_PAGE = 25;
 interface ActivityPageResponse {
@@ -104,6 +106,8 @@ function activityCards(object: string): string[] {
 // objects that are not people or conversations: no Call or Email quick action
 const NO_CALL_OR_EMAIL = ['products', 'files', 'lines', 'document_templates', 'email_templates', 'landing_pages', 'lists', 'views'];
 const DEFAULT_CARDS = ['contacts', 'companies', 'deals', 'tickets'];
+// the records a document can be sent for signature from (signing flows' save_to)
+const SIGNING_FROM = ['contacts', 'companies', 'deals'] as const;
 // objects whose pages show other cards by default
 const DEFAULT_CARDS_FOR: Record<string, string[]> = {
   // its submissions are the Form submissions tab
@@ -130,6 +134,7 @@ const ACTIVITY_PROPS: Record<string, string[]> = {
   files: ['size_bytes'],
   notes: ['name', 'body', 'created_at'],
   tasks: ['name', 'task_type', 'status', 'priority', 'due_at', 'body', 'created_at'],
+  signing_requests: ['name', 'owner', 'status', 'sent_at', 'submitted_at', 'completed_at', 'expires_at', 'decline_reason', 'ended_at', 'created_at'],
   // routed_*: where a form with territory routing sent the lead (shown only when set)
   form_submissions: ['name', 'submitted_at', 'routed_territory', 'routed_owner', 'routed_booking_page_id', 'summary', 'submission_values', 'created_at'],
   // not activities, but read along: quote responses show in the stream, lines in their card
@@ -714,7 +719,8 @@ export function RecordPage() {
   // views associate with nothing, so they have no association cards: no right column.
   // Document templates use the room for their code and preview (the quotes
   // using a template show it on their own pages).
-  const noRight = isUser || object === 'views' || object === 'document_templates' || object === 'landing_pages' || object === 'automations';
+  // Signing flows associate with nothing: their page is the flow, full width.
+  const noRight = isUser || object === 'views' || object === 'document_templates' || object === 'landing_pages' || object === 'automations' || object === 'signing_flows';
   // the pages with an activity stream get the name card's Call, Email, Note and Task buttons
   const hasStream = !isUser && !['forms', 'booking_pages', 'form_submissions', 'automations'].includes(object);
   // nobody calls or emails a product or a file: those keep Note and Task only
@@ -758,8 +764,11 @@ export function RecordPage() {
       ? <EmailTemplateCard record={record} canEdit={schema.permissions.edit && record.can_edit !== false && record.record_status !== 'archived'} onChanged={setRecord} />
     : object === 'quotes' ? <QuotePreview record={record} onChanged={setRecord} />
     : object === 'automations' ? <AutomationCard record={record} onChanged={setRecord} />
-    : object === 'signing_requests' ? <SigningRequestPanel record={record} onEmail={emailSigning} /> : undefined;
-  const streamProps = { preview, object, id, record, associated, onChanged: loadAssociations, onLoaded: onStreamLoaded, schema, compose, onComposeDirty, canSend, onCompose: (o: ComposeObject | null, mode?: 'send') => { if (o) void startCompose(o, mode); else { composeDirty.current = false; setCompose(null); } } };
+    : object === 'signing_requests' ? <SigningRequestPanel record={record} onEmail={emailSigning} />
+    : object === 'signing_flows' ? (record.record_status === 'archived'
+      ? <div className="card muted">Archived signing flows cannot be sent. Restore this flow to use it.</div>
+      : <SigningFlowCard record={record} />) : undefined;
+  const streamProps = { preview, object, id, record, associated, onChanged: loadAssociations, onLoaded: onStreamLoaded, schema, compose, onComposeDirty, canSend, onEmailSigning: emailSigning, onCompose: (o: ComposeObject | null, mode?: 'send') => { if (o) void startCompose(o, mode); else { composeDirty.current = false; setCompose(null); } } };
   const propertyList = <PropertyList schema={schema} record={record} lock={recordLock(object, record, associated)} onSaved={saved} flash={flash} changedBy={changedBy} />;
   // deals and tickets (and any object whose stage follows a pipeline): the stage bar over the middle column
   const stageProp = schema.properties.find((p) => p.api_name === 'stage' && p.type === 'dropdown');
@@ -774,7 +783,6 @@ export function RecordPage() {
       {object === 'quotes' && <QuoteTemplateCard quoteId={record.id} canEdit={schema.permissions.edit && record.can_edit !== false} />}
       {object === 'quotes' && <QuoteSigningCard record={record} onChanged={setRecord} />}
       {object === 'files' && <FileCard record={record} />}
-      {(object === 'contacts' || object === 'companies' || object === 'deals') && <SignaturesCard object={object} record={record} onEmail={emailSigning} />}
     </>
   );
   const associationCards = (
@@ -1809,7 +1817,7 @@ function createdSentence(label: string, row: HistoryRow | null): string {
 
 function activityTime(object: string, r: CrmRecord): string {
   const p = r.properties;
-  const t = object === 'calls' ? p.started_at : object === 'emails' ? p.sent_at : object === 'tasks' ? p.due_at : object === 'form_submissions' ? p.submitted_at : null;
+  const t = object === 'calls' ? p.started_at : object === 'emails' ? p.sent_at : object === 'tasks' ? p.due_at : object === 'signing_requests' ? p.sent_at : object === 'form_submissions' ? p.submitted_at : null;
   return String(t ?? p.created_at ?? '');
 }
 
@@ -1867,12 +1875,14 @@ function activitySearch(params: URLSearchParams, tab: Tab, open: { code: string;
   return q ? `?${q}` : '';
 }
 
-function ActivityStream({ preview, object, id, record, associated, onChanged, onLoaded, schema, compose, onCompose, onComposeDirty, canSend, panels = [], bare = false }: {
+function ActivityStream({ preview, object, id, record, associated, onChanged, onLoaded, schema, compose, onCompose, onComposeDirty, canSend, onEmailSigning = null, panels = [], bare = false }: {
   // the Preview tab's content (landing pages, quotes); files show the file
   preview?: ReactNode;
   object: string; id: string; record: CrmRecord; associated: Associated[]; onChanged: () => Promise<void>; schema: ObjectDef;
   compose: Compose | null; onCompose: (o: ComposeObject | null, mode?: 'send') => void; onComposeDirty: (dirty: boolean) => void;
   canSend: boolean; panels?: StreamPanel[];
+  // starts a signing link's email in this page's composer (the Signing requests tab's send dialog)
+  onEmailSigning?: EmailStarter;
   // told which activities are loaded (object:id, newest first), for live updates
   onLoaded?: (keys: string[]) => void;
   // only the panels and Changes: no activity tabs (custom views)
@@ -1930,12 +1940,10 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
     const at = status === 'pending_countersign' ? q.properties.customer_signed_at : ['accepted', 'rejected'].includes(status) ? q.properties.responded_at : null;
     return typeof at === 'string' ? [{ object: 'quotes', record: q, at, quoteResponse: true }] : [];
   });
-  // Signing requests (on the request's page and the records it is saved to):
-  // sent, then completed, declined or voided
-  const signingRequests = [
-    ...(object === 'signing_requests' ? [record] : []),
-    ...(associated.find((a) => a.object === 'signing_requests')?.records.map((r) => r.record) ?? [])
-  ];
+  // The request's own page: sent, then completed, declined or voided. On the
+  // records it is saved to, a request is an activity (the server's stream,
+  // and its own Signing requests tab).
+  const signingRequests = object === 'signing_requests' ? [record] : [];
   const signingEvents: StreamItem[] = tab !== 'activity' ? [] : signingRequests.flatMap((q) => {
     const p = q.properties;
     const status = Array.isArray(p.status) ? String(p.status[0]) : String(p.status ?? '');
@@ -2200,7 +2208,15 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   // each call, email, note and task tab has its own button; the box shows on that tab only
   const composeTab = (COMPOSE_OBJECTS as readonly string[]).includes(tab) && record.record_status !== 'archived' ? tab as ComposeObject : null;
   const composing = !!composeTab && compose?.object === composeTab;
-  const createButton = composeTab && !composing && (
+  // the Signing requests tab sends a document for signature from contacts, companies and deals
+  const [sendingSignature, setSendingSignature] = useState(false);
+  const signingFrom = SIGNING_FROM.find((o) => o === object) ?? null;
+  const signButton = tab === 'signing_requests' && signingFrom && record.record_status !== 'archived' && (
+    <span className="activity-create">
+      <button className="btn small" onClick={() => setSendingSignature(true)}><Plus size={14} /> Send for signature</button>
+    </span>
+  );
+  const createButton = signButton || composeTab && !composing && (
     <span className="activity-create">
       {composeTab === 'emails' && canSend && (
         <button className="btn small" onClick={() => onCompose('emails', 'send')}><Plus size={14} /> Write email</button>
@@ -2396,6 +2412,25 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
         </Link>
       );
     }
+    if (o === 'signing_requests') {
+      const status = Array.isArray(p.status) ? String(p.status[0] ?? '') : String(p.status ?? '');
+      const ended = typeof p.completed_at === 'string' ? `Completed ${timeOf(p.completed_at)}`
+        : typeof p.ended_at === 'string' ? `Ended ${timeOf(p.ended_at)}` : null;
+      return (
+        <Link key={`signing_requests-${r.id}`} id={`activity-signing_requests-${r.id}`} to={`/objects/signing_requests/${r.id}`} className="activity-item">
+          <span className={`activity-icon${status === 'completed' ? ' good' : status === 'declined' || status === 'voided' || status === 'expired' ? ' bad' : ''}`}><Icon size={15} strokeWidth={1.75} /></span>
+          <div className="activity-body">
+            <div className="activity-head">
+              <strong>{recordName(r)}</strong>
+              <span className="push-right"><SigningStatusPill status={status} /></span>
+              <time className="ledger-time" dateTime={at}>{timeOf(at)}</time>
+            </div>
+            <div className="activity-text">{typeof p.sent_at === 'string' ? 'Sent for signature' : 'Not sent yet'}{ended ? `. ${ended}` : ''}</div>
+            {(status === 'declined' || status === 'voided') && p.decline_reason ? <div className="small muted">Reason: {String(p.decline_reason)}</div> : null}
+          </div>
+        </Link>
+      );
+    }
     if (quoteResponse) {
       const pending = p.status === 'pending_countersign';
       const accepted = pending || p.status === 'accepted';
@@ -2501,7 +2536,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
           {tabs.map((t) => (
             <div key={t} className={`tab${tab === t ? ' active' : ''}`}>
               <button onClick={() => { if (t !== tab) navigate({ search: searchFor(t, opened?.object ?? null, opened?.id) }); }}>
-                {panels.find((p) => p.key === t)?.label ?? (t === 'preview' ? (object === 'automations' ? 'Automation' : 'Preview') : t === 'activity' ? 'Activity' : t === 'page_views' ? 'Page views' : t === 'automations' ? 'Automations' : t === 'changes' ? 'Changes' : objectByName.get(t)?.label_plural)}
+                {panels.find((p) => p.key === t)?.label ?? (t === 'preview' ? (object === 'automations' ? 'Automation' : object === 'signing_flows' ? 'Signing flow' : 'Preview') : t === 'activity' ? 'Activity' : t === 'page_views' ? 'Page views' : t === 'automations' ? 'Automations' : t === 'changes' ? 'Changes' : objectByName.get(t)?.label_plural)}
                 {tabCount(t) > 0 && <span className="tab-count">{tabCount(t)}</span>}
               </button>
             </div>
@@ -2588,7 +2623,9 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
             <EmptyState icon={<Inbox size={18} />} title={tab === 'activity' ? 'No activity yet' : `No ${(objectByName.get(tab)?.label_plural ?? '').toLowerCase()} yet`}>
               {tab === 'activity'
                 ? `Calls, emails, notes and tasks associated with this ${schema.label_singular.toLowerCase()} show here, newest first.`
-                : `${objectByName.get(tab)?.label_plural} associated with this ${schema.label_singular.toLowerCase()} show here.`}
+                : tab === 'signing_requests' && signingFrom
+                  ? `Documents sent for signature from this ${schema.label_singular.toLowerCase()} show here. Use Send for signature to send one.`
+                  : `${objectByName.get(tab)?.label_plural} associated with this ${schema.label_singular.toLowerCase()} show here.`}
             </EmptyState>
           )}
           {grouped ? byDay(threadGroups, (g) => g.at).map(({ day, rows }) => (
@@ -2609,6 +2646,9 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
             </div>
           )}
         </div>
+      )}
+      {sendingSignature && signingFrom && (
+        <SendSignatureModal object={signingFrom} record={record} onEmail={onEmailSigning} onClose={() => setSendingSignature(false)} onSent={() => void changed()} />
       )}
     </div>
   );

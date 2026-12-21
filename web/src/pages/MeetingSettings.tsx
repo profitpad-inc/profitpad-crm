@@ -5,6 +5,7 @@ import { CopyField, EmptyState, GoogleDelegationLink, SavedSecret, SettingRow, S
 import { Select } from '../components/Select';
 import { confirmDialog } from '../components/confirm';
 import { ServerNotes } from '../components/ServerNotes';
+import { SANDBOX_LOCKED, useSandbox } from '../lib/sandbox';
 import '../settings-access.css';
 
 // Settings → Meetings (admins): calendars connected for everyone through the
@@ -202,6 +203,7 @@ function ZoomSection({ state, busy, setBusy, setState, setError }: {
   state: State; busy: boolean; setBusy: (b: boolean) => void; setState: (s: State) => void; setError: (e: string | null) => void;
 }) {
   const { toast } = useApp();
+  const locked = useSandbox();
   const m = state.meetings;
   const [account, setAccount] = useState(m.zoom_account_id ?? '');
   const [client, setClient] = useState(m.zoom_client_id ?? '');
@@ -255,6 +257,9 @@ function ZoomSection({ state, busy, setBusy, setState, setError }: {
       actions={pill}
       description="One Server-to-Server OAuth app for your whole Zoom account (Zoom App Marketplace, Develop, Build app, Server-to-Server OAuth). Booking pages can then give each meeting a Zoom link, hosted by the booking page's host (by their calendar address, which must be a user in your Zoom account), and Zoom recordings and transcripts can be fetched."
     >
+      {locked && <p className="muted small">{SANDBOX_LOCKED}</p>}
+      {/* the sandbox: every control below is greyed (the API refuses them too) */}
+      <fieldset className="locked-fieldset" disabled={locked}>
       {m.zoom_last_error && m.zoom_status === 'error' && !test && <div className="callout warn">Last test: {m.zoom_last_error}</div>}
       <SettingRow label="Zoom" hint={complete ? 'Turn off to stop making Zoom links and fetching Zoom recordings.' : 'Save the app below first.'}>
         <label><input type="checkbox" role="switch" checked={m.zoom_enabled} disabled={busy || (!m.zoom_enabled && !complete)} onChange={(e) => save({ zoom_enabled: e.target.checked }, e.target.checked ? 'Zoom turned on.' : 'Zoom turned off.')} /> {m.zoom_enabled ? 'On' : 'Off'}</label>
@@ -269,7 +274,7 @@ function ZoomSection({ state, busy, setBusy, setState, setError }: {
         {!state.secrets_ready
           ? <div className="callout warn">This server can't store secrets yet. Ask whoever runs your server to fix it.<ServerNotes><p>Set <code>MASTER_ENCRYPTION_KEY</code> in the install settings (<code>.env</code>) and restart the CRM.</p></ServerNotes></div>
           : m.has_zoom_secret && !replacing
-            ? <SavedSecret noun="Secret" last={m.zoom_secret_hint} busy={busy} onReplace={() => setReplacing(true)} onRemove={async () => {
+            ? <SavedSecret noun="Secret" last={m.zoom_secret_hint} busy={busy} locked={locked} onReplace={() => setReplacing(true)} onRemove={async () => {
                 if (await confirmDialog('Remove the Zoom client secret? Booking pages set to Zoom stop taking bookings until one is saved again.', { confirmLabel: 'Remove', danger: true })) save({ zoom_client_secret: null, zoom_enabled: false }, 'Zoom secret removed.');
               }} />
             : replacing
@@ -289,6 +294,7 @@ function ZoomSection({ state, busy, setBusy, setState, setError }: {
         {complete && <button className="btn" disabled={busy} onClick={runTest}>{busy ? 'Checking…' : 'Check connection'}</button>}
       </div>
       {test && (test.ok ? <div className="callout success">Zoom answered: {test.users} active user{test.users === 1 ? '' : 's'} in the account.</div> : <div className="callout warn">{test.error}</div>)}
+      </fieldset>
     </SettingsSection>
   );
 }

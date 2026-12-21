@@ -374,6 +374,8 @@ export function withCertificate(html: string, certificate: string): string {
 
 const newKey = () => randomBytes(32).toString('base64url');
 const SYSTEM: Principal = { keyId: null, name: 'Signing', scopes: new Set(['write']), userId: null, actor: 'system:signing', permissions: null };
+// a signer on their link (the form submission they make is theirs, as a public form's is)
+const SIGNER: Principal = { ...SYSTEM, name: 'Signer', actor: 'public' };
 
 type Notice = Parameters<typeof queueSigningNotice>[1] & { userId: string | null };
 const sendNotices = (notices: Notice[]) => Promise.all(notices.map(({ userId, ...n }) => queueSigningNotice(userId, n)));
@@ -593,12 +595,13 @@ const text = (v: unknown, what: string, max: number, required: boolean): string 
 
 // The form-filler sends their answers. Locked prefilled fields keep the
 // values staff gave, whatever the page sent.
-export async function submitAnswers(key: string, values: unknown): Promise<void> {
+export async function submitAnswers(key: string, values: unknown, ev?: Evidence & { origin?: string | null }): Promise<void> {
   const { r, me } = await findByKey(key);
   const cfg = requestConfig(r);
   if (!me.fills_form || !cfg.form_id) throw forbidden('this signer does not fill in the form');
   if (r.status !== 'awaiting_form' && r.status !== 'changes_requested') throw new ApiError(409, 'the form was already sent', 'conflict');
-  const def = await loadFormDefinition(cfg.form_id);
+  const formId = cfg.form_id;
+  const def = await loadFormDefinition(formId);
   const pre = prefillOf(r);
   if (!values || typeof values !== 'object' || Array.isArray(values)) throw badRequest('values must be an object');
   const merged: Record<string, unknown> = { ...(values as Record<string, unknown>) };
@@ -609,6 +612,7 @@ export async function submitAnswers(key: string, values: unknown): Promise<void>
     const now = await loadRequest(c, r.id, true);
     if (now.status !== 'awaiting_form' && now.status !== 'changes_requested') throw new ApiError(409, 'the form was already sent', 'conflict');
     await c.query('update crm.pc_0067 set answers = $2, submitted_at = now(), review_note = null where pc_0067_id = $1', [r.id, JSON.stringify(answers)]);
+    await recordSubmission(c, formId, def, answers, me.contact_id, ev);
     if (cfg.review_required) {
       await c.query(`update crm.pc_0067 set status = '{awaiting_review}' where pc_0067_id = $1`, [r.id]);
       notices.push({ userId: r.owner, requestId: r.id, subject: `Answers to review: ${r.name ?? 'signing request'}`,
@@ -619,6 +623,37 @@ export async function submitAnswers(key: string, values: unknown): Promise<void>
     }
   });
   await sendNotices(notices);
+}
+
+// Each time the form is sent from a signing link it is also kept as a form
+// submission, so it shows on the form's Form submissions tab and on the
+// signer's contact like any other. Only the submission is made: contact
+// properties are written by the flow's mappings once everyone has signed, so
+// fields tied to a property are not applied here.
+async function recordSubmission(
+  c: pg.PoolClient, formId: string, def: FormDefinition, answers: Record<string, unknown>,
+  contactId: string | null, ev?: Evidence & { origin?: string | null }
+): Promise<void> {
+  const submissions = await getObject('form_submissions').catch(() => null);
+  if (!submissions) return;
+  const { rows } = await c.query('select name from crm.pc_0052 where pc_0052_id = $1', [formId]);
+  const formName = (rows[0]?.name as string | null | undefined) ?? 'Form';
+  const email = def.fields.find((f) => f.format === 'email' && typeof answers[f.name] === 'string');
+  const props: Record<string, unknown> = {
+    name: `${formName}: ${email ? answers[email.name] : new Date().toISOString().slice(0, 10)}`.slice(0, 200),
+    form_id: formId,
+    submitted_at: new Date().toISOString(),
+    submission_values: JSON.stringify(answers),
+    summary: JSON.stringify(summarize(def, answers)),
+    ...(ev?.origin ? { origin: ev.origin } : {}),
+    ...(ev?.ip ? { ip_address: ev.ip } : {}),
+    ...(ev?.userAgent ? { user_agent: ev.userAgent.slice(0, 500) } : {})
+  };
+  const known = Object.fromEntries(Object.entries(props).filter(([k]) => submissions.byName.has(k)));
+  await createRecord(c, submissions, SIGNER, known, [
+    { object: 'forms', id: formId },
+    ...(contactId ? [{ object: 'contacts', id: contactId }] : [])
+  ]);
 }
 
 export interface SignInput { name?: unknown; signature_png?: unknown; fields?: unknown; consent?: unknown; document_sha256?: unknown }
@@ -852,6 +887,62 @@ export async function loadFlow(p: Principal, id: string): Promise<FlowRow> {
   );
   if (!rows[0]) throw notFound('signing flow not found');
   return flowOut(rows[0]);
+}
+
+// What a signing flow's own page shows (web SigningFlowCard): the flow, its
+// form and template by name, the properties its mappings write by label, how
+// many requests it has sent in each status and the latest ones. Requests are
+// counted and listed only as far as the caller may read them.
+export async function flowOverview(p: Principal, id: string) {
+  const flow = await loadFlow(p, id);
+  const cfg = flow.config;
+  let form: { id: string; name: string | null; slug: string | null; fields: { name: string; label: string; type: string; required: boolean }[] } | null = null;
+  if (cfg.form_id) {
+    const { rows } = await pool.query(`select pc_0052_id as id, name, slug, definition from crm.pc_0052 where pc_0052_id = $1 and record_status = 'active'`, [cfg.form_id]);
+    if (rows[0]) {
+      const def = await readDefinition(rows[0].definition ?? '', false).catch(() => null);
+      form = {
+        id: rows[0].id, name: rows[0].name, slug: rows[0].slug ?? null,
+        fields: (def?.fields ?? []).filter((f) => !f.hidden).map((f) => ({ name: f.name, label: f.label, type: f.type, required: f.required === true }))
+      };
+    }
+  }
+  let template: { id: string; name: string | null; status: string | null } | null = null;
+  if (cfg.template_id) {
+    const { rows } = await pool.query(`select pc_0057_id as id, name, status[1] as status from crm.pc_0057 where pc_0057_id = $1 and record_status = 'active'`, [cfg.template_id]);
+    if (rows[0]) template = { id: rows[0].id, name: rows[0].name, status: rows[0].status };
+  }
+  const mappings = await Promise.all(cfg.mappings.map(async (m) => {
+    const obj = await getObject(m.object).catch(() => null);
+    return { ...m, field_label: form?.fields.find((f) => f.name === m.field)?.label ?? m.field, property_label: obj?.byName.get(m.property)?.label ?? m.property };
+  }));
+
+  const obj = await requestsObj();
+  let counts: Record<string, number> = {};
+  let recent: unknown[] = [];
+  let total = 0;
+  try {
+    requireObjectPermission(p, obj, 'read');
+    const params: unknown[] = [id];
+    const allowed = recordFilter(p, obj, params, 't');
+    const [c, r] = await Promise.all([
+      pool.query(`select t.status[1] as status, count(*)::int as n from crm.pc_0067 t where t.flow_id = $1 and t.record_status = 'active' and ${allowed} group by 1`, params),
+      pool.query(
+        `select t.pc_0067_id as id, t.name, t.status[1] as status, t.sent_at, t.completed_at, t.created_at,
+                (select count(*) from crm.pc_0068 s where s.request_id = t.pc_0067_id and s.record_status = 'active')::int as signers,
+                (select count(*) from crm.pc_0068 s where s.request_id = t.pc_0067_id and s.record_status = 'active' and s.status[1] = 'signed')::int as signed
+         from crm.pc_0067 t where t.flow_id = $1 and t.record_status = 'active' and ${allowed}
+         order by t.created_at desc, t.pc_0067_id desc limit 10`,
+        params
+      )
+    ]);
+    counts = Object.fromEntries(c.rows.map((x) => [x.status as string, x.n as number]));
+    total = c.rows.reduce((n, x) => n + (x.n as number), 0);
+    recent = r.rows;
+  } catch {
+    // no access to signing requests: the flow alone
+  }
+  return { flow, form, template, mappings, counts, total, recent, can_edit: isAdmin(p) };
 }
 
 export interface FlowInput { name?: unknown; description?: unknown; state?: unknown; config?: unknown }

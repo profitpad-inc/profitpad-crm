@@ -15,6 +15,7 @@ import { SaveHint } from '../components/SaveHint';
 import { CreateUserModal, preloadCreateUser } from '../components/CreateUserModal';
 import { CALENDAR_ERRORS } from './CalendarSettings';
 import { useIsMobile } from '../lib/use-mobile';
+import { SANDBOX_LOCKED, useSandbox } from '../lib/sandbox';
 import '../settings-access.css';
 
 // Admin pages for who can see what: users get roles (directly; team
@@ -192,6 +193,9 @@ export function UserSettings() {
   }, { replace: true });
   const [creating, setCreating] = useState(false);
   const isMobile = useIsMobile();
+  // the sandbox: connecting mailboxes and calendars, and "Sign in as", are greyed
+  const locked = useSandbox();
+  const lockedTitle = locked ? SANDBOX_LOCKED : undefined;
   const shown = users.filter((u) => (show === 'active') === !u.deactivated);
   // giving roles (and so adding users): the Users or Roles permission; invites,
   // deactivating and sign-outs: Users. Super Admin roles, and the roles of a
@@ -426,10 +430,10 @@ export function UserSettings() {
                   <>
                     <div className="menu-label">Email and calendar</div>
                     {linkable.map((a) => (
-                      <button key={a} onClick={() => { close(); linkMailbox(u, a); }}><Plus size={14} /> Connect {a} through the organization</button>
+                      <button key={a} disabled={locked} title={lockedTitle} onClick={() => { close(); linkMailbox(u, a); }}><Plus size={14} /> Connect {a} through the organization</button>
                     ))}
                     {calendarProviders.map((p) => (
-                      <button key={p} onClick={() => { close(); connectCalendar(u, p); }}><Plus size={14} /> Connect {p === 'microsoft' ? 'an' : 'a'} {CALENDAR_PROVIDER[p]} for them</button>
+                      <button key={p} disabled={locked} title={lockedTitle} onClick={() => { close(); connectCalendar(u, p); }}><Plus size={14} /> Connect {p === 'microsoft' ? 'an' : 'a'} {CALENDAR_PROVIDER[p]} for them</button>
                     ))}
                     {linked.map((m) => (
                       <button key={m.address} className="danger" onClick={() => { close(); removeConnection(u, m.address, `/v1/users/${u.id}/linked-mailboxes/${m.linked_id}`); }}>Remove {m.address}</button>
@@ -440,7 +444,7 @@ export function UserSettings() {
                     {(canSignInAs || canInvite || canSetStatus) && <div className="menu-sep" />}
                   </>
                 )}
-                {canSignInAs && <button onClick={() => { close(); signInAs(u); }}>Sign in as {u.name}</button>}
+                {canSignInAs && <button disabled={locked} title={lockedTitle} onClick={() => { close(); signInAs(u); }}>Sign in as {u.name}</button>}
                 {canInvite && <button onClick={() => { close(); sendInvite(u); }}>Send invite</button>}
                 {/* the one destructive item sits apart from the harmless ones above it */}
                 {canSetStatus && (canSignInAs || canInvite) && <div className="menu-sep" />}

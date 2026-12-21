@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { Check, Copy, Eye, EyeOff, KeyRound } from 'lucide-react';
 import { friendlyDateTime } from '../lib/date-format';
+import { SANDBOX_LOCKED } from '../lib/sandbox';
 
 // Building blocks shared by every Settings page (styles in settings.css). A page is a header (title, description,
 // main action top right) and a body of sections; settings themselves are label/control rows, lists are framed
@@ -117,9 +118,11 @@ export function TableSkeleton({ rows = 3 }: { rows?: number }) {
 
 // A key, token or secret that is stored sealed: shows that one is saved and its last characters, with Replace
 // (the page then shows its input) and, where allowed, Remove.
-export function SavedSecret({ noun = 'Token', last, detail, busy, onReplace, onRemove }: {
-  noun?: string; last?: string | null; detail?: ReactNode; busy?: boolean; onReplace: () => void; onRemove?: () => void;
+// locked: shown but not changeable (the sandbox, lib/sandbox.ts)
+export function SavedSecret({ noun = 'Token', last, detail, busy, locked, onReplace, onRemove }: {
+  noun?: string; last?: string | null; detail?: ReactNode; busy?: boolean; locked?: boolean; onReplace: () => void; onRemove?: () => void;
 }) {
+  const why = locked ? SANDBOX_LOCKED : undefined;
   return (
     <div className="saved-secret">
       <span className="saved-secret-icon"><KeyRound size={16} /></span>
@@ -128,8 +131,8 @@ export function SavedSecret({ noun = 'Token', last, detail, busy, onReplace, onR
         {detail ?? <code>{'\u2022'.repeat(8)}{last ?? ''}</code>}
       </span>
       <span className="saved-secret-actions">
-        <button type="button" className="btn" disabled={busy} onClick={onReplace}>Replace</button>
-        {onRemove && <button type="button" className="btn ghost danger-text" disabled={busy} onClick={onRemove}>Remove</button>}
+        <button type="button" className="btn" disabled={busy || locked} title={why} onClick={onReplace}>Replace</button>
+        {onRemove && <button type="button" className="btn ghost danger-text" disabled={busy || locked} title={why} onClick={onRemove}>Remove</button>}
       </span>
     </div>
   );

@@ -6,6 +6,7 @@ import { CopyField, SaveBar, SavedSecret, SettingRow, SettingsPage, SettingsSect
 import { confirmDialog } from '../components/confirm';
 import { EmailSubscriptionTypes } from '../components/EmailSubscriptionTypes';
 import { CheckCircle2, Circle, ExternalLink } from 'lucide-react';
+import { SANDBOX_LOCKED, useSandbox } from '../lib/sandbox';
 import '../email.css';
 import '../settings-access.css';
 
@@ -75,6 +76,7 @@ export function EmailSettings() {
   const [replacing, setReplacing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const locked = useSandbox();
 
   useEffect(() => {
     api<State>('GET', '/v1/email/settings')
@@ -169,7 +171,7 @@ export function EmailSettings() {
           label="Server API token"
           htmlFor="pm-token"
           id="pm-token-row"
-          hint={state.has_token
+          hint={locked ? SANDBOX_LOCKED : state.has_token
             ? 'Stored encrypted. It is never shown again, only its last four characters.'
             : 'Checked with Postmark before it is saved, then stored encrypted.'}
         >
@@ -178,7 +180,7 @@ export function EmailSettings() {
           ) : (
             state.has_token && !replacing ? (
               <>
-                <SavedSecret last={state.token_hint} busy={busy} onReplace={() => setReplacing(true)} onRemove={removeToken} />
+                <SavedSecret last={state.token_hint} busy={busy} locked={locked} onReplace={() => setReplacing(true)} onRemove={removeToken} />
                 {state.postmark && (
                   <div className="email-pm-links">
                     <PostmarkLink href={state.postmark.streams}>{state.postmark.server_name} in Postmark</PostmarkLink>

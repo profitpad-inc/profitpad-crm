@@ -11,6 +11,7 @@ import { useDirty } from '../lib/use-dirty';
 import { confirmDialog } from '../components/confirm';
 import { Loading } from '../components/Loading';
 import { ServerNotes } from '../components/ServerNotes';
+import { SANDBOX_LOCKED, useSandbox } from '../lib/sandbox';
 
 // Settings → Mailboxes (admins): the organization service accounts that let
 // users send email from the CRM as themselves (api/src/mailbox/*), and the
@@ -111,6 +112,7 @@ export function MailboxSettings() {
   const [state, setState] = useState<State | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<SharedMailbox | 'new' | null>(null);
+  const locked = useSandbox();
   // the provider tab lives in the URL (?provider=), so a reload or a copied link keeps it
   const [params, setParams] = useSearchParams();
   const tabParam = params.get('provider');
@@ -172,14 +174,14 @@ export function MailboxSettings() {
       <SettingsSection
         title="Shared mailboxes"
         description="Mailboxes several people send from, such as sales@ or support@. Everyone can always send from the address they sign in with; add a shared mailbox here and choose who else may send from it."
-        actions={<button className="btn" disabled={!ready} onClick={() => setEditing('new')}><Plus size={16} /> Add shared mailbox</button>}
+        actions={<button className="btn" disabled={!ready || locked} title={locked ? SANDBOX_LOCKED : undefined} onClick={() => setEditing('new')}><Plus size={16} /> Add shared mailbox</button>}
       >
         {error && <div className="error">{error}</div>}
         {state.shared_mailboxes.length === 0 ? (
           <EmptyState
             compact
             title="No shared mailboxes"
-            action={ready ? <button className="btn" onClick={() => setEditing('new')}>Add shared mailbox</button> : undefined}
+            action={ready ? <button className="btn" disabled={locked} onClick={() => setEditing('new')}>Add shared mailbox</button> : undefined}
           >
             {ready ? 'Mailboxes such as sales@ that several people send from will appear here. Until then users send from their own address only.' : 'Set up Google or Microsoft above first.'}
           </EmptyState>
@@ -232,6 +234,7 @@ function ProviderCard({ p, canStore, onSaved }: { p: ProviderState; canStore: bo
   const [testAddress, setTestAddress] = useState('');
   const [test, setTest] = useState<TestResult | null>(null);
   const [busy, setBusy] = useState(false);
+  const locked = useSandbox();
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -290,6 +293,9 @@ function ProviderCard({ p, canStore, onSaved }: { p: ProviderState; canStore: bo
           ? <p>A Google Cloud service account with domain-wide delegation sends as each user. In Google Cloud, create a service account and a JSON key. Then in Google Admin, go to Security &gt; API controls &gt; <GoogleDelegationLink />, and add the service account's client ID with the scopes below.</p>
           : <p>An app registration in Microsoft Entra sends as each user. Give it the application permissions below (Microsoft Graph, Application permissions, not Delegated), grant admin consent, and create a client secret. Microsoft recommends limiting such an app to the mailboxes that need it (Exchange application access policy or RBAC for Applications).</p>}
       </ServerNotes>
+      {locked && <p className="muted small">{SANDBOX_LOCKED}</p>}
+      {/* the sandbox: every control below is greyed (the API refuses them too) */}
+      <fieldset className="locked-fieldset" disabled={locked}>
       {error && <div className="error">{error}</div>}
       {p.last_error && p.status === 'error' && !test && <div className="callout warn">Last test: {p.last_error}</div>}
 
@@ -383,6 +389,7 @@ function ProviderCard({ p, canStore, onSaved }: { p: ProviderState; canStore: bo
           ) : <div className="callout warn">{test.error}</div>)}
         </SettingRow>
       )}
+      </fieldset>
     </SettingsSection>
   );
 }

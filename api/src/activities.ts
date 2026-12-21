@@ -7,15 +7,15 @@ import { selectList, serialize, visibleProperties, type RecordOut } from './reco
 import './activity-names.js';
 
 // A record's activity stream, a page at a time: the calls, emails, notes,
-// tasks and form submissions associated with it, merged newest first (the record
+// tasks, signing requests and form submissions associated with it, merged newest first (the record
 // page's Activity tab and each type's own tab). Paging has to happen here:
 // sorting across types in the browser needs every activity first.
 
-export const ACTIVITY_OBJECTS = ['calls', 'emails', 'notes', 'tasks', 'form_submissions'] as const;
+export const ACTIVITY_OBJECTS = ['calls', 'emails', 'notes', 'tasks', 'signing_requests', 'form_submissions'] as const;
 
 // The time each type sorts by, then created_at when it has none (a draft
 // email, a task with no due date).
-const TIME_OF: Record<string, string | null> = { calls: 'started_at', emails: 'sent_at', tasks: 'due_at', form_submissions: 'submitted_at', notes: null };
+const TIME_OF: Record<string, string | null> = { calls: 'started_at', emails: 'sent_at', tasks: 'due_at', signing_requests: 'sent_at', form_submissions: 'submitted_at', notes: null };
 
 // What the stream shows of each type (the web's ACTIVITY_PROPS); missing or
 // hidden ones are left out.
@@ -25,6 +25,7 @@ const STREAM_PROPS: Record<string, string[]> = {
     'stream', 'delivered_at', 'first_opened_at', 'open_count', 'first_clicked_at', 'click_count', 'replied_at', 'thread_id', 'logged_via'],
   notes: ['name', 'body', 'created_at'],
   tasks: ['name', 'task_type', 'status', 'priority', 'due_at', 'body', 'created_at'],
+  signing_requests: ['name', 'owner', 'status', 'sent_at', 'submitted_at', 'completed_at', 'expires_at', 'decline_reason', 'ended_at', 'created_at'],
   form_submissions: ['name', 'submitted_at', 'summary', 'submission_values', 'created_at']
 };
 

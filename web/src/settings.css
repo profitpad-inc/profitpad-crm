@@ -7,7 +7,7 @@
 
 /* rail */
 .settings-rail {
-  position: sticky; top: 0; align-self: start; height: 100vh; overflow-y: auto;
+  position: sticky; top: 0; align-self: start; height: calc(100vh - var(--sandbox-banner-h, 0px)); overflow-y: auto;
   background: var(--surface); border-right: 1px solid var(--border);
   padding: 24px 12px 32px; display: flex; flex-direction: column; gap: 18px; scrollbar-width: thin;
 }
@@ -384,7 +384,7 @@
   .settings-top { position: relative; z-index: 8; flex: none; }
   .settings-list-backdrop { display: block; position: absolute; inset: 0; z-index: 7; background: color-mix(in srgb, #000 30%, transparent); }
   .settings-list {
-    display: flex; flex-direction: column; gap: 14px; position: absolute; left: 0; right: 0; top: 100%; max-height: calc(100dvh - 180px);
+    display: flex; flex-direction: column; gap: 14px; position: absolute; left: 0; right: 0; top: 100%; max-height: calc(100dvh - 180px - var(--sandbox-banner-h, 0px));
     overflow-y: auto; overscroll-behavior: contain; padding: 14px 12px 20px; background: var(--surface); border-bottom: 1px solid var(--border);
     box-shadow: var(--shadow-modal);
   }

@@ -642,7 +642,7 @@ function recordPaths(o: ObjectDef): Record<string, Schema> {
     [`${base}/{id}/activities`]: {
       get: {
         tags: [tag], summary: 'Activity stream',
-        description: 'Read scope. The calls, emails, notes, tasks and form submissions associated with this record that the caller may read, merged newest first (by start, sent, due or submitted time, else created), a page at a time. Bodies are short plain-text previews (body_cut marks one that was cut); read the activity itself for the whole body. counts has every associated activity of each type, whatever the filters; thread_sizes how many associated emails each thread on this page has.',
+        description: 'Read scope. The calls, emails, notes, tasks, signing requests and form submissions associated with this record that the caller may read, merged newest first (by start, sent, due or submitted time, else created), a page at a time. Bodies are short plain-text previews (body_cut marks one that was cut); read the activity itself for the whole body. counts has every associated activity of each type, whatever the filters; thread_sizes how many associated emails each thread on this page has.',
         operationId: `activities_${o.api_name}`,
         parameters: [
           idParam,

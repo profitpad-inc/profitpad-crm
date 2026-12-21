@@ -6,6 +6,7 @@ import { useApp } from '../lib/app-context';
 import { confirmDialog } from '../components/confirm';
 import { SaveBar, SavedSecret, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
 import { Select } from '../components/Select';
+import { SANDBOX_LOCKED, useSandbox } from '../lib/sandbox';
 import '../settings-access.css';
 
 // Settings -> Card scanner (admins): how the business card scanner reads
@@ -42,6 +43,7 @@ export function CardScannerSettings() {
   const [replacing, setReplacing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const locked = useSandbox();
 
   useEffect(() => {
     api<State>('GET', '/v1/card-scans/settings')
@@ -123,14 +125,14 @@ export function CardScannerSettings() {
         <SettingRow
           label="Anthropic API key"
           htmlFor="anthropic-key"
-          hint={state.has_key ? 'Stored encrypted. It is never shown again, only its last four characters.' : 'Checked with Anthropic before it is saved, then stored encrypted.'}
+          hint={locked ? SANDBOX_LOCKED : state.has_key ? 'Stored encrypted. It is never shown again, only its last four characters.' : 'Checked with Anthropic before it is saved, then stored encrypted.'}
         >
           {state.key_unreadable && <div className="error">The saved key can't be opened on this server (its encryption key changed). Save the API key again.</div>}
           {!state.can_store_secrets ? (
             <div className="callout warn">This server can't store secrets yet (MASTER_ENCRYPTION_KEY is not set).</div>
           ) : (
             state.has_key && !replacing ? (
-              <SavedSecret noun="Key" last={state.key_hint} busy={busy} onReplace={() => setReplacing(true)} onRemove={removeKey} />
+              <SavedSecret noun="Key" last={state.key_hint} busy={busy} locked={locked} onReplace={() => setReplacing(true)} onRemove={removeKey} />
             ) : (
               replacing ? (
                 <>
