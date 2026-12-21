@@ -1,0 +1,12 @@
+# Every Sunday at 00:00 UTC (the time the sandbox banner shows). A wipe missed
+# while the server was off is not run late: the next Sunday's is.
+[Unit]
+Description=ProfitPad sandbox CRM weekly wipe, Sundays 00:00 UTC
+
+[Timer]
+OnCalendar=Sun *-*-* 00:00:00 UTC
+Persistent=false
+Unit=profitpad-sandbox-reset.service
+
+[Install]
+WantedBy=timers.target

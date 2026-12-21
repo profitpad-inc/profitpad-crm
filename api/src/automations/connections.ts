@@ -1,6 +1,7 @@
 import type { FastifyRequest } from 'fastify';
 import { pool } from '../db.js';
 import { badRequest, forbidden, notFound } from '../errors.js';
+import { requireNotSandbox } from '../sandbox-mode.js';
 import { hasPermission, requireRecentSignIn, type Principal } from '../auth.js';
 import { open, seal, secretBoxReady } from '../secret-box.js';
 import { auditEvent } from './audit.js';
@@ -143,6 +144,7 @@ export interface ConnectionInput {
 // through the MCP); the answer carries the link where a person pastes it.
 export async function createConnection(p: Principal, input: ConnectionInput, req?: FastifyRequest) {
   requireAdmin(p);
+  requireNotSandbox('connections');
   if (typeof input.name === 'string') input.name = input.name.trim().toLowerCase().replace(/\s+/g, '-');
   if (typeof input.name !== 'string' || !NAME_RE.test(input.name)) throw badRequest('name: lowercase letters, digits, _ and - (the code uses connection(\'<name>\'))');
   if (typeof input.type !== 'string' || !(input.type in CONNECTION_TYPES)) throw badRequest(`type is one of ${Object.keys(CONNECTION_TYPES).join(', ')}`);
@@ -187,6 +189,7 @@ export async function updateConnection(p: Principal, name: string, input: Connec
 // sign-in), never an API key or connected app.
 export async function setConnectionSecret(p: Principal, name: string, secret: unknown, req?: FastifyRequest) {
   requireAdmin(p);
+  requireNotSandbox('connections');
   if (!p.session || p.oauth || p.keyId !== null) throw forbidden(`connection secrets are entered in the CRM only: ${connectionUrl(name)}`);
   requireRecentSignIn(p);
   if (!secretBoxReady()) throw badRequest('MASTER_ENCRYPTION_KEY is not set on the server, so secrets cannot be stored');

@@ -3,6 +3,7 @@ import type pg from 'pg';
 import type Stripe from 'stripe';
 import { pool, withTx } from '../db.js';
 import { ApiError, badRequest, forbidden, notFound } from '../errors.js';
+import { requireNotSandbox } from '../sandbox-mode.js';
 import { browserOrigins, hasPermission, requireRecentSignIn, requireScope, type Principal } from '../auth.js';
 import { logEvent } from '../audit.js';
 import { getObject } from '../registry.js';
@@ -323,6 +324,7 @@ export async function paymentRoutes(app: FastifyInstance) {
   app.post<{ Body: { country?: unknown; business_name?: unknown; email?: unknown } }>('/v1/payments/stripe/onboard', async (req) => {
     const p = req.principal!;
     requireAdminChange(p);
+    requireNotSandbox('payments');
     if (!stripeConfigured()) throw new ApiError(409, 'Stripe is not set up on this server', 'not_configured');
     if (!uiBase) throw new ApiError(409, 'UI_URL is not set on this server', 'not_configured');
     let conn = await currentConnection();

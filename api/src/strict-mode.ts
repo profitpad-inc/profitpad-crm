@@ -1,5 +1,6 @@
 import { checkDbLogin, pool } from './db.js';
 import { ApiError } from './errors.js';
+import { SANDBOX_MODE } from './sandbox-mode.js';
 
 // Strict mode (migration 0172, Settings > Security): for installs that hold
 // sensitive data, such as health records. It is PCRM_STRICT_MODE in the
@@ -13,7 +14,8 @@ import { ApiError } from './errors.js';
 //   - the MCP server and campaign tracking are off unless turned on
 // Never call this "HIPAA compliant" in the UI: that depends on the whole setup.
 
-export const STRICT_MODE = /^(1|true|yes|on)$/i.test((process.env.PCRM_STRICT_MODE ?? '').trim());
+// never in sandbox mode (sandbox-mode.ts): anyone signed in there is an admin
+export const STRICT_MODE = !SANDBOX_MODE && /^(1|true|yes|on)$/i.test((process.env.PCRM_STRICT_MODE ?? '').trim());
 
 export const VENDORS = {
   postmark: { name: 'Postmark', usedFor: 'Marketing and one-off emails' },

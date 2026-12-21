@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { pool, withTx } from '../db.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
+import { sandboxUse } from '../sandbox-mode.js';
 import { browserOrigins, propertyAccess, requireScope, type Principal } from '../auth.js';
 import { getObject } from '../registry.js';
 import { cleanSlug, onWrite, SLUG_RE, updateRecord, type CreateContext } from '../records.js';
@@ -768,12 +769,14 @@ export async function publicRoutes(app: FastifyInstance) {
       reply.header('cache-control', 'no-store');
       const query = typeof req.body?.query === 'string' ? req.body.query.trim().slice(0, 200) : '';
       if (query.length < 4) return { suggestions: [] };
+      sandboxUse('maps', `ip:${req.ip}`, req.log);
       return { suggestions: await suggestAddresses(query, req.body?.session, 'street_1') };
     });
   app.post<{ Params: { key: string }; Body: { place_id?: unknown; session?: unknown } }>(
     '/v1/public/forms/:key/address/details', { bodyLimit: 4 * 1024 }, async (req, reply) => {
       await addressForm(req, 'form-address-pick', 15);
       reply.header('cache-control', 'no-store');
+      sandboxUse('maps', `ip:${req.ip}`, req.log);
       return { address: await placeAddress(typeof req.body?.place_id === 'string' ? req.body.place_id : '', req.body?.session) };
     });
 

@@ -2,6 +2,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto';
 import type { FastifyRequest } from 'fastify';
 import { pool } from '../db.js';
 import { ApiError, badRequest } from '../errors.js';
+import { requireNotSandbox } from '../sandbox-mode.js';
 import { apiBaseUrl, publicApiUrl, type Principal } from '../auth.js';
 import { open, seal, secretBoxReady } from '../secret-box.js';
 import { logEvent } from '../audit.js';
@@ -308,6 +309,7 @@ export async function saveEmailSettings(req: FastifyRequest, p: Principal, b: Bo
 
   let tokenChange: { sealed: Buffer | null; hint: string | null } | undefined;
   let server: string | undefined;
+  if (b.server_token !== undefined) requireNotSandbox('postmark_token');
   if (b.server_token === null || b.server_token === '') {
     tokenChange = { sealed: null, hint: null };
   } else if (b.server_token !== undefined) {

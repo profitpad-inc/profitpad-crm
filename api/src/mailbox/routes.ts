@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { pool, quoteIdent, withTx } from '../db.js';
 import { ApiError, badRequest, forbidden, notFound } from '../errors.js';
+import { requireNotSandbox } from '../sandbox-mode.js';
 import { hasPermission, recordFilter, requireRecentSignIn, requireScope, type Principal } from '../auth.js';
 import { logEvent } from '../audit.js';
 import { isAdmin } from '../routes/ui.js';
@@ -189,6 +190,7 @@ export async function mailboxRoutes(app: FastifyInstance) {
   app.put<{ Params: { provider: string }; Body: Record<string, unknown> }>('/v1/mailboxes/settings/:provider', async (req) => {
     const p = req.principal!;
     requireAdmin(p);
+    requireNotSandbox('mailbox');
     requireRecentSignIn(p);
     const prov = provider(req.params.provider);
     const b = req.body ?? {};
@@ -389,6 +391,7 @@ export async function mailboxRoutes(app: FastifyInstance) {
   app.post<{ Body: { provider?: unknown; address?: unknown; display_name?: unknown; user_ids?: unknown } }>('/v1/mailboxes/shared', async (req, reply) => {
     const p = req.principal!;
     requireAdmin(p);
+    requireNotSandbox('mailbox');
     const b = req.body ?? {};
     const prov = provider(String(b.provider ?? ''));
     const [address] = cleanAddresses(typeof b.address === 'string' ? [b.address] : [], 'address');

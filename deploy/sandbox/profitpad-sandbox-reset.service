@@ -1,0 +1,13 @@
+# Wipes the public sandbox CRM and sets it up again (reset.sh in its folder).
+# Started by profitpad-sandbox-reset.timer, or by hand:
+#   sudo systemctl start profitpad-sandbox-reset
+[Unit]
+Description=ProfitPad sandbox CRM weekly wipe
+After=docker.service network-online.target
+Requires=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=/opt/profitpad-sandbox-crm
+ExecStart=/usr/bin/bash /opt/profitpad-sandbox-crm/reset.sh
+TimeoutStartSec=45min

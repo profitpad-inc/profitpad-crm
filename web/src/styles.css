@@ -221,6 +221,19 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
 .signed-in-as button:disabled { opacity: 0.7; cursor: default; }
 :root[data-mode='dark'] .signed-in-as { border-color: #2c6b47; background: #12301f; color: #b9f0cf; }
 
+/* The public sandbox (SandboxBanner.tsx): a banner above every page. Without
+   it the frame is two plain full-height boxes. */
+.sandbox-frame { height: 100%; display: flex; flex-direction: column; }
+.sandbox-page { flex: 1; min-height: 0; position: relative; }
+.sandbox-frame.on .app.mobile { height: 100%; }
+.sandbox-banner { flex-shrink: 0; display: flex; align-items: center; justify-content: center; gap: 8px;
+  padding: 6px 14px; border-bottom: 1px solid #c4b5fd; background: #f3efff; color: #3b2a7a;
+  font-size: 13px; line-height: 1.35; text-align: center; }
+.sandbox-banner svg { flex-shrink: 0; color: #6d4fd8; }
+:root[data-mode='dark'] .sandbox-banner { border-color: #4c3d8f; background: #1f1840; color: #ddd3ff; }
+:root[data-mode='dark'] .sandbox-banner svg { color: #b4a2ff; }
+@media (max-width: 767px) { .sandbox-banner { padding: 5px 10px; font-size: 12px; text-align: left; } }
+
 /* Strict mode: admins see which outside services are held back (StrictModeBanner.tsx) */
 .strict-mode-banner { flex-shrink: 0; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px 12px;
   margin: 10px 16px 0; padding: 8px 14px; border: 1px solid #f0c36d; border-radius: var(--radius-lg);

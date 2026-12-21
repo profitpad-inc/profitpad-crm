@@ -30,6 +30,7 @@ import { CustomView } from './pages/CustomView';
 import { CardScanner } from './pages/CardScanner';
 import { SignedInAsBanner } from './components/SignedInAsBanner';
 import { StrictModeBanner } from './components/StrictModeBanner';
+import { SandboxFrame } from './components/SandboxBanner';
 import { StrictContentPolicy } from './components/StrictContentPolicy';
 import { IdleSignOut } from './components/IdleSignOut';
 import { UnsavedGuard } from './components/UnsavedGuard';
@@ -143,7 +144,9 @@ installNoAutofill();
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <BrowserRouter>
-      <App />
+      <SandboxFrame>
+        <App />
+      </SandboxFrame>
     </BrowserRouter>
   </StrictMode>
 );

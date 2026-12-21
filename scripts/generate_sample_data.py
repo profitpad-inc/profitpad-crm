@@ -7,6 +7,8 @@ LANDING_PAGES), which needs the "schema" scope.
 
 Run it, paste an API key (scopes "read", "write" and "schema", or "admin"), done:
   /usr/bin/python3 scripts/generate_sample_data.py
+Or give the key in PCRM_API_KEY to skip the question (the sandbox reset,
+deploy/sandbox/reset.sh, does that).
 
 The API must be running (cd api && npm run dev). Set PCRM_API_URL to point
 somewhere other than http://127.0.0.1:3000. Every run adds a fresh set of
@@ -808,7 +810,7 @@ def ask_to_continue(problem):
 
 def main():
     print("ProfitPad CRM sample data -> %s" % BASE_URL)
-    api_key = getpass.getpass("API key (input hidden): ").strip()
+    api_key = os.environ.get("PCRM_API_KEY", "").strip() or getpass.getpass("API key (input hidden): ").strip()
     if not api_key:
         print("No API key entered.")
         sys.exit(1)

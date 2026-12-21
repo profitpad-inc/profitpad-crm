@@ -140,3 +140,4 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - GDPR tools: erase a contact, export one person's data
 - Browser autofill blocked
 - Self-hosting from published Docker images with an install script
+- Sandbox mode for a public demo install (PCRM_SANDBOX_MODE): anyone who signs in with Google or Microsoft becomes an admin, the provider keys, payments, mailbox, calendar and connection settings are locked by the API, email goes only to the signed-in person's own address, Claude and Google Maps have daily limits per person and in all, nothing is indexed by search engines, "Sign in as" is off, a banner on every page shows that the data (sign-in names and emails included) is public and when it is next wiped, and the install is wiped and refilled with sample data every Sunday at 00:00 UTC

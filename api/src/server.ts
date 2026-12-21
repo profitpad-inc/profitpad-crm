@@ -74,6 +74,7 @@ import { startHistoryJobs } from './automations/history.js';
 import { setAutomationApp } from './automations/runtime.js';
 import { stopSandboxes } from './automations/sandbox.js';
 import { ensureAutomationUser } from './automations/user.js';
+import { applySandboxSettings, SANDBOX_MODE, trackSandboxSender } from './sandbox-mode.js';
 import { ensureExamples } from './automations/examples.js';
 
 const port = Number(process.env.PORT ?? 3000);
@@ -260,6 +261,16 @@ export async function buildApp() {
     // the page references its script relatively (js/scalar.js); make it absolute
     reply.type('text/html; charset=utf-8').send(page.body.replace(/(src|href)="(?!\/|https?:|data:|#)/g, '$1="/docs/'));
   });
+  // the public sandbox: nothing in it is for search engines (nginx in front
+  // also sends this for the UI's own files), and email goes only to the
+  // signed-in person (sandbox-mode.ts)
+  if (SANDBOX_MODE) {
+    app.addHook('onSend', async (_req, reply, payload) => {
+      reply.header('x-robots-tag', 'noindex, nofollow, noarchive');
+      return payload;
+    });
+  }
+  trackSandboxSender(app);
   await app.register(schemaRoutes);
   await app.register(recordRoutes);
   await app.register(adminRoutes);
@@ -365,6 +376,7 @@ const stopAccessLogPurge = startAccessLogPurge(app.log);
 const stopReportingScope = startReportingScopeRefresh(app.log);
 await ensureAutomationUser().catch((err) => app.log.error(err, 'could not create the automation user'));
 await ensureExamples(app.log).catch((err) => app.log.error(err, 'could not add the example automations'));
+await applySandboxSettings(app.log).catch((err) => app.log.error(err, 'could not set up the sandbox'));
 const stopAutomations = startAutomationWorker(app.log);
 const stopAutomationHistory = startHistoryJobs(app.log);
 const shutdown = async () => {

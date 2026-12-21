@@ -4,6 +4,7 @@ import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { pool, quoteIdent, withTx, type Db } from './db.js';
 import { ApiError, badRequest, forbidden } from './errors.js';
+import { requireNotSandbox, sandboxUse, usageKey } from './sandbox-mode.js';
 import { hasPermission, recordFilter, requireObjectPermission, requireRecentSignIn, requireScope, type Principal } from './auth.js';
 import { getObject, getProperty, isSingleValue, type ObjectDef, type PropertyDef } from './registry.js';
 import { assertAccessible, createRecord, drainCalcQueue, updateRecord } from './records.js';
@@ -327,6 +328,7 @@ export function estimateCost(model: string, u: TokenUsage): number | null {
 // extra: the tenant's extra fields (card-scan-fields.ts), read into fields.extra.
 export async function readCard(image: Buffer, mediaType: ImageType, opts: { apiKey: string; model?: string; extra?: PromptField[] }): Promise<{ fields: CardFields; usage: TokenUsage; model: string }> {
   await requireVendor('anthropic');
+  sandboxUse('claude');
   const ai = anthropic(opts.apiKey);
   const model = opts.model ?? MODEL;
   let message: Anthropic.Beta.Messages.BetaMessage;
@@ -871,6 +873,7 @@ export async function cardScanRoutes(app: FastifyInstance) {
     const settings = await scanSettings();
     const reader = await activeReader(settings);
     if (reader === 'none') throw new ApiError(503, 'Card reading is not set up on this server. Type the details in instead.', 'card_reading_off');
+    if (reader === 'claude') sandboxUse('claude', usageKey(req), req.log);
     let ocr: Buffer | null = null;
     if (reader === 'tesseract') {
       ocr = typeof req.body?.ocr_image === 'string' && req.body.ocr_image ? Buffer.from(req.body.ocr_image, 'base64') : file.bytes;
@@ -947,6 +950,7 @@ export async function cardScanRoutes(app: FastifyInstance) {
       if (b.reader !== 'tesseract' && b.reader !== 'claude') throw badRequest('reader must be "tesseract" or "claude"');
       next.reader = b.reader;
     }
+    if (b.anthropic_key !== undefined) requireNotSandbox('anthropic_key');
     let keyChange: { sealed: Buffer | null; hint: string | null } | undefined;
     if (b.anthropic_key === null || b.anthropic_key === '') {
       keyChange = { sealed: null, hint: null };

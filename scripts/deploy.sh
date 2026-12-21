@@ -10,6 +10,14 @@
 #   ./scripts/deploy.sh health   the health CRM, crm.health.profitpad.com
 #                                (/opt/profitpad-health-crm, Strict mode on):
 #                                after tagging a release
+#   ./scripts/deploy.sh sandbox  the public sandbox CRM, sandbox.profitpad.com
+#                                (/opt/profitpad-sandbox-crm, wiped weekly):
+#                                after tagging a release; also copies its
+#                                reset script, timer and sample data script
+#                                from that release's commit
+#   ./scripts/deploy.sh sandbox --setup
+#                                the sandbox's first install instead
+#                                (deploy/sandbox/setup.sh)
 #
 # 1. picks the commit: origin/main (checking your main has nothing unpushed),
 #    or the newest release's tag for defense and health
@@ -38,8 +46,14 @@ case "$target" in
   live) dir=/opt/profitpad-crm; prefix=pc ;;
   defense) dir=/opt/profitpad-defense-crm; prefix=pc-defense ;;
   health) dir=/opt/profitpad-health-crm; prefix=pc-health ;;
-  *) die "usage: deploy.sh [live|defense|health]" ;;
+  sandbox) dir=/opt/profitpad-sandbox-crm; prefix=pc-sandbox ;;
+  *) die "usage: deploy.sh [live|defense|health|sandbox [--setup]]" ;;
 esac
+setup=""
+if [[ "${2:-}" == --setup ]]; then
+  [[ "$target" == sandbox ]] || die "--setup is only for the sandbox"
+  setup=1
+fi
 
 cd "$(dirname "$0")/.."
 if [[ "$target" == live ]]; then
@@ -87,8 +101,31 @@ while :; do
 done
 
 [[ -z "${DEPLOY_DRY_RUN:-}" ]] || { say "dry run: not touching the server"; exit 0; }
-say "updating $target on the server"
-ssh -o ClearAllForwardings=yes "$host" "cd $dir && sudo bash install.sh" </dev/null
+if [[ "$target" == sandbox ]]; then
+  # the sandbox's own files, from the commit being deployed, into a folder
+  # on the server next to deploy/sandbox/setup.sh
+  say "copying the sandbox files of $short to the server"
+  git archive --format=tar "$sha" deploy/sandbox scripts/generate_sample_data.py scripts/landing-pages \
+    | ssh -o ClearAllForwardings=yes "$host" 'set -e; rm -rf /tmp/pcrm-sandbox; mkdir -p /tmp/pcrm-sandbox; tar -x -C /tmp/pcrm-sandbox
+      cd /tmp/pcrm-sandbox && cp scripts/generate_sample_data.py deploy/sandbox/ && cp -r scripts/landing-pages deploy/sandbox/'
+  if [[ -n "$setup" ]]; then
+    say "setting up the sandbox (deploy/sandbox/setup.sh)"
+    ssh -o ClearAllForwardings=yes "$host" "sudo bash /tmp/pcrm-sandbox/deploy/sandbox/setup.sh" </dev/null
+  else
+    ssh -o ClearAllForwardings=yes "$host" "set -e; s=/tmp/pcrm-sandbox/deploy/sandbox
+      sudo test -f $dir/.env || { echo 'no sandbox install yet: ./scripts/deploy.sh sandbox --setup' >&2; exit 1; }
+      sudo install -m 700 \$s/reset.sh $dir/reset.sh
+      sudo install -m 644 \$s/generate_sample_data.py $dir/generate_sample_data.py
+      sudo rm -rf $dir/landing-pages && sudo cp -r \$s/landing-pages $dir/
+      sudo install -m 644 \$s/profitpad-sandbox-reset.service \$s/profitpad-sandbox-reset.timer /etc/systemd/system/
+      sudo systemctl daemon-reload" </dev/null
+  fi
+  ssh -o ClearAllForwardings=yes "$host" 'rm -rf /tmp/pcrm-sandbox' </dev/null
+fi
+if [[ -z "$setup" ]]; then
+  say "updating $target on the server"
+  ssh -o ClearAllForwardings=yes "$host" "cd $dir && sudo bash install.sh" </dev/null
+fi
 
 say "checking the containers"
 bad=0

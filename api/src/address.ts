@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { pool } from './db.js';
 import { ApiError, badRequest, forbidden } from './errors.js';
+import { requireNotSandbox, sandboxUse, usageKey } from './sandbox-mode.js';
 import { hasPermission, requireRecentSignIn, requireScope } from './auth.js';
 import { getObject, getProperty, type ObjectDef } from './registry.js';
 import { open, seal, secretBoxReady } from './secret-box.js';
@@ -177,6 +178,7 @@ class GoogleError extends Error {
 
 async function google(apiKey: string, path: string, init: { method: 'GET' | 'POST'; body?: unknown; fieldMask?: string }): Promise<any> {
   await requireVendor('google_maps');
+  sandboxUse('maps');
   let res: Response;
   try {
     res = await fetch(`${PLACES}${path}`, {
@@ -310,6 +312,7 @@ export async function geocodeZip(zip: string, country = 'US'): Promise<ZipPlace 
   const s = await loadSettings();
   if (!s.key) throw new ApiError(503, 'Add a Google Maps API key in Settings > Google Maps first.', 'google_maps_off');
   await requireVendor('google_maps');
+  sandboxUse('maps');
   const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
   url.searchParams.set('components', `postal_code:${zip}|country:${country}`);
   url.searchParams.set('key', s.key);
@@ -335,6 +338,7 @@ export async function countyAt(lat: number, lng: number): Promise<{ name: string
   const s = await loadSettings();
   if (!s.key) throw new ApiError(503, 'Add a Google Maps API key in Settings > Google Maps first.', 'google_maps_off');
   await requireVendor('google_maps');
+  sandboxUse('maps');
   const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
   url.searchParams.set('latlng', `${lat},${lng}`);
   url.searchParams.set('result_type', 'administrative_area_level_2');
@@ -362,6 +366,7 @@ export async function countyAt(lat: number, lng: number): Promise<{ name: string
 // auth.zip_points: a point is asked of Google once, across restarts.
 type Asked = { place: ZipPlace | null } | 'failed';
 async function askGoogleAt(key: string, lat: number, lng: number): Promise<Asked> {
+  sandboxUse('maps');
   const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
   url.searchParams.set('latlng', `${lat},${lng}`);
   url.searchParams.set('result_type', 'postal_code');
@@ -445,6 +450,7 @@ export async function geocodeAddress(address: string): Promise<AddressPoint | nu
   const s = await loadSettings();
   if (!s.key) throw new ApiError(503, 'Add a Google Maps API key in Settings > Google Maps first.', 'google_maps_off');
   await requireVendor('google_maps');
+  sandboxUse('maps');
   const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
   url.searchParams.set('address', address.slice(0, 500));
   url.searchParams.set('key', s.key);
@@ -578,6 +584,7 @@ export async function addressRoutes(app: FastifyInstance) {
     const part = searchPart(req.body?.part);
     const query = typeof req.body?.query === 'string' ? req.body.query.trim().slice(0, 200) : '';
     if (query.length < (part === 'province' || part === 'country' ? 2 : 3)) return { suggestions: [] };
+    sandboxUse('maps', usageKey(req), req.log);
     return { suggestions: await suggestAddresses(query, req.body?.session, part) };
   });
 
@@ -586,6 +593,7 @@ export async function addressRoutes(app: FastifyInstance) {
     requireScope(p, 'write');
     const placeId = typeof req.body?.place_id === 'string' ? req.body.place_id : '';
     if (!/^[A-Za-z0-9_-]{10,400}$/.test(placeId)) throw badRequest('place_id must be a suggestion\'s place_id');
+    sandboxUse('maps', usageKey(req), req.log);
     return { address: await placeAddress(placeId, req.body?.session) };
   });
 
@@ -621,6 +629,9 @@ export async function addressRoutes(app: FastifyInstance) {
       if (typeof b.enabled !== 'boolean') throw badRequest('enabled must be true or false');
       next.enabled = b.enabled;
     }
+    // the sandbox keeps ProfitPad's keys and suggestions on (sandbox-mode.ts)
+    if (b.google_key !== undefined || next.mapsBrowserKey !== cur.mapsBrowserKey || next.mapsMapId !== cur.mapsMapId) requireNotSandbox('google_maps_key');
+    if (!next.enabled) requireNotSandbox('address_suggestions');
     if (b.countries !== undefined) {
       if (!Array.isArray(b.countries) || b.countries.some((c) => typeof c !== 'string' || !/^[A-Za-z]{2}$/.test(c))) {
         throw badRequest('countries must be a list of 2-letter country codes');

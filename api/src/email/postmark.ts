@@ -1,5 +1,6 @@
 import { ApiError } from '../errors.js';
 import { requireVendor } from '../strict-mode.js';
+import { sandboxEmailRefusal } from '../sandbox-mode.js';
 
 // A thin client for Postmark's Email API (https://postmarkapp.com/developer).
 // Postmark only delivers: what to send, to whom, and what happened is kept in
@@ -67,13 +68,27 @@ async function call<T>(token: string, method: 'GET' | 'POST', path: string, body
   return json as T;
 }
 
-export const sendOne = (token: string, msg: PostmarkMessage) => call<PostmarkResult>(token, 'POST', '/email', msg);
+// Postmark's own code for an invalid request, used for an email the sandbox
+// refuses to send (sandbox-mode.ts): the callers record it as failed
+const SANDBOX_REFUSED = 300;
+
+export async function sendOne(token: string, msg: PostmarkMessage): Promise<PostmarkResult> {
+  const refused = await sandboxEmailRefusal(msg.To);
+  if (refused) throw new PostmarkError(422, SANDBOX_REFUSED, refused);
+  return call<PostmarkResult>(token, 'POST', '/email', msg);
+}
 
 // Up to 500 messages. Postmark answers 200 even when single messages fail:
-// each result's ErrorCode says, in the order sent.
+// each result's ErrorCode says, in the order sent. In the sandbox the ones it
+// refuses are answered here, in their place, and never reach Postmark.
 export async function sendBatch(token: string, msgs: PostmarkMessage[]): Promise<PostmarkResult[]> {
   if (msgs.length > BATCH_MAX) throw new Error(`at most ${BATCH_MAX} messages per batch`);
-  return call<PostmarkResult[]>(token, 'POST', '/email/batch', msgs);
+  const refused: (string | null)[] = [];
+  for (const m of msgs) refused.push(await sandboxEmailRefusal(m.To));
+  const allowed = msgs.filter((_, i) => !refused[i]);
+  const sent = allowed.length ? await call<PostmarkResult[]>(token, 'POST', '/email/batch', allowed) : [];
+  let next = 0;
+  return msgs.map((m, i) => refused[i] ? { To: m.To, ErrorCode: SANDBOX_REFUSED, Message: refused[i]! } : sent[next++]);
 }
 
 // A stream's webhooks (GET /webhooks?MessageStream=): the address each posts

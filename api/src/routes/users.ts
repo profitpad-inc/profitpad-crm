@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { pool } from '../db.js';
 import { badRequest, forbidden, notFound } from '../errors.js';
+import { requireNotSandbox } from '../sandbox-mode.js';
 import { hasPermission, isSuperAdmin, requireObjectPermission, requirePermission, requireRecentSignIn, requireScope, sessionEndsAt, USER_CAN_SIGN_IN, userIsAdmin, type Principal } from '../auth.js';
 import { logEvent } from '../audit.js';
 import { getObject } from '../registry.js';
@@ -173,6 +174,7 @@ export async function userRoutes(app: FastifyInstance) {
   // another Super Admin, and not from an API key, OAuth app or the MCP.
   app.post<{ Params: { id: string } }>('/v1/users/:id/sign-in-as', async (req) => {
     const p = req.principal!;
+    requireNotSandbox('sign_in_as');
     if (!p.session) throw forbidden('"Sign in as" works only from the CRM in a browser');
     if (p.session.impersonatedBy) throw forbidden('you are already signed in as someone else: go back to your own account first');
     if (!isAdmin(p)) throw forbidden('only Super Admins can sign in as another user');

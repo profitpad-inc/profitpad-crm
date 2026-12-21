@@ -4,13 +4,15 @@ import { pool } from './db.js';
 import { hashKey, readCookie, readSessionToken, SESSION_COOKIE, SESSION_POLICY, sessionCookie, setCookie, USER_CAN_SIGN_IN } from './auth.js';
 import { logEvent } from './audit.js';
 import { syncAccountPhoto } from './user-photos.js';
+import { keepSandboxAdmin, sandboxConfig, signUpSandboxUser } from './sandbox-mode.js';
 
 // Google & Microsoft sign-in: OpenID Connect authorization code flow with PKCE.
 // The UI sends the browser to /v1/auth/{google|microsoft}/start, the provider
 // sends it back to the callback, and the API sets an HttpOnly session cookie
 // (auth.sessions) and redirects to the UI. There is no self sign-up: the
 // verified email must belong to an active, not deactivated user record, and the
-// link is remembered in auth.identities.
+// link is remembered in auth.identities. Sandbox mode (sandbox-mode.ts) is the
+// exception: a first sign-in makes the user, an admin.
 
 const clientId = process.env.GOOGLE_CLIENT_ID ?? '';
 const clientSecret = process.env.GOOGLE_CLIENT_SECRET ?? '';
@@ -77,7 +79,14 @@ function idTokenClaims(idToken: string): Record<string, unknown> {
 // The user id, or the auth_error code to show
 // linkEmail: the address a first sign-in may be matched on (null: only an
 // account linked before can sign in)
-async function findUser(provider: 'google' | 'microsoft', sub: string, linkEmail: string | null): Promise<{ userId: string } | { error: string }> {
+// claims: the ID token's, for the names of a user made in sandbox mode
+async function findUser(provider: 'google' | 'microsoft', sub: string, linkEmail: string | null, claims: Record<string, unknown> = {}): Promise<{ userId: string } | { error: string }> {
+  const found = await matchUser(provider, sub, linkEmail, claims);
+  if ('userId' in found) await keepSandboxAdmin(found.userId);
+  return found;
+}
+
+async function matchUser(provider: 'google' | 'microsoft', sub: string, linkEmail: string | null, claims: Record<string, unknown>): Promise<{ userId: string } | { error: string }> {
   const { rows: linked } = await pool.query(
     `select i.user_id, ${USER_CAN_SIGN_IN('u')} as ok from auth.identities i join crm.pc_0000 u on u.pc_0000_id = i.user_id
      where i.provider = $1 and i.provider_subject = $2`,
@@ -91,6 +100,11 @@ async function findUser(provider: 'google' | 'microsoft', sub: string, linkEmail
      where u.email @> jsonb_build_array(jsonb_build_object('value', lower(btrim($1::text)))) and record_status = 'active'`,
     [email]
   );
+  if (users.length === 0) {
+    const str = (k: string) => (typeof claims[k] === 'string' ? (claims[k] as string) : null);
+    const made = await signUpSandboxUser({ email, firstName: str('given_name'), lastName: str('family_name'), name: str('name') });
+    if (made) users.push({ id: made, ok: true });
+  }
   if (users.length !== 1) return { error: 'no_user' };
   if (!users[0].ok) return { error: 'user_deactivated' };
   await pool.query(
@@ -139,7 +153,8 @@ export async function ssoRoutes(app: FastifyInstance) {
     return {
       google: Boolean(clientId && clientSecret),
       microsoft: Boolean(msClientId && msClientSecret),
-      logo: rows[0]?.image ?? null
+      logo: rows[0]?.image ?? null,
+      ...sandboxConfig()
     };
   });
 
@@ -220,7 +235,7 @@ export async function ssoRoutes(app: FastifyInstance) {
     }
 
     const email = (claims.email as string).toLowerCase().trim();
-    const found = await findUser('google', claims.sub as string, email);
+    const found = await findUser('google', claims.sub as string, email, claims);
     if ('error' in found) {
       req.log.info({ email, reason: found.error }, 'google sign-in refused');
       await refused(req, 'google', found.error, email);
@@ -343,7 +358,7 @@ export async function ssoRoutes(app: FastifyInstance) {
       }
     }
 
-    const found = await findUser('microsoft', sub, linkEmail);
+    const found = await findUser('microsoft', sub, linkEmail, claims);
     if ('error' in found) {
       req.log.info({ email, reason: found.error }, 'microsoft sign-in refused');
       await refused(req, 'microsoft', found.error, email);

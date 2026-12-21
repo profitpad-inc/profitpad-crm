@@ -1,0 +1,316 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import Fastify, { type FastifyInstance } from 'fastify';
+
+// Sandbox mode is read when sandbox-mode.ts loads (Strict mode too, which the
+// sandbox overrides), so the environment is set before anything is imported.
+process.env.PCRM_SANDBOX_MODE = '1';
+process.env.PCRM_STRICT_MODE = '1';
+process.env.MASTER_ENCRYPTION_KEY = Buffer.alloc(32, 7).toString('base64');
+process.env.UI_URL = 'https://sandbox.example.com';
+process.env.PUBLIC_API_URL = 'https://sandbox.example.com';
+process.env.GOOGLE_CLIENT_ID = 'test-client';
+process.env.GOOGLE_CLIENT_SECRET = 'test-secret';
+
+// No database: every query answers with no rows, and the SQL is kept so the
+// tests can see what would have been written.
+const { pool } = await import('./db.js');
+const sent: string[] = [];
+// who signed in with which address (auth.identities), for the email rule
+const identities = new Map<string, string>([['visitor@example.com', 'u1'], ['other@example.com', 'u2']]);
+const answer = async (sql: unknown, params?: unknown[]) => {
+  const text = typeof sql === 'string' ? sql : String((sql as { text?: string })?.text ?? sql);
+  sent.push(text);
+  if (/from auth\.identities where lower\(email\)/.test(text)) {
+    const user = identities.get(String(params?.[0]));
+    return { rows: user ? [{ user_id: user }] : [], rowCount: user ? 1 : 0 };
+  }
+  return { rows: [], rowCount: 0 };
+};
+const stub = pool as unknown as { query: typeof answer; connect: () => Promise<unknown> };
+stub.query = answer;
+stub.connect = async () => ({ query: async (sql: unknown) => {
+  const s = String(sql);
+  sent.push(s);
+  if (/insert into crm\.pc_0000/.test(s)) return { rows: [{ id: 'new-user' }], rowCount: 1 };
+  return { rows: [], rowCount: 0 };
+}, release: () => {} });
+
+const sandbox = await import('./sandbox-mode.js');
+const { STRICT_MODE } = await import('./strict-mode.js');
+const { ApiError } = await import('./errors.js');
+const { addressRoutes } = await import('./address.js');
+const { cardScanRoutes } = await import('./card-scan.js');
+const { emailRoutes } = await import('./routes/email.js');
+const { paymentRoutes } = await import('./routes/payments.js');
+const { mailboxRoutes } = await import('./mailbox/routes.js');
+const { userConnectionRoutes } = await import('./routes/user-connections.js');
+const { calendarRoutes } = await import('./calendar/connect.js');
+const { meetingAdminRoutes } = await import('./calendar/admin.js');
+const { automationRoutes } = await import('./automations/routes.js');
+const { ssoRoutes } = await import('./sso.js');
+const { userRoutes } = await import('./routes/users.js');
+const postmark = await import('./email/postmark.js');
+type Principal = import('./auth.js').Principal;
+
+// Everyone who signs in to the sandbox is a Super Admin with a fresh sign-in
+const admin: Principal = {
+  keyId: null, name: 'session', scopes: new Set(['read', 'write', 'schema', 'admin']), userId: 'u1', actor: 'user:u1',
+  permissions: null, session: { id: 's1', signedInAt: new Date() }
+};
+
+let app: FastifyInstance;
+async function build(): Promise<FastifyInstance> {
+  const a = Fastify();
+  a.addHook('onRequest', async (req) => { req.principal = admin; });
+  a.setErrorHandler((err, _req, reply) => {
+    if (err instanceof ApiError) return reply.code(err.status).send({ error: err.code, message: err.message, details: err.details });
+    return reply.code(500).send({ error: 'internal', message: (err as Error).message });
+  });
+  sandbox.trackSandboxSender(a);
+  // a route that sends one email as the signed-in person, as a one-off send does
+  a.post<{ Body: { to: string } }>('/test/send', async (req) => {
+    try {
+      await postmark.sendOne('token', { From: 'crm@example.com', To: req.body.to, Subject: 's', TextBody: 't', MessageStream: 'outbound' });
+      return { sent: true };
+    } catch (err) {
+      return { sent: false, why: (err as Error).message };
+    }
+  });
+  for (const r of [addressRoutes, cardScanRoutes, emailRoutes, paymentRoutes, mailboxRoutes, userConnectionRoutes,
+    calendarRoutes, meetingAdminRoutes, automationRoutes, ssoRoutes, userRoutes]) await a.register(r);
+  await a.ready();
+  return a;
+}
+
+const call = async (method: 'GET' | 'POST' | 'PUT', url: string, payload?: unknown) => {
+  app ??= await build();
+  return app.inject({ method, url, payload: payload as Record<string, unknown> | undefined, headers: { host: 'sandbox.example.com' } });
+};
+
+// A refusal from the sandbox lock itself, not a missing setting or a bad body
+async function assertLocked(method: 'GET' | 'POST' | 'PUT', url: string, payload: unknown, lock: string) {
+  const res = await call(method, url, payload);
+  assert.equal(res.statusCode, 403, `${method} ${url}: ${res.body}`);
+  const body = res.json();
+  assert.equal(body.error, 'sandbox_locked', `${method} ${url}: ${res.body}`);
+  assert.equal(body.details?.lock, lock);
+}
+
+test('sandbox: Strict mode stays off even when PCRM_STRICT_MODE asks for it', () => {
+  assert.equal(sandbox.SANDBOX_MODE, true);
+  assert.equal(STRICT_MODE, false);
+});
+
+test('sandbox: the Google Maps keys cannot be changed or removed', async () => {
+  await assertLocked('PUT', '/v1/address/settings', { google_key: 'AIzaSyDtestkeytestkeytestkeytestkey12' }, 'google_maps_key');
+  await assertLocked('PUT', '/v1/address/settings', { google_key: null }, 'google_maps_key');
+  await assertLocked('PUT', '/v1/address/settings', { maps_browser_key: 'AIzaSyDtestkeytestkeytestkeytestkey12' }, 'google_maps_key');
+  await assertLocked('PUT', '/v1/address/settings', { maps_map_id: 'othermap123' }, 'google_maps_key');
+});
+
+test('sandbox: Suggest addresses cannot be turned off', async () => {
+  await assertLocked('PUT', '/v1/address/settings', { enabled: false }, 'address_suggestions');
+});
+
+test('sandbox: other address settings still save', async () => {
+  const res = await call('PUT', '/v1/address/settings', { enabled: true, countries: ['US'], maps_browser_key: null, maps_map_id: null });
+  assert.equal(res.statusCode, 200, res.body);
+});
+
+test('sandbox: the Anthropic API key cannot be changed or removed', async () => {
+  await assertLocked('PUT', '/v1/card-scans/settings', { anthropic_key: 'sk-ant-api03-testtesttesttesttesttest' }, 'anthropic_key');
+  await assertLocked('PUT', '/v1/card-scans/settings', { anthropic_key: null }, 'anthropic_key');
+});
+
+test('sandbox: the Postmark server token cannot be changed or removed', async () => {
+  await assertLocked('PUT', '/v1/email/settings', { server_token: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' }, 'postmark_token');
+  await assertLocked('PUT', '/v1/email/settings', { server_token: null }, 'postmark_token');
+});
+
+test('sandbox: payments cannot be connected', async () => {
+  await assertLocked('POST', '/v1/payments/stripe/onboard', { country: 'CA', business_name: 'Acme', email: 'a@example.com' }, 'payments');
+});
+
+test('sandbox: mailboxes cannot be connected', async () => {
+  await assertLocked('PUT', '/v1/mailboxes/settings/google', { enabled: true }, 'mailbox');
+  await assertLocked('PUT', '/v1/mailboxes/settings/microsoft', { ms_tenant_id: 'x' }, 'mailbox');
+  await assertLocked('POST', '/v1/mailboxes/shared', { provider: 'google', address: 'sales@example.com' }, 'mailbox');
+  await assertLocked('POST', '/v1/users/u1/linked-mailboxes', { address: 'me@example.com' }, 'mailbox');
+});
+
+test('sandbox: calendars cannot be connected (back to Settings with the reason)', async () => {
+  for (const provider of ['google', 'microsoft']) {
+    const res = await call('GET', `/v1/calendar/${provider}/connect`);
+    assert.equal(res.statusCode, 302, res.body);
+    const to = new URL(String(res.headers.location));
+    assert.equal(to.searchParams.get('calendar_error'), 'sandbox_locked');
+    assert.ok(!String(res.headers.location).includes('accounts.google.com'));
+    assert.ok(!String(res.headers.location).includes('login.microsoftonline.com'));
+  }
+});
+
+test('sandbox: new connections cannot be added, nor secrets given to old ones', async () => {
+  await assertLocked('POST', '/v1/connections', { name: 'openai', type: 'bearer', allowed_hosts: ['api.openai.com'] }, 'connections');
+  await assertLocked('PUT', '/v1/connections/openai/secret', { secret: 'sk-test' }, 'connections');
+  await assertLocked('PUT', '/v1/meetings/settings/zoom', { zoom_account_id: 'a', zoom_client_id: 'b', zoom_client_secret: 'c' }, 'zoom');
+});
+
+test('sandbox: the same locks hold for MCP and automations, which call the functions directly', async () => {
+  const { createConnection } = await import('./automations/connections.js');
+  await assert.rejects(() => createConnection(admin, { name: 'slack', type: 'webhook_url' }), (err: InstanceType<typeof ApiError>) => err.code === 'sandbox_locked');
+  assert.throws(() => sandbox.requireNotSandbox('strict_mode'), (err: InstanceType<typeof ApiError>) => err.status === 403 && err.code === 'sandbox_locked');
+});
+
+test('sandbox: the sign-in page learns when the next wipe is', async () => {
+  const res = await call('GET', '/v1/auth/config');
+  assert.equal(res.statusCode, 200);
+  const at = new Date(res.json().sandbox.next_wipe_at);
+  assert.equal(at.getUTCDay(), 0);
+  assert.equal(at.getUTCHours(), 0);
+  assert.ok(at.getTime() > Date.now());
+  assert.ok(at.getTime() - Date.now() <= 7 * 24 * 3600_000);
+});
+
+test('sandbox: the next wipe is the coming Sunday at 00:00 UTC', () => {
+  // Saturday 23:59 -> Sunday the next minute
+  assert.equal(sandbox.nextWipeAt(new Date('2026-12-19T23:59:00Z')).toISOString(), '2026-12-20T00:00:00.000Z');
+  // Sunday right after a wipe -> a week later
+  assert.equal(sandbox.nextWipeAt(new Date('2026-12-20T00:00:00Z')).toISOString(), '2026-12-27T00:00:00.000Z');
+  assert.equal(sandbox.nextWipeAt(new Date('2026-12-20T15:30:00Z')).toISOString(), '2026-12-27T00:00:00.000Z');
+  // Wednesday
+  assert.equal(sandbox.nextWipeAt(new Date('2026-12-23T08:00:00Z')).toISOString(), '2026-12-27T00:00:00.000Z');
+});
+
+test('sandbox: a first sign-in makes the user and gives them the admin role', async () => {
+  sent.length = 0;
+  const id = await sandbox.signUpSandboxUser({ email: ' Visitor@Example.COM ', firstName: 'Vee', lastName: 'Sitor' });
+  assert.equal(id, 'new-user');
+  const insert = sent.find((s) => /insert into crm\.pc_0000/.test(s));
+  assert.ok(insert, 'the user is made');
+  const grant = sent.find((s) => /insert into auth\.role_assignments/.test(s));
+  assert.ok(grant && /where is_admin/.test(grant), 'the admin role is given');
+  assert.ok(sent.some((s) => /delete from auth\.role_assignments/.test(s) && /d\.is_default/.test(s)), 'the default role is taken away');
+});
+
+test('sandbox: the startup step writes the keys sealed, never in the clear', async () => {
+  process.env.PCRM_SANDBOX_ANTHROPIC_KEY = 'sk-ant-api03-plaintextplaintextplain';
+  process.env.PCRM_SANDBOX_GOOGLE_MAPS_KEY = 'AIzaSyDplaintextplaintextplaintext12';
+  sent.length = 0;
+  const params: unknown[][] = [];
+  const before = stub.query;
+  stub.query = async (sql: unknown, p?: unknown[]) => { params.push(p ?? []); return answer(sql); };
+  const logs: string[] = [];
+  const log = { info: (m: string) => logs.push(m), error: (m: string) => logs.push(m) } as unknown as import('fastify').FastifyBaseLogger;
+  try {
+    await sandbox.applySandboxSettings(log);
+  } finally {
+    stub.query = before;
+    delete process.env.PCRM_SANDBOX_ANTHROPIC_KEY;
+    delete process.env.PCRM_SANDBOX_GOOGLE_MAPS_KEY;
+  }
+  assert.ok(sent.some((s) => /card_scan_settings/.test(s) && /claude-haiku-5-5/.test(s)), 'card scanner set to Claude Haiku');
+  assert.ok(sent.some((s) => /address_settings/.test(s) && /enabled = true/.test(s)), 'suggestions on');
+  const flat = params.flat().map((v) => (Buffer.isBuffer(v) ? v.toString('latin1') : String(v)));
+  assert.ok(!flat.some((v) => v.includes('plaintextplaintext')), 'no key is written in the clear');
+  assert.match(logs.join('\n'), /card scanner \(Claude Haiku\), Google Maps/);
+});
+
+test('sandbox: "Sign in as" is off; editing other users is not locked', async () => {
+  await assertLocked('POST', '/v1/users/u2/sign-in-as', undefined, 'sign_in_as');
+});
+
+// Postmark itself is never called: fetch records what would have gone out
+const delivered: string[] = [];
+const realFetch = globalThis.fetch;
+const fakePostmark = async (_url: unknown, init?: { body?: unknown }) => {
+  const body = JSON.parse(String(init?.body ?? 'null'));
+  const msgs = Array.isArray(body) ? body : [body];
+  for (const m of msgs) delivered.push(m.To);
+  const one = (m: { To: string }) => ({ To: m.To, MessageID: `id-${m.To}`, ErrorCode: 0, Message: 'OK', SubmittedAt: new Date().toISOString() });
+  return new Response(JSON.stringify(Array.isArray(body) ? msgs.map(one) : one(msgs[0])), { status: 200 });
+};
+const msg = (to: string) => ({ From: 'crm@example.com', To: to, Subject: 's', TextBody: 't', MessageStream: 'outbound' });
+const refusedWith = (code: number) => (err: InstanceType<typeof postmark.PostmarkError>) => err instanceof postmark.PostmarkError && err.errorCode === code;
+
+test('sandbox email: a signed-in person can email only the address they signed in with', async () => {
+  globalThis.fetch = fakePostmark as typeof fetch;
+  delivered.length = 0;
+  try {
+    const own = await call('POST', '/test/send', { to: 'Vee Sitor <Visitor@Example.com>' });
+    assert.deepEqual(own.json(), { sent: true });
+    const other = await call('POST', '/test/send', { to: 'other@example.com' });
+    assert.equal(other.json().sent, false);
+    assert.match(other.json().why, /only sends email to the address you signed in with/);
+    const stranger = await call('POST', '/test/send', { to: 'someone@gmail.com' });
+    assert.equal(stranger.json().sent, false);
+    assert.deepEqual(delivered, ['Vee Sitor <Visitor@Example.com>']);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('sandbox email: background work only reaches addresses people signed in with', async () => {
+  globalThis.fetch = fakePostmark as typeof fetch;
+  delivered.length = 0;
+  try {
+    await assert.rejects(() => postmark.sendOne('token', msg('typed-in@example.org')), refusedWith(300));
+    await assert.rejects(() => postmark.sendOne('token', msg('other@example.com, typed-in@example.org')), refusedWith(300));
+    await postmark.sendOne('token', msg('other@example.com'));
+    // a campaign batch: the refused ones answered in place, never sent
+    const res = await postmark.sendBatch('token', [msg('a@example.org'), msg('visitor@example.com'), msg('b@example.org')]);
+    assert.deepEqual(res.map((r) => r.ErrorCode), [300, 0, 300]);
+    assert.equal(res[1].To, 'visitor@example.com');
+    assert.deepEqual(delivered, ['other@example.com', 'visitor@example.com']);
+    // inside a request for u1 the stricter rule holds
+    await assert.rejects(() => sandbox.asSandboxSender('u1', () => postmark.sendOne('token', msg('other@example.com'))), refusedWith(300));
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('sandbox email: at most 25 a day to one address', async () => {
+  globalThis.fetch = fakePostmark as typeof fetch;
+  identities.set('busy@example.com', 'u3');
+  try {
+    for (let i = 0; i < 25; i++) await postmark.sendOne('token', msg('busy@example.com'));
+    await assert.rejects(() => postmark.sendOne('token', msg('busy@example.com')), refusedWith(300));
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+const limited = (err: InstanceType<typeof ApiError>) => err.status === 429 && err.code === 'sandbox_limit';
+
+test('sandbox limits: each person gets a daily allowance of Claude card scans, and everyone together too', () => {
+  process.env.PCRM_SANDBOX_CLAUDE_PER_USER_DAY = '2';
+  process.env.PCRM_SANDBOX_CLAUDE_PER_DAY = '3';
+  try {
+    const scan = (who: string) => { sandbox.sandboxUse('claude', who); sandbox.sandboxUse('claude'); };
+    scan('u1');
+    scan('u1');
+    assert.throws(() => scan('u1'), limited);
+    scan('u2');
+    assert.throws(() => scan('u3'), limited, 'the total for the day is used up');
+  } finally {
+    delete process.env.PCRM_SANDBOX_CLAUDE_PER_USER_DAY;
+    delete process.env.PCRM_SANDBOX_CLAUDE_PER_DAY;
+  }
+});
+
+test('sandbox limits: address suggestions stop with a 429 once a person used theirs', async () => {
+  process.env.PCRM_SANDBOX_MAPS_PER_USER_DAY = '2';
+  try {
+    for (let i = 0; i < 2; i++) {
+      const r = await call('POST', '/v1/address/autocomplete', { query: '123 Main Street' });
+      assert.notEqual(r.json().error, 'sandbox_limit', r.body);
+    }
+    const r = await call('POST', '/v1/address/autocomplete', { query: '123 Main Street' });
+    assert.equal(r.statusCode, 429, r.body);
+    assert.equal(r.json().error, 'sandbox_limit');
+  } finally {
+    delete process.env.PCRM_SANDBOX_MAPS_PER_USER_DAY;
+  }
+});
+
+test.after(async () => { await app?.close(); });

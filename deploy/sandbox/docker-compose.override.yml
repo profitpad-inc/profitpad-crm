@@ -1,0 +1,14 @@
+# The public sandbox CRM (sandbox.profitpad.com): behind this server's nginx,
+# which does HTTPS; Caddy serves plain HTTP on 127.0.0.1:8084. install.sh
+# keeps this file and only rewrites the port when it is taken.
+services:
+  web:
+    ports: !override
+      - "127.0.0.1:8084:80"
+  # The sandbox's Postgres does not count as an install when the others work
+  # out their memory share (docker-compose.yml, db): its marker file goes to a
+  # folder of its own, and it plans on PCRM_PG_MEMORY_MB (1 GB) instead.
+  db:
+    volumes: !override
+      - pc_db_data:/var/lib/postgresql/data
+      - /var/lib/profitpad-crm/pg-installs-sandbox:/pg-installs

@@ -1,0 +1,319 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { FastifyBaseLogger, FastifyInstance } from 'fastify';
+import { pool, withTx } from './db.js';
+import { ApiError } from './errors.js';
+import { secretBoxReady, seal } from './secret-box.js';
+
+// Sandbox mode: a public demo install that anyone may sign in to and play
+// with (sandbox.profitpad.com, wiped every week by deploy/sandbox/reset.sh).
+// It is PCRM_SANDBOX_MODE in the install's .env, read once at startup, so no
+// one signed in can turn it off. Every other install leaves it unset and
+// nothing here changes how it works. While it is on:
+//   - anyone with a Google or Microsoft account can sign in; a first sign-in
+//     makes them a user with the admin role (signUpSandboxUser), and every
+//     sign-in gives the admin role back if someone took it away
+//   - a few things stay locked, refused by the API whoever asks
+//     (requireNotSandbox): turning on Strict mode, changing the Google Maps or
+//     Anthropic keys (or turning address suggestions off), the Postmark
+//     token, connecting payments, connecting mailboxes and calendars, and
+//     adding connections (Settings > Connections, Meetings > Zoom), and "Sign
+//     in as" (editing other users stays allowed)
+//   - email only goes to people who signed in (sandboxEmailRefusal), and
+//     Claude and Google Maps have daily limits (sandboxUse)
+//   - every response asks search engines not to index it (server.ts)
+//   - the keys and settings in PCRM_SANDBOX_* are written to the database
+//     every time the API starts (applySandboxSettings), so a fresh database
+//     after a reset is set up again by itself
+//   - the UI shows a banner on every page with the next wipe (/v1/auth/config)
+
+export const SANDBOX_MODE = /^(1|true|yes|on)$/i.test((process.env.PCRM_SANDBOX_MODE ?? '').trim());
+
+export type SandboxLock =
+  | 'strict_mode' | 'google_maps_key' | 'address_suggestions' | 'anthropic_key' | 'postmark_token'
+  | 'payments' | 'mailbox' | 'calendar' | 'connections' | 'zoom' | 'sign_in_as';
+
+const LOCK_MESSAGES: Record<SandboxLock, string> = {
+  strict_mode: 'Strict mode cannot be turned on in the sandbox.',
+  google_maps_key: 'The Google Maps keys are set by ProfitPad in the sandbox and cannot be changed.',
+  address_suggestions: 'Suggest addresses stays on in the sandbox.',
+  anthropic_key: 'The Anthropic API key is set by ProfitPad in the sandbox and cannot be changed.',
+  postmark_token: 'The Postmark server token is set by ProfitPad in the sandbox and cannot be changed.',
+  payments: 'Payments cannot be connected in the sandbox.',
+  mailbox: 'Mailboxes cannot be connected in the sandbox.',
+  calendar: 'Calendars cannot be connected in the sandbox.',
+  connections: 'New connections cannot be added in the sandbox.',
+  zoom: 'Zoom cannot be connected in the sandbox.',
+  sign_in_as: '"Sign in as" is off in the sandbox: everyone here is someone else signed in from the internet.'
+};
+
+// Throws a 403 (code sandbox_locked) in sandbox mode; does nothing elsewhere.
+export function requireNotSandbox(lock: SandboxLock): void {
+  if (SANDBOX_MODE) throw new ApiError(403, LOCK_MESSAGES[lock], 'sandbox_locked', { lock });
+}
+
+// ---- outbound email -------------------------------------------------------------
+
+// The sandbox sends through ProfitPad's own Postmark server, so it only ever
+// emails people who signed in to it, never an address someone typed in:
+//   - during a signed-in request (a one-off email, a test send): only to an
+//     address the signed-in person signed in with
+//   - from background work (campaigns, notifications, automations, form
+//     replies): only to an address someone signed in to the sandbox with
+//   - at most EMAILS_PER_ADDRESS_DAY a day to any one address
+// Checked in email/postmark.ts, the only way email leaves the API.
+const senderStore = new AsyncLocalStorage<string>();
+const EMAILS_PER_ADDRESS_DAY = 25;
+let emailDay = '';
+const emailsTo = new Map<string, number>();
+
+// The signed-in person behind each request, for sandboxEmailRefusal
+export function trackSandboxSender(app: FastifyInstance): void {
+  if (!SANDBOX_MODE) return;
+  app.addHook('preHandler', (req, _reply, done) => {
+    const id = req.principal?.userId;
+    if (id) senderStore.run(id, done);
+    else done();
+  });
+}
+
+// Runs fn as if the user were signed in (tests, and work done for a person)
+export const asSandboxSender = <T>(userId: string, fn: () => T): T => senderStore.run(userId, fn);
+
+export const emailAddressOf = (to: string): string => {
+  const m = /<([^<>]+)>\s*$/.exec(to);
+  return (m ? m[1] : to).trim().toLowerCase();
+};
+
+// Why this email may not go out, or null when it may (always null outside
+// sandbox mode)
+export async function sandboxEmailRefusal(to: string): Promise<string | null> {
+  if (!SANDBOX_MODE) return null;
+  if (/[,;]/.test(to.replace(/"[^"]*"/g, ''))) return 'The sandbox sends each email to one address only.';
+  const address = emailAddressOf(to);
+  const me = senderStore.getStore();
+  const { rows } = await pool.query<{ user_id: string }>('select user_id::text as user_id from auth.identities where lower(email) = $1', [address]);
+  if (me ? !rows.some((r) => r.user_id === me) : rows.length === 0) {
+    return me
+      ? 'The sandbox only sends email to the address you signed in with.'
+      : 'The sandbox only sends email to addresses people signed in to it with.';
+  }
+  const today = new Date().toISOString().slice(0, 10);
+  if (today !== emailDay) { emailDay = today; emailsTo.clear(); }
+  const n = emailsTo.get(address) ?? 0;
+  if (n >= EMAILS_PER_ADDRESS_DAY) return `The sandbox sends at most ${EMAILS_PER_ADDRESS_DAY} emails a day to one address.`;
+  emailsTo.set(address, n + 1);
+  return null;
+}
+
+// ---- daily limits on paid services ----------------------------------------------
+
+// The sandbox uses ProfitPad's own Anthropic and Google Maps keys, so each
+// person, and everyone together, gets a daily allowance (UTC days, counted in
+// this API process; a restart starts the day's count again). Change them with
+// PCRM_SANDBOX_<KIND>_PER_USER_DAY and PCRM_SANDBOX_<KIND>_PER_DAY in .env.
+export type SandboxUsage = 'claude' | 'maps';
+const LIMIT_DEFAULTS: Record<SandboxUsage, { perUser: number; total: number; what: string }> = {
+  claude: { perUser: 20, total: 200, what: 'Business card scans with Claude' },
+  maps: { perUser: 300, total: 3000, what: 'Google Maps lookups (address suggestions, territory maps)' }
+};
+const limitOf = (kind: SandboxUsage, which: 'PER_USER_DAY' | 'PER_DAY', fallback: number) => {
+  const n = Number(process.env[`PCRM_SANDBOX_${kind.toUpperCase()}_${which}`]);
+  return Number.isInteger(n) && n >= 0 ? n : fallback;
+};
+let usageDay = '';
+const usage = new Map<string, number>();
+const warned = new Set<SandboxUsage>();
+
+// Counts one use and throws a 429 (code sandbox_limit) once the allowance is
+// used up. Two calls per use, so nothing is counted twice:
+//   - who null, right before the paid call itself (address.ts, card-scan.ts):
+//     everyone's total for the day, also background work
+//   - who set, in the route a person calls (a user id, or "ip:<address>" on
+//     public pages): that person's own count (and a refusal as soon as the
+//     total is used up)
+// Does nothing outside sandbox mode.
+export function sandboxUse(kind: SandboxUsage, who: string | null = null, log?: { error: (m: string) => void }): void {
+  if (!SANDBOX_MODE) return;
+  const today = new Date().toISOString().slice(0, 10);
+  if (today !== usageDay) { usageDay = today; usage.clear(); warned.clear(); }
+  const d = LIMIT_DEFAULTS[kind];
+  const total = usage.get(kind) ?? 0;
+  if (total >= limitOf(kind, 'PER_DAY', d.total)) {
+    if (!warned.has(kind)) {
+      warned.add(kind);
+      (log ?? console).error(`sandbox: the daily limit for ${kind} (${limitOf(kind, 'PER_DAY', d.total)}) is used up`);
+    }
+    throw new ApiError(429, `${d.what} are used up in the sandbox for today. They start again at midnight UTC.`, 'sandbox_limit', { kind, scope: 'everyone' });
+  }
+  if (!who) {
+    usage.set(kind, total + 1);
+    return;
+  }
+  const key = `${kind}:${who}`;
+  const mine = usage.get(key) ?? 0;
+  if (mine >= limitOf(kind, 'PER_USER_DAY', d.perUser)) {
+    throw new ApiError(429, `You have used today's ${d.what.toLowerCase()} in the sandbox. They start again at midnight UTC.`, 'sandbox_limit', { kind, scope: 'you' });
+  }
+  usage.set(key, mine + 1);
+}
+
+// The person behind a request, for sandboxUse
+export const usageKey = (req: { principal?: { userId: string | null; keyId: number | null } | undefined; ip: string }): string =>
+  req.principal?.userId ?? (req.principal?.keyId != null ? `key:${req.principal.keyId}` : `ip:${req.ip}`);
+
+// ---- the weekly wipe ----------------------------------------------------------
+
+// Sunday 00:00 UTC, as the reset timer runs it (deploy/sandbox/)
+export function nextWipeAt(now = new Date()): Date {
+  const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  d.setUTCDate(d.getUTCDate() + ((7 - d.getUTCDay()) % 7 || 7));
+  return d;
+}
+
+// For /v1/auth/config (public: the sign-in page shows the banner too)
+export const sandboxConfig = () => (SANDBOX_MODE ? { sandbox: { next_wipe_at: nextWipeAt().toISOString() } } : {});
+
+// ---- sign-in -------------------------------------------------------------------
+
+export interface SandboxProfile {
+  email: string;
+  firstName?: string | null;
+  lastName?: string | null;
+  name?: string | null;
+}
+
+function names(p: SandboxProfile): { first: string; last: string | null; full: string } {
+  const clean = (v: string | null | undefined) => (v ?? '').replace(/\s+/g, ' ').trim().slice(0, 100);
+  let first = clean(p.firstName);
+  let last = clean(p.lastName);
+  const full = clean(p.name);
+  if (!first && full) [first, last] = [full.split(' ')[0], full.split(' ').slice(1).join(' ')];
+  if (!first) first = p.email.split('@')[0].slice(0, 100);
+  return { first, last: last || null, full: [first, last].filter(Boolean).join(' ') };
+}
+
+// The admin role (a fresh install has one, "Super Admin"), given to the user
+// in place of the default role, as db/entrypoint.sh add-admin does.
+const GRANT_ADMIN_SQL = `
+  with admin as (select id from auth.roles where is_admin order by id limit 1),
+  added as (
+    insert into auth.role_assignments (role_id, user_id)
+    select admin.id, $1 from admin
+    where not exists (select 1 from auth.role_assignments a where a.role_id = admin.id and a.user_id = $1 and a.team_id is null)
+    returning role_id
+  ),
+  logged as (
+    insert into auth.security_events (event, actor, user_id, target_type, target_id, details)
+    select 'role.assigned', 'system:sandbox', $1, 'role', role_id::text, '{}' from added
+  ),
+  gone as (
+    delete from auth.role_assignments a using auth.roles d
+    where a.role_id = d.id and d.is_default and not d.is_admin and a.team_id is null and a.user_id = $1
+      and exists (select 1 from admin)
+    returning a.role_id
+  )
+  insert into auth.security_events (event, actor, user_id, target_type, target_id, details)
+  select 'role.unassigned', 'system:sandbox', $1, 'role', role_id::text, '{}' from gone`;
+
+// A first sign-in with no user for the address: makes the user, an admin.
+// Returns null outside sandbox mode (sign-in then refuses as usual).
+export async function signUpSandboxUser(profile: SandboxProfile): Promise<string | null> {
+  if (!SANDBOX_MODE) return null;
+  const email = profile.email.toLowerCase().trim();
+  const n = names(profile);
+  return withTx({ actor: 'system:sandbox', source: 'sandbox' }, async (c) => {
+    // two tabs signing in at once make one user
+    await c.query("select pg_advisory_xact_lock(hashtext('pcrm.sandbox_signup'), hashtext($1))", [email]);
+    const found = await c.query<{ id: string }>(
+      `select pc_0000_id as id from crm.pc_0000
+       where email @> jsonb_build_array(jsonb_build_object('value', $1::text)) and record_status = 'active'`,
+      [email]
+    );
+    const id = found.rows[0]?.id ?? (await c.query<{ id: string }>(
+      `insert into crm.pc_0000 (name, first_name, last_name, email)
+       values ($1, $2, $3, jsonb_build_array(jsonb_build_object('value', $4::text))) returning pc_0000_id as id`,
+      [n.full, n.first, n.last, email]
+    )).rows[0].id;
+    await c.query(GRANT_ADMIN_SQL, [id]);
+    return id;
+  });
+}
+
+// Every sign-in: the admin role back if someone took it away.
+export async function keepSandboxAdmin(userId: string): Promise<void> {
+  if (!SANDBOX_MODE) return;
+  await withTx({ actor: 'system:sandbox', source: 'sandbox' }, (c) => c.query(GRANT_ADMIN_SQL, [userId]));
+}
+
+// ---- settings written at startup ------------------------------------------------
+
+const env = (name: string) => (process.env[name] ?? '').trim() || null;
+
+// PCRM_SANDBOX_ANTHROPIC_KEY        card scanner reads cards with Claude Haiku
+// PCRM_SANDBOX_GOOGLE_MAPS_KEY      address suggestions (server key), always on
+// PCRM_SANDBOX_MAPS_BROWSER_KEY     territory maps (browser key)
+// PCRM_SANDBOX_MAPS_MAP_ID          territory maps (Map ID)
+// PCRM_SANDBOX_POSTMARK_TOKEN       Postmark server token
+// PCRM_SANDBOX_EMAIL_FROM           from address; email is turned on only when
+// PCRM_SANDBOX_EMAIL_FROM_NAME      PCRM_SANDBOX_EMAIL_ENABLED is 1 as well
+// PCRM_SANDBOX_EMAIL_ENABLED
+// A key left out keeps whatever the database has.
+export async function applySandboxSettings(log: FastifyBaseLogger): Promise<void> {
+  if (!SANDBOX_MODE) return;
+  if (!secretBoxReady()) {
+    log.error('sandbox: MASTER_ENCRYPTION_KEY is not set, so the sandbox keys cannot be stored');
+    return;
+  }
+  const anthropic = env('PCRM_SANDBOX_ANTHROPIC_KEY');
+  const maps = env('PCRM_SANDBOX_GOOGLE_MAPS_KEY');
+  const browserKey = env('PCRM_SANDBOX_MAPS_BROWSER_KEY');
+  const mapId = env('PCRM_SANDBOX_MAPS_MAP_ID');
+  const postmark = env('PCRM_SANDBOX_POSTMARK_TOKEN');
+  const from = env('PCRM_SANDBOX_EMAIL_FROM');
+  const fromName = env('PCRM_SANDBOX_EMAIL_FROM_NAME');
+  const emailOn = /^(1|true|yes|on)$/i.test(env('PCRM_SANDBOX_EMAIL_ENABLED') ?? '');
+  const done: string[] = [];
+
+  if (anthropic) {
+    // Claude Haiku reads the cards (the rows come from migrations; the
+    // insert is for a database made some other way)
+    await pool.query(
+      `insert into auth.card_scan_settings (id, reader, claude_model, anthropic_key, key_hint, updated_by)
+       values (true, 'claude', 'claude-haiku-5-5', $1, $2, 'system:sandbox')
+       on conflict (id) do update set reader = 'claude', claude_model = 'claude-haiku-5-5',
+         anthropic_key = excluded.anthropic_key, key_hint = excluded.key_hint, updated_by = 'system:sandbox', updated_at = now()`,
+      [seal(anthropic), anthropic.slice(-4)]
+    );
+    done.push('card scanner (Claude Haiku)');
+  }
+  if (maps || browserKey || mapId) {
+    await pool.query(
+      `insert into auth.address_settings (id, enabled, updated_by) values (true, true, 'system:sandbox')
+       on conflict (id) do update set enabled = true`
+    );
+    if (maps) {
+      await pool.query(
+        "update auth.address_settings set google_key = $1, key_hint = $2, updated_by = 'system:sandbox', updated_at = now() where id",
+        [seal(maps), maps.slice(-4)]
+      );
+    }
+    if (browserKey) await pool.query('update auth.address_settings set maps_browser_key = $1 where id', [browserKey]);
+    if (mapId) await pool.query('update auth.address_settings set maps_map_id = $1 where id', [mapId]);
+    done.push('Google Maps');
+  }
+  if (postmark) {
+    await pool.query(
+      `insert into auth.email_settings (id, updated_by) values (true, 'system:sandbox') on conflict (id) do nothing`
+    );
+    await pool.query(
+      `update auth.email_settings set server_token = $1, token_hint = $2,
+         from_address = coalesce($3, from_address), from_name = coalesce($4, from_name),
+         enabled = $5 and coalesce($3, from_address) is not null,
+         updated_by = 'system:sandbox', updated_at = now()
+       where id`,
+      [seal(postmark), postmark.slice(-4), from?.toLowerCase() ?? null, fromName, emailOn]
+    );
+    done.push(`Postmark (email ${emailOn && from ? 'on' : 'off'})`);
+  }
+  log.info(`sandbox mode: ${done.length ? `set up ${done.join(', ')}` : 'no PCRM_SANDBOX_* keys given'}`);
+}

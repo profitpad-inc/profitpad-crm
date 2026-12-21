@@ -1,7 +1,8 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { pool } from '../db.js';
-import { badRequest, notFound } from '../errors.js';
+import { ApiError, badRequest, notFound } from '../errors.js';
+import { requireNotSandbox } from '../sandbox-mode.js';
 import { authenticate, readCookie, requireScope, setCookie, type Principal } from '../auth.js';
 import { logEvent } from '../audit.js';
 import { connectTarget } from '../routes/user-connections.js';
@@ -103,6 +104,11 @@ export async function calendarRoutes(app: FastifyInstance) {
     const self = signedInUser(req.principal);
     const target = await connectTarget(req.principal!, req.query.for);
     const back = target ? USERS_PATH : SETTINGS_PATH;
+    try {
+      requireNotSandbox('calendar');
+    } catch (err) {
+      return toSettings(req, reply, 'sandbox_locked', (err as ApiError).message, back);
+    }
     if (!providerConfigured(p) || !secretBoxReady()) return toSettings(req, reply, 'not_configured', undefined, back);
     const cfg = PROVIDERS[p];
     const flow: Flow = { state: random(), verifier: random(), nonce: random(), userId: target ?? self, ...(target ? { by: self } : {}) };

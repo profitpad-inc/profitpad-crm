@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { pool } from '../db.js';
 import { ApiError, badRequest, forbidden, notFound } from '../errors.js';
+import { requireNotSandbox } from '../sandbox-mode.js';
 import { hasPermission, isSuperAdmin, requireRecentSignIn, requireScope, USER_CAN_SIGN_IN, type Principal } from '../auth.js';
 import { logEvent } from '../audit.js';
 import { USER_MAILBOXES_SQL } from '../mailbox/addresses.js';
@@ -88,6 +89,7 @@ export async function userConnectionRoutes(app: FastifyInstance) {
   app.post<{ Params: { id: string }; Body: { address?: unknown } }>('/v1/users/:id/linked-mailboxes', async (req, reply) => {
     const p = req.principal!;
     requireSuperAdmin(p);
+    requireNotSandbox('mailbox');
     const user = await activeUser(req.params.id);
     const address = typeof req.body?.address === 'string' ? req.body.address.trim().toLowerCase() : '';
     if (!user.emails.includes(address)) throw badRequest('pick one of the user\'s own email addresses', { property: 'address' });

@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { pool } from '../db.js';
 import { ApiError, badRequest, forbidden, notFound } from '../errors.js';
+import { requireNotSandbox } from '../sandbox-mode.js';
 import { hasPermission, requireRecentSignIn, type Principal } from '../auth.js';
 import { logEvent } from '../audit.js';
 import { seal, secretBoxReady } from '../secret-box.js';
@@ -114,6 +115,7 @@ export async function meetingAdminRoutes(app: FastifyInstance) {
   app.put<{ Body: Record<string, unknown> }>('/v1/meetings/settings/zoom', async (req) => {
     const p = req.principal!;
     requireAdmin(p);
+    requireNotSandbox('zoom');
     requireRecentSignIn(p);
     const b = req.body ?? {};
     const cur = await loadZoom();
