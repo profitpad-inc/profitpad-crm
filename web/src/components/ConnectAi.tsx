@@ -35,6 +35,22 @@ const ext = (href: string, label: string) => (
   <a href={href} target="_blank" rel="noreferrer">{label} <ExternalLink size={12} aria-hidden /></a>
 );
 
+// Claude's documented install link: it opens the "Add custom connector"
+// dialog with the name and address filled in. The user still reviews and
+// confirms there, so it only saves the copy and paste.
+// https://claude.com/docs/connectors/building/directory-vs-custom
+const CONNECTOR_NAME = 'ProfitPad CRM';
+const claudeAddLink = (base: string, url: string) =>
+  `${base}?modal=add-custom-connector&connectorName=${encodeURIComponent(CONNECTOR_NAME)}&connectorUrl=${encodeURIComponent(url)}`;
+
+const addButton = (href: string, label: string) => (
+  <p className="connect-ai-add">
+    <a className="btn primary" href={href} target="_blank" rel="noreferrer">
+      {label} <ExternalLink size={14} aria-hidden />
+    </a>
+  </p>
+);
+
 const allow = <li>Sign in to the CRM when it asks, then click <strong>Allow</strong>. Leave all the access options on unless you want the AI to have less.</li>;
 
 export const AI_PROVIDERS: AiProvider[] = [
@@ -47,12 +63,12 @@ export const AI_PROVIDERS: AiProvider[] = [
       {
         id: 'personal',
         label: 'Free, Pro or Max',
-        steps: () => (
+        steps: (url) => (
           <>
+            {addButton(claudeAddLink('https://claude.ai/customize/connectors', url), 'Add to Claude')}
             <ol>
-              <li>In Claude, open {ext('https://claude.ai/customize/connectors', 'Customize > Connectors')}.</li>
-              <li>Click <strong>Add</strong> &gt; <strong>Add custom connector</strong>.</li>
-              <li>Name it after your CRM, paste the address above, and click <strong>Continue</strong>. Keep the sign-in settings Claude detects and click <strong>Add</strong>.</li>
+              <li>Click <strong>Add to Claude</strong>. Claude opens with the name and address already filled in.</li>
+              <li>Check them, click <strong>Continue</strong>, keep the sign-in settings Claude detects and click <strong>Add</strong>.</li>
               <li>Click <strong>Connect</strong> on the new connector.</li>
               {allow}
               <li>In a chat, turn it on from the <strong>+</strong> button &gt; <strong>Connectors</strong>.</li>
@@ -64,13 +80,13 @@ export const AI_PROVIDERS: AiProvider[] = [
       {
         id: 'team',
         label: 'Team or Enterprise',
-        steps: () => (
+        steps: (url) => (
           <>
             <p><strong>Your Claude owner adds it once for everyone:</strong></p>
+            {addButton(claudeAddLink('https://claude.ai/admin-settings/connectors', url), 'Add to your Claude organization')}
             <ol>
-              <li>Open {ext('https://claude.ai/admin-settings/connectors', 'Organization settings > Connectors')}.</li>
-              <li>Click <strong>Add</strong> &gt; <strong>Custom</strong> &gt; <strong>Web</strong>.</li>
-              <li>Name it after your CRM, paste the address above, click <strong>Continue</strong>, then <strong>Add</strong>.</li>
+              <li>Click the button above. Claude opens its organization connector settings with the name and address already filled in.</li>
+              <li>Check them, click <strong>Continue</strong>, then <strong>Add</strong>.</li>
             </ol>
             <p><strong>Then each person connects their own account:</strong></p>
             <ol>

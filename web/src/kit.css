@@ -101,6 +101,8 @@
 .connect-ai-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0 0 14px; }
 /* equal columns, so on a phone each label wraps inside its own button */
 .connect-ai-plans { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); width: 100%; margin: 2px 0 12px; }
+.connect-ai .connect-ai-add { margin: 0 0 14px; }
+.connect-ai-add .btn { white-space: nowrap; }
 .connect-ai-plans button { white-space: normal; line-height: 1.25; text-align: center; }
 .connect-ai a { white-space: nowrap; }
 .connect-ai a svg { vertical-align: -1px; }
