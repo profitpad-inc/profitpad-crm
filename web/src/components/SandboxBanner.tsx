@@ -4,7 +4,9 @@ import { api } from '../lib/api';
 
 // The public sandbox (PCRM_SANDBOX_MODE, api/src/sandbox-mode.ts): a banner
 // fixed above every page, the sign-in page included, that cannot be closed.
-// Other installs get no sandbox key from /v1/auth/config and show nothing.
+// /v1/auth/config says whether this is the sandbox (sandbox.next_wipe_at,
+// not shown since 2026-12-21); other installs get no sandbox key and show
+// nothing.
 
 let loaded: Promise<string | null> | null = null;
 const nextWipe = () => {
@@ -14,20 +16,13 @@ const nextWipe = () => {
   return loaded;
 };
 
-function wipeText(iso: string): string {
-  const at = new Date(iso);
-  const utc = at.toLocaleString(undefined, { weekday: 'long', month: 'long', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'UTC' });
-  const local = at.toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' });
-  return `${utc} UTC (${local} your time)`;
-}
-
-function SandboxBanner({ at }: { at: string }) {
+function SandboxBanner() {
   return (
     <div className="sandbox-banner" role="status">
       <FlaskConical size={16} aria-hidden />
       <span>
         <strong>This is a sandbox: do whatever you want.</strong> It is public, so anyone can see the data here,
-        including the name and email you sign in with. Everything is wiped every Sunday at midnight UTC. Next wipe: {wipeText(at)}.
+        including the name and email you sign in with. Everything is wiped every Sunday at midnight UTC.
       </span>
     </div>
   );
@@ -43,7 +38,7 @@ export function SandboxFrame({ children }: { children: ReactNode }) {
   }, []);
   return (
     <div className={`sandbox-frame${at ? ' on' : ''}`}>
-      {at && <SandboxBanner at={at} />}
+      {at && <SandboxBanner />}
       <div className="sandbox-page">{children}</div>
     </div>
   );

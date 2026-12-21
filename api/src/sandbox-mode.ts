@@ -24,7 +24,7 @@ import { secretBoxReady, seal } from './secret-box.js';
 //   - the keys and settings in PCRM_SANDBOX_* are written to the database
 //     every time the API starts (applySandboxSettings), so a fresh database
 //     after a reset is set up again by itself
-//   - the UI shows a banner on every page with the next wipe (/v1/auth/config)
+//   - the UI shows a banner on every page (/v1/auth/config says it is the sandbox)
 
 export const SANDBOX_MODE = /^(1|true|yes|on)$/i.test((process.env.PCRM_SANDBOX_MODE ?? '').trim());
 
