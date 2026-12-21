@@ -56,6 +56,8 @@ A public demo CRM at sandbox.profitpad.com, asked for by the user on 2026-12-20.
 
 ## Where we're at (2026-11-28)
 
+- **2026-12-21, v0.3.30 deployed to the sandbox only** (the user: "Yes, deploy it"). Commit 7643e30: a shorter sandbox banner on phones (at most two lines at 360px; estimated, not checked in a browser). Live, defense and health were not deployed.
+
 - **2026-12-21, v0.3.29 deployed to the sandbox only** (the user: "Yes, deploy it"). Commit 38ad0d3: the sandbox banner no longer shows the next wipe date (the user's request); also carries the `setup.sh` fix that stops it printing key values, so `setup.sh keys` is safe again from this release on. Live, defense and health were not deployed.
 
 - **2026-12-21, v0.3.28 released; the public sandbox CRM set up at sandbox.profitpad.com** (the user: "Yes, set it up" to commit, release and set up). Commit 62ea232 (sandbox mode, weekly wipe, `deploy.sh sandbox`), tag v0.3.28 (Images and release passed, both assets). No new migrations. Checks before the commit: API typecheck, 420 API tests, web build, SQL suite. Live, defense and health were not deployed. Details and what is left: "Sandbox" above.
