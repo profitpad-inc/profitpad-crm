@@ -86,6 +86,8 @@ export interface Associated {
 
 // signing requests sit after tasks: their tab is where documents are sent for signature
 const ACTIVITY_OBJECTS = ['calls', 'emails', 'notes', 'tasks', 'signing_requests', 'form_submissions'] as const;
+// short tab names for activity objects whose plural label is too long for a record page tab
+const ACTIVITY_TAB_LABELS: Record<string, string> = { signing_requests: 'Signing', form_submissions: 'Forms' };
 // the activity stream's page (GET /v1/objects/:object/:id/activities, api/src/activities.ts)
 const STREAM_PAGE = 25;
 interface ActivityPageResponse {
@@ -1908,8 +1910,9 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
     ? [...panels.map((p) => p.key), ...(showAutomations ? ['automations' as const] : []), 'changes']
     : object === 'forms'
     ? [...panels.flatMap((p): Tab[] => (p.key === 'editor' ? [p.key, ...formSubs] : [p.key])), ...(showAutomations ? ['automations' as const] : []), 'changes']
-    // automations have no activity (their runs are on the Automation tab)
-    : [...(previewFirst && !propsLead ? ['preview' as const] : []), ...panels.flatMap((p) => (propsLead && previewFirst && p.key === 'properties' ? [p.key, 'preview' as const] : [p.key])), ...(object === 'automations' ? [] : ['activity' as const]), ...ACTIVITY_OBJECTS.filter((o) => objectByName.has(o) && associatesWith.includes(o)), ...(object === 'contacts' ? ['page_views' as const] : []), ...(showAutomations ? ['automations' as const] : []), 'changes'];
+    // automations have no activity (their runs are on the Automation tab); signing requests keep
+    // the Activity tab but not one tab per activity kind
+    : [...(previewFirst && !propsLead ? ['preview' as const] : []), ...panels.flatMap((p) => (propsLead && previewFirst && p.key === 'properties' ? [p.key, 'preview' as const] : [p.key])), ...(object === 'automations' ? [] : ['activity' as const]), ...(object === 'signing_requests' ? [] : ACTIVITY_OBJECTS.filter((o) => objectByName.has(o) && associatesWith.includes(o))), ...(object === 'contacts' ? ['page_views' as const] : []), ...(showAutomations ? ['automations' as const] : []), 'changes'];
   const codeOf = (o: string) => objectByName.get(o)?.object_type_id ?? '';
   const codes = ACTIVITY_OBJECTS.map(codeOf).filter(Boolean);
   const opened = ACTIVITY_OBJECTS.map((o) => ({ object: o, id: codeOf(o) ? params.get(codeOf(o)) : null })).find((x) => x.id) as { object: string; id: string } | undefined;
@@ -2536,7 +2539,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
           {tabs.map((t) => (
             <div key={t} className={`tab${tab === t ? ' active' : ''}`}>
               <button onClick={() => { if (t !== tab) navigate({ search: searchFor(t, opened?.object ?? null, opened?.id) }); }}>
-                {panels.find((p) => p.key === t)?.label ?? (t === 'preview' ? (object === 'automations' ? 'Automation' : object === 'signing_flows' ? 'Signing flow' : 'Preview') : t === 'activity' ? 'Activity' : t === 'page_views' ? 'Page views' : t === 'automations' ? 'Automations' : t === 'changes' ? 'Changes' : objectByName.get(t)?.label_plural)}
+                {panels.find((p) => p.key === t)?.label ?? (t === 'preview' ? (object === 'automations' ? 'Automation' : object === 'signing_flows' ? 'Signing flow' : 'Preview') : t === 'activity' ? 'Activity' : t === 'page_views' ? 'Page views' : t === 'automations' ? 'Automations' : t === 'changes' ? 'Changes' : ACTIVITY_TAB_LABELS[t] ?? objectByName.get(t)?.label_plural)}
                 {tabCount(t) > 0 && <span className="tab-count">{tabCount(t)}</span>}
               </button>
             </div>

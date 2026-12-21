@@ -540,6 +540,54 @@ export async function findByKey(key: string): Promise<{ r: RequestRow; me: Recip
   return { r, me };
 }
 
+// A stored property value as a form answer: dates as text, the main email or
+// phone, a single-choice dropdown as its one value
+function formValue(prop: { type: string; options: Record<string, unknown> }, raw: unknown): unknown {
+  if (raw instanceof Date) return prop.type === 'date' ? raw.toISOString().slice(0, 10) : raw.toISOString();
+  if (prop.type === 'email' || prop.type === 'phone') return primaryValue(raw);
+  if (prop.type === 'dropdown' && Array.isArray(raw)) return prop.options.single_value === true ? raw[0] : raw;
+  if (typeof raw === 'string' && prop.type === 'number') return Number(raw);
+  return raw;
+}
+
+// What the CRM already knows for the form, so the filler only checks it: each
+// field the flow maps to a property (else a field tied to a contact property)
+// is read from the record the answer would be saved to (the filler's contact,
+// the first company, the first deal), and an email field with neither gets
+// the address the link was sent to. Empty values are left out.
+async function knownValues(r: RequestRow, me: RecipientRow, cfg: FlowConfig, def: FormDefinition): Promise<Record<string, unknown>> {
+  const linked = await associatedRecords(pool, r.id);
+  const target: Record<SaveTo, string | undefined> = {
+    contacts: me.contact_id ?? linked.contacts[0], companies: linked.companies[0], deals: linked.deals[0]
+  };
+  const wanted = new Map<SaveTo, { field: string; property: string }[]>();
+  const out: Record<string, unknown> = {};
+  for (const f of def.fields) {
+    if (f.hidden) continue;
+    const m = cfg.mappings.find((x) => x.field === f.name);
+    const src = m ? { object: m.object, property: m.property } : f.property?.object === 'contacts' ? { object: 'contacts' as SaveTo, property: f.property.name } : null;
+    if (src && target[src.object]) wanted.set(src.object, [...(wanted.get(src.object) ?? []), { field: f.name, property: src.property }]);
+    else if (!src && f.format === 'email' && me.email) out[f.name] = me.email;
+  }
+  for (const [object, list] of wanted) {
+    try {
+      const obj = await getObject(object);
+      const props = list.filter((x) => obj.byName.has(x.property));
+      if (!props.length) continue;
+      const cols = props.map((x, i) => `${quoteIdent(x.property)} as c${i}`).join(', ');
+      const { rows } = await pool.query(`select ${cols} from crm.${obj.object_type_id} where ${obj.id_column} = $1 and record_status = 'active'`, [target[object]]);
+      if (!rows[0]) continue;
+      props.forEach((x, i) => {
+        const value = formValue(obj.byName.get(x.property)!, rows[0][`c${i}`]);
+        if (value !== null && value !== undefined && value !== '' && !(Array.isArray(value) && !value.length)) out[x.field] = value;
+      });
+    } catch (err) {
+      console.error(`signing request ${r.id}: known ${object} values could not be read: ${(err as Error).message}`);
+    }
+  }
+  return out;
+}
+
 const prefillOf = (r: RequestRow) => parse<{ values: Record<string, unknown>; locked: string[] }>(r.prefill, { values: {}, locked: [] });
 
 export async function publicView(key: string): Promise<PublicSigning> {
@@ -564,7 +612,7 @@ export async function publicView(key: string): Promise<PublicSigning> {
     const pre = prefillOf(r);
     return {
       ...base, step: 'form', review_note: r.status === 'changes_requested' ? r.review_note : null, form: publicDefinition(def),
-      initial_values: { ...pre.values, ...parse<Record<string, unknown>>(r.answers, {}) }, locked_fields: pre.locked
+      initial_values: { ...(await knownValues(r, me, cfg, def)), ...pre.values, ...parse<Record<string, unknown>>(r.answers, {}) }, locked_fields: pre.locked
     };
   }
   if (r.status === 'awaiting_review') return { ...base, step: me.fills_form ? 'review' : 'waiting' };
@@ -1032,11 +1080,7 @@ export async function prepareSend(p: Principal, flowId: string, object: string, 
     const prop = obj.byName.get(m.property);
     if (!prop) continue;
     const { rows: v } = await pool.query(`select ${quoteIdent(m.property)} as v from crm.${obj.object_type_id} where ${obj.id_column} = $1`, [target]);
-    let value = v[0]?.v;
-    if (value instanceof Date) value = prop.type === 'date' ? value.toISOString().slice(0, 10) : value.toISOString();
-    else if (prop.type === 'email' || prop.type === 'phone') value = primaryValue(value);
-    else if (prop.type === 'dropdown' && Array.isArray(value)) value = prop.options.single_value === true ? value[0] : value;
-    else if (typeof value === 'string' && prop.type === 'number') value = Number(value);
+    const value = formValue(prop, v[0]?.v);
     if (value !== null && value !== undefined) prefill[field] = value;
   }
   let fields: { name: string; label: string; type: string; options?: { value: string; label: string }[] }[] = [];

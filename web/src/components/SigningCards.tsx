@@ -415,14 +415,33 @@ export function SigningRequestPanel({ record, onEmail }: { record: CrmRecord; on
   );
 }
 
-// the document in a sandboxed frame: no scripts, forms or popups
+// the document in a sandboxed frame: no scripts, forms or popups. The frame grows to the
+// document's full height (kept in step as fonts and images load or the width changes), so it
+// never shows a scrollbar of its own
 function DocumentFrame({ html, title }: { html: string; title: string }) {
   const ref = useRef<HTMLIFrameElement>(null);
+  const watch = useRef<ResizeObserver | null>(null);
+  useEffect(() => () => watch.current?.disconnect(), []);
   const fit = () => {
-    const doc = ref.current?.contentDocument;
-    if (doc?.documentElement && ref.current) ref.current.style.height = `${Math.max(400, doc.documentElement.scrollHeight)}px`;
+    const frame = ref.current;
+    const doc = frame?.contentDocument;
+    if (!frame || !doc?.documentElement) return;
+    doc.documentElement.style.overflow = 'hidden';
+    const h = Math.max(doc.documentElement.scrollHeight, doc.body?.scrollHeight ?? 0);
+    frame.style.height = `${Math.max(400, h)}px`;
   };
-  return <iframe ref={ref} className="signing-document" title={title} sandbox="allow-same-origin" srcDoc={html} onLoad={() => { fit(); setTimeout(fit, 300); }} />;
+  const loaded = () => {
+    fit();
+    const doc = ref.current?.contentDocument;
+    watch.current?.disconnect();
+    if (doc?.body) {
+      watch.current = new ResizeObserver(fit);
+      watch.current.observe(doc.body);
+    }
+    void doc?.fonts?.ready.then(fit);
+    setTimeout(fit, 300);
+  };
+  return <iframe ref={ref} className="signing-document" title={title} sandbox="allow-same-origin" scrolling="no" srcDoc={html} onLoad={loaded} />;
 }
 
 function InternalSignModal({ requestId, signer, onClose, onDone }: { requestId: string; signer: Signer; onClose: () => void; onDone: (d: Detail) => void }) {
