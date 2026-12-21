@@ -8,6 +8,7 @@ import { useIsMobile } from '../lib/use-mobile';
 import { onRecentChange, recentVisits, type RecentVisit } from '../lib/recent';
 import { scrollToSection } from '../lib/nav';
 import { Loading } from '../components/Loading';
+import { InstallAppCard } from '../components/InstallAppCard';
 import { EmptyState } from '../components/settings';
 import '../home.css';
 
@@ -16,7 +17,9 @@ import '../home.css';
 // by stage, the records you looked at last (kept in this browser, lib/recent.ts)
 // and unread mentions. The objects in the menu sit in one slim row of counts
 // at the bottom. On a first visit a short "get started" card offers three
-// links, until it is dismissed (remembered in this browser).
+// links, until it is dismissed (remembered in this browser). On a phone outside
+// the installed app, a card offers to add the CRM to the home screen
+// (components/InstallAppCard.tsx).
 
 const WELCOME_KEY = 'pcrm.home.welcomeDismissed';
 const TASK_LIMIT = 8;
@@ -48,6 +51,7 @@ export function Home() {
       {!me.is_admin && me.readable_objects.length === 0 && (
         <div className="callout">You don’t have access to anything yet. Ask an admin to give you a role.</div>
       )}
+      {mobile && <InstallAppCard />}
       {me.user && <WelcomeCard />}
       <div className="home-grid">
         {userId && objectByName.has('tasks') && <TasksCard userId={userId} />}

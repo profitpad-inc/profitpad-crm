@@ -31,6 +31,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 
 - Table view per object: view tabs (drag to reorder), column picker, sorting, search, advanced filters, all kept in the URL; "Reset view"
 - Home: your tasks, your open deals, recently viewed records and a first-day card
+- Add to home screen: on a phone in the browser, Home offers to install the CRM (Android: the browser's own install dialog; iPhone and iPad: Install opens the Share > Add to Home Screen steps), hidden once installed or dismissed
 - Record pages: properties, activity stream, association cards, paged for large records; a clickable stage bar on deals and tickets
 - Live updates on record pages when someone else changes a record
 - Side panel for creating records, with a contact and company picked right there for deals, tickets, quotes and invoices

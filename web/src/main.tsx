@@ -15,6 +15,7 @@ import { AppProvider, useApp } from './lib/app-context';
 import { navLink } from './lib/nav';
 import { installTooltips } from './lib/tooltips';
 import { installNoAutofill } from './lib/no-autofill';
+import './lib/install-app'; // catches the install event before Home is drawn
 import { Sidebar } from './components/Sidebar';
 import { BottomBar } from './components/MobileNav';
 import { Crumbs } from './components/Crumbs';
