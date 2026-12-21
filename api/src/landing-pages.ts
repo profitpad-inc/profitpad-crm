@@ -723,6 +723,10 @@ export function pageCsp(sameOrigin: boolean, draft: boolean, strictDomains: stri
 //   value; #anchors, mailto: and the like are left alone, as are links with
 //   data-pcrm-keep-href. Replaces the "passing URL parameters around the
 //   site" snippet pages used to need.
+// - the page's background colour (its <meta name="theme-color">, else its
+//   body's or html's background) goes to the shell, which paints the window
+//   around the frame with it, so a phone's status bar and Safari's toolbar
+//   are not white around a dark page
 // - <div data-pcrm-form="key"> and <div data-pcrm-booking="key"> are drawn
 //   in the page by the CRM's embed.js (a plain script loads fine in the
 //   sandbox). The page has no origin of its own, so the form's API calls
@@ -735,7 +739,9 @@ function helperScript(): string {
 var UI=${ui}||'';
 var framed=parent!==window;
 function post(m){try{framed&&parent.postMessage(m,UI||'*')}catch(e){}}
-function sendTitle(){post({pcrmPage:'title',title:document.title})}
+function sendTitle(){post({pcrmPage:'title',title:document.title});sendBg()}
+function solid(c){return c&&c!=='transparent'&&!/^rgba\\(.*,\\s*0\\)$/.test(c)?c:''}
+function sendBg(){try{var m=document.querySelector('meta[name="theme-color"]'),c=m&&m.getAttribute('content')||'';c=c||solid(document.body&&getComputedStyle(document.body).backgroundColor)||solid(getComputedStyle(document.documentElement).backgroundColor);if(c)post({pcrmPage:'bg',color:c})}catch(e){}}
 var queued=false;
 function later(){if(queued)return;queued=true;setTimeout(function(){queued=false;sendTitle();mount()},100)}
 document.addEventListener('DOMContentLoaded',function(){sendTitle();mount();try{new MutationObserver(later).observe(document.documentElement,{childList:true,subtree:true})}catch(e){}});

@@ -119,13 +119,32 @@ async function load(): Promise<void> {
 
   window.addEventListener('message', (e) => {
     if (e.source !== frame.contentWindow) return;
-    const d = e.data as BridgeRequest & { pcrmPage?: string; title?: unknown } | null;
+    const d = e.data as BridgeRequest & { pcrmPage?: string; title?: unknown; color?: unknown } | null;
     // the page reports its <title> (it may change it while running)
     if (d?.pcrmPage === 'title' && typeof d.title === 'string' && d.title.trim()) document.title = d.title.trim().slice(0, 200);
+    // and its background colour, so the window around the frame (the strips
+    // behind a phone's status bar and Safari's toolbar) matches it, not white
+    if (d?.pcrmPage === 'bg' && typeof d.color === 'string') setBackground(d.color);
     if (d?.pcrmBridge === 'fetch') void answer(d, e.source as Window);
     // a "Cookie settings" link in the page: parent.postMessage({ pcrmConsent: 'show' }, '*')
     if ((d as { pcrmConsent?: unknown } | null)?.pcrmConsent === 'show' && !draft && !previewToken) void showConsent(page.slug);
   });
+}
+
+// The page's background colour (its theme-color, else its body's) on this
+// window and as this window's theme-color, which Safari tints its bars with.
+function setBackground(color: string): void {
+  const c = color.trim().slice(0, 100);
+  if (!c || !CSS.supports('color', c)) return;
+  document.documentElement.style.background = c;
+  document.body.style.background = c;
+  let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  if (!meta) {
+    meta = document.createElement('meta');
+    meta.name = 'theme-color';
+    document.head.append(meta);
+  }
+  meta.content = c;
 }
 
 // The visitor's address params (?utm_source=..., form prefills), without the
