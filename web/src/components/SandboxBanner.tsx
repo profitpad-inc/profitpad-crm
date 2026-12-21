@@ -20,9 +20,13 @@ function SandboxBanner() {
   return (
     <div className="sandbox-banner" role="status">
       <FlaskConical size={16} aria-hidden />
-      <span>
+      <span className="sandbox-banner-long">
         <strong>This is a sandbox: do whatever you want.</strong> It is public, so anyone can see the data here,
         including the name and email you sign in with. Everything is wiped every Sunday at midnight UTC.
+      </span>
+      {/* phones: at most two lines on a 360px screen */}
+      <span className="sandbox-banner-short">
+        <strong>Sandbox:</strong> public, including your name and email. Wiped Sundays at midnight UTC.
       </span>
     </div>
   );

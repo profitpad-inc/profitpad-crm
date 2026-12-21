@@ -232,7 +232,12 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
 .sandbox-banner svg { flex-shrink: 0; color: #6d4fd8; }
 :root[data-mode='dark'] .sandbox-banner { border-color: #4c3d8f; background: #1f1840; color: #ddd3ff; }
 :root[data-mode='dark'] .sandbox-banner svg { color: #b4a2ff; }
-@media (max-width: 767px) { .sandbox-banner { padding: 5px 10px; font-size: 12px; text-align: left; } }
+.sandbox-banner-short { display: none; }
+@media (max-width: 767px) {
+  .sandbox-banner { padding: 5px 10px; font-size: 12px; text-align: left; }
+  .sandbox-banner-long { display: none; }
+  .sandbox-banner-short { display: inline; }
+}
 
 /* Strict mode: admins see which outside services are held back (StrictModeBanner.tsx) */
 .strict-mode-banner { flex-shrink: 0; display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 6px 12px;
