@@ -11,6 +11,19 @@ import { isIos, useInstallApp } from '../lib/install-app';
 
 const DISMISS_KEY = 'pcrm.home.installDismissed';
 
+// The first iPhone step, by browser: every iOS browser installs through the
+// system Share sheet, but each puts its Share button somewhere else. The user
+// agent names the browser: CriOS Chrome, EdgiOS Edge, FxiOS Firefox; none of
+// those is Safari. Chrome's button is beside the address bar (seen on a real
+// iPhone, 2026-12-21); the others are not checked on a phone.
+function iosShareStep() {
+  const share = <Share size={16} aria-label="Share" />;
+  const ua = navigator.userAgent;
+  if (/CriOS/.test(ua)) return <>Tap the Share button {share} beside the address bar.</>;
+  if (/EdgiOS|FxiOS|OPiOS/.test(ua)) return <>Open the browser menu and tap <strong>Share</strong> {share}.</>;
+  return <>Tap the Share button {share} in Safari’s toolbar. If you do not see it, tap <strong>•••</strong> first.</>;
+}
+
 export function InstallAppCard() {
   const app = useInstallApp();
   const [dismissed, setDismissed] = useState(() => {
@@ -50,7 +63,7 @@ export function InstallAppCard() {
         >
           {ios ? (
             <ol className="install-steps">
-              <li>Tap the Share button <Share size={16} aria-label="Share" /> in Safari’s toolbar. In Chrome it is at the right of the address bar.</li>
+              <li>{iosShareStep()}</li>
               <li>Scroll down and tap <strong>Add to Home Screen</strong> <SquarePlus size={16} aria-hidden /></li>
               <li>Tap <strong>Add</strong>. ProfitPad now opens from its own icon.</li>
             </ol>
