@@ -28,5 +28,8 @@ export function useSandboxKnown(): boolean | null {
 
 export const useSandbox = (): boolean => useSandboxKnown() === true;
 
+// The form behind every "Request a demo" button on the ProfitPad CRM landing page
+export const DEMO_FORM_URL = 'https://crm.profitpad.com/p/form/#request-a-demo';
+
 // Shown beside a control that is greyed out in the sandbox
 export const SANDBOX_LOCKED = 'Locked in the sandbox.';

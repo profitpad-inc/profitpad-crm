@@ -74,6 +74,10 @@
   .home-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .home-welcome { padding: 14px 44px 14px 16px; }
   .home-welcome-steps { flex-direction: column; }
+  /* only the heading leaves room for the close button; the prompt takes the card's full width */
+  .home-try { padding-right: 16px; }
+  .home-try .home-welcome-text { padding-right: 28px; }
+  .home-try .copy-field { margin-left: -20px; }
   /* touch targets */
   .home-list-main { min-height: 30px; justify-content: center; }
   .home-task-check { width: 28px; height: 28px; color: var(--muted-text); }

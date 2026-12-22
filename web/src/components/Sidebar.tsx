@@ -2,13 +2,14 @@ import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type 
 import type { LucideProps } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { Link, useLocation } from 'react-router-dom';
-import { ChevronDown, ChevronRight, Ellipsis, Eye, Folder, Keyboard, LogOut, Moon, PanelLeftClose, PanelLeftOpen, Search, Settings as SettingsIcon, Sparkles, Sun } from 'lucide-react';
+import { CalendarPlus, ChevronDown, ChevronRight, Ellipsis, Eye, Folder, Keyboard, LogOut, Moon, PanelLeftClose, PanelLeftOpen, Search, Settings as SettingsIcon, Sparkles, Sun } from 'lucide-react';
 import { useApp } from '../lib/app-context';
 import type { NavItem } from '../lib/api';
 import { MORE_OFF, moreGroups, objectIcon } from '../lib/display';
 import { flatNavLinks, isNavActive, navHolds, navLink } from '../lib/nav';
 import type { ColorMode } from '../lib/theme';
-import { useSandbox } from '../lib/sandbox';
+import { DEMO_FORM_URL, useSandbox } from '../lib/sandbox';
+import { browserLink } from '../lib/browser-link';
 import { FRESH_TRAIL, useNavPlace } from '../lib/trail';
 import { DEFAULT_VIEW_ICON, ViewIcon } from '../lib/lucide-icons';
 import { onFrameFocus } from '../lib/frame-focus';
@@ -133,7 +134,16 @@ export function Sidebar({ variant = 'rail' }: { variant?: 'rail' | 'drawer' }) {
     <>
       <nav ref={navRef} className={`sidebar${expanded ? ' expanded' : ''}${drawer ? ' drawer-menu' : ''}`}>
         <div className="sidebar-top">
-          <Link to={startTo} state={FRESH_TRAIL} className="logo" title="ProfitPad CRM" aria-label="ProfitPad CRM"><BrandMark src={logo} size={28} /></Link>
+          <div className="sidebar-brand">
+            <Link to={startTo} state={FRESH_TRAIL} className="logo" title="ProfitPad CRM" aria-label="ProfitPad CRM"><BrandMark src={logo} size={28} /></Link>
+            {sandbox && expanded && <a className="btn primary small sidebar-demo" {...browserLink(DEMO_FORM_URL)}>Request a demo</a>}
+          </div>
+          {/* the collapsed sidebar has no room beside the logo: an icon below it */}
+          {sandbox && !expanded && (
+            <a className="nav-item" {...browserLink(DEMO_FORM_URL)} title="Request a demo" aria-label="Request a demo">
+              <CalendarPlus size={20} strokeWidth={1.75} />
+            </a>
+          )}
           <button className="nav-item" onClick={() => setSearchOpen(true)} title={expanded ? undefined : 'Search (⌘K)'}>
             <Search size={20} strokeWidth={1.75} />
             {expanded && <span>Search</span>}

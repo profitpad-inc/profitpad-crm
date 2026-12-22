@@ -7,6 +7,12 @@
 .avatar-btn { cursor: pointer; font: inherit; text-align: left; width: 100%; min-width: 0; }
 .sidebar:not(.expanded) .avatar-btn { width: auto; }
 
+/* the logo, with the sandbox's "Request a demo" button at the right */
+.sidebar-brand { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sidebar:not(.expanded) .sidebar-brand { justify-content: center; }
+.sidebar-brand .logo { flex-shrink: 0; }
+.sidebar-demo { margin: 0 4px 6px 0; white-space: nowrap; }
+
 /* account menu */
 .user-menu { width: 260px; padding: 6px; }
 .user-menu-head { display: flex; flex-direction: column; gap: 2px; padding: 6px 10px 4px; min-width: 0; }

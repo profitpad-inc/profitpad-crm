@@ -76,7 +76,8 @@
 }
 :is(.record-page, .list-props) .prop-section-body { gap: 2px; padding-bottom: 10px; }
 :is(.record-page, .list-props) .prop-row { padding: 7px 8px; margin: 0 -8px; border-radius: var(--radius); }
-:is(.record-page, .list-props) .prop-row.editable:hover { background: var(--surface); }
+/* a tap on a phone leaves :hover on, so the highlight is for a mouse only */
+@media (hover: hover) { :is(.record-page, .list-props) .prop-row.editable:hover { background: var(--surface); } }
 :is(.record-page, .list-props) .prop-label { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; margin-bottom: 3px; }
 :is(.record-page, .list-props) .prop-label > span { min-width: 0; overflow-wrap: anywhere; }
 .prop-tools, .prop-lock { flex: none; margin-left: auto; color: var(--muted-text); }
@@ -89,12 +90,13 @@
 .prop-lock { box-sizing: content-box; padding: 0 4px; margin-right: -3px; }
 /* edit, history and copy, top right of a property on hover */
 .prop-tools { display: inline-flex; align-items: center; gap: 0; margin-block: -4px; opacity: 0; transition: opacity 80ms; }
-.prop-row:hover .prop-tools, .prop-tools:focus-within { opacity: 1; }
+@media (hover: hover) { .prop-row:hover .prop-tools { opacity: 1; } }
+.prop-tools:focus-within { opacity: 1; }
 .prop-tool {
   display: inline-grid; place-items: center; width: 20px; height: 22px; padding: 0;
   border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--muted-text); cursor: pointer;
 }
-.prop-tool:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); }
+@media (hover: hover) { .prop-tool:hover { background: color-mix(in srgb, var(--text) 8%, transparent); color: var(--text); } }
 .prop-tool:focus-visible { outline-offset: 0; }
 @media (hover: none) { .prop-tools { opacity: 0.7; } }
 .prop-lock { opacity: 0.55; }
