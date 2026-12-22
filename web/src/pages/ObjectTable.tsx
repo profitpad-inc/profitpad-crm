@@ -1137,7 +1137,7 @@ function ObjectTableFor({ object }: { object: string }) {
     const p = schema.properties.find((x) => x.api_name === c.property);
     return p && !(p.type === 'dropdown' && p.options.single_value !== true) && p.type !== 'file' ? [[p.api_name, p] as const] : [];
   })).values()];
-  const cardColumns = columns.flatMap((c, index): { column: Column; index: number; label: string }[] => {
+  const cardField = (c: Column, index: number): { column: Column; index: number; label: string }[] => {
     if (c.type === 'association') {
       const other = objectByName.get(c.object);
       return other ? [{ column: c, index, label: associationColumnLabel(c, other, labels, object, objectByName) }] : [];
@@ -1148,7 +1148,8 @@ function ObjectTableFor({ object }: { object: string }) {
     }
     const p = schema.properties.find((x) => x.api_name === c.property);
     return p && !NAME_PARTS.has(p.api_name) && !(HIDDEN_PROPS[object]?.includes(p.api_name)) ? [{ column: c, index: Math.max(index, 1), label: p.label }] : [];
-  }).slice(0, CARD_FIELDS);
+  };
+  const cardColumns = columns.flatMap(cardField).slice(0, CARD_FIELDS);
   const searchedFields = schema.search_properties.map((n) => schema.properties.find((p) => p.api_name === n)?.label.toLowerCase() ?? n).join(', ');
   // for the no-results message: the panel's filters plus the quick filters by the search
   const allFilters = filterCount + quickFilters.length;
@@ -1801,6 +1802,7 @@ function ObjectTableFor({ object }: { object: string }) {
           schema={schema}
           labels={labels}
           columns={columns}
+          phoneCards={{ limit: CARD_FIELDS, counts: (c) => cardField(c, 0).length > 0 }}
           onClose={() => setShowColumns(false)}
           onSave={(cols) => {
             changeView({ columns: cols });

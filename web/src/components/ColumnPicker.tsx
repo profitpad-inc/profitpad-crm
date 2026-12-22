@@ -1,7 +1,8 @@
-import { useMemo, useRef, useState } from 'react';
+import { Fragment, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
 import { ArrowDownToLine, ArrowUpToLine, GripVertical, Search, X } from 'lucide-react';
 import type { AssociationLabel, Column, ObjectDef, ObjectSummary } from '../lib/api';
 import { useApp } from '../lib/app-context';
+import { useIsMobile } from '../lib/use-mobile';
 import { groupLabel, groupMembers, useAddressGroups } from './AddressInput';
 import { Modal } from './ui';
 
@@ -33,9 +34,11 @@ const key = (c: Column) => (c.type === 'property' ? `p:${c.property}` : c.type =
 // propertiesOnly: no association columns (a list's members table).
 // addresses: each address group is offered as one Address column, first
 // (an object table); its parts stay on offer as their own columns too.
-export function ColumnPicker({ schema, labels, columns, onClose, onSave, propertiesOnly, addresses }: {
+// phoneCards: phones show the records as cards with the name and the first
+// `limit` columns that count (an object table); the editor says where they end.
+export function ColumnPicker({ schema, labels, columns, onClose, onSave, propertiesOnly, addresses, phoneCards }: {
   schema: ObjectDef; labels: AssociationLabel[]; columns: Column[]; onClose: () => void; onSave: (c: Column[]) => void; propertiesOnly?: boolean;
-  addresses?: boolean;
+  addresses?: boolean; phoneCards?: { limit: number; counts: (c: Column) => boolean };
 }) {
   const { objects, objectByName } = useApp();
   const groups = useAddressGroups(addresses ? schema.api_name : undefined);
@@ -43,6 +46,12 @@ export function ColumnPicker({ schema, labels, columns, onClose, onSave, propert
   const [filter, setFilter] = useState('');
   const dragFrom = useRef<number | null>(null);
   const [dropAt, setDropAt] = useState<number | null>(null);
+  // phones: one pane at a time, picked with a switch, instead of two short lists stacked
+  const isMobile = useIsMobile();
+  const [pane, setPane] = useState<'chosen' | 'available'>('chosen');
+  const listRef = useRef<HTMLDivElement>(null);
+  // the search box takes focus on a computer only: on touch it would open the keyboard over the list
+  const [focusSearch] = useState(() => !isMobile && !window.matchMedia('(hover: none)').matches);
 
   const available = useMemo(() => {
     const props: { column: Column; label: string; group: string }[] = schema.properties
@@ -69,6 +78,8 @@ export function ColumnPicker({ schema, labels, columns, onClose, onSave, propert
 
   const chosen = new Set(selected.map(key));
   const labelOf = (c: Column) => available.find((a) => key(a.column) === key(c))?.label ?? key(c);
+  // the first column phones leave out (undefined when they all fit)
+  const phoneCut = phoneCards && selected.filter(phoneCards.counts)[phoneCards.limit];
   const shown = available.filter((a) => a.label.toLowerCase().includes(filter.toLowerCase()));
 
   function toggle(c: Column) {
@@ -79,6 +90,20 @@ export function ColumnPicker({ schema, labels, columns, onClose, onSave, propert
     if (from !== null && dropAt !== null) setSelected((s) => moveTo(s, from, dropAt));
     dragFrom.current = null;
     setDropAt(null);
+  }
+  // touch has no native drag: the grip follows the finger, and the list scrolls near its edges
+  function touchMove(e: ReactPointerEvent) {
+    const list = listRef.current;
+    if (!isMobile || e.pointerType === 'mouse' || dragFrom.current === null || !list) return;
+    const box = list.getBoundingClientRect();
+    if (e.clientY < box.top + 30) list.scrollTop -= 10;
+    else if (e.clientY > box.bottom - 30) list.scrollTop += 10;
+    const chips = [...list.querySelectorAll('.colpick-chip')];
+    const before = chips.findIndex((chip) => {
+      const r = chip.getBoundingClientRect();
+      return e.clientY < r.top + r.height / 2;
+    });
+    setDropAt(before === -1 ? chips.length : before);
   }
 
   return (
@@ -95,10 +120,16 @@ export function ColumnPicker({ schema, labels, columns, onClose, onSave, propert
       }
     >
       <div className="colpick">
-        <section className="colpick-pane" aria-label="Available columns">
+        {isMobile && (
+          <div className="segmented colpick-switch" role="group" aria-label="Columns to list">
+            <button type="button" aria-pressed={pane === 'chosen'} onClick={() => setPane('chosen')}>Shown ({selected.length})</button>
+            <button type="button" aria-pressed={pane === 'available'} onClick={() => setPane('available')}>All columns</button>
+          </div>
+        )}
+        {(!isMobile || pane === 'available') && <section className="colpick-pane" aria-label="Available columns">
           <div className="colpick-search">
             <Search size={15} aria-hidden />
-            <input placeholder="Search properties and associations" aria-label="Search properties and associations" value={filter} onChange={(e) => setFilter(e.target.value)} autoFocus />
+            <input placeholder="Search properties and associations" aria-label="Search properties and associations" value={filter} onChange={(e) => setFilter(e.target.value)} autoFocus={focusSearch} />
           </div>
           <div className="colpick-scroll">
             {['Properties', 'Associations'].map((group) => {
@@ -118,18 +149,21 @@ export function ColumnPicker({ schema, labels, columns, onClose, onSave, propert
             })}
             {shown.length === 0 && <p className="colpick-none">Nothing matches "{filter}". Try part of the name.</p>}
           </div>
-        </section>
-        <section className="colpick-pane chosen" aria-label="Shown columns">
-          <div className="colpick-head">
-            <span>Shown columns</span>
-            <span className="muted">{selected.length}</span>
-          </div>
-          <p className="colpick-hint">Drag to reorder. The first column links to the record and stays in view when the table scrolls sideways.</p>
-          <div className="colpick-scroll colpick-list">
-            {selected.length === 0 && <p className="colpick-none">Tick at least one column on the left.</p>}
+        </section>}
+        {(!isMobile || pane === 'chosen') && <section className="colpick-pane chosen" aria-label="Shown columns">
+          {!isMobile && (
+            <div className="colpick-head">
+              <span>Shown columns</span>
+              <span className="muted">{selected.length}</span>
+            </div>
+          )}
+          <p className="colpick-hint">{isMobile ? 'Drag to reorder. The first column links to the record.' : 'Drag to reorder. The first column links to the record and stays in view when the table scrolls sideways.'}{phoneCards && ` Phones show the name and the first ${phoneCards.limit} other columns.`}</p>
+          <div className="colpick-scroll colpick-list" ref={listRef}>
+            {selected.length === 0 && <p className="colpick-none">{isMobile ? 'Turn on at least one column under All columns.' : 'Tick at least one column on the left.'}</p>}
             {selected.map((c, i) => (
+              <Fragment key={key(c)}>
+              {c === phoneCut && <div className="colpick-cut">Not shown on phones</div>}
               <div
-                key={key(c)}
                 className={`colpick-chip${dropAt === i ? ' drop-before' : ''}${dropAt === selected.length && i === selected.length - 1 ? ' drop-after' : ''}`}
                 onDragOver={(e) => {
                   if (dragFrom.current === null) return;
@@ -141,8 +175,12 @@ export function ColumnPicker({ schema, labels, columns, onClose, onSave, propert
               >
                 <span
                   className="colpick-grip"
-                  draggable
+                  draggable={!isMobile}
                   title="Drag to reorder"
+                  onPointerDown={(e) => { if (isMobile && e.pointerType !== 'mouse') { dragFrom.current = i; e.currentTarget.setPointerCapture(e.pointerId); } }}
+                  onPointerMove={touchMove}
+                  onPointerUp={(e) => { if (isMobile && e.pointerType !== 'mouse') drop(); }}
+                  onPointerCancel={(e) => { if (isMobile && e.pointerType !== 'mouse') { dragFrom.current = null; setDropAt(null); } }}
                   onDragStart={(e) => {
                     dragFrom.current = i;
                     e.dataTransfer.effectAllowed = 'move';
@@ -159,9 +197,10 @@ export function ColumnPicker({ schema, labels, columns, onClose, onSave, propert
                   <button className="icon-btn" onClick={() => toggle(c)} aria-label="Remove" title="Remove"><X size={14} /></button>
                 </span>
               </div>
+              </Fragment>
             ))}
           </div>
-        </section>
+        </section>}
       </div>
     </Modal>
   );

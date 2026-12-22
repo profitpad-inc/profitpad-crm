@@ -286,6 +286,9 @@ body.dg-moving .dg-grip { visibility: hidden; }
   border: 1px solid var(--border); border-radius: var(--radius); background: var(--page-background);
 }
 .colpick-chip:first-child { border-color: var(--primary-line); }
+/* where the columns phones show on their cards end */
+.colpick-cut { display: flex; align-items: center; gap: 10px; flex: none; padding: 4px 0; font-size: 12px; font-weight: 500; color: var(--muted-text); }
+.colpick-cut::before, .colpick-cut::after { content: ''; flex: 1; height: 1px; background: var(--border); }
 /* Drop marker: a straight 2px line centred in the 6px gap between chips */
 .colpick-chip.drop-before::before,
 .colpick-chip.drop-after::after {
@@ -362,9 +365,13 @@ body.dg-moving .dg-grip { visibility: hidden; }
   .view-tab-menu { padding: 0; width: 30px; height: 30px; display: grid; place-items: center; margin-right: 0; }
   .view-tab-add { min-height: 30px; }
 
-  .colpick { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); height: 70dvh; }
-  .colpick-pane { padding: 14px 16px; }
-  .colpick-pane.chosen { border-left: 0; border-top: 1px solid var(--hairline); }
+  /* one pane at a time under a switch */
+  .colpick { display: flex; flex-direction: column; height: 70dvh; }
+  .colpick-switch { display: grid; grid-template-columns: 1fr 1fr; margin: 14px 16px 0; }
+  .colpick-pane { flex: 1; padding: 12px 16px 0; }
+  .colpick-pane.chosen { border-left: 0; background: none; }
+  .colpick-scroll { overscroll-behavior: contain; padding-bottom: 12px; }
+  .colpick-grip { width: 30px; height: 30px; margin-left: -8px; padding: 0; touch-action: none; user-select: none; -webkit-user-select: none; }
 }
 
 @media (prefers-reduced-motion: reduce) {

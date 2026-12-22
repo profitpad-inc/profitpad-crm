@@ -14,6 +14,7 @@ import { SaveHint } from '../components/SaveHint';
 import { CodeBlock } from '../components/CodeBlock';
 import { TrackingConsent } from '../components/TrackingConsent';
 import { useDirty } from '../lib/use-dirty';
+import { useIsMobile } from '../lib/use-mobile';
 import { friendlyDate } from '../lib/date-format';
 import { DEFAULT_DARK_THEME, DEFAULT_THEME, THEME_FIELDS, defaultDropdownColors, dropdownColorName, type ColorMode, type Mode, type Theme, type ThemeKey } from '../lib/theme';
 import { MORE_OFF, displayName, moreGroups, objectIcon } from '../lib/display';
@@ -1100,8 +1101,12 @@ function NavSettings() {
   // which part of the menu is shown: (admins) Menu groups, Desktop sidebar, Mobile hotbar or More menu; kept in ?tab=
   const [params, setParams] = useSearchParams();
   const tabs = NAV_TABS.filter((t) => t.key !== 'groups' || isAdmin);
-  const tab = tabs.find((t) => t.key === params.get('tab'))?.key ?? 'sidebar';
-  const setTab = (key: NavTab) => setParams((p) => { const n = new URLSearchParams(p); if (key === 'sidebar') n.delete('tab'); else n.set('tab', key); return n; }, { replace: true });
+  // it opens on the menu of the device in hand: the hotbar on a phone, the sidebar on a computer
+  // (held from the first draw, so turning the phone does not switch tabs)
+  const isMobile = useIsMobile();
+  const [homeTab] = useState<NavTab>(isMobile ? 'hotbar' : 'sidebar');
+  const tab = tabs.find((t) => t.key === params.get('tab'))?.key ?? homeTab;
+  const setTab = (key: NavTab) => setParams((p) => { const n = new URLSearchParams(p); if (key === homeTab) n.delete('tab'); else n.set('tab', key); return n; }, { replace: true });
   const moreOff = moreHidden.includes(MORE_OFF);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1839,7 +1844,7 @@ function NavSettings() {
           everyoneCan={everyoneCan}
           menuSources={menuSources}
           onChanged={async () => { await loadMenus(); await reloadNav(); }}
-          onEditMenu={(t) => { pickTarget(t); setTab('sidebar'); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
+          onEditMenu={(t) => { pickTarget(t); setTab(homeTab); window.scrollTo({ top: 0, behavior: 'smooth' }); }}
         />
       )}
 

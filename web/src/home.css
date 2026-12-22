@@ -12,6 +12,13 @@
 .home-welcome p { margin: 0; font-size: 13px; }
 .home-welcome-steps { display: flex; flex-wrap: wrap; gap: 8px 24px; margin: 0; padding-left: 20px; font-weight: 500; }
 .home-welcome-close { position: absolute; top: 10px; right: 10px; }
+/* the sandbox's things to try (SandboxTryCard): one per row, each with a line of help */
+.home-try .home-welcome-steps { flex: 1 1 100%; min-width: 0; flex-direction: column; gap: 12px; }
+.home-try .home-welcome-steps p { font-weight: 400; }
+.home-try-link { padding: 0; border: 0; background: none; font: inherit; color: var(--primary); cursor: pointer; }
+@media (hover: hover) { .home-try-link:hover { text-decoration: underline; } }
+.home-try .copy-field { max-width: 720px; margin-top: 6px; font-weight: 400; }
+.home-try .copy-field code { font-family: inherit; font-size: 13px; word-break: normal; overflow-wrap: anywhere; }
 /* add to home screen (InstallAppCard): icon, text, button in one row */
 .home-install { flex-wrap: nowrap; gap: 12px; }
 .home-install .home-welcome-text { flex: 1; min-width: 0; }

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import { AtSign, Briefcase, Check, CheckSquare, Clock, X } from 'lucide-react';
 import { api, can, getSchema, type CrmRecord, type ObjectDef, type Property, type SearchResult } from '../lib/api';
@@ -9,7 +10,9 @@ import { onRecentChange, recentVisits, type RecentVisit } from '../lib/recent';
 import { scrollToSection } from '../lib/nav';
 import { Loading } from '../components/Loading';
 import { InstallAppCard } from '../components/InstallAppCard';
-import { EmptyState } from '../components/settings';
+import { ConnectAiModal } from '../components/ConnectAi';
+import { CopyField, EmptyState } from '../components/settings';
+import { loadSandbox } from '../lib/sandbox';
 import '../home.css';
 
 // Home: a place to start the day. The greeting, then cards across the full
@@ -17,11 +20,14 @@ import '../home.css';
 // by stage, the records you looked at last (kept in this browser, lib/recent.ts)
 // and unread mentions. The objects in the menu sit in one slim row of counts
 // at the bottom. On a first visit a short "get started" card offers three
-// links, until it is dismissed (remembered in this browser). On a phone outside
+// links, until it is dismissed (remembered in this browser); the public sandbox
+// shows things to try instead (SandboxTryCard). On a phone outside
 // the installed app, a card offers to add the CRM to the home screen
 // (components/InstallAppCard.tsx).
 
 const WELCOME_KEY = 'pcrm.home.welcomeDismissed';
+const SANDBOX_TRY_KEY = 'pcrm.home.sandboxTryDismissed';
+const REPORT_PROMPT = 'In ProfitPad CRM, build me a report of open deals by stage, with the total value of each stage and a list of the five biggest deals.';
 const TASK_LIMIT = 8;
 const DEAL_LIMIT = 100;
 const DEALS_PER_STAGE = 3;
@@ -79,15 +85,67 @@ function Card({ title, icon, link, children }: { title: string; icon: ReactNode;
 
 // First day: three things worth doing, dismissible for good (in this browser)
 function WelcomeCard() {
-  const { me, objectByName } = useApp();
+  // nothing until it is known which card belongs here, so the wrong one never flashes
+  const [sandbox, setSandbox] = useState<boolean | null>(null);
+  useEffect(() => {
+    let live = true;
+    void loadSandbox().then((v) => live && setSandbox(v));
+    return () => { live = false; };
+  }, []);
+  if (sandbox === null) return null;
+  return sandbox ? <SandboxTryCard /> : <GetStartedCard />;
+}
+
+// Whether a card was dismissed in this browser, and how to dismiss it
+function useDismissed(key: string): [boolean, () => void] {
   const [dismissed, setDismissed] = useState(() => {
-    try { return localStorage.getItem(WELCOME_KEY) === '1'; } catch { return false; }
+    try { return localStorage.getItem(key) === '1'; } catch { return false; }
   });
-  if (dismissed) return null;
-  function dismiss() {
+  return [dismissed, () => {
     setDismissed(true);
-    try { localStorage.setItem(WELCOME_KEY, '1'); } catch { /* shows again next time */ }
-  }
+    try { localStorage.setItem(key, '1'); } catch { /* shows again next time */ }
+  }];
+}
+
+// The public sandbox: things to try, in place of setting up an account that is wiped every week
+function SandboxTryCard() {
+  const [dismissed, dismiss] = useDismissed(SANDBOX_TRY_KEY);
+  const [connecting, setConnecting] = useState(false);
+  if (dismissed) return null;
+  return (
+    <section className="home-welcome home-try" aria-label="Take it for a spin">
+      <div className="home-welcome-text">
+        <h2>Take it for a spin</h2>
+        <p className="muted">Three things to try while you’re here.</p>
+      </div>
+      <ol className="home-welcome-steps">
+        <li>
+          <Link to="/settings/navigation?tab=hotbar">Customize your hotbar</Link>
+          <p className="muted">Pick what shows along the bottom of the screen on your phone.</p>
+        </li>
+        <li>
+          <button type="button" className="home-try-link" onClick={() => setConnecting(true)}>Connect your AI</button>
+          <p className="muted">Look up and update records by chatting with Claude.</p>
+        </li>
+        <li>
+          Create a custom report
+          <p className="muted">Once Claude is connected, paste this into a chat:</p>
+          <CopyField value={REPORT_PROMPT} label="Example report prompt" />
+        </li>
+      </ol>
+      <button type="button" className="icon-btn home-welcome-close" onClick={dismiss} aria-label="Dismiss things to try" title="Dismiss">
+        <X size={16} />
+      </button>
+      {/* on <body>, so it doesn't pick up the card's text styles */}
+      {connecting && createPortal(<ConnectAiModal providerId="claude" onClose={() => setConnecting(false)} />, document.body)}
+    </section>
+  );
+}
+
+function GetStartedCard() {
+  const { me, objectByName } = useApp();
+  const [dismissed, dismiss] = useDismissed(WELCOME_KEY);
+  if (dismissed) return null;
   const canImport = objectByName.has('contacts') && can(me, 'import');
   return (
     <section className="home-welcome" aria-label="Get started">
