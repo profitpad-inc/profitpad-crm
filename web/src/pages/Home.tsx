@@ -116,9 +116,17 @@ function SandboxTryCard() {
     <section className="home-welcome home-try" aria-label="Take it for a spin">
       <div className="home-welcome-text">
         <h2>Take it for a spin</h2>
-        <p className="muted">Three things to try while you’re here.</p>
+        <p className="muted">Five things to try while you’re here.</p>
       </div>
       <ol className="home-welcome-steps">
+        <li>
+          <Link to="/scan">Scan a business card</Link>
+          <p className="muted">Take a photo and get a contact from it. Everyone in the sandbox can see what you save.</p>
+        </li>
+        <li>
+          <Link to="/objects/companies?create=1">Create a company</Link>
+          <p className="muted">Add your own, or make one up.</p>
+        </li>
         <li>
           <Link to="/settings/navigation?tab=hotbar">Customize your hotbar</Link>
           <p className="muted">Pick what shows along the bottom of the screen on your phone.</p>

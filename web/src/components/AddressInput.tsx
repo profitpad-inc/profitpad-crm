@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { MapPin, TextCursorInput } from 'lucide-react';
 import { api, type Property } from '../lib/api';
@@ -281,6 +281,20 @@ export function AddressInput({ part = 'street_1', value, onChange, onPick, autoF
     };
   }, [open]);
 
+  // phones, in the create panel: bring the box up when the keyboard leaves
+  // little room for the list under it (a record page pins its row itself)
+  useEffect(() => {
+    if (!open || !mobile) return;
+    const input = inputRef.current;
+    const body = input?.closest<HTMLElement>('.create-panel-body');
+    if (!input || !body) return;
+    const vv = window.visualViewport;
+    const bottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+    if (bottom - input.getBoundingClientRect().bottom < 240) {
+      body.scrollTop += input.getBoundingClientRect().top - body.getBoundingClientRect().top - 40;
+    }
+  }, [open, mobile]);
+
   // Keep the typed text as it is: close the list, stop suggesting until the
   // next keystroke, and commit like Enter would (inline edits save).
   function keepTyped() {
@@ -327,18 +341,18 @@ export function AddressInput({ part = 'street_1', value, onChange, onPick, autoF
     if (e.key === 'Enter' && onCommit) onCommit();
   }
 
-  const style: CSSProperties | undefined = rect
-    ? {
+  // Phones: the list sits in the page right under the box and pushes the rest
+  // down. Floating over the page it could land on the box itself, hiding the
+  // typed text, when iOS moved the page for the keyboard.
+  const style: CSSProperties | undefined = !rect ? undefined : mobile
+    ? { maxHeight: Math.max(160, Math.min(360, viewBottom - rect.bottom - 12)) }
+    : {
       top: rect.bottom + 4,
       left: rect.left,
       width: Math.min(Math.max(rect.width, 280), window.innerWidth - rect.left - 8),
-      // on a phone the box is pinned at the top (lib/pin-editor.ts): the list
-      // takes all the room down to the keyboard and scrolls inside it
-      maxHeight: mobile
-        ? Math.max(96, viewBottom - rect.bottom - 12)
-        : Math.max(140, Math.min(360, viewBottom - rect.bottom - 12))
-    }
-    : undefined;
+      maxHeight: Math.max(140, Math.min(360, viewBottom - rect.bottom - 12))
+    };
+  const place = (list: ReactNode) => (mobile ? list : createPortal(list, document.body));
 
   return (
     <>
@@ -361,10 +375,10 @@ export function AddressInput({ part = 'street_1', value, onChange, onPick, autoF
         aria-autocomplete="list"
       />
       {error && <div className="error-text small">{error}</div>}
-      {open && rect && createPortal(
+      {open && rect && place(
         <div
           ref={menuRef}
-          className="menu select-menu address-menu"
+          className={`menu select-menu address-menu${mobile ? ' in-page' : ''}`}
           style={style}
           // keep focus in the box so leaving it does not save half an address
           onMouseDown={(e) => { e.preventDefault(); picking.current = true; }}
@@ -406,8 +420,7 @@ export function AddressInput({ part = 'street_1', value, onChange, onPick, autoF
             </button>
           </div>
           <div className="address-credit muted small">Suggestions from Google</div>
-        </div>,
-        document.body
+        </div>
       )}
     </>
   );
