@@ -15,8 +15,7 @@
 /* the sandbox's things to try (SandboxTryCard): one per row, each with a line of help */
 .home-try .home-welcome-steps { flex: 1 1 100%; min-width: 0; flex-direction: column; gap: 12px; }
 .home-try .home-welcome-steps p { font-weight: 400; }
-.home-try-link { padding: 0; border: 0; background: none; font: inherit; color: var(--primary); cursor: pointer; }
-@media (hover: hover) { .home-try-link:hover { text-decoration: underline; } }
+.home-try-ai { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
 .home-try .copy-field { max-width: 720px; margin-top: 6px; font-weight: 400; }
 .home-try .copy-field code { font-family: inherit; font-size: 13px; word-break: normal; overflow-wrap: anywhere; }
 /* add to home screen (InstallAppCard): icon, text, button in one row */

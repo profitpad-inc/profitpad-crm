@@ -18,7 +18,7 @@ import { BrandMark } from './Logo';
 import { MentionsButton } from './MentionsMenu';
 import { UserAvatar } from './UserAvatar';
 import { ShortcutsHost, openShortcuts } from './ShortcutsSheet';
-import { ConnectAiModal } from './ConnectAi';
+import { AI_PROVIDERS, ConnectAiModal, type AiProviderId } from './ConnectAi';
 import '../nav.css';
 
 const EXPANDED_KEY = 'pcrm.sidebarExpanded';
@@ -384,7 +384,7 @@ function UserMenu({ userName, expanded, drawer }: { userName: string; expanded: 
   // width is set in the drawer so the menu lines up with the drawer's rows;
   // byKey is true when Enter or Space opened it, the only time focus moves in.
   const [at, setAt] = useState<{ left: number; bottom: number; width?: number; byKey: boolean } | null>(null);
-  const [connecting, setConnecting] = useState(false);
+  const [connecting, setConnecting] = useState<AiProviderId | null>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const location = useLocation();
@@ -443,9 +443,11 @@ function UserMenu({ userName, expanded, drawer }: { userName: string; expanded: 
           <Link to="/settings" state={FRESH_TRAIL} className="user-menu-item" onClick={close}>
             <SettingsIcon size={16} strokeWidth={1.75} /> Settings
           </Link>
-          <button type="button" className="user-menu-item" onClick={() => { close(); setConnecting(true); }}>
-            <Sparkles size={16} strokeWidth={1.75} /> Connect Claude
-          </button>
+          {AI_PROVIDERS.map((p) => (
+            <button key={p.id} type="button" className="user-menu-item" onClick={() => { close(); setConnecting(p.id); }}>
+              <Sparkles size={16} strokeWidth={1.75} /> Connect {p.name}
+            </button>
+          ))}
           <div className="menu-label" id="user-menu-appearance">Appearance</div>
           <div className="segmented user-menu-modes" role="group" aria-labelledby="user-menu-appearance">
             {COLOR_MODES.map((m) => (
@@ -465,7 +467,7 @@ function UserMenu({ userName, expanded, drawer }: { userName: string; expanded: 
         document.body
       )}
       {/* on <body>, so it doesn't pick up the sidebar's colors */}
-      {connecting && createPortal(<ConnectAiModal providerId="claude" onClose={() => setConnecting(false)} />, document.body)}
+      {connecting && createPortal(<ConnectAiModal providerId={connecting} onClose={() => setConnecting(null)} />, document.body)}
     </>
   );
 }

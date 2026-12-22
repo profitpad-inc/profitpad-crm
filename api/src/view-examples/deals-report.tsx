@@ -1,7 +1,7 @@
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts'
 import {
   Page, Grid, Stack, Card, Stat, Table, Button, Loading, ErrorBox, Empty,
-  useQuery, useParams, setParams, useView, openRecord, formatMoney, formatNumber, formatPercent, chartColors
+  useQuery, useParams, setParams, useView, openRecord, formatNumber, formatPercent, chartColors
 } from '@pcrm/view'
 
 // Open deals by stage: how many, what they are worth, and the biggest ones.
@@ -17,7 +17,14 @@ export default function DealsReport() {
   const biggest = useQuery('biggest', { stage: params.stage || null, top: TOP })
 
   const base = currency.data[0]?.code ?? 'USD'
-  const whole = (v) => formatMoney(Math.round(Number(v) || 0), base).replace(/[.,]00(?=\D*$)/, '')
+  // short amounts, so they fit on a phone: $430,834, and $1.43M from a million (the subtitle names the currency)
+  const money = (v, compact) => new Intl.NumberFormat(undefined, {
+    style: 'currency', currency: base, currencyDisplay: 'narrowSymbol',
+    ...(compact ? { notation: 'compact', maximumFractionDigits: 2 } : { maximumFractionDigits: 0 })
+  }).format(Number(v) || 0)
+  const whole = (v) => money(v, false)
+  const tile = (v) => money(v, Math.abs(Number(v) || 0) >= 1e6)
+  const tick = (v) => money(v, true)
   const rows = stages.data.map((s) => ({ ...s, id: s.stage || 'none', deals: Number(s.deals) || 0, total: Number(s.total) || 0, total_currency: base }))
   const deals = rows.reduce((n, s) => n + s.deals, 0)
   const total = rows.reduce((n, s) => n + s.total, 0)
@@ -32,9 +39,9 @@ export default function DealsReport() {
     <Page title={title} subtitle={`Open deals by stage, as of now, in ${base}`}>
       <Stack gap={12}>
         <Grid columns={3}>
-          <Stat label="Open value" value={whole(total)} hint={unconverted ? `${formatNumber(unconverted)} left out: no exchange rate` : undefined} tone="money" />
+          <Stat label="Open value" value={tile(total)} hint={unconverted ? `${formatNumber(unconverted)} left out: no exchange rate` : undefined} tone="money" />
           <Stat label="Open deals" value={formatNumber(deals)} />
-          <Stat label="Average deal" value={deals ? whole(total / deals) : '--'} />
+          <Stat label="Average deal" value={deals ? tile(total / deals) : '--'} />
         </Grid>
         {!deals ? <Card title="Value by stage"><Empty>No open deals yet.</Empty></Card> : (
           <Grid columns={2}>
@@ -42,9 +49,9 @@ export default function DealsReport() {
               <ResponsiveContainer width="100%" height={Math.max(160, rows.length * 48)}>
                 <BarChart data={rows} layout="vertical" margin={{ left: 0, right: 12 }}>
                   <CartesianGrid strokeDasharray="3 3" horizontal={false} />
-                  <XAxis type="number" fontSize={12} tickFormatter={whole} tickCount={4} />
+                  <XAxis type="number" fontSize={12} tickFormatter={tick} tickCount={4} />
                   <YAxis type="category" dataKey="label" fontSize={12} width={110} />
-                  <Tooltip formatter={(v) => formatMoney(v, base)} />
+                  <Tooltip formatter={whole} />
                   <Bar dataKey="total" name="Total value" fill={chartColors[0]} radius={[0, 4, 4, 0]} isAnimationActive={false} />
                 </BarChart>
               </ResponsiveContainer>
@@ -53,7 +60,7 @@ export default function DealsReport() {
               <Table rows={rows} stickyHeader={false} cards={false} selected={(r) => !!params.stage && r.stage === params.stage}
                 onRowClick={(r) => { if (r.stage) setParams({ stage: r.stage === params.stage ? '' : r.stage }) }}
                 columns={[
-                  { key: 'label', label: 'Stage' },
+                  { key: 'label', label: 'Stage', wrap: true },
                   { key: 'deals', label: 'Deals', align: 'right', format: 'number' },
                   { key: 'total', label: 'Value', align: 'right', render: (r) => whole(r.total) },
                   { key: 'share', label: 'Share', align: 'right', hideOnMobile: true, sortValue: (r) => r.total, render: (r) => (total ? formatPercent(r.total / total) : '--') }
@@ -63,7 +70,7 @@ export default function DealsReport() {
         )}
         <Card title={picked ? `${TOP} biggest deals in ${picked.label}` : `${TOP} biggest open deals`}
           actions={picked ? <Button small onClick={() => setParams({ stage: '' })}>All stages</Button> : undefined}>
-          <Table rows={biggest.data} loading={biggest.loading} error={biggest.error} stickyHeader={false} empty="No open deals here."
+          <Table rows={biggest.data} loading={biggest.loading} error={biggest.error} stickyHeader={false} sortable={false} empty="No open deals here."
             onRowClick={(r) => openRecord('deals', r.id)}
             columns={[
               { key: 'name', label: 'Deal' },

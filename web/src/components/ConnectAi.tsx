@@ -10,9 +10,9 @@ import { useIsMobile } from '../lib/use-mobile';
 import { useSandbox } from '../lib/sandbox';
 import { MCP_URL } from '../pages/ConnectedApps';
 
-// "Connect Claude": a step-by-step guide to adding the CRM's MCP server to an
-// AI assistant. Each assistant is one entry in AI_PROVIDERS (ChatGPT and
-// Gemini come next), with its own steps; the modal around them, the MCP
+// "Connect Claude", "Connect ChatGPT", "Connect Gemini": a step-by-step guide
+// to adding the CRM's MCP server to an AI assistant. Each assistant is one
+// entry in AI_PROVIDERS, with its own steps; the modal around them, the MCP
 // address, the "already connected" check and the "AI access is off" notice
 // are shared. Steps follow the provider's own help pages, linked in `help`:
 // keep them in step when the provider changes its screens.
@@ -24,14 +24,16 @@ interface Plan {
 }
 
 interface AiProvider {
-  id: 'claude';
+  id: 'claude' | 'chatgpt' | 'gemini';
   name: string;
   // matches the app name the assistant registers with the CRM's OAuth
   // server (api/src/oauth.ts), to tell whether this user has connected it
   appName: RegExp;
   help: string;
-  // the one button phones show, instead of the plans and their steps
-  addButton: (url: string, connectorName: string) => ReactNode;
+  // what phones show instead of the address, plans and steps: only a button when
+  // the assistant's link fills everything in, else the button and short steps
+  phone: (url: string, connectorName: string) => ReactNode;
+  // one plan: its steps show without a choice above them
   plans: Plan[];
 }
 
@@ -56,6 +58,55 @@ const addButton = (href: string, label: string) => (
 
 const addToClaude = (url: string, name: string) => addButton(claudeAddLink('https://claude.ai/customize/connectors', url, name), 'Add to Claude');
 
+// ChatGPT and Gemini have no link that fills in the address (checked
+// 2026-12-21), so the button copies it and opens the page to paste it in.
+function CopyAndOpen({ url, href, name }: { url: string; href: string; name: string }) {
+  return (
+    <p className="connect-ai-add">
+      <a className="btn primary" href={href} target="_blank" rel="noreferrer" onClick={() => { navigator.clipboard?.writeText(url).catch(() => undefined); }}>
+        Copy address and open {name} <ExternalLink size={14} aria-hidden />
+      </a>
+    </p>
+  );
+}
+
+// https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt
+const chatgptSteps = (url: string, name: string) => (
+  <>
+    <CopyAndOpen url={url} href="https://chatgpt.com/plugins" name="ChatGPT" />
+    <ol>
+      <li>Click the button above. It copies your CRM's address and opens ChatGPT's plugins page.</li>
+      <li>Click <strong>+</strong>, then <strong>Add custom MCP server</strong>.</li>
+      <li>Name it <strong>{name}</strong> and paste the address into <strong>Server URL</strong>.</li>
+      <li>Choose <strong>OAuth</strong> for authentication, tick <strong>I understand and want to continue</strong> and click <strong>Create as a plugin</strong>.</li>
+      <li>Install the plugin. Sign in to the CRM when it asks, then click <strong>Allow</strong>.</li>
+      <li>In a new chat, type <strong>@</strong> and pick it.</li>
+    </ol>
+    <p className="muted small">
+      Add it on ChatGPT's website: its phone app can't. No <strong>Add custom MCP server</strong>? Your plan may not include it,
+      or, on a work plan, an admin has to add it.
+    </p>
+  </>
+);
+
+// https://support.google.com/gemini/answer/17209137
+const geminiSteps = (url: string) => (
+  <>
+    <CopyAndOpen url={url} href="https://gemini.google.com" name="Gemini" />
+    <ol>
+      <li>Click the button above. It copies your CRM's address and opens Gemini.</li>
+      <li>Open <strong>Settings</strong> &gt; <strong>Connected Apps</strong>. If it isn't there, open <strong>Personal Intelligence</strong> first.</li>
+      <li>Under <strong>Custom apps</strong>, paste the address and click <strong>Next</strong>.</li>
+      <li>Sign in to the CRM when it asks, then click <strong>Allow</strong>.</li>
+      <li>In a chat, type <strong>@</strong> and pick it.</li>
+    </ol>
+    <p className="muted small">
+      Add it on Gemini's website: its phone app can't, but it works there once added. Google offers this to adults in the US,
+      in English, with a personal Google account and History turned on. If you don't see <strong>Custom apps</strong>, your account may not have it yet.
+    </p>
+  </>
+);
+
 const allow = <li>Sign in to the CRM when it asks, then click <strong>Allow</strong>. Leave all the access options on unless you want the AI to have less.</li>;
 
 export const AI_PROVIDERS: AiProvider[] = [
@@ -64,7 +115,7 @@ export const AI_PROVIDERS: AiProvider[] = [
     name: 'Claude',
     appName: /claude/i,
     help: 'https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp',
-    addButton: addToClaude,
+    phone: addToClaude,
     plans: [
       {
         id: 'personal',
@@ -118,8 +169,26 @@ export const AI_PROVIDERS: AiProvider[] = [
         )
       }
     ]
+  },
+  {
+    id: 'chatgpt',
+    name: 'ChatGPT',
+    appName: /chatgpt|openai/i,
+    help: 'https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt',
+    phone: chatgptSteps,
+    plans: [{ id: 'all', label: 'ChatGPT', steps: chatgptSteps }]
+  },
+  {
+    id: 'gemini',
+    name: 'Gemini',
+    appName: /gemini|google/i,
+    help: 'https://support.google.com/gemini/answer/17209137',
+    phone: geminiSteps,
+    plans: [{ id: 'all', label: 'Gemini', steps: geminiSteps }]
   }
 ];
+
+export type AiProviderId = AiProvider['id'];
 
 interface Connection { app_name: string; created_at: string }
 
@@ -160,7 +229,7 @@ export function ConnectAiModal({ providerId, onClose }: { providerId: AiProvider
           <span className="muted small">You connected {connected.app_name} on {friendlyDate(connected.created_at, true)}.</span>
         </p>
       )}
-      {mobile ? provider.addButton(MCP_URL, connectorName) : <>
+      {mobile ? provider.phone(MCP_URL, connectorName) : <>
       <section>
         <p>
           Chat with your CRM in {provider.name}: look up records, update deals, build views and more, in plain English.
@@ -172,12 +241,16 @@ export function ConnectAiModal({ providerId, onClose }: { providerId: AiProvider
         <CopyField value={MCP_URL} label="MCP server address" />
       </section>
       <section>
-        <h3>Which {provider.name} do you use?</h3>
-        <div className="segmented connect-ai-plans" role="group" aria-label={`${provider.name} plan`}>
-          {provider.plans.map((p) => (
-            <button key={p.id} type="button" aria-pressed={p.id === planId} onClick={() => setPlanId(p.id)}>{p.label}</button>
-          ))}
-        </div>
+        {provider.plans.length > 1 ? (
+          <>
+            <h3>Which {provider.name} do you use?</h3>
+            <div className="segmented connect-ai-plans" role="group" aria-label={`${provider.name} plan`}>
+              {provider.plans.map((p) => (
+                <button key={p.id} type="button" aria-pressed={p.id === planId} onClick={() => setPlanId(p.id)}>{p.label}</button>
+              ))}
+            </div>
+          </>
+        ) : <h3>Add it to {provider.name}</h3>}
         {plan.steps(MCP_URL, connectorName)}
         <p className="muted small">
           Screens look different? See {ext(provider.help, `${provider.name}'s help page`)}. You can see and disconnect
@@ -193,13 +266,13 @@ export function ConnectAiModal({ providerId, onClose }: { providerId: AiProvider
 export function ConnectAiButtons() {
   const [open, setOpen] = useState<AiProvider['id'] | null>(null);
   return (
-    <>
+    <div className="connect-ai-buttons">
       {AI_PROVIDERS.map((p) => (
         <button key={p.id} type="button" className="btn primary" onClick={() => setOpen(p.id)}>
           <Sparkles size={14} aria-hidden /> Connect {p.name}
         </button>
       ))}
       {open && <ConnectAiModal providerId={open} onClose={() => setOpen(null)} />}
-    </>
+    </div>
   );
 }

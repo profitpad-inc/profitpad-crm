@@ -10,7 +10,7 @@ import { onRecentChange, recentVisits, type RecentVisit } from '../lib/recent';
 import { scrollToSection } from '../lib/nav';
 import { Loading } from '../components/Loading';
 import { InstallAppCard } from '../components/InstallAppCard';
-import { ConnectAiModal } from '../components/ConnectAi';
+import { AI_PROVIDERS, ConnectAiModal, type AiProviderId } from '../components/ConnectAi';
 import { CopyField, EmptyState } from '../components/settings';
 import { useSandboxKnown } from '../lib/sandbox';
 import '../home.css';
@@ -107,7 +107,7 @@ function useDismissed(key: string): [boolean, () => void] {
 // The public sandbox: things to try, in place of setting up an account that is wiped every week
 function SandboxTryCard() {
   const [dismissed, dismiss] = useDismissed(SANDBOX_TRY_KEY);
-  const [connecting, setConnecting] = useState(false);
+  const [connecting, setConnecting] = useState<AiProviderId | null>(null);
   const { me } = useApp();
   const firstName = me.user?.first_name?.trim() || me.user?.name?.trim().split(/\s+/)[0];
   if (dismissed) return null;
@@ -131,12 +131,17 @@ function SandboxTryCard() {
           <p className="muted">Pick what shows along the bottom of the screen on your phone.</p>
         </li>
         <li>
-          <button type="button" className="home-try-link" onClick={() => setConnecting(true)}>Connect your AI</button>
-          <p className="muted">Look up and update records by chatting with Claude.</p>
+          Connect your AI
+          <p className="muted">Look up and update records by chatting with it.</p>
+          <div className="home-try-ai">
+            {AI_PROVIDERS.map((p) => (
+              <button key={p.id} type="button" className="btn small" onClick={() => setConnecting(p.id)} aria-label={`Connect ${p.name}`}>{p.name}</button>
+            ))}
+          </div>
         </li>
         <li>
           Create a custom report
-          <p className="muted">Once Claude is connected, paste this into a chat:</p>
+          <p className="muted">Once your AI is connected, paste this into a chat:</p>
           <CopyField value={reportPrompt(firstName)} label="Example report prompt" />
         </li>
       </ol>
@@ -144,7 +149,7 @@ function SandboxTryCard() {
         <X size={16} />
       </button>
       {/* on <body>, so it doesn't pick up the card's text styles */}
-      {connecting && createPortal(<ConnectAiModal providerId="claude" onClose={() => setConnecting(false)} />, document.body)}
+      {connecting && createPortal(<ConnectAiModal providerId={connecting} onClose={() => setConnecting(null)} />, document.body)}
     </section>
   );
 }

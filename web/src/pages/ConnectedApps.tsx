@@ -110,8 +110,9 @@ export function ConnectedApps() {
       title="Connected apps"
       description="Apps such as AI assistants can use the CRM as you once you allow them. They see and change only what you can, and only with the access you gave."
     >
-      <SettingsSection title="Connect an AI assistant" description="Chat with the CRM from your AI assistant. The guide walks you through it step by step."
-        actions={<ConnectAiButtons />} />
+      <SettingsSection title="Connect an AI assistant" description="Chat with the CRM from your AI assistant. The guide walks you through it step by step.">
+        <ConnectAiButtons />
+      </SettingsSection>
       <SettingsSection title="MCP server address" description="To connect another MCP client, add this address in the client. It will ask you to sign in and allow access.">
         <CopyField value={MCP_URL} label="MCP server address" />
       </SettingsSection>
