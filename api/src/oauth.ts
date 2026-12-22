@@ -190,6 +190,16 @@ interface ClientMetadata {
 
 const MAX_METADATA_BYTES = 10_000;
 
+// Whether an app can work as a public client (PKCE, no secret), the only kind
+// this server takes. An app may list every method it can use and name one it
+// prefers (ChatGPT: "none" and "private_key_jwt", preferring the second); it
+// then uses one this server's own metadata lists, which is only "none".
+export function canBePublicClient(doc: Record<string, unknown>): boolean {
+  const methods = doc.token_endpoint_auth_methods_supported;
+  if (Array.isArray(methods)) return methods.includes('none');
+  return doc.token_endpoint_auth_method === undefined || doc.token_endpoint_auth_method === 'none';
+}
+
 async function fetchClientMetadata(clientId: string): Promise<ClientMetadata> {
   const url = new URL(clientId);
   if (url.hash || url.username || url.password || url.pathname === '/') {
@@ -236,7 +246,7 @@ async function fetchClientMetadata(clientId: string): Promise<ClientMetadata> {
   if (!Array.isArray(redirects) || redirects.length === 0 || redirects.length > 20 || !redirects.every(validRedirectUri)) {
     throw new OAuthError('invalid_client', 'client metadata document needs 1 to 20 redirect_uris, each https or http://localhost');
   }
-  if (doc.token_endpoint_auth_method !== undefined && doc.token_endpoint_auth_method !== 'none') {
+  if (!canBePublicClient(doc)) {
     throw new OAuthError('invalid_client', 'only public clients (token_endpoint_auth_method "none") are supported');
   }
   if (Array.isArray(doc.grant_types) && !doc.grant_types.includes('authorization_code')) {
