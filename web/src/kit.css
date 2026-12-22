@@ -96,6 +96,9 @@
 .mcp-explainer h3 { font-size: 15px; font-weight: 600; margin: 0 0 6px; }
 .mcp-explainer p { margin: 0 0 8px; line-height: 1.5; }
 .mcp-explainer ol, .mcp-explainer ul { margin: 0 0 8px; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; line-height: 1.5; }
+.copy-states { display: inline-grid; }
+.copy-states > span { grid-area: 1 / 1; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+.copy-states > .off { visibility: hidden; }
 .mcp-explainer .copy-field { margin: 4px 0 8px; }
 .connect-ai .callout { margin-bottom: 14px; }
 .connect-ai-buttons { display: flex; flex-wrap: wrap; gap: 8px; }

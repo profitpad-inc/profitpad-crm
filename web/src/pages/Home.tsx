@@ -27,7 +27,7 @@ import '../home.css';
 
 const WELCOME_KEY = 'pcrm.home.welcomeDismissed';
 const SANDBOX_TRY_KEY = 'pcrm.home.sandboxTryDismissed';
-const reportPrompt = (firstName?: string) => 'In ProfitPad CRM Sandbox, build me a report of open deals by stage, with the total value of each stage and a list of the five biggest deals.' + (firstName ? ` Name it "${firstName}'s Dash".` : '');
+const reportPrompt = (firstName?: string) => 'In ProfitPad CRM Sandbox, build me a report of open deals by stage, with the total value of each stage and a list of the five biggest deals.' + (firstName ? ` Name it "${firstName}'s Dash" and publish it immediately.` : ' Publish it immediately.');
 const TASK_LIMIT = 8;
 const DEAL_LIMIT = 100;
 const DEALS_PER_STAGE = 3;

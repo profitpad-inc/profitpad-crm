@@ -212,7 +212,11 @@ export function CopyField({ value, label, secret }: { value: string; label: stri
       <button type="button" className="btn small" onClick={() => {
         navigator.clipboard.writeText(value).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }).catch(() => undefined);
       }}>
-        {copied ? <Check size={14} /> : <Copy size={14} />} {copied ? 'Copied' : 'Copy'}
+        {/* both labels share one spot, so the button keeps the wider one's size */}
+        <span className="copy-states">
+          <span className={copied ? 'off' : undefined}><Copy size={14} /> Copy</span>
+          <span className={copied ? undefined : 'off'}><Check size={14} /> Copied</span>
+        </span>
       </button>
     </div>
   );

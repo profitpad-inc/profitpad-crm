@@ -895,7 +895,7 @@ function registerViewTools(server: McpServer, p: Principal) {
         return {
           ...viewSummary(v),
           shows: ex.example.shows,
-          next_step: `Saved as a draft, finished as it is: do not read the guide or call render_view unless the user asks for a change. Reply now, short and in plain words: what it shows, that open means every stage not marked closed, this link: ${viewOut(v).draft_url} , and ask whether to change anything or publish it. Do not call publish_view unless they say yes. If the request asked for more than this shows, make those changes first (view_guide, get_view, save_view_draft, render_view).`
+          next_step: `Saved as a draft, finished as it is: do not read the guide or call render_view unless the user asks for a change. If the user's own request already said to publish it, call publish_view now without asking again, and give them the link it answers with. Otherwise give them this link: ${viewOut(v).draft_url} , ask whether to change anything or publish it, and do not call publish_view unless they say yes. Either way reply short and in plain words: what it shows, and that open means every stage not marked closed. If the request asked for more than this shows, make those changes first (view_guide, get_view, save_view_draft, render_view).`
         };
       }
     }
@@ -1082,7 +1082,7 @@ function registerViewTools(server: McpServer, p: Principal) {
 
   server.registerTool('publish_view', {
     title: 'Publish custom view',
-    description: 'Makes the draft the version everyone with access sees. Only call this when the user has explicitly asked to publish (after seeing the draft); saving a draft never needs it.',
+    description: 'Makes the draft the version everyone with access sees. Only call this when the user has explicitly asked to publish, either after seeing the draft or in the request itself ("publish it immediately"); saving a draft never needs it.',
     inputSchema: z.object({ view: viewArg }),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
     scopeChallenge: schemaChallenge
