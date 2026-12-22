@@ -6,6 +6,8 @@ import { CopyField, StatusPill } from './settings';
 import { api } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { friendlyDate } from '../lib/date-format';
+import { useIsMobile } from '../lib/use-mobile';
+import { useSandbox } from '../lib/sandbox';
 import { MCP_URL } from '../pages/ConnectedApps';
 
 // "Connect Claude": a step-by-step guide to adding the CRM's MCP server to an
@@ -18,7 +20,7 @@ import { MCP_URL } from '../pages/ConnectedApps';
 interface Plan {
   id: string;
   label: string;
-  steps: (url: string) => ReactNode;
+  steps: (url: string, connectorName: string) => ReactNode;
 }
 
 interface AiProvider {
@@ -28,6 +30,8 @@ interface AiProvider {
   // server (api/src/oauth.ts), to tell whether this user has connected it
   appName: RegExp;
   help: string;
+  // the one button phones show, instead of the plans and their steps
+  addButton: (url: string, connectorName: string) => ReactNode;
   plans: Plan[];
 }
 
@@ -39,9 +43,8 @@ const ext = (href: string, label: string) => (
 // dialog with the name and address filled in. The user still reviews and
 // confirms there, so it only saves the copy and paste.
 // https://claude.com/docs/connectors/building/directory-vs-custom
-const CONNECTOR_NAME = 'ProfitPad CRM';
-const claudeAddLink = (base: string, url: string) =>
-  `${base}?modal=add-custom-connector&connectorName=${encodeURIComponent(CONNECTOR_NAME)}&connectorUrl=${encodeURIComponent(url)}`;
+const claudeAddLink = (base: string, url: string, name: string) =>
+  `${base}?modal=add-custom-connector&connectorName=${encodeURIComponent(name)}&connectorUrl=${encodeURIComponent(url)}`;
 
 const addButton = (href: string, label: string) => (
   <p className="connect-ai-add">
@@ -51,6 +54,8 @@ const addButton = (href: string, label: string) => (
   </p>
 );
 
+const addToClaude = (url: string, name: string) => addButton(claudeAddLink('https://claude.ai/customize/connectors', url, name), 'Add to Claude');
+
 const allow = <li>Sign in to the CRM when it asks, then click <strong>Allow</strong>. Leave all the access options on unless you want the AI to have less.</li>;
 
 export const AI_PROVIDERS: AiProvider[] = [
@@ -59,13 +64,14 @@ export const AI_PROVIDERS: AiProvider[] = [
     name: 'Claude',
     appName: /claude/i,
     help: 'https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp',
+    addButton: addToClaude,
     plans: [
       {
         id: 'personal',
         label: 'Free, Pro or Max',
-        steps: (url) => (
+        steps: (url, name) => (
           <>
-            {addButton(claudeAddLink('https://claude.ai/customize/connectors', url), 'Add to Claude')}
+            {addToClaude(url, name)}
             <ol>
               <li>Click <strong>Add to Claude</strong>. Claude opens with the name and address already filled in.</li>
               <li>Check them, click <strong>Continue</strong>, keep the sign-in settings Claude detects and click <strong>Add</strong>.</li>
@@ -80,10 +86,10 @@ export const AI_PROVIDERS: AiProvider[] = [
       {
         id: 'team',
         label: 'Team or Enterprise',
-        steps: (url) => (
+        steps: (url, name) => (
           <>
             <p><strong>Your Claude owner adds it once for everyone:</strong></p>
-            {addButton(claudeAddLink('https://claude.ai/admin-settings/connectors', url), 'Add to your Claude organization')}
+            {addButton(claudeAddLink('https://claude.ai/admin-settings/connectors', url, name), 'Add to your Claude organization')}
             <ol>
               <li>Click the button above. Claude opens its organization connector settings with the name and address already filled in.</li>
               <li>Check them, click <strong>Continue</strong>, then <strong>Add</strong>.</li>
@@ -120,6 +126,9 @@ interface Connection { app_name: string; created_at: string }
 export function ConnectAiModal({ providerId, onClose }: { providerId: AiProvider['id']; onClose: () => void }) {
   const { me } = useApp();
   const provider = AI_PROVIDERS.find((p) => p.id === providerId)!;
+  const mobile = useIsMobile();
+  // so the sandbox and a real CRM can sit side by side in the same assistant
+  const connectorName = useSandbox() ? 'ProfitPad CRM Sandbox' : 'ProfitPad CRM';
   const [planId, setPlanId] = useState(provider.plans[0].id);
   const plan = provider.plans.find((p) => p.id === planId)!;
   const [connected, setConnected] = useState<Connection | null>(null);
@@ -134,7 +143,7 @@ export function ConnectAiModal({ providerId, onClose }: { providerId: AiProvider
 
   return (
     <Modal title={`Connect ${provider.name}`} onClose={onClose} className="mcp-explainer connect-ai"
-      footer={<button className="btn primary" onClick={onClose}>Done</button>}>
+      footer={mobile ? undefined : <button className="btn primary" onClick={onClose}>Done</button>}>
       {mcpOff && (
         <div className="callout warn">
           <span>
@@ -151,6 +160,7 @@ export function ConnectAiModal({ providerId, onClose }: { providerId: AiProvider
           <span className="muted small">You connected {connected.app_name} on {friendlyDate(connected.created_at, true)}.</span>
         </p>
       )}
+      {mobile ? provider.addButton(MCP_URL, connectorName) : <>
       <section>
         <p>
           Chat with your CRM in {provider.name}: look up records, update deals, build views and more, in plain English.
@@ -168,12 +178,13 @@ export function ConnectAiModal({ providerId, onClose }: { providerId: AiProvider
             <button key={p.id} type="button" aria-pressed={p.id === planId} onClick={() => setPlanId(p.id)}>{p.label}</button>
           ))}
         </div>
-        {plan.steps(MCP_URL)}
+        {plan.steps(MCP_URL, connectorName)}
         <p className="muted small">
           Screens look different? See {ext(provider.help, `${provider.name}'s help page`)}. You can see and disconnect
           connected apps in <Link to="/settings/connected-apps" onClick={onClose}>Settings &gt; Connected apps</Link>.
         </p>
       </section>
+      </>}
     </Modal>
   );
 }
