@@ -12,7 +12,7 @@ import { Loading } from '../components/Loading';
 import { InstallAppCard } from '../components/InstallAppCard';
 import { ConnectAiModal } from '../components/ConnectAi';
 import { CopyField, EmptyState } from '../components/settings';
-import { loadSandbox } from '../lib/sandbox';
+import { useSandboxKnown } from '../lib/sandbox';
 import '../home.css';
 
 // Home: a place to start the day. The greeting, then cards across the full
@@ -23,7 +23,7 @@ import '../home.css';
 // links, until it is dismissed (remembered in this browser); the public sandbox
 // shows things to try instead (SandboxTryCard). On a phone outside
 // the installed app, a card offers to add the CRM to the home screen
-// (components/InstallAppCard.tsx).
+// (components/InstallAppCard.tsx), except in the sandbox.
 
 const WELCOME_KEY = 'pcrm.home.welcomeDismissed';
 const SANDBOX_TRY_KEY = 'pcrm.home.sandboxTryDismissed';
@@ -45,6 +45,7 @@ export function Home() {
 
   const firstName = me.user?.first_name || me.user?.name?.split(' ')[0];
   const mobile = useIsMobile();
+  const sandbox = useSandboxKnown();
   const today = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
   const mac = /Mac|iPhone|iPad/.test(navigator.platform);
   return (
@@ -57,7 +58,8 @@ export function Home() {
       {!me.is_admin && me.readable_objects.length === 0 && (
         <div className="callout">You don’t have access to anything yet. Ask an admin to give you a role.</div>
       )}
-      {mobile && <InstallAppCard />}
+      {/* never in the sandbox: a demo is not worth a place on the home screen */}
+      {mobile && sandbox === false && <InstallAppCard />}
       {me.user && <WelcomeCard />}
       <div className="home-grid">
         {userId && objectByName.has('tasks') && <TasksCard userId={userId} />}
@@ -86,12 +88,7 @@ function Card({ title, icon, link, children }: { title: string; icon: ReactNode;
 // First day: three things worth doing, dismissible for good (in this browser)
 function WelcomeCard() {
   // nothing until it is known which card belongs here, so the wrong one never flashes
-  const [sandbox, setSandbox] = useState<boolean | null>(null);
-  useEffect(() => {
-    let live = true;
-    void loadSandbox().then((v) => live && setSandbox(v));
-    return () => { live = false; };
-  }, []);
+  const sandbox = useSandboxKnown();
   if (sandbox === null) return null;
   return sandbox ? <SandboxTryCard /> : <GetStartedCard />;
 }

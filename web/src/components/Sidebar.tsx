@@ -2,12 +2,13 @@ import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type 
 import type { LucideProps } from 'lucide-react';
 import { createPortal } from 'react-dom';
 import { Link, useLocation } from 'react-router-dom';
-import { ChevronDown, ChevronRight, Ellipsis, Eye, Folder, Keyboard, LogOut, PanelLeftClose, PanelLeftOpen, Search, Settings as SettingsIcon, Sparkles } from 'lucide-react';
+import { ChevronDown, ChevronRight, Ellipsis, Eye, Folder, Keyboard, LogOut, Moon, PanelLeftClose, PanelLeftOpen, Search, Settings as SettingsIcon, Sparkles, Sun } from 'lucide-react';
 import { useApp } from '../lib/app-context';
 import type { NavItem } from '../lib/api';
 import { MORE_OFF, moreGroups, objectIcon } from '../lib/display';
 import { flatNavLinks, isNavActive, navHolds, navLink } from '../lib/nav';
 import type { ColorMode } from '../lib/theme';
+import { useSandbox } from '../lib/sandbox';
 import { FRESH_TRAIL, useNavPlace } from '../lib/trail';
 import { DEFAULT_VIEW_ICON, ViewIcon } from '../lib/lucide-icons';
 import { onFrameFocus } from '../lib/frame-focus';
@@ -34,7 +35,9 @@ function readExpanded(): boolean {
 // On the rail, More and each section open a flyout beside the sidebar, one at a time.
 type Flyout = { key: string; top: number };
 export function Sidebar({ variant = 'rail' }: { variant?: 'rail' | 'drawer' }) {
-  const { me, nav, navPreview, objectByName, objects, customViews, logo, moreHidden, landing } = useApp();
+  const { me, nav, navPreview, objectByName, objects, customViews, logo, moreHidden, landing, mode, setColorMode } = useApp();
+  const sandbox = useSandbox();
+  const otherMode = mode === 'dark' ? { value: 'light' as const, label: 'Light mode', Icon: Sun } : { value: 'dark' as const, label: 'Dark mode', Icon: Moon };
   // the logo opens the menu's start page (Home when there is none this user can open)
   const startTo = navLink(landing, objectByName, customViews)?.to ?? '/';
   const moreObjects = objects.map((o) => o.api_name).filter((o) => !moreHidden.includes(o));
@@ -157,6 +160,13 @@ export function Sidebar({ variant = 'rail' }: { variant?: 'rail' | 'drawer' }) {
         </div>
         <div className="sidebar-bottom">
           {me.user && <MentionsButton expanded={expanded} sheet={drawer} />}
+          {/* the sandbox: one click between light and dark; elsewhere it is in the account menu */}
+          {sandbox && (
+            <button className="nav-item" onClick={() => setColorMode(otherMode.value)} title={expanded ? undefined : otherMode.label} aria-label={otherMode.label}>
+              <otherMode.Icon size={18} strokeWidth={1.75} />
+              {expanded && <span>{otherMode.label}</span>}
+            </button>
+          )}
           {!drawer && (
             <button className="nav-item" onClick={() => setExpanded((v) => !v)} title={expanded ? 'Collapse' : 'Expand'}>
               {expanded ? <PanelLeftClose size={18} strokeWidth={1.75} /> : <PanelLeftOpen size={18} strokeWidth={1.75} />}

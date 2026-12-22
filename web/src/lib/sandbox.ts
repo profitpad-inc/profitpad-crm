@@ -15,8 +15,9 @@ export const loadSandbox = (): Promise<boolean> => {
   return loaded;
 };
 
-export function useSandbox(): boolean {
-  const [on, setOn] = useState(false);
+// null until it is known, for places that would otherwise flash the wrong thing
+export function useSandboxKnown(): boolean | null {
+  const [on, setOn] = useState<boolean | null>(null);
   useEffect(() => {
     let live = true;
     loadSandbox().then((v) => live && setOn(v));
@@ -24,6 +25,8 @@ export function useSandbox(): boolean {
   }, []);
   return on;
 }
+
+export const useSandbox = (): boolean => useSandboxKnown() === true;
 
 // Shown beside a control that is greyed out in the sandbox
 export const SANDBOX_LOCKED = 'Locked in the sandbox.';
