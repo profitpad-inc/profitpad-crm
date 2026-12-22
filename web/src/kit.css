@@ -104,5 +104,10 @@
 .connect-ai .connect-ai-add { margin: 0 0 14px; }
 .connect-ai-add .btn { white-space: nowrap; }
 .connect-ai-plans button { white-space: normal; line-height: 1.25; text-align: center; }
+/* phones: the three plan names do not fit side by side, so one per row, each on one line */
+@media (max-width: 767px) {
+  .connect-ai-plans { grid-auto-flow: row; grid-auto-columns: auto; }
+  .connect-ai-plans button { white-space: nowrap; height: 30px; }
+}
 .connect-ai a { white-space: nowrap; }
 .connect-ai a svg { vertical-align: -1px; }
