@@ -27,7 +27,7 @@ import '../home.css';
 
 const WELCOME_KEY = 'pcrm.home.welcomeDismissed';
 const SANDBOX_TRY_KEY = 'pcrm.home.sandboxTryDismissed';
-const REPORT_PROMPT = 'In ProfitPad CRM, build me a report of open deals by stage, with the total value of each stage and a list of the five biggest deals.';
+const reportPrompt = (firstName?: string) => 'In ProfitPad CRM Sandbox, build me a report of open deals by stage, with the total value of each stage and a list of the five biggest deals.' + (firstName ? ` Name it "${firstName}'s Dash".` : '');
 const TASK_LIMIT = 8;
 const DEAL_LIMIT = 100;
 const DEALS_PER_STAGE = 3;
@@ -108,6 +108,8 @@ function useDismissed(key: string): [boolean, () => void] {
 function SandboxTryCard() {
   const [dismissed, dismiss] = useDismissed(SANDBOX_TRY_KEY);
   const [connecting, setConnecting] = useState(false);
+  const { me } = useApp();
+  const firstName = me.user?.first_name?.trim() || me.user?.name?.trim().split(/\s+/)[0];
   if (dismissed) return null;
   return (
     <section className="home-welcome home-try" aria-label="Take it for a spin">
@@ -135,7 +137,7 @@ function SandboxTryCard() {
         <li>
           Create a custom report
           <p className="muted">Once Claude is connected, paste this into a chat:</p>
-          <CopyField value={REPORT_PROMPT} label="Example report prompt" />
+          <CopyField value={reportPrompt(firstName)} label="Example report prompt" />
         </li>
       </ol>
       <button type="button" className="icon-btn home-welcome-close" onClick={dismiss} aria-label="Dismiss things to try" title="Dismiss">

@@ -1,0 +1,11 @@
+{
+  "stages": "select coalesce(s.api_value, d.stage, '') as stage, coalesce(s.label, d.label, 'No stage') as label, coalesce(d.deals, 0) as deals, coalesce(d.total, 0) as total, coalesce(d.unconverted, 0) as unconverted from (select api_value, label, display_order from property_options where object_type_id = 'pc_0012' and property = 'stage' and record_status = 'active' and not coalesce(is_closed, false)) s full join (select d.stage, max(d.stage__label) as label, count(*) as deals, sum(d.amount_base) as total, count(*) filter (where d.amount is not null and d.amount_base is null) as unconverted from deals d left join property_options o on o.object_type_id = 'pc_0012' and o.property = 'stage' and o.api_value = d.stage where not coalesce(o.is_closed, false) group by d.stage) d on d.stage = s.api_value order by s.display_order nulls last, 2",
+  "base": "select code from currencies where is_base limit 1",
+  "biggest": {
+    "sql": "select d.pc_0012_id as id, d.name, coalesce(d.stage__label, 'No stage') as stage_label, d.amount, d.currency as amount_currency, d.close_date, d.owner__label as owner_name, (select c.name from associations a join companies c on c.pc_0011_id = a.other_record_id where a.object = 'deals' and a.other_object = 'companies' and a.record_id = d.pc_0012_id order by c.name limit 1) as company from deals d left join property_options o on o.object_type_id = 'pc_0012' and o.property = 'stage' and o.api_value = d.stage where not coalesce(o.is_closed, false) and (:stage is null or d.stage = :stage) order by d.amount_base desc nulls last, d.name limit :top",
+    "params": {
+      "stage": "text",
+      "top": "number"
+    }
+  }
+}

@@ -98,7 +98,7 @@ const OVERVIEW = `# Custom views
 A custom view is a page in the CRM built from React (TSX) plus named, read-only SQL queries. It lives in the database (object "views"), so creating or changing one needs no deploy. People open it at /view/#<slug>; admins see every view and its code under /objects/views.
 
 ## How to build one
-1. Read the other topics you need: runtime, ui_kit, styling, design (how to lay out a good view, and the review before handing it over), sql (always), schema (the data), examples (a short list of finished views: record page, object table, landing page workspace, kanban board, markdown generator, scored form, dashboard; copy the closest one rather than starting from nothing).
+1. Read the other topics you need: runtime, ui_kit, styling, design (how to lay out a good view, and the review before handing it over), sql (always), schema (the data), examples (a short list of finished views: open deals report, record page, object table, landing page workspace, kanban board, markdown generator, scored form, dashboard; copy the closest one rather than starting from nothing).
 2. Look at existing views with list_views and get_view; match their structure and look.
 3. Learn the data: view_guide topic "schema" (optionally for one object), or describe_object.
 4. Write and test each query with try_view_query until it returns what you expect.

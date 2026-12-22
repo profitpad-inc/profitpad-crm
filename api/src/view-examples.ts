@@ -26,9 +26,17 @@ export interface ViewExample {
   file: string;
   // how to adapt it; returned with the code
   adapt: string;
+  // finished as it is on any CRM: an unchanged copy needs no guide and no
+  // render_view first (create_view's next_step in mcp.ts)
+  ready?: boolean;
 }
 
 export const VIEW_EXAMPLES: ViewExample[] = [
+  {
+    key: 'deals_report', name: 'Open deals by stage (report)', dir: 'templates', file: 'deals-report', ready: true,
+    shows: 'Open deals by stage: value, count and average tiles, a bar chart and table of each stage\'s total, and the five biggest deals. Ready to use unchanged.',
+    adapt: 'Works on any CRM as it is. TOP at the top is how many of the biggest deals show; the three queries hold the rest.'
+  },
   {
     key: 'record_page', name: 'Record page (contact)', dir: 'templates', file: 'record-page',
     shows: 'The CRM\'s own record page as a view: left column with avatar, quick actions (call, email, note, task) and an "About" card whose fields edit in place; middle tabs Activity, Calls, Emails, Notes, Tasks, Changes; right column association cards with counts. Start here for "the contact page but with another tab" requests.',

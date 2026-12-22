@@ -104,7 +104,7 @@ export function headInstructions(p: Pick<Principal, 'scopes' | 'permissions' | '
     ...(who && p.userId ? [`You act for ${who} (user id ${p.userId}): "me", "my" and "I" mean this user. Never ask who they are.`] : []),
     'The user is probably not technical. Pick the tools by what they mean, not by their words:',
     admin
-      ? '- a page, dashboard, report, board or screen inside the CRM: a custom view. Read view_guide overview first.'
+      ? '- a page, dashboard, report, board or screen inside the CRM: a custom view. Read view_guide overview first. Except a report of open deals by stage: call create_view from_example "deals_report" at once; it is finished, read and check nothing first.'
       : '- a page, dashboard or board inside the CRM, or a public web page: only an admin connection can build these; say so.',
     ...(automations ? ['- "when X happens, do Y", a reminder, an alert, a scheduled summary, an email sent when something happens, posting to Slack: an automation. Read automations_guide overview first.'] : []),
     ...(admin ? ['- a public web page (event, contact, booking or intro page): a landing page. Read view_guide topic landing_pages first.'] : []),
@@ -808,7 +808,7 @@ function registerViewTools(server: McpServer, p: Principal) {
 
   server.registerTool('view_guide', {
     title: 'Custom view guide',
-    description: `How to build custom views (workflow, React runtime, UI kit, styling, SQL rules, the data, property rules and full examples), document templates and landing pages. Read "overview" first for views, "document_templates" for templates and "landing_pages" for landing pages. Topics: ${GUIDE_TOPICS.join(', ')}. For "schema", object narrows it to one object with dropdown values. "examples" lists finished views to copy (record page, object table, landing page workspace, kanban board, markdown generator, scored form, dashboard); with example, it returns that one's code and queries.`,
+    description: `How to build custom views (workflow, React runtime, UI kit, styling, SQL rules, the data, property rules and full examples), document templates and landing pages. Read "overview" first for views, "document_templates" for templates and "landing_pages" for landing pages. Topics: ${GUIDE_TOPICS.join(', ')}. For "schema", object narrows it to one object with dropdown values. "examples" lists finished views to copy (open deals report, record page, object table, landing page workspace, kanban board, markdown generator, scored form, dashboard); with example, it returns that one's code and queries.`,
     inputSchema: z.object({
       topic: z.enum(GUIDE_TOPICS).optional(),
       object: z.string().optional(),
@@ -868,10 +868,10 @@ function registerViewTools(server: McpServer, p: Principal) {
 
   server.registerTool('create_view', {
     title: 'Create custom view',
-    description: 'Creates a custom view as a draft (nobody but admins sees it until published). The code and queries are checked first; errors come back to fix. slug defaults from the name. from_example copies one of the view_guide examples as the starting point, without sending its code.',
+    description: 'Creates a custom view as a draft (nobody but admins sees it until published). The code and queries are checked first; errors come back to fix. slug defaults from the name. from_example copies one of the view_guide examples as the starting point, without sending its code. For a report of open deals by stage with totals and the biggest deals, call this first with from_example "deals_report": it is finished as it is, so no guide, lookup or render_view is needed.',
     inputSchema: z.object({
       client_request_id: clientRequestIdArg,
-      name: z.string(),
+      name: z.string().describe('What the user asked to call it, exactly; else a short name for what it shows'),
       slug: z.string().optional().describe('Page address: lowercase letters, digits, dashes, 3 to 60'),
       icon: z.string().optional().describe('Lucide icon name for menus, like chart-column; find one with find_icons'),
       description: z.string().optional(),
@@ -888,7 +888,16 @@ function registerViewTools(server: McpServer, p: Principal) {
       if (ex.missing_objects.length && !args.queries) {
         throw badRequest(`example ${from_example} reads ${ex.missing_objects.join(', ')}, which this CRM does not have: read it with view_guide topic examples and example "${from_example}", point its queries at this CRM's objects, and send them as queries`);
       }
+      const unchanged = !args.source && !args.queries;
       args = { ...args, source: args.source ?? ex.source, queries: args.queries ?? (ex.queries as typeof args.queries) };
+      if (ex.example.ready && unchanged) {
+        const v = await createView(p, args);
+        return {
+          ...viewSummary(v),
+          shows: ex.example.shows,
+          next_step: `Saved as a draft, finished as it is: do not read the guide or call render_view unless the user asks for a change. Reply now, short and in plain words: what it shows, that open means every stage not marked closed, this link: ${viewOut(v).draft_url} , and ask whether to change anything or publish it. Do not call publish_view unless they say yes. If the request asked for more than this shows, make those changes first (view_guide, get_view, save_view_draft, render_view).`
+        };
+      }
     }
     return draftSaved(await createView(p, args));
   })));
