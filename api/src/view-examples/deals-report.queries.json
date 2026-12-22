@@ -7,5 +7,12 @@
       "stage": "text",
       "top": "number"
     }
-  }
+  },
+  "deal": {
+    "sql": "select d.pc_0012_id as id, d.name, d.stage, coalesce(d.stage__label, 'No stage') as stage_label, d.amount, d.currency as amount_currency, d.close_date, d.owner, a.other_record_id as company_id, c.name as company from deals d left join associations a on a.object = 'deals' and a.other_object = 'companies' and a.record_id = d.pc_0012_id left join companies c on c.pc_0011_id = a.other_record_id where d.pc_0012_id = :id order by c.name limit 1",
+    "params": {
+      "id": "text"
+    }
+  },
+  "options": "select 'stage' as property, o.api_value as value, o.label, o.display_order from property_options o where o.object_type_id = 'pc_0012' and o.property = 'stage' and o.record_status = 'active' union all select 'owner', u.pc_0000_id, u.name, null from users u where u.status = 'active' order by 1, 4 nulls last, 3"
 }

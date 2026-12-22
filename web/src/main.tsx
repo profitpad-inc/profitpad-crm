@@ -1,6 +1,6 @@
-import { StrictMode, useCallback, useEffect, useState } from 'react';
+import { StrictMode, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { BrowserRouter, Link, Navigate, Outlet, Route, Routes } from 'react-router-dom';
+import { BrowserRouter, Link, Navigate, Outlet, Route, Routes, useLocation } from 'react-router-dom';
 import '@fontsource/inter/400.css';
 import '@fontsource/inter/500.css';
 import '@fontsource/inter/600.css';
@@ -45,6 +45,11 @@ import { EmptyState } from './components/settings';
 // (beside the sidebar) that cannot be closed.
 function Layout() {
   const mobile = useIsMobile();
+  // every page scrolls in this one element, so another page would open as far down as the last one was;
+  // tabs and filters only change the search (?tab=), and keep their place
+  const mainRef = useRef<HTMLElement>(null);
+  const { pathname } = useLocation();
+  useLayoutEffect(() => { mainRef.current?.scrollTo({ top: 0, left: 0 }); }, [pathname]);
   return (
     <TrailProvider>
       <div className={`app${mobile ? ' mobile' : ''}`}>
@@ -56,7 +61,7 @@ function Layout() {
           <IdleSignOut />
           <UnsavedGuard />
           <Crumbs mobile={mobile} />
-          <main className="main">
+          <main className="main" ref={mainRef}>
             <Outlet />
           </main>
         </div>

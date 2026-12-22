@@ -34,8 +34,8 @@ export interface ViewExample {
 export const VIEW_EXAMPLES: ViewExample[] = [
   {
     key: 'deals_report', name: 'Open deals by stage (report)', dir: 'templates', file: 'deals-report', ready: true,
-    shows: 'Open deals by stage: value, count and average tiles, a bar chart and table of each stage\'s total, and the five biggest deals. Ready to use unchanged.',
-    adapt: 'Works on any CRM as it is. TOP at the top is how many of the biggest deals show; the three queries hold the rest.'
+    shows: 'Open deals by stage: value, count and average tiles, a bar chart and table of each stage\'s total, and the five biggest deals; a click opens a deal in a side panel to read or edit. Ready to use unchanged.',
+    adapt: 'Works on any CRM as it is. TOP at the top is how many of the biggest deals show; the queries hold the rest; DealPanel is the side panel.'
   },
   {
     key: 'record_page', name: 'Record page (contact)', dir: 'templates', file: 'record-page',
