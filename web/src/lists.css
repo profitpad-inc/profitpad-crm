@@ -153,6 +153,7 @@
 .list-members-bar .table-columns,
 .list-members-bar > .btn.small { height: 32px; padding: 0 12px; font-size: inherit; }
 .list-members-bar > .btn.small svg { width: 16px; height: 16px; }
+@media (max-width: 767px) { .list-members-bar .table-more { width: 30px; height: 30px; padding: 0; justify-content: center; } }
 
 /* Refresh now on a static list: keep the records added by hand, or start over */
 .list-fill-choices { display: flex; flex-direction: column; gap: 10px; }

@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { Archive, ChevronLeft, Columns3, Plus, RefreshCw, RotateCcw, Search, Trash2, UserMinus, UserPlus, X } from 'lucide-react';
+import { Archive, ChevronLeft, Columns3, EllipsisVertical, Plus, RefreshCw, RotateCcw, Search, Trash2, UserMinus, UserPlus, X } from 'lucide-react';
 import { api, getSchema, type AssociationLabel, type Column as AnyColumn, type CrmRecord, type ObjectDef, type SearchResult, type View } from '../lib/api';
 import { useApp } from '../lib/app-context';
+import { useIsMobile } from '../lib/use-mobile';
 import { displayName, displayValue, initials, objectIcon } from '../lib/display';
 import {
   MAX_LIST_CONDITIONS, MAX_LIST_GROUPS, campaignActivityFields, compareKey, definitionGroups, describeFilter, fieldsFromSchema, filterKey, fromSearchDefinition,
@@ -14,7 +15,7 @@ import { CodeBlock } from '../components/CodeBlock';
 import { Loading } from '../components/Loading';
 import { Select } from '../components/Select';
 import { confirmDialog } from '../components/confirm';
-import { Modal } from '../components/ui';
+import { Menu, Modal } from '../components/ui';
 import { EmptyValue } from '../components/settings';
 import { friendlyDate } from '../lib/date-format';
 import { REFRESH_OPTIONS } from '../components/ListDialogs';
@@ -478,6 +479,7 @@ function MembersTab({ record, schema, dynamic, archived, waiting, onChanged }: {
   record: CrmRecord; schema: ObjectDef; dynamic: boolean; archived: boolean; waiting: boolean; onChanged: (r: CrmRecord) => void;
 }) {
   const { toast, objectByName } = useApp();
+  const isMobile = useIsMobile();
   // the columns: the list's own (member_columns), else the object's first
   // table view's; Name always comes first. Properties, or associated records
   // of another object ("Associated deals"), as in the object tables.
@@ -606,7 +608,21 @@ function MembersTab({ record, schema, dynamic, archived, waiting, onChanged }: {
         <span className="list-bar-gap" />
         {editable && picked.size > 0 && <button className="btn small danger-text" onClick={remove}><Trash2 size={14} aria-hidden /> Remove {picked.size}</button>}
         {editable && !adding && <button className="btn small" onClick={() => setAdding(true)}><Plus size={14} aria-hidden /> Add {plural}</button>}
-        {!archived && <button className="btn table-columns" onClick={() => setPicking(true)} disabled={!columns}><Columns3 size={16} aria-hidden /> Edit columns</button>}
+        {/* phones: in the three dots menu, as on the object tables */}
+        {!archived && (isMobile ? (
+          <Menu
+            align="right"
+            trigger={(toggle) => (
+              <button className="btn icon-only table-more" onClick={toggle} aria-label="More options">
+                <EllipsisVertical size={16} aria-hidden />
+              </button>
+            )}
+          >
+            {(close) => <button onClick={() => { close(); setPicking(true); }} disabled={!columns}><Columns3 size={15} aria-hidden /> Edit columns</button>}
+          </Menu>
+        ) : (
+          <button className="btn table-columns" onClick={() => setPicking(true)} disabled={!columns}><Columns3 size={16} aria-hidden /> Edit columns</button>
+        ))}
       </div>
       {picking && columns && (
         <ColumnPicker schema={schema} labels={labels}

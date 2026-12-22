@@ -1081,7 +1081,7 @@ function ObjectTableFor({ object }: { object: string }) {
   const singular = schema.label_singular.toLowerCase();
 
   // the table's 3-dot menu: switches between the active records and the archived ones
-  // (?status=archived); the user prefers this to a labelled toggle
+  // (?status=archived); the user prefers this to a labelled toggle. On phones it also holds Edit columns.
   const binToggle = (
     <Menu
       align="right"
@@ -1092,10 +1092,13 @@ function ObjectTableFor({ object }: { object: string }) {
       )}
     >
       {(close) => (
-        <button onClick={() => { close(); showArchived(!archived); }}>
-          {archived ? <RotateCcw size={15} /> : <Archive size={15} />}
-          {archived ? `View active ${plural}` : `View archived ${plural} only`}
-        </button>
+        <>
+          {isMobile && <button onClick={() => { close(); setShowColumns(true); }}><Columns3 size={15} /> Edit columns</button>}
+          <button onClick={() => { close(); showArchived(!archived); }}>
+            {archived ? <RotateCcw size={15} /> : <Archive size={15} />}
+            {archived ? `View active ${plural}` : `View archived ${plural} only`}
+          </button>
+        </>
       )}
     </Menu>
   );
@@ -1402,9 +1405,6 @@ function ObjectTableFor({ object }: { object: string }) {
                   </>
                 )}
               </Menu>
-              <button className="btn icon-only" onClick={() => setShowColumns(true)} aria-label="Edit columns">
-                <Columns3 size={16} />
-              </button>
               {binToggle}
             </div>
           ) : (

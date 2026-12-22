@@ -42,17 +42,19 @@ export const DEFAULT_DARK_THEME: Theme = {
 };
 
 // Light or dark: each person's own choice, kept in this browser. 'system' follows the device.
+// Until they choose, phones and tablets follow the device and computers use light.
 export type ColorMode = 'light' | 'dark' | 'system';
 export type Mode = 'light' | 'dark';
 const MODE_KEY = 'pc.color_mode';
 const DARK_QUERY = '(prefers-color-scheme: dark)';
+const TOUCH_QUERY = '(pointer: coarse)';
 
 export function getColorMode(): ColorMode {
   try {
     const v = localStorage.getItem(MODE_KEY);
     if (v === 'light' || v === 'dark' || v === 'system') return v;
   } catch { /* storage blocked */ }
-  return 'light';
+  return window.matchMedia(TOUCH_QUERY).matches ? 'system' : 'light';
 }
 
 export function saveColorMode(mode: ColorMode): void {
