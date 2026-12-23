@@ -5,7 +5,7 @@
   position: absolute; inset: 0; box-sizing: border-box; padding: var(--photo-gap); display: grid; place-items: center;
   touch-action: none; user-select: none;
 }
-.photo-stage img { display: block; height: auto; will-change: transform; }
+.photo-stage :is(img, video) { display: block; height: auto; will-change: transform; }
 .photo-close {
   position: absolute; top: calc(12px + env(safe-area-inset-top)); left: calc(12px + env(safe-area-inset-left));
   display: grid; place-items: center; width: 36px; height: 36px; padding: 0;

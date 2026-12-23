@@ -8,7 +8,8 @@ import { toMp4 } from '../video-convert.js';
 import { gifInfo, loopGif, shrinkGif, toJpeg } from '../image-convert.js';
 import { getObject } from '../registry.js';
 import { requireVendor } from '../strict-mode.js';
-import { contactsToText, contactThread, convertedType, handleInbound, handleStatus, MAX_MEDIA_BYTES, messageMedia, saveHistory, sendText } from './send.js';
+import { contactsToText, contactThread, convertedType, handleInbound, handleStatus, messageMedia, saveHistory, sendText } from './send.js';
+import { saveMediaSoon } from './save-media.js';
 import { cancelScheduled, changeScheduled, scheduledFor, scheduleText, sendScheduledNow } from './scheduled.js';
 import { accountOf, connectNumber, INBOUND_PATH, loadSmsSettings, saveSmsSettings, settingsOutWithStatus, smsBaseUrl, STATUS_PATH } from './settings.js';
 import { fetchMedia, signatureOk } from './twilio.js';
@@ -26,6 +27,9 @@ import { fetchMedia, signatureOk } from './twilio.js';
 const EMPTY_TWIML = '<?xml version="1.0" encoding="UTF-8"?><Response></Response>';
 // what opens in the browser; the rest downloads
 const INLINE = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/ogg', 'audio/webm', 'audio/aac', 'audio/3gpp', 'video/mp4', 'video/webm']);
+
+// one that came in and was saved: 20 MB from Twilio, or 40 MB as an MP4 (video-convert.ts)
+const MAX_SAVED_BYTES = 41 * 1024 * 1024;
 
 // One range of a file ("bytes=0-1"): Safari plays sound and video only from a server
 // that answers these. Null: send it whole. 'bad': past its end.
@@ -129,7 +133,7 @@ export async function smsRoutes(app: FastifyInstance) {
     if (!media) throw notFound('This attachment was not found.');
     let bytes: Buffer | null = null;
     let type = media.content_type;
-    if (media.file_id !== undefined) bytes = await sentMedia(req.principal!, media.file_id, MAX_MEDIA_BYTES);
+    if (media.file_id !== undefined) bytes = await sentMedia(req.principal!, media.file_id, MAX_SAVED_BYTES);
     else {
       const account = accountOf(await loadSmsSettings());
       if (account) {
@@ -192,7 +196,8 @@ export async function smsRoutes(app: FastifyInstance) {
   });
 
   app.post(INBOUND_PATH, { bodyLimit: 64 * 1024 }, async (req, reply) => {
-    await handleInbound(await signedParams(req));
+    const params = await signedParams(req);
+    if ((await handleInbound(params)) && Number(params.NumMedia) > 0) saveMediaSoon();
     return reply.type('text/xml; charset=utf-8').send(EMPTY_TWIML);
   });
 

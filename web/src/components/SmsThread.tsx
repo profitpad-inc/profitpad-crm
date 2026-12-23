@@ -18,6 +18,7 @@ import { Loading } from './Loading';
 import { EmojiPicker } from './EmojiPicker';
 import { PhotoViewer } from './PhotoViewer';
 import { SmsAddNumber } from './SmsAddNumber';
+import { SmsVideo } from './SmsVideo';
 import { type ScheduledText, SendAt, SmsScheduled } from './SmsScheduled';
 import { laterOk, localStamp } from '../lib/send-later';
 import { Select } from './Select';
@@ -158,11 +159,8 @@ export function Media({ message, onLoad, mine, sending }: { message: { id: strin
         // the API gives a phone's 3GPP and QuickTime videos as MP4
         const video = /^video\//i.test(m.content_type) && !broken.has(m.index);
         if (video) {
-          return (
-            // from just after its start: an iPhone shows no first frame otherwise
-            <video key={m.index} className="sms-video" src={`${url}#t=0.001`} controls playsInline preload="metadata" aria-label="Video in this text"
-              onLoadedMetadata={onLoad} onError={() => setBroken((s) => new Set(s).add(m.index))} />
-          );
+          // an address of its own: a browser may have kept the original, which does not play
+          return <SmsVideo key={m.index} src={`${url}?as=mp4`} onLoad={onLoad} onError={() => setBroken((x) => new Set(x).add(m.index))} />;
         }
         const image = /^image\/(jpe?g|png|gif|webp)$/i.test(m.content_type) && !broken.has(m.index);
         return image ? (

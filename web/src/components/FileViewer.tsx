@@ -3,6 +3,8 @@ import { createPortal } from 'react-dom';
 import { Download, ExternalLink, File as FileIcon, FileArchive, FileAudio, FileCode, FileImage, FileSpreadsheet, FileText, FileVideo, Presentation, X } from 'lucide-react';
 import { fileInfo, fileLink, formatBytes, openFile, type FileInfo } from '../lib/files';
 import { Loading } from './Loading';
+import { VoiceNote } from './VoiceNote';
+import './sms-thread.css'; // the wave player's look
 import { useIsMobile } from '../lib/use-mobile';
 import { useLockPageScroll } from '../lib/pin-editor';
 import { CodeBlock } from './CodeBlock';
@@ -15,6 +17,9 @@ const PdfPages = lazy(() => import('./PdfPages'));
 const IMAGE = /^image\/(png|jpeg|gif|webp|avif)$/;
 const TEXT_PREVIEW_BYTES = 64 * 1024;
 const TEXT_SHOW_ALL_BYTES = 1024 * 1024;
+// The wave is drawn from the whole sound, read into memory: a longer recording
+// gets the browser's own player
+const WAVE_BYTES = 5 * 1024 * 1024;
 
 type Kind = 'image' | 'video' | 'audio' | 'pdf' | 'text' | 'other';
 
@@ -110,7 +115,9 @@ export function FileViewer({ fileId, onClose }: { fileId: string; onClose?: () =
         {ready && url && kind === 'audio' && (
           <div className="file-stage-audio">
             <span className="file-stage-icon"><FileAudio size={44} strokeWidth={1.25} /></span>
-            <audio src={url} controls preload="metadata" onError={() => setFailed('This audio cannot play in the browser.')} />
+            {file.size_bytes !== null && file.size_bytes <= WAVE_BYTES
+              ? <VoiceNote src={url} label={name} onError={() => setFailed('This audio cannot play in the browser.')} />
+              : <audio src={url} controls preload="metadata" onError={() => setFailed('This audio cannot play in the browser.')} />}
           </div>
         )}
         {ready && url && kind === 'pdf' && (

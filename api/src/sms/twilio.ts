@@ -199,22 +199,30 @@ export async function mediaStream(a: TwilioAccount, url: string): Promise<AsyncI
   return res.body as unknown as AsyncIterable<Uint8Array>;
 }
 
+// why: gone or too_big, when asking again would not help
+export class MediaError extends ApiError {
+  constructor(public why: 'gone' | 'too_big' | null) {
+    super(502, 'Twilio did not return this attachment.', 'twilio_unreachable');
+  }
+}
+
 export async function fetchMedia(a: TwilioAccount, url: string): Promise<Buffer> {
   if (!isTwilioMedia(url)) throw new ApiError(404, 'This attachment cannot be opened.', 'not_found');
   let bytes: Buffer;
   try {
     const res = await fetch(url, { headers: { authorization: authHeader(a) }, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (res.status === 404 || res.status === 410) throw new MediaError('gone');
     if (!res.ok || !res.body) throw new Error(`status ${res.status}`);
     const chunks: Uint8Array[] = [];
     let size = 0;
     for await (const c of res.body as unknown as AsyncIterable<Uint8Array>) {
       size += c.length;
-      if (size > MAX_MEDIA_BYTES) throw new Error('too big');
+      if (size > MAX_MEDIA_BYTES) throw new MediaError('too_big');
       chunks.push(c);
     }
     bytes = Buffer.concat(chunks);
-  } catch {
-    throw new ApiError(502, 'Twilio did not return this attachment.', 'twilio_unreachable');
+  } catch (err) {
+    throw err instanceof MediaError ? err : new MediaError(null);
   }
   return bytes;
 }

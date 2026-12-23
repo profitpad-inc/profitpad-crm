@@ -41,7 +41,7 @@ export function SmsConversation({ texts, contactName, timeOf, onOpen, onOpenStar
   // playing a voice note or a video, opening a picture or a link is not opening the tab
   const open = (id: string) => (e: MouseEvent) => {
     e.stopPropagation(); // the whole entry opens the tab too
-    if (!(e.target as Element).closest('a, button, video, .voice-note') && !window.getSelection()?.toString()) onOpen(id);
+    if (!(e.target as Element).closest('a, button, .voice-note') && !window.getSelection()?.toString()) onOpen(id);
   };
   return (
     <div className="sms-conversation">

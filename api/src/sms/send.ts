@@ -34,12 +34,13 @@ export interface SmsMessage {
   sent_at: string;
   delivered_at: string | null;
   sender: { id: string; name: string | null } | null;
-  // file_id: the CRM file of a picture or voice note that was sent
+  // file_id: its CRM file, for one that was sent or is saved
   media: { index: number; content_type: string; file_id?: string }[];
 }
 
-// url: at Twilio (incoming). file_id: a CRM file (sent from here)
-export type StoredMedia = { content_type: string } & ({ url: string; file_id?: undefined } | { file_id: string; url?: undefined });
+// url: at Twilio (incoming). file_id: a CRM file (sent from here, or an
+// incoming one once it is saved, save-media.ts). unsaved: why it could not be
+export type StoredMedia = { content_type: string } & ({ url: string; file_id?: undefined; unsaved?: 'gone' | 'too_big' } | { file_id: string; url?: string; unsaved?: undefined });
 export function mediaOf(raw: unknown): StoredMedia[] {
   if (typeof raw !== 'string' || !raw) return [];
   try {

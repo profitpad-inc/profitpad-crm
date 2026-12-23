@@ -8,7 +8,8 @@ import './photo-viewer.css';
 // A text's picture over the whole screen, as in Messages: it grows out of its
 // bubble and goes back into it. It closes with the X, Escape, a tap beside it,
 // or by dragging it up or down, when it follows the finger. Two fingers or a
-// double tap zoom in.
+// double tap zoom in. A video plays there with the browser's own controls, so
+// drags and taps on it are left to those.
 
 const OPEN_MS = 340;
 const CLOSE_MS = 280;
@@ -21,12 +22,14 @@ const css = (v: View) => `translate(${v.x}px, ${v.y}px) scale(${v.s})`;
 const WHOLE = 'inset(0px 0px round 0px)';
 const calm = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
-// thumb: the picture in its bubble
-export function PhotoViewer({ src, thumb, onClose }: { src: string; thumb: HTMLImageElement; onClose: () => void }) {
+export interface ViewedVideo { width: number; height: number; poster?: string }
+
+// thumb: the picture in its bubble. video: src is a video of this size, and thumb its bubble
+export function PhotoViewer({ src, thumb, video, onClose }: { src: string; onClose: () => void } & ({ thumb: HTMLImageElement; video?: undefined } | { thumb: HTMLElement; video: ViewedVideo })) {
   const root = useRef<HTMLDivElement>(null);
   const back = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
-  const img = useRef<HTMLImageElement>(null);
+  const img = useRef<HTMLImageElement & HTMLVideoElement>(null);
   const view = useRef<View>(REST);
   const closing = useRef(false);
   useFocusTrap(root);
@@ -68,6 +71,8 @@ export function PhotoViewer({ src, thumb, onClose }: { src: string; thumb: HTMLI
   useLayoutEffect(() => {
     const from = inBubble();
     thumb.style.visibility = 'hidden';
+    // still part of the click, so it may play with sound
+    if (video) img.current?.play().catch(() => undefined);
     if (!calm()) {
       img.current?.animate(from ? [from, { transform: css(REST), clipPath: WHOLE }] : [{ opacity: 0 }, { opacity: 1 }], { duration: OPEN_MS, easing: EASE });
       root.current?.querySelectorAll('.photo-back, .photo-close').forEach((el) => el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: OPEN_MS * 0.8, easing: 'ease-out' }));
@@ -137,6 +142,7 @@ export function PhotoViewer({ src, thumb, onClose }: { src: string; thumb: HTMLI
 
   function onDown(e: ReactPointerEvent) {
     if (closing.current || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    if (video && e.target === img.current) return;
     stage.current?.setPointerCapture(e.pointerId);
     if (!fingers.current.size) from.current = { ...from.current, moved: false, dragging: false };
     fingers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -193,16 +199,19 @@ export function PhotoViewer({ src, thumb, onClose }: { src: string; thumb: HTMLI
     tapped.current = { x: e.clientX, y: e.clientY, at: e.timeStamp };
   }
 
-  const ratio = (thumb.naturalWidth || 1) / (thumb.naturalHeight || 1);
+  const size = video ?? { width: thumb.naturalWidth, height: thumb.naturalHeight };
+  const ratio = (size.width || 1) / (size.height || 1);
   // a small picture (a GIF from a phone) grows, but not to a blur across a big screen
-  const widest = Math.max(thumb.naturalWidth * 2, 360);
+  const widest = Math.max(size.width * 2, 360);
+  const place = { aspectRatio: String(ratio), width: `min(100%, calc((100dvh - var(--photo-gap) * 2) * ${ratio}), ${widest}px)` };
   const stop = (e: { stopPropagation: () => void }) => e.stopPropagation(); // to React, this is still inside the bubble
   return createPortal(
-    <div ref={root} className="photo-viewer" role="dialog" aria-modal="true" aria-label="Picture" tabIndex={-1} onClick={stop}>
+    <div ref={root} className="photo-viewer" role="dialog" aria-modal="true" aria-label={video ? 'Video' : 'Picture'} tabIndex={-1} onClick={stop}>
       <div ref={back} className="photo-back" />
       <div ref={stage} className="photo-stage" onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
-        <img ref={img} src={src} alt="Picture in this text" draggable={false}
-          style={{ aspectRatio: String(ratio), width: `min(100%, calc((100dvh - var(--photo-gap) * 2) * ${ratio}), ${widest}px)` }} />
+        {video
+          ? <video ref={img} src={src} poster={video.poster} controls playsInline aria-label="Video in this text" style={place} />
+          : <img ref={img} src={src} alt="Picture in this text" draggable={false} style={place} />}
       </div>
       <button type="button" className="photo-close" onClick={close} aria-label="Close" title="Close"><X size={20} aria-hidden /></button>
     </div>,

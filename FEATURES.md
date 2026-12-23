@@ -45,7 +45,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Keyboard shortcuts sheet (press ?), with your own and shared shortcuts and "Add a shortcut for this page"
 - Your own keyboard shortcuts (Settings > Keyboard shortcuts): Alt (Option) with a letter or digit, or two keys in turn, opening any CRM page or a web address; Super Admins can share one with everyone
 - Undo on "Archive" and on completing a task
-- File storage, file viewer and PDF preview
+- File storage, file viewer and PDF preview; sound files play with their sound wave
 - Notification emails (tasks assigned, mentions)
 - Phone layout with a bottom hotbar and tabbed record pages; tablet layout
 - Light, dark and match-device themes (phones and tablets match the device until you choose); brand colors and logo
@@ -108,7 +108,8 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - A sent text moves out of the message box into the conversation (scrolled to its end first), and a new one pops in
 - The SMS tab opens at the newest text, or where you were when you come back within three minutes, with a button to go to the end
 - Emoji button on computers, with a search and the ones used lately
-- Videos contacts send play in the conversation
+- Videos contacts send show in the conversation with a play button, and play full screen
+- Pictures, videos and voice notes contacts text in are saved to the contact's Files
 - Incoming HEIC and WebP pictures show as JPEG, and incoming GIFs keep playing
 - A contact who replies STOP is opted out and can no longer be texted
 - Automations can send transactional texts
