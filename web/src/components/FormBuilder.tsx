@@ -71,7 +71,7 @@ interface Definition {
   // the consent boxes a visitor must tick (api/src/sms/consent.ts)
   require_consent?: ConsentKind[];
 }
-type ConsentKind = 'sms' | 'terms';
+type ConsentKind = 'sms';
 interface ConsentBoxes { sms: Field; sms_required: Field; terms: Field | null }
 const asksPhone = (f: Field) => f.format === 'phone' && !f.hidden && !f.from_url;
 interface MapOption { id: string; name: string; tracks: { key: string; label: string }[] }
@@ -111,7 +111,7 @@ function parse(raw: unknown): Definition {
         ...(d.survey && (d.survey.type === 'csat' || d.survey.type === 'nps') ? { survey: { type: d.survey.type, resurvey_days: Number(d.survey.resurvey_days ?? 0) || 0 } } : {}),
         ...(d.routing && typeof d.routing === 'object' && d.routing.map_id ? { routing: d.routing as Definition['routing'] } : {}),
         ...(d.address_lookup === true ? { address_lookup: true } : {}),
-        ...(Array.isArray(d.require_consent) && d.require_consent.length ? { require_consent: d.require_consent as ConsentKind[] } : {})
+        ...(Array.isArray(d.require_consent) && (d.require_consent as string[]).includes('sms') ? { require_consent: ['sms'] as ConsentKind[] } : {})
       };
     }
   } catch {
@@ -266,10 +266,9 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
     api<ConsentBoxes>('GET', '/v1/ui/sms-consent').then(setConsent).catch(() => {});
   }, []);
   const hasPhone = def.fields.some(asksPhone);
-  const requireConsent = (kind: ConsentKind, on: boolean) => {
-    const { require_consent: was = [], ...rest } = def;
-    const next = on ? [...was.filter((k) => k !== kind), kind] : was.filter((k) => k !== kind);
-    change(next.length ? { ...rest, require_consent: next } : rest);
+  const requireTexts = (on: boolean) => {
+    const { require_consent: _was, ...rest } = def;
+    change(on ? { ...rest, require_consent: ['sms'] } : rest);
   };
   const [maps, setMaps] = useState<MapOption[]>([]);
   useEffect(() => {
@@ -661,27 +660,17 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
             <section className="ed-section">
               <div className="ed-section-head">
                 <h3>Consent</h3>
-                <p>This form asks for a phone number, so visitors also see these boxes, off to begin with. The business name and links are in Settings &gt; Text messages.</p>
+                <p>This form asks for a phone number, so visitors are also asked whether you may text them{consent && !consent.terms ? '. Once a terms or privacy policy link is set, they must agree to those too' : ', and must agree to your terms and privacy policy to send it'}. The business name and links are in Settings &gt; Text messages.</p>
               </div>
               <div className="ed-rows">
                 <div className="ed-row">
                   <span className="ed-row-label">Require agreeing to texts</span>
                   <div className="ed-row-control">
                     <label>
-                      <input type="checkbox" role="switch" checked={!!def.require_consent?.includes('sms')} onChange={(e) => requireConsent('sms', e.target.checked)} />
+                      <input type="checkbox" role="switch" checked={!!def.require_consent?.includes('sms')} onChange={(e) => requireTexts(e.target.checked)} />
                       {' '}{def.require_consent?.includes('sms') ? 'On' : 'Off'}
                     </label>
                     <p className="muted small">On: the form cannot be sent without it. Twilio may refuse a US registration for a form that requires it.</p>
-                  </div>
-                </div>
-                <div className="ed-row">
-                  <span className="ed-row-label">Require agreeing to the terms</span>
-                  <div className="ed-row-control">
-                    <label>
-                      <input type="checkbox" role="switch" checked={!!def.require_consent?.includes('terms')} onChange={(e) => requireConsent('terms', e.target.checked)} />
-                      {' '}{def.require_consent?.includes('terms') ? 'On' : 'Off'}
-                    </label>
-                    {consent && !consent.terms && <p className="muted small">This box shows once a terms or privacy policy link is set in Settings &gt; Text messages.</p>}
                   </div>
                 </div>
               </div>
@@ -1242,7 +1231,7 @@ function withConsent(def: Definition, boxes: ConsentBoxes | null): Definition {
   if (!boxes || !phones.length) return def;
   const required = def.require_consent ?? [];
   const consent = required.includes('sms') ? boxes.sms_required : boxes.sms;
-  const terms = boxes.terms ? [{ ...boxes.terms, required: required.includes('terms') }] : [];
+  const terms = boxes.terms ? [boxes.terms] : [];
   const at = def.fields.indexOf(phones[phones.length - 1]) + 1;
   const box = phones.length === 1 && phones[0].conditions ? { ...consent, conditions: phones[0].conditions } : consent;
   return { ...def, fields: [...def.fields.slice(0, at), box, ...def.fields.slice(at), ...terms] };

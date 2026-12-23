@@ -263,7 +263,7 @@ function FormConsent({ locked }: { locked: boolean }) {
   const set = (key: keyof Consent) => (e: { target: { value: string } }) => setDraft((d) => ({ ...d, [key]: e.target.value }));
 
   return (
-    <SettingsSection title="Consent on forms" description="Every form that asks for a phone number also asks, with an optional switch that starts off, whether you may text it. A yes is saved on the contact and in the form submission.">
+    <SettingsSection title="Consent on forms" description="Every form that asks for a phone number also asks, with an optional switch that starts off, whether you may text it. A yes is saved on the contact and in the form submission. With a terms or privacy policy link below, visitors must also agree to those to send the form.">
       <SettingRow label="Business name" htmlFor="sms-consent-name" hint={locked ? SANDBOX_LOCKED : 'Your legal name, as registered with Twilio. Named in the consent text.'}>
         <input id="sms-consent-name" value={draft.business_name} disabled={off} maxLength={100} onChange={set('business_name')} />
       </SettingRow>

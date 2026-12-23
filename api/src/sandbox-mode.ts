@@ -388,7 +388,7 @@ export async function applySandboxSettings(log: FastifyBaseLogger): Promise<void
   await pool.query(
     `insert into ui.settings (key, value, updated_by) values ('sms_consent', $1, 'system:sandbox')
      on conflict (key) do update set value = excluded.value, updated_at = now(), updated_by = excluded.updated_by`,
-    [JSON.stringify({ business_name: 'ProfitPad Consulting Inc.', terms_url: 'https://www.profitpad.com/terms', privacy_url: 'https://www.profitpad.com/privacy' })]
+    [JSON.stringify({ business_name: 'ProfitPad', terms_url: 'https://www.profitpad.com/terms', privacy_url: 'https://www.profitpad.com/privacy' })]
   );
   if (twilio.sid && twilio.token && twilio.from) {
     await pool.query(

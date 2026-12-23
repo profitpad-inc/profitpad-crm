@@ -9,7 +9,7 @@ const settings = { business_name: 'Acme Inc.', terms_url: 'https://acme.test/ter
 const email: FormField = { name: 'contact_email', label: 'Email', type: 'text', required: true, format: 'email', property: { object: 'contacts', name: 'email' } };
 const phone: FormField = { name: 'contact_phone', label: 'Phone', type: 'text', required: false, format: 'phone', property: { object: 'contacts', name: 'phone' } };
 const message: FormField = { name: 'message', label: 'Message', type: 'textarea', required: false };
-const def = (fields: FormField[], require: ('sms' | 'terms')[] = []): FormDefinition => ({ fields: withConsent(fields, settings, require), submit_label: 'Send', success_message: 'Thanks' });
+const def = (fields: FormField[], require: 'sms'[] = []): FormDefinition => ({ fields: withConsent(fields, settings, require), submit_label: 'Send', success_message: 'Thanks' });
 
 test('a form with a phone number gets the consent box right after it, optional, with every disclosure', () => {
   const d = def([email, phone, message]);
@@ -18,7 +18,10 @@ test('a form with a phone number gets the consent box right after it, optional, 
   assert.equal(box.required, false);
   assert.equal(box.type, 'checkbox');
   for (const words of [/Acme Inc\./, /frequency varies/, /data rates may apply/, /HELP/, /STOP/, /not a condition/]) assert.match(box.label, words);
-  assert.deepEqual(box.links?.map((l) => l.url), ['https://acme.test/terms', 'https://acme.test/privacy']);
+  // the links are in the terms box only
+  assert.equal(box.links, undefined);
+  assert.doesNotMatch(box.label, /Terms|Privacy/);
+  assert.deepEqual(publicDefinition(d).fields[4].links?.map((l) => l.url), ['https://acme.test/terms', 'https://acme.test/privacy']);
 });
 
 test('no visible phone question, no box', () => {
@@ -35,12 +38,12 @@ test('a phone question under conditions shares them with the box', () => {
 
 test('agreeing counts only with a number, and the submission keeps the words', () => {
   const d = def([email, phone]);
-  const yes = cleanAnswers(d, { contact_email: 'a@example.com', contact_phone: '+1 613 555 0199', sms_consent: true });
+  const yes = cleanAnswers(d, { contact_email: 'a@example.com', contact_phone: '+1 613 555 0199', sms_consent: true, terms_consent: true });
   assert.equal(agreedToTexts(d.fields, yes), true);
   assert.match(summarize(d, yes).find((x) => x.name === 'sms_consent')!.label, /Acme Inc\./);
-  const noNumber = cleanAnswers(d, { contact_email: 'a@example.com', sms_consent: true });
+  const noNumber = cleanAnswers(d, { contact_email: 'a@example.com', sms_consent: true, terms_consent: true });
   assert.equal(agreedToTexts(d.fields, noNumber), false);
-  assert.equal(agreedToTexts(d.fields, cleanAnswers(d, { contact_email: 'a@example.com', contact_phone: '+1 613 555 0199' })), false);
+  assert.equal(agreedToTexts(d.fields, cleanAnswers(d, { contact_email: 'a@example.com', contact_phone: '+1 613 555 0199', terms_consent: true })), false);
 });
 
 test('custom HTML may leave the box out or place it itself', () => {
@@ -56,23 +59,22 @@ test('the settings take a name and full web addresses only', () => {
   assert.throws(() => readSmsConsentSettings({ privacy_url: 'acme.test/privacy' }), /full web address/);
 });
 
-test('a form can require one box, both or neither', () => {
+test('the terms are always required, agreeing to texts only when the form says so', () => {
   const base = { contact_email: 'a@example.com', contact_phone: '+1 613 555 0199' };
-  const sends = (require: ('sms' | 'terms')[], more: Record<string, unknown>) => {
+  const sends = (require: 'sms'[], more: Record<string, unknown>) => {
     try { cleanAnswers(def([email, phone], require), { ...base, ...more }); return true; } catch (err) { assert.match((err as Error).message, /consent box/); return false; }
   };
-  assert.equal(sends([], {}), true);
+  assert.equal(sends([], {}), false);
+  assert.equal(sends([], { sms_consent: true }), false);
+  assert.equal(sends([], { terms_consent: true }), true);
   assert.equal(sends(['sms'], {}), false);
   assert.equal(sends(['sms'], { terms_consent: true }), false);
-  assert.equal(sends(['sms'], { sms_consent: true }), true);
-  assert.equal(sends(['terms'], { sms_consent: true }), false);
-  assert.equal(sends(['terms'], { terms_consent: true }), true);
-  assert.equal(sends(['sms', 'terms'], { sms_consent: true }), false);
-  assert.equal(sends(['sms', 'terms'], { sms_consent: true, terms_consent: true }), true);
+  assert.equal(sends(['sms'], { sms_consent: true }), false);
+  assert.equal(sends(['sms'], { sms_consent: true, terms_consent: true }), true);
 });
 
 test('a required text box no longer says it is optional; without links there is no terms box', () => {
   assert.doesNotMatch(def([email, phone], ['sms']).fields.find((f) => f.consent === 'sms')!.label, /optional/);
-  const none = withConsent([email, phone], { business_name: null, terms_url: null, privacy_url: null }, ['terms']);
+  const none = withConsent([email, phone], { business_name: null, terms_url: null, privacy_url: null });
   assert.deepEqual(none.map((f) => f.name), ['contact_email', 'contact_phone', 'sms_consent']);
 });

@@ -4,8 +4,9 @@ import type { FormField } from '../forms.js';
 
 // The consent boxes on forms: texts, and the terms and privacy policy. Every form that asks visitors for a
 // phone number gets them, the first right after the number: never ticked
-// beforehand, optional unless the form requires them (require_consent), with the disclosures US carriers ask for (who texts, how often,
-// rates, HELP and STOP, links to the terms and the privacy policy). They are not
+// beforehand. The terms box must be ticked to send the form, the text one only when the form says so (require_consent), with the disclosures US carriers ask for (who texts, how often,
+// rates, HELP and STOP). The links to the terms and the privacy policy are in
+// the terms box, which is on the same form whenever a link is set. They are not
 // part of the saved definition: forms.ts readDefinition adds them when a form is
 // shown or sent. Ticking the text box marks the contact (migration 0212), and the
 // submission keeps the exact words. The business name and links are set in
@@ -13,8 +14,10 @@ import type { FormField } from '../forms.js';
 
 export const SMS_CONSENT = 'sms_consent';
 export const TERMS_CONSENT = 'terms_consent';
-export type ConsentKind = 'sms' | 'terms';
-export const CONSENT_KINDS: ConsentKind[] = ['sms', 'terms'];
+// what require_consent may name. The terms are always required, so naming them
+// (as forms saved before 2026-12-23 may) changes nothing
+export type ConsentKind = 'sms';
+export const CONSENT_KINDS: ConsentKind[] = ['sms'];
 
 export interface SmsConsentSettings { business_name: string | null; terms_url: string | null; privacy_url: string | null }
 
@@ -49,26 +52,23 @@ const linksFor = (s: SmsConsentSettings) => [
 ];
 
 export function smsConsentField(s: SmsConsentSettings, required = false): FormField {
-  const links = linksFor(s);
   return {
     name: SMS_CONSENT,
-    label: `I agree to receive text messages from ${s.business_name ?? 'this business'} about my request at the phone number I gave. `
+    label: `I agree to receive text messages from ${s.business_name ?? 'this business'} about my request at this number. `
       + (required ? '' : 'This is optional and not a condition of any purchase. ')
-      + 'Message frequency varies. Message and data rates may apply. Reply HELP for help or STOP to opt out.'
-      + (links.length ? ` See our ${links.map((l) => l.label).join(' and ')}.` : ''),
+      + 'Message frequency varies. Message and data rates may apply. Reply HELP for help or STOP to opt out.',
     type: 'checkbox',
     required,
-    consent: 'sms',
-    ...(links.length ? { links } : {})
+    consent: 'sms'
   };
 }
 
 // Agreeing to the terms is its own box (carriers do not take one box for
-// both). Null until a link is set: there would be nothing to agree to.
-export function termsConsentField(s: SmsConsentSettings, required = false): FormField | null {
+// both), and is always required. Null until a link is set: there would be nothing to agree to.
+export function termsConsentField(s: SmsConsentSettings): FormField | null {
   const links = linksFor(s);
   if (!links.length) return null;
-  return { name: TERMS_CONSENT, label: `I have read and agree to the ${links.map((l) => l.label).join(' and ')}.`, type: 'checkbox', required, consent: 'terms', links };
+  return { name: TERMS_CONSENT, label: `I have read and agree to the ${links.map((l) => l.label).join(' and ')}.`, type: 'checkbox', required: true, consent: 'terms', links };
 }
 
 // The phone questions a visitor sees.
@@ -76,8 +76,8 @@ const phoneFields = (fields: FormField[]) => fields.filter((f) => f.format === '
 
 // Adds the text message box after the last phone question and the terms box at
 // the end. With one phone question that shows only under conditions, the text
-// message box shows under the same ones. require: the boxes this form cannot
-// be sent without (the definition's require_consent).
+// message box shows under the same ones. require: the form cannot be sent without
+// agreeing to texts either (the definition's require_consent).
 export function withConsent(fields: FormField[], s: SmsConsentSettings, require: ConsentKind[] = []): FormField[] {
   const phones = phoneFields(fields);
   if (!phones.length) return fields;
@@ -86,7 +86,7 @@ export function withConsent(fields: FormField[], s: SmsConsentSettings, require:
     out.splice(out.indexOf(phones[phones.length - 1]) + 1, 0,
       { ...smsConsentField(s, require.includes('sms')), ...(phones.length === 1 && phones[0].conditions ? { conditions: phones[0].conditions } : {}) });
   }
-  const terms = termsConsentField(s, require.includes('terms'));
+  const terms = termsConsentField(s);
   if (terms && !fields.some((f) => f.name === TERMS_CONSENT)) out.push(terms);
   return out;
 }

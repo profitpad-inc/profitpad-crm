@@ -79,7 +79,7 @@ export interface FormField {
   high_label?: string;
   // a consent box, added to every form that asks for a phone number
   // (sms/consent.ts); links are named in its words
-  consent?: ConsentKind;
+  consent?: 'sms' | 'terms';
   links?: { label: string; url: string }[];
 }
 
@@ -115,8 +115,8 @@ export interface FormDefinition {
   // the street box of an address suggests addresses from Google Maps, and a
   // picked one fills the address's other questions (Settings > Google Maps)
   address_lookup?: boolean;
-  // the consent boxes a visitor must tick to send the form (sms/consent.ts);
-  // left out: neither
+  // ["sms"]: visitors must agree to texts to send the form (sms/consent.ts).
+  // The terms box is always required
   require_consent?: ConsentKind[];
 }
 
@@ -232,7 +232,7 @@ export async function readDefinition(raw: unknown, strict: boolean): Promise<For
     }
     const name = property ? `${property.object === 'contacts' ? 'contact' : 'ticket'}_${property.name}` : String(f.name ?? '');
     if (!NAME_RE.test(name)) throw fail(`${where} needs a key like "favorite_color" (lowercase letters, digits, underscores)`);
-    if (strict && (name === SMS_CONSENT || name === TERMS_CONSENT)) throw fail(`${where}: the key "${name}" is kept for the consent boxes, which forms with a phone number get by themselves (require_consent makes them required)`);
+    if (strict && (name === SMS_CONSENT || name === TERMS_CONSENT)) throw fail(`${where}: the key "${name}" is kept for the consent boxes, which forms with a phone number get by themselves (the terms are always required; require_consent ["sms"] requires the text one too)`);
     if (names.has(name)) throw fail(`${where}: key "${name}" is used twice`);
     if (!prop && /^(contact|ticket)_/.test(name) && strict) throw fail(`${where}: keys starting with contact_ or ticket_ are kept for property fields`);
 
@@ -380,7 +380,7 @@ export async function readDefinition(raw: unknown, strict: boolean): Promise<For
   let require: ConsentKind[] = [];
   if (def.require_consent !== undefined && def.require_consent !== null) {
     const given = Array.isArray(def.require_consent) ? def.require_consent : [def.require_consent];
-    if (strict && given.some((x) => !CONSENT_KINDS.includes(x as ConsentKind))) throw fail('require_consent is a list of "sms" and "terms"');
+    if (strict && given.some((x) => x !== 'terms' && !CONSENT_KINDS.includes(x as ConsentKind))) throw fail('require_consent is ["sms"] or left out (agreeing to the terms is always required)');
     require = CONSENT_KINDS.filter((k) => given.includes(k));
     if (strict && require.length && !asksForPhone(fields)) throw fail('require_consent needs a phone number question: only forms with one get the consent boxes');
   }

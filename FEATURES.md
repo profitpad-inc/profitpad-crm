@@ -132,7 +132,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 
 - Website and landing pages: drafts, versions, preview links, publishing, assets
 - Draft forms show inside a landing page's draft and preview links with a "Draft form" notice, to check their look; they take answers only once published
-- Forms that ask for a phone number also ask for consent to text it: an optional box, off to begin with, with the rates, HELP and STOP wording and links to your terms and privacy policy; the answer is saved on the contact and in the submission. A separate box covers the terms and privacy policy, and each form can require one box, both or neither
+- Forms that ask for a phone number also ask for consent to text it: an optional box, off to begin with, with the rates, HELP and STOP wording; the answer is saved on the contact and in the submission. A separate box links to the terms and privacy policy and must be ticked to send the form; each form can require the text one too
 - Forms: form builder, conditions, custom HTML, hosted page or embedded on any website, spam protection
 - NPS and CSAT surveys built on forms: pick Standard form, CSAT or NPS when creating a form, any number of each; NPS 0 to 10, CSAT 1 to 5 drawn as numbers, stars or faces
 - Personal survey links per contact (and the ticket, deal or other record the survey is about) with one-click score buttons in emails; the comment can follow on the same answer
