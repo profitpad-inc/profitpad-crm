@@ -125,6 +125,17 @@ span.sms-image.sending { opacity: 0.75; }
 .sms-note { margin: 0; padding: 12px 16px; border-top: 1px solid var(--hairline); font-size: 13px; color: var(--muted-text); text-align: center; }
 .error.sms-note { color: var(--danger); }
 
+/* to the newest texts, over the corner of the conversation */
+.sms-down { position: relative; z-index: 4; height: 0; }
+.sms-down button {
+  position: absolute; right: 14px; bottom: 12px; display: grid; place-items: center; width: 36px; height: 36px; padding: 0;
+  border: 1px solid var(--border); border-radius: 50%; background: var(--page-background); color: var(--text); box-shadow: 0 2px 10px rgb(0 0 0 / 16%);
+  opacity: 0; visibility: hidden; transition: opacity 0.14s ease, visibility 0.14s;
+}
+.sms-down.shown button { opacity: 1; visibility: visible; }
+@media (prefers-reduced-motion: reduce) { .sms-down button { transition: none; } }
+@media (hover: hover) { .sms-down button:hover { background: var(--surface); } }
+.sms-down button:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .sms-compose { position: relative; padding: 10px 12px 12px; border-top: 1px solid var(--hairline); }
 /* over the conversation, inside the thread (at least 340px tall) */
 .sms-compose > .emoji-picker { position: absolute; z-index: 5; left: 12px; bottom: calc(100% - 4px); height: clamp(220px, calc(100dvh - 380px), 340px); max-width: calc(100% - 24px); }

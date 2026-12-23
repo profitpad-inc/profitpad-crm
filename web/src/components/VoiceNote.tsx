@@ -1,33 +1,46 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type PointerEvent } from 'react';
 import { Pause, Play } from 'lucide-react';
 import type { Recording } from '../lib/voice-note';
 
 // A voice note drawn as in a phone's Messages: a round play button, the shape
 // of the sound and the time. And the same shape in red while recording.
 
-const BARS = 36;
+// The sound is read in this many parts, and drawn in as many bars as there is
+// room for: one every few pixels, in a bubble or across the message box.
+const PARTS = 480;
+const EVERY_PX = 5;
 export const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s) % 60).padStart(2, '0')}`;
 
-interface Shape { bars: number[]; seconds: number }
+// parts: the power of each part of the sound
+interface Shape { parts: number[]; seconds: number }
 const shapes = new Map<string, Promise<Shape | null>>();
-// How loud each part is, 0 to 1. Null when this browser cannot read the sound;
+// How loud each part is. Null when this browser cannot read the sound;
 // the player may still play it.
 async function readShape(sound: Promise<ArrayBuffer>): Promise<Shape | null> {
   try {
     const audio = await new OfflineAudioContext(1, 1, 22_050).decodeAudioData(await sound);
     const data = audio.getChannelData(0);
-    const size = Math.max(1, Math.floor(data.length / BARS));
-    const bars = Array.from({ length: BARS }, (_, i) => {
+    const parts = Array.from({ length: PARTS }, (_, i) => {
+      const from = Math.floor((i * data.length) / PARTS);
+      const till = Math.max(from + 1, Math.floor(((i + 1) * data.length) / PARTS));
       let sum = 0;
-      const end = Math.min(data.length, (i + 1) * size);
-      for (let j = i * size; j < end; j++) sum += data[j]! ** 2;
-      return Math.sqrt(sum / size);
+      for (let j = from; j < till; j++) sum += (data[j] ?? 0) ** 2;
+      return sum / (till - from);
     });
-    const top = Math.max(...bars, 0.01);
-    return { bars: bars.map((b) => b / top), seconds: audio.duration };
+    return { parts, seconds: audio.duration };
   } catch {
     return null;
   }
+}
+
+// The parts as n bars, the loudest at 1
+function barsOf(parts: number[], n: number): number[] {
+  const bars = Array.from({ length: n }, (_, i) => {
+    const some = parts.slice(Math.floor((i * PARTS) / n), Math.max(Math.floor((i * PARTS) / n) + 1, Math.floor(((i + 1) * PARTS) / n)));
+    return Math.sqrt(some.reduce((a, b) => a + b, 0) / some.length);
+  });
+  const top = Math.max(...bars, 0.01);
+  return bars.map((b) => b / top);
 }
 
 // one plays at a time
@@ -46,6 +59,18 @@ export function VoiceNote({ src, file, label, className, onError }: {
   const [on, setOn] = useState(false);
   const [at, setAt] = useState(0);
   const [length, setLength] = useState(0);
+  const wave = useRef<HTMLDivElement>(null);
+  const [count, setCount] = useState(0);
+  useLayoutEffect(() => {
+    const el = wave.current;
+    if (!el) return;
+    const fit = () => setCount(Math.max(8, Math.min(PARTS, Math.floor(el.clientWidth / EVERY_PX))));
+    fit();
+    const o = new ResizeObserver(fit);
+    o.observe(el);
+    return () => o.disconnect();
+  }, []);
+  const bars = useMemo(() => (shape ? barsOf(shape.parts, count) : Array<number>(count).fill(0)), [shape, count]);
 
   useEffect(() => {
     let live = true;
@@ -113,10 +138,10 @@ export function VoiceNote({ src, file, label, className, onError }: {
       <button type="button" className="voice-play" onClick={toggle} aria-label={on ? 'Pause' : 'Play'}>
         {on ? <Pause size={15} fill="currentColor" strokeWidth={0} aria-hidden /> : <Play size={15} fill="currentColor" strokeWidth={0} aria-hidden />}
       </button>
-      <div className="voice-bars" role="slider" tabIndex={0} aria-label="Position" aria-valuemin={0} aria-valuemax={Math.round(seconds)} aria-valuenow={Math.round(at)} aria-valuetext={`${clock(at)} of ${clock(seconds)}`}
+      <div ref={wave} className="voice-bars" role="slider" tabIndex={0} aria-label="Position" aria-valuemin={0} aria-valuemax={Math.round(seconds)} aria-valuenow={Math.round(at)} aria-valuetext={`${clock(at)} of ${clock(seconds)}`}
         onPointerDown={onPointer} onPointerMove={onPointer} onKeyDown={onKeyDown}>
-        {Array.from({ length: BARS }, (_, i) => (
-          <i key={i} className={at > 0 && (i + 0.5) / BARS > done ? 'ahead' : undefined} style={{ height: `${Math.max(12, (shape?.bars[i] ?? 0) * 100)}%` }} />
+        {bars.map((b, i) => (
+          <i key={i} className={at > 0 && (i + 0.5) / count > done ? 'ahead' : undefined} style={{ height: `${Math.max(12, b * 100)}%` }} />
         ))}
       </div>
       <span className="voice-time">{clock(at > 0 ? at : Math.round(seconds))}</span>

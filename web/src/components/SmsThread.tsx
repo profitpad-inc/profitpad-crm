@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowUp, ImagePlus, MessageCircle, Mic, Paperclip, Square, X, Smile } from 'lucide-react';
+import { ArrowUp, ChevronDown, ImagePlus, MessageCircle, Mic, Paperclip, Square, X, Smile } from 'lucide-react';
 import { API_BASE, api, can } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { useLiveStamp } from '../lib/live';
@@ -63,6 +63,18 @@ const GAP_MS = 60 * 60_000;
 // what was typed but not sent, per contact, so looking at another tab keeps it
 const drafts = new Map<string, string>();
 const pictureDrafts = new Map<string, TextPicture[]>();
+
+// Where someone had scrolled to when they left a contact's SMS tab. Back
+// within three minutes, they find it there; otherwise it opens at its end.
+// id, offset: the text at the top of the box, and how far it was from it
+interface Place { at: number; id: string; offset: number; messages: SmsMessage[]; next: string | null }
+const KEEP_PLACE_MS = 3 * 60_000;
+const places = new Map<string, Place>();
+function placeOf(contactId: string): Place | null {
+  const p = places.get(contactId);
+  places.delete(contactId);
+  return p && Date.now() - p.at < KEEP_PLACE_MS ? p : null;
+}
 
 const timeFmt = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 const weekdayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'long' });
@@ -149,8 +161,10 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
   const touch = useMediaQuery('(pointer: coarse)');
 
   const [page, setPage] = useState<SmsPage | null>(null);
-  const [messages, setMessages] = useState<SmsMessage[]>([]);
-  const [next, setNext] = useState<string | null>(null);
+  // the place to go back to; a text opened from a link comes first
+  const [place] = useState(() => (highlight ? null : placeOf(contactId)));
+  const [messages, setMessages] = useState<SmsMessage[]>(place?.messages ?? []);
+  const [next, setNext] = useState<string | null>(place?.next ?? null);
   const [error, setError] = useState<string | null>(null);
   const [olderError, setOlderError] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending[]>([]);
@@ -177,7 +191,13 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
 
   const box = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
-  const atBottom = useRef(true);
+  const atBottom = useRef(!place);
+  // held at that place while pictures load, until the person scrolls
+  const holding = useRef(place);
+  // the box's height, and how far from the end it was, when last looked at
+  const seen = useRef({ height: 0, fromEnd: 0 });
+  // far enough from the end for the button that goes there
+  const [away, setAway] = useState(false);
   // the height before older texts went in above, so the view stays where it was
   const heightBefore = useRef<number | null>(null);
   const loadingOlder = useRef(false);
@@ -185,6 +205,8 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
   const keys = useRef(0);
   const current = useRef<{ messages: SmsMessage[]; contactId: string }>({ messages: [], contactId });
   current.current = { messages, contactId };
+  const nextRef = useRef(next);
+  nextRef.current = next;
 
   const url = `/v1/contacts/${encodeURIComponent(contactId)}/sms`;
 
@@ -235,8 +257,43 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
   }
 
   const toBottom = () => { if (box.current) box.current.scrollTop = box.current.scrollHeight; };
-  // a picture that finishes loading makes the thread taller
-  const onMedia = useCallback(() => { if (atBottom.current) toBottom(); }, []);
+  // Keeps the thread where it belongs as it gets taller: at its end, or at the
+  // place someone came back to.
+  const settle = useCallback(() => {
+    const el = box.current;
+    const h = holding.current;
+    if (!el) return;
+    const look = () => { seen.current = { height: el.clientHeight, fromEnd: el.scrollHeight - el.scrollTop - el.clientHeight }; };
+    // The box itself got shorter or taller (the keyboard, pictures to send):
+    // the texts at its bottom stay there, wherever it was scrolled to.
+    if (seen.current.height && el.clientHeight !== seen.current.height) {
+      el.scrollTop = el.scrollHeight - el.clientHeight - (atBottom.current ? 0 : seen.current.fromEnd);
+      const text = h && document.getElementById(`sms-${h.id}`);
+      if (text) h.offset = text.getBoundingClientRect().top - el.getBoundingClientRect().top;
+      look();
+      return;
+    }
+    if (h) {
+      const text = document.getElementById(`sms-${h.id}`);
+      if (text) {
+        el.scrollTop += text.getBoundingClientRect().top - el.getBoundingClientRect().top - h.offset;
+        look();
+        return;
+      }
+      holding.current = null; // it is gone: the end, as on a first visit
+      atBottom.current = true;
+    }
+    if (atBottom.current) toBottom();
+    look();
+  }, []);
+  const onMedia = settle;
+  function toEnd() {
+    const el = box.current;
+    if (!el) return;
+    holding.current = null;
+    el.scrollTo({ top: el.scrollHeight, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+    if (!touch) input.current?.focus({ preventScroll: true });
+  }
 
   // On a phone the tab fills the screen and only the conversation scrolls
   // (sms-thread.css). Small screens, and any phone while its keyboard is open,
@@ -253,6 +310,7 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
     // shorter than its tallest at this width. Compared with that, not with the
     // window's height: some browsers shrink the window for the keyboard too.
     let width = window.innerWidth;
+    let was = false;
     let tallest = Math.max(window.innerHeight, vv?.height ?? 0);
     const fit = () => {
       if (window.innerWidth !== width) { // turned on its side
@@ -264,6 +322,9 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
       const typing = !!vv && vv.scale < 1.05 && tallest - vv.height > 120 && !!at?.matches('.sms-thread :is(textarea, input)');
       root.classList.toggle('sms-typing', typing);
       root.classList.toggle('sms-compact', small || typing);
+      const closed = was && !typing;
+      was = typing;
+      if (closed && window.scrollY !== 0) window.scrollTo(0, 0);
       if (!typing) return;
       root.style.setProperty('--sms-room', `${Math.round(vv.height)}px`);
       // iOS moves the whole page up for the keyboard: back to the top
@@ -272,10 +333,12 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
     fit();
     vv?.addEventListener('resize', fit);
     vv?.addEventListener('scroll', fit);
+    window.addEventListener('scroll', fit);
     document.addEventListener('focusin', fit);
     return () => {
       vv?.removeEventListener('resize', fit);
       vv?.removeEventListener('scroll', fit);
+      window.removeEventListener('scroll', fit);
       document.removeEventListener('focusin', fit);
       root.classList.remove('sms-typing', 'sms-compact');
       root.style.removeProperty('--sms-room');
@@ -301,13 +364,18 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
         return;
       }
     }
-    if (atBottom.current) toBottom();
-  }, [messages, pending, highlight, page]);
+    settle();
+  }, [messages, pending, highlight, page, settle]);
 
   function onScroll() {
     const el = box.current;
     if (!el) return;
-    atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+    // the keyboard resizing the box is not the person scrolling
+    if (seen.current.height && el.clientHeight !== seen.current.height) return settle();
+    const left = el.scrollHeight - el.scrollTop - el.clientHeight;
+    seen.current = { height: el.clientHeight, fromEnd: left };
+    atBottom.current = !holding.current && left < 40;
+    setAway(left > 160);
     if (el.scrollTop < 200 && !olderError) void loadOlder();
   }
 
@@ -445,10 +513,28 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
   useEffect(() => {
     const el = box.current;
     if (!el) return;
-    const o = new ResizeObserver(() => { if (atBottom.current) toBottom(); });
+    const o = new ResizeObserver(settle);
     o.observe(el);
-    return () => o.disconnect();
-  }, [loaded]);
+    if (el.firstElementChild) o.observe(el.firstElementChild);
+    const moved = () => { holding.current = null; };
+    const by = ['wheel', 'touchstart', 'pointerdown', 'keydown'] as const;
+    by.forEach((e) => el.addEventListener(e, moved, { passive: true }));
+    return () => {
+      o.disconnect();
+      by.forEach((e) => el.removeEventListener(e, moved));
+    };
+  }, [loaded, settle]);
+  // leaving the tab: remember the place, unless it was the end
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    return () => {
+      if (el.scrollHeight - el.scrollTop - el.clientHeight < 40) return;
+      const top = el.getBoundingClientRect().top;
+      const text = [...el.querySelectorAll<HTMLElement>('.sms-row[id]')].find((t) => t.getBoundingClientRect().bottom > top);
+      if (text) places.set(contactId, { at: Date.now(), id: text.id.slice(4), offset: text.getBoundingClientRect().top - top, messages: current.current.messages, next: nextRef.current });
+    };
+  }, [loaded, contactId]);
   useEffect(() => {
     const el = box.current;
     if (!el) return;
@@ -584,8 +670,10 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
     caret.current = null;
   }, [text]);
 
+  // sending goes to the end
   async function send(body: string, number: string, pics: TextPicture[] = []) {
     const item: Pending = { key: ++keys.current, body, pictures: pics, to: number, at: new Date().toISOString(), error: null, known: new Set(current.current.messages.map((m) => m.id)) };
+    holding.current = null;
     atBottom.current = true;
     setPending((l) => [...l, item]);
     try {
@@ -727,6 +815,9 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
         })}
         </div>
       </div>
+      {rows.length > 0 && (
+        <div className={`sms-down${away ? ' shown' : ''}`}><button type="button" onClick={toEnd} aria-label="Go to the newest texts" title="Newest texts"><ChevronDown size={20} aria-hidden /></button></div>
+      )}
       {error && <div className="error sms-note">{error}</div>}
       {why ? <div className="sms-note" role="note">{why}</div> : (
         <div className="sms-compose">

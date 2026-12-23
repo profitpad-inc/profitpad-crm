@@ -358,6 +358,19 @@ async function associateAll(c: pg.PoolClient, emailId: string, pairs: [string, s
   for (const [code, ids] of pairs) for (const id of ids) await c.query('select meta.associate($1, $2, $3, $4)', ['pc_0031', emailId, code, id]);
 }
 
+// Associates an email already in the CRM with the contacts among these people
+// and their companies; false when there is none with this Message-ID.
+async function joinLogged(c: pg.PoolClient, messageId: string, people: string[]): Promise<boolean> {
+  const { rows } = await c.query(
+    `select pc_0031_id as id from crm.pc_0031 where lower(message_id) = lower($1) and record_status in ('active', 'archived') limit 1`,
+    [messageId]
+  );
+  if (!rows[0]) return false;
+  const contacts = await contactsOf(c, people);
+  await associateAll(c, rows[0].id, [['pc_0010', contacts], ['pc_0011', await companiesOf(c, contacts)]]);
+  return true;
+}
+
 // Logs one message (or adds associations to it, when another mailbox logged it).
 export async function logMessage(ctx: LogContext, m: MailMessage): Promise<LogOutcome> {
   if (ctx.mode === 'off') return 'skipped';
@@ -387,16 +400,7 @@ export async function logMessage(ctx: LogContext, m: MailMessage): Promise<LogOu
 
   // already in the CRM: a colleague's mailbox or the composer logged it
   if (m.messageId) {
-    const gained = await withTx({ actor: `user:${ctx.userId}`, source: SOURCE }, async (c) => {
-      const { rows } = await c.query(
-        `select pc_0031_id as id from crm.pc_0031 where lower(message_id) = lower($1) and record_status in ('active', 'archived') limit 1`,
-        [m.messageId]
-      );
-      if (!rows[0]) return false;
-      const contacts = await contactsOf(c, people);
-      await associateAll(c, rows[0].id, [['pc_0010', contacts], ['pc_0011', await companiesOf(c, contacts)]]);
-      return true;
-    });
+    const gained = await withTx({ actor: `user:${ctx.userId}`, source: SOURCE }, (c) => joinLogged(c, m.messageId!, people));
     if (gained) return 'associated';
   }
 
@@ -452,8 +456,13 @@ export async function logMessage(ctx: LogContext, m: MailMessage): Promise<LogOu
       [subject.slice(0, 500), emailBody(d), from, m.to.join(', ') || null, m.cc.join(', ') || null, m.bcc.join(', ') || null,
         m.outbound ? 'outbound' : 'inbound', m.outbound ? 'sent' : 'received', m.date.toISOString(), threadId, ctx.userId, messageId]
     );
-    // logged meanwhile by another mailbox
-    if (!made[0]) return 'associated' as const;
+    // logged meanwhile by another mailbox (they are read side by side). The
+    // insert waited for it, so its email is there to add this mailbox's people
+    // to: a Bcc is only on the sender's copy
+    if (!made[0]) {
+      await joinLogged(c, messageId, people);
+      return 'associated' as const;
+    }
     const id = made[0].id as string;
     // where it came from, for fetching its attachments later
     await c.query(
@@ -746,7 +755,8 @@ export async function syncMailbox(s: SyncState, mode: AutologMode): Promise<{ lo
 // ---- worker -----------------------------------------------------------------------------
 
 // Every minute: works out the mailboxes, then reads those whose provider's
-// interval has passed since their last run, a few at a time.
+// interval has passed since their last run, SYNC_AT_ONCE of them side by side.
+const SYNC_AT_ONCE = 5;
 export function startMailSyncWorker(log: { error: (o: unknown, m: string) => void }) {
   let running = false;
   let stopped = false;
@@ -768,14 +778,14 @@ export function startMailSyncWorker(log: { error: (o: unknown, m: string) => voi
            where (s.provider, s.mailbox) in (
              select s2.provider, s2.mailbox from auth.mailbox_sync s2 join auth.mailbox_providers p on p.provider = s2.provider
              where s2.last_run_at is null or s2.last_run_at <= now() - make_interval(mins => p.autolog_interval_min) + interval '10 seconds'
-             order by s2.last_run_at nulls first limit 5 for update of s2 skip locked)
+             order by s2.last_run_at nulls first limit ${SYNC_AT_ONCE} for update of s2 skip locked)
            returning s.provider, s.mailbox, s.user_id, s.gmail_history_id, s.ms_inbox_delta, s.ms_sent_delta, s.started_at`
         );
         if (!rows.length || stopped) break;
-        for (const r of rows) {
+        await Promise.all(rows.map(async (r) => {
           const p = plan.get(`${r.provider}:${r.mailbox}`);
           if (p) await syncMailbox(r, p.mode).catch((err) => log.error(err, `mailbox sync: ${r.mailbox} failed`));
-        }
+        }));
       }
     } catch (err) {
       log.error(err, 'mailbox sync worker failed');

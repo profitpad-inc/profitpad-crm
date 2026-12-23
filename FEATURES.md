@@ -93,6 +93,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Voice notes both ways, drawn with their sound wave; ones from phones (AMR) play in the browser
 - Big GIFs are made smaller before they are sent, so carriers do not ruin them
 - Texts of one to three emojis show big, without a bubble
+- The SMS tab opens at the newest text, or where you were when you come back within three minutes, with a button to go to the end
 - Emoji button on computers, with a search and the ones used lately
 - Incoming HEIC and WebP pictures show as JPEG, and incoming GIFs keep playing
 - A contact who replies STOP is opted out and can no longer be texted
