@@ -115,7 +115,7 @@ function SandboxTryCard() {
     <section className="home-welcome home-try" aria-label="Take it for a spin">
       <div className="home-welcome-text">
         <h2>Take it for a spin</h2>
-        <p className="muted">Five things to try while you’re here.</p>
+        <p className="muted">Six things to try while you’re here.</p>
       </div>
       <ol className="home-welcome-steps">
         <li>
@@ -125,6 +125,10 @@ function SandboxTryCard() {
         <li>
           <Link to="/objects/companies?create=1">Create a company</Link>
           <p className="muted">Add your own, or make one up.</p>
+        </li>
+        <li>
+          <Link to="/objects/contacts?create=1">Create a contact and text them</Link>
+          <p className="muted">Use your own cell number (US or Canada), then send a text from the contact’s SMS tab. Everyone in the sandbox can see it until the weekly wipe.</p>
         </li>
         <li>
           <Link to="/settings/navigation?tab=hotbar">Customize your hotbar</Link>

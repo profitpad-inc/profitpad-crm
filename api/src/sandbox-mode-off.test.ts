@@ -27,5 +27,6 @@ test('not a sandbox: no locks, no sign-up, no banner, Strict mode as configured'
   await sandbox.applySandboxSettings({ info: () => {}, error: () => {} } as unknown as import('fastify').FastifyBaseLogger);
   assert.doesNotThrow(() => { for (let i = 0; i < 10_000; i++) sandbox.sandboxUse('claude', 'u1'); });
   assert.equal(await sandbox.sandboxEmailRefusal('anyone@example.org'), null);
+  assert.equal(sandbox.sandboxText({ userId: null, source: 'automation', to: '+16135550100', body: 'See https://example.org', files: 2 }), 'See https://example.org');
   assert.equal(queried, false, 'nothing touches the database');
 });

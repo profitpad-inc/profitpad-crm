@@ -1,0 +1,16 @@
+/* A text's picture over the whole screen (PhotoViewer.tsx) */
+.photo-viewer { --photo-gap: 32px; position: fixed; inset: 0; z-index: 200; overflow: hidden; outline: none; }
+.photo-back { position: absolute; inset: 0; background: #000; }
+.photo-stage {
+  position: absolute; inset: 0; box-sizing: border-box; padding: var(--photo-gap); display: grid; place-items: center;
+  touch-action: none; user-select: none;
+}
+.photo-stage img { display: block; height: auto; will-change: transform; }
+.photo-close {
+  position: absolute; top: calc(12px + env(safe-area-inset-top)); left: calc(12px + env(safe-area-inset-left));
+  display: grid; place-items: center; width: 36px; height: 36px; padding: 0;
+  border: 0; border-radius: 50%; background: rgb(60 60 64 / 75%); color: #fff;
+}
+@media (hover: hover) { .photo-close:hover { background: rgb(90 90 95 / 85%); } }
+.photo-close:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+@media (max-width: 767px) { .photo-viewer { --photo-gap: 0px; } }

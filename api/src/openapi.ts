@@ -647,12 +647,13 @@ function recordPaths(o: ObjectDef): Record<string, Schema> {
         parameters: [
           idParam,
           { name: 'types', in: 'query', description: 'Comma-separated activity objects (default: all)', schema: { type: 'string' } },
+          { name: 'call_type', in: 'query', description: 'Only meetings, or only calls that are not meetings (default: both). Other activities are not filtered by it', schema: { type: 'string', enum: ['call', 'meeting'] } },
           { name: 'q', in: 'query', description: 'Words that must all appear (title, subject, body, addresses, answers)', schema: { type: 'string' } },
           { name: 'since', in: 'query', description: 'Only activities at or after this date and time', schema: { type: 'string', format: 'date-time' } },
           { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 200, default: 25 } },
           { name: 'after', in: 'query', description: 'The previous page\'s next', schema: { type: 'string' } }
         ],
-        responses: { 200: json({ type: 'object', properties: { results: { type: 'array', items: { type: 'object', properties: { object: { type: 'string' }, at: { type: 'string' }, record: { type: 'object' }, body_cut: { type: 'boolean' }, unread: { type: 'boolean' }, from_user_id: { type: 'string' }, attachments: { type: 'array', items: { type: 'string' } } } } }, next: { type: 'string', nullable: true }, counts: { type: 'object' }, thread_sizes: { type: 'object' } } }), ...errors }
+        responses: { 200: json({ type: 'object', properties: { results: { type: 'array', items: { type: 'object', properties: { object: { type: 'string' }, at: { type: 'string' }, record: { type: 'object' }, body_cut: { type: 'boolean' }, unread: { type: 'boolean' }, from_user_id: { type: 'string' }, attachments: { type: 'array', items: { type: 'string' } } } } }, next: { type: 'string', nullable: true }, counts: { type: 'object' }, thread_sizes: { type: 'object' }, call_type_filter: { type: 'boolean', description: 'Whether call_type can be used here: false when the caller cannot see the type of a call' } } }), ...errors }
       }
     },
     ...(o.api_name !== 'contacts' && o.associates_with.includes('contacts') ? { [`${base}/{id}/sms-contacts`]: {

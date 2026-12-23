@@ -11,7 +11,7 @@ import { EmptyState } from './settings';
 import { SmsThread } from './SmsThread';
 
 // The SMS tab of a company, deal, ticket, service or custom object record:
-// the texts of one of its associated contacts, with a switcher at the top.
+// the texts of one of its associated contacts, with a switcher under the message box.
 // GET /v1/objects/:object/:id/sms-contacts (api/src/sms/send.ts) has the
 // contacts, the one with the newest text first.
 
@@ -146,12 +146,12 @@ export function SmsRecordTab({ object, id, label, archived, list, error, onSent,
     : [...list.results.map(optionOf), ...(canAdd ? [{ value: ADD, label: `Add a contact with ${displayPhone(number!)}` }] : [])];
   return (
     <>
+      <SmsThread key={contact.id} contactId={contact.id} contactName={nameOf(contact)} archived={false} onSent={onSent} />
       <div className="sms-who">
         <Select value={contact.id} onChange={(v) => (v === ADD ? setCreating(true) : pick(v))} options={options} face={nameOf(contact)} aria-label="Contact to text"
           loading={!!q && found?.q !== q} onSearch={more ? setQuery : undefined} />
         <Link className="icon-btn" to={`/objects/contacts/${contact.id}`} aria-label={`Open ${nameOf(contact)}`} title="Open contact"><SquareArrowOutUpRight size={15} aria-hidden /></Link>
       </div>
-      <SmsThread key={contact.id} contactId={contact.id} contactName={nameOf(contact)} archived={false} onSent={onSent} />
       {panel}
     </>
   );

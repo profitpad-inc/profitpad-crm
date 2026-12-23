@@ -34,6 +34,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Home: your tasks, your open deals, recently viewed records and a first-day card
 - Add to home screen: on a phone in the browser, Home offers to install the CRM (Android: the browser's own install dialog; iPhone and iPad: Install opens the Share > Add to Home Screen steps), hidden once installed or dismissed
 - Record pages: properties, activity stream, association cards, paged for large records; a clickable stage bar on deals and tickets
+- The Calls tab on records switches between all, calls and meetings
 - Live updates on record pages when someone else changes a record
 - Side panel for creating records, with a contact and company picked right there for deals, tickets, quotes and invoices
 - Activities: calls, meetings, emails, notes and tasks, logged on records
@@ -87,6 +88,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 
 - Two-way texting with contacts through the install's own Twilio account, on an SMS tab that looks like a phone's messages, US and Canada numbers
 - The SMS tab on companies, deals, tickets and services too, and on custom objects with text messages turned on (Settings > Objects): a switcher picks one of the record's contacts, starting with the one texted last
+- Contacts with the same phone number share one conversation: its texts show on the SMS tab of each
 - A company's phone number that no contact has can be made into a contact from its SMS tab
 - When several contacts share a number, the conversation says who else has it
 - On a contact's Activity tab, texts in a row show as one conversation with the same bubbles
@@ -98,6 +100,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Voice notes both ways, drawn with their sound wave; ones from phones (AMR) play in the browser
 - Big GIFs are made smaller before they are sent, so carriers do not ruin them
 - Texts of one to three emojis show big, without a bubble
+- Pictures in texts open full screen out of their bubble, with zoom, and close with a swipe
 - A sent text moves out of the message box into the conversation, and a new one pops in
 - The SMS tab opens at the newest text, or where you were when you come back within three minutes, with a button to go to the end
 - Emoji button on computers, with a search and the ones used lately

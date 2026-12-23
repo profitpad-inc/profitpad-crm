@@ -448,8 +448,8 @@ export async function recordRoutes(app: FastifyInstance) {
   app.get<AssociatedOfOne>('/v1/objects/:object/:id/associated/:other', associatedOfOne);
 
   // The record's activity stream a page at a time, newest first (activities.ts):
-  // ?types=calls,emails&q=words&since=<date>&limit=25&after=<cursor>
-  app.get<{ Params: RecParams; Querystring: { types?: string; q?: string; since?: string; limit?: string; after?: string } }>('/v1/objects/:object/:id/activities', async (req) => {
+  // ?types=calls,emails&call_type=meeting&q=words&since=<date>&limit=25&after=<cursor>
+  app.get<{ Params: RecParams; Querystring: { types?: string; call_type?: string; q?: string; since?: string; limit?: string; after?: string } }>('/v1/objects/:object/:id/activities', async (req) => {
     const p = req.principal!;
     requireScope(p, 'read');
     const obj = await objectForWrite(req.params.object);
@@ -457,6 +457,7 @@ export async function recordRoutes(app: FastifyInstance) {
     await assertAccessible(pool, obj, p, [req.params.id]);
     return listActivities(obj, req.params.id, p, {
       types: req.query.types ? req.query.types.split(',').map((s) => s.trim()).filter(Boolean) : undefined,
+      callType: req.query.call_type || undefined,
       q: req.query.q,
       since: req.query.since || undefined,
       limit: req.query.limit ? Number(req.query.limit) : undefined,

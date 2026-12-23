@@ -16,7 +16,8 @@
 #   - Google and Microsoft sign-in (the same OAuth apps: they must list
 #     https://sandbox.profitpad.com/v1/auth/{google,microsoft}/callback)
 #   - the Anthropic key, the Google Maps server key, the Maps browser key and
-#     Map ID, the Postmark server token and from address (PCRM_SANDBOX_*,
+#     Map ID, the Postmark server token and from address, the Twilio
+#     Account SID, Auth Token and number (PCRM_SANDBOX_*,
 #     which the sandbox API writes into its own database when it starts)
 # Its MASTER_ENCRYPTION_KEY, database passwords and file key are its own.
 set -euo pipefail
@@ -46,6 +47,7 @@ const unseal = (b) => { try { return b ? open(b) : ''; } catch { return ''; } };
 const card = await one('select anthropic_key from auth.card_scan_settings');
 const addr = await one('select google_key, maps_browser_key, maps_map_id from auth.address_settings');
 const mail = await one('select server_token, from_address, from_name from auth.email_settings');
+const text = await one('select a.account_sid, a.auth_token, s.from_number from auth.twilio_account a cross join auth.sms_settings s');
 const clean = (v) => String(v ?? '').replace(/[\r\n]/g, ' ').trim();
 const out = {
   PCRM_SANDBOX_ANTHROPIC_KEY: unseal(card.anthropic_key),
@@ -54,7 +56,10 @@ const out = {
   PCRM_SANDBOX_MAPS_MAP_ID: addr.maps_map_id,
   PCRM_SANDBOX_POSTMARK_TOKEN: unseal(mail.server_token),
   PCRM_SANDBOX_EMAIL_FROM: mail.from_address,
-  PCRM_SANDBOX_EMAIL_FROM_NAME: mail.from_name
+  PCRM_SANDBOX_EMAIL_FROM_NAME: mail.from_name,
+  PCRM_SANDBOX_TWILIO_SID: text.account_sid,
+  PCRM_SANDBOX_TWILIO_TOKEN: unseal(text.auth_token),
+  PCRM_SANDBOX_TWILIO_FROM: text.from_number
 };
 for (const [k, v] of Object.entries(out)) console.log(`${k}=${clean(v)}`);
 await pool.end();
@@ -69,7 +74,7 @@ copy_keys() {
   keys="$(live_keys)" || die "could not read the keys from the live CRM"
   umask 077
   tmp="$(mktemp "$dir/.env.XXXXXX")"
-  grep -vE '^(PCRM_SANDBOX_(ANTHROPIC_KEY|GOOGLE_MAPS_KEY|MAPS_BROWSER_KEY|MAPS_MAP_ID|POSTMARK_TOKEN|EMAIL_FROM|EMAIL_FROM_NAME)|GOOGLE_CLIENT_ID|GOOGLE_CLIENT_SECRET|MICROSOFT_CLIENT_ID|MICROSOFT_CLIENT_SECRET)=' "$dir/.env" > "$tmp"
+  grep -vE '^(PCRM_SANDBOX_(ANTHROPIC_KEY|GOOGLE_MAPS_KEY|MAPS_BROWSER_KEY|MAPS_MAP_ID|POSTMARK_TOKEN|EMAIL_FROM|EMAIL_FROM_NAME|TWILIO_SID|TWILIO_TOKEN|TWILIO_FROM)|GOOGLE_CLIENT_ID|GOOGLE_CLIENT_SECRET|MICROSOFT_CLIENT_ID|MICROSOFT_CLIENT_SECRET)=' "$dir/.env" > "$tmp"
   {
     echo
     echo "# sign-in: the live CRM's OAuth apps (setup.sh keys copies them again)"
@@ -82,7 +87,8 @@ copy_keys() {
   chmod 600 "$tmp"
   mv -f "$tmp" "$dir/.env"
   for k in GOOGLE_CLIENT_SECRET MICROSOFT_CLIENT_SECRET PCRM_SANDBOX_ANTHROPIC_KEY PCRM_SANDBOX_GOOGLE_MAPS_KEY \
-    PCRM_SANDBOX_MAPS_BROWSER_KEY PCRM_SANDBOX_MAPS_MAP_ID PCRM_SANDBOX_POSTMARK_TOKEN PCRM_SANDBOX_EMAIL_FROM; do
+    PCRM_SANDBOX_MAPS_BROWSER_KEY PCRM_SANDBOX_MAPS_MAP_ID PCRM_SANDBOX_POSTMARK_TOKEN PCRM_SANDBOX_EMAIL_FROM \
+    PCRM_SANDBOX_TWILIO_SID PCRM_SANDBOX_TWILIO_TOKEN PCRM_SANDBOX_TWILIO_FROM; do
     v="$(env_of "$dir/.env" "$k")"
     if [[ -n "$v" ]]; then say "  $k: found"; else say "  $k: MISSING"; fi
   done
@@ -147,6 +153,8 @@ PCRM_SANDBOX_CLAUDE_PER_USER_DAY=20
 PCRM_SANDBOX_CLAUDE_PER_DAY=200
 PCRM_SANDBOX_MAPS_PER_USER_DAY=300
 PCRM_SANDBOX_MAPS_PER_DAY=3000
+PCRM_SANDBOX_SMS_PER_USER_DAY=5
+PCRM_SANDBOX_SMS_PER_DAY=50
 
 # no Strict mode, no backups: everything is wiped every week anyway
 PCRM_STRICT_MODE=

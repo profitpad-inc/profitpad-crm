@@ -18,9 +18,15 @@
 #   ./scripts/deploy.sh sandbox --setup
 #                                the sandbox's first install instead
 #                                (deploy/sandbox/setup.sh)
+#   ./scripts/deploy.sh sandbox --main
+#                                origin/main instead of the newest release (the
+#                                next one without it goes back to releases)
+#   ./scripts/deploy.sh sandbox --keys
+#                                also copies the keys from the live CRM again
+#                                (setup.sh keys); goes with --main
 #
 # 1. picks the commit: origin/main (checking your main has nothing unpushed),
-#    or the newest release's tag for defense and health
+#    or the newest release's tag for defense, health and the sandbox
 # 2. waits for the GitHub Actions runs on it (CI and Images; Images on the
 #    tag for defense) to finish, and stops if any of them failed
 # 3. runs install.sh in that install's folder on the server (pulls the new
@@ -47,16 +53,23 @@ case "$target" in
   defense) dir=/opt/profitpad-defense-crm; prefix=pc-defense ;;
   health) dir=/opt/profitpad-health-crm; prefix=pc-health ;;
   sandbox) dir=/opt/profitpad-sandbox-crm; prefix=pc-sandbox ;;
-  *) die "usage: deploy.sh [live|defense|health|sandbox [--setup]]" ;;
+  *) die "usage: deploy.sh [live|defense|health|sandbox [--setup | --main --keys]]" ;;
 esac
-setup=""
-if [[ "${2:-}" == --setup ]]; then
-  [[ "$target" == sandbox ]] || die "--setup is only for the sandbox"
-  setup=1
-fi
+setup=""; main=""; keys=""
+[[ "$target" != live ]] || main=1
+for flag in "${@:2}"; do
+  [[ "$target" == sandbox ]] || die "$flag is only for the sandbox"
+  case "$flag" in
+    --setup) setup=1 ;;
+    --main) main=1 ;;
+    --keys) keys=1 ;;
+    *) die "unknown option: $flag" ;;
+  esac
+done
+[[ -z "$setup" || -z "$main$keys" ]] || die "--setup goes alone"
 
 cd "$(dirname "$0")/.."
-if [[ "$target" == live ]]; then
+if [[ -n "$main" ]]; then
   git fetch -q origin main
   sha=$(git rev-parse origin/main)
   if [[ "$(git rev-parse HEAD)" != "$sha" ]]; then
@@ -119,12 +132,18 @@ if [[ "$target" == sandbox ]]; then
       sudo rm -rf $dir/landing-pages && sudo cp -r \$s/landing-pages $dir/
       sudo install -m 644 \$s/profitpad-sandbox-reset.service \$s/profitpad-sandbox-reset.timer /etc/systemd/system/
       sudo systemctl daemon-reload" </dev/null
+    if [[ -n "$keys" ]]; then
+      ssh -o ClearAllForwardings=yes "$host" "sudo bash /tmp/pcrm-sandbox/deploy/sandbox/setup.sh keys" </dev/null
+    fi
   fi
   ssh -o ClearAllForwardings=yes "$host" 'rm -rf /tmp/pcrm-sandbox' </dev/null
 fi
 if [[ -z "$setup" ]]; then
   say "updating $target on the server"
-  ssh -o ClearAllForwardings=yes "$host" "cd $dir && sudo bash install.sh" </dev/null
+  # the sandbox follows releases (latest) or, with --main, main
+  version=""
+  [[ "$target" != sandbox ]] || version="PCRM_VERSION=$([[ -n "$main" ]] && echo main || echo latest)"
+  ssh -o ClearAllForwardings=yes "$host" "cd $dir && sudo $version bash install.sh" </dev/null
 fi
 
 say "checking the containers"

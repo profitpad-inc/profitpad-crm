@@ -18,8 +18,9 @@ import { secretBoxReady, seal } from './secret-box.js';
 //     token, setting up text messages (Twilio), connecting payments, connecting mailboxes and calendars, and
 //     adding connections (Settings > Connections, Meetings > Zoom), and "Sign
 //     in as" (editing other users stays allowed)
-//   - email only goes to people who signed in (sandboxEmailRefusal), and
-//     Claude and Google Maps have daily limits (sandboxUse)
+//   - email only goes to people who signed in (sandboxEmailRefusal), texts say
+//     what they are and are few (sandboxText), and Claude and Google Maps have
+//     daily limits (sandboxUse)
 //   - every response asks search engines not to index it (server.ts)
 //   - the keys and settings in PCRM_SANDBOX_* are written to the database
 //     every time the API starts (applySandboxSettings), so a fresh database
@@ -112,10 +113,11 @@ export async function sandboxEmailRefusal(to: string): Promise<string | null> {
 // person, and everyone together, gets a daily allowance (UTC days, counted in
 // this API process; a restart starts the day's count again). Change them with
 // PCRM_SANDBOX_<KIND>_PER_USER_DAY and PCRM_SANDBOX_<KIND>_PER_DAY in .env.
-export type SandboxUsage = 'claude' | 'maps';
+export type SandboxUsage = 'claude' | 'maps' | 'sms';
 const LIMIT_DEFAULTS: Record<SandboxUsage, { perUser: number; total: number; what: string }> = {
   claude: { perUser: 20, total: 200, what: 'Business card scans with Claude' },
-  maps: { perUser: 300, total: 3000, what: 'Google Maps lookups (address suggestions, territory maps)' }
+  maps: { perUser: 300, total: 3000, what: 'Google Maps lookups (address suggestions, territory maps)' },
+  sms: { perUser: 5, total: 50, what: 'Text messages' }
 };
 const limitOf = (kind: SandboxUsage, which: 'PER_USER_DAY' | 'PER_DAY', fallback: number) => {
   const n = Number(process.env[`PCRM_SANDBOX_${kind.toUpperCase()}_${which}`]);
@@ -161,6 +163,42 @@ export function sandboxUse(kind: SandboxUsage, who: string | null = null, log?: 
 // The person behind a request, for sandboxUse
 export const usageKey = (req: { principal?: { userId: string | null; keyId: number | null } | undefined; ip: string }): string =>
   req.principal?.userId ?? (req.principal?.keyId != null ? `key:${req.principal.keyId}` : `ip:${req.ip}`);
+
+// ---- text messages ----------------------------------------------------------------
+
+// Texts go out from ProfitPad's own number to any US or Canada number a
+// visitor types in, so they cannot be used to pester or fool anyone:
+//   - each one starts by saying what it is
+//   - no links, pictures or voice notes, and short
+//   - only a person sends them, one by one: no automations, no keys of their own
+//   - TEXTS_PER_NUMBER_DAY a day to any one number, and the daily allowances
+//     of sandboxUse('sms')
+// Called in sms/send.ts right before a text is saved and sent. Returns the
+// words to send. Replies go wherever the number's webhook points (the live
+// CRM), never to the sandbox.
+export const SANDBOX_TEXT_INTRO = 'From someone trying the ProfitPad CRM demo: ';
+const TEXTS_PER_NUMBER_DAY = 3;
+const SANDBOX_TEXT_MAX = 300;
+const LINK = /https?:|www\.|[a-z0-9-]\.[a-z]{2,}(?![a-z])/i;
+let textDay = '';
+const textsTo = new Map<string, number>();
+
+export function sandboxText(t: { userId: string | null; source: string; to: string; body: string; files: number }): string {
+  if (!SANDBOX_MODE) return t.body;
+  const no = (message: string) => new ApiError(403, message, 'sandbox_locked', { lock: 'sms' });
+  if (!t.userId || t.source !== 'sms') throw no('In the sandbox, texts can only be sent by hand from the SMS tab.');
+  if (t.files) throw no('Pictures and voice notes cannot be texted from the sandbox.');
+  if (LINK.test(t.body)) throw no('Links cannot be texted from the sandbox.');
+  if (t.body.length > SANDBOX_TEXT_MAX) throw no(`A text from the sandbox can have at most ${SANDBOX_TEXT_MAX} characters.`);
+  const today = new Date().toISOString().slice(0, 10);
+  if (today !== textDay) { textDay = today; textsTo.clear(); }
+  const n = textsTo.get(t.to) ?? 0;
+  if (n >= TEXTS_PER_NUMBER_DAY) throw new ApiError(429, `The sandbox sends at most ${TEXTS_PER_NUMBER_DAY} texts a day to one number.`, 'sandbox_limit', { kind: 'sms', scope: 'number' });
+  sandboxUse('sms', t.userId);
+  sandboxUse('sms');
+  textsTo.set(t.to, n + 1);
+  return SANDBOX_TEXT_INTRO + t.body;
+}
 
 // ---- the weekly wipe ----------------------------------------------------------
 
@@ -258,6 +296,9 @@ const env = (name: string) => (process.env[name] ?? '').trim() || null;
 // PCRM_SANDBOX_EMAIL_FROM           from address; email is turned on only when
 // PCRM_SANDBOX_EMAIL_FROM_NAME      PCRM_SANDBOX_EMAIL_ENABLED is 1 as well
 // PCRM_SANDBOX_EMAIL_ENABLED
+// PCRM_SANDBOX_TWILIO_SID           text messages: Account SID, Auth Token and
+// PCRM_SANDBOX_TWILIO_TOKEN         the number they go out from, on when all
+// PCRM_SANDBOX_TWILIO_FROM          three are given
 // A key left out keeps whatever the database has.
 export async function applySandboxSettings(log: FastifyBaseLogger): Promise<void> {
   if (!SANDBOX_MODE) return;
@@ -273,6 +314,7 @@ export async function applySandboxSettings(log: FastifyBaseLogger): Promise<void
   const from = env('PCRM_SANDBOX_EMAIL_FROM');
   const fromName = env('PCRM_SANDBOX_EMAIL_FROM_NAME');
   const emailOn = /^(1|true|yes|on)$/i.test(env('PCRM_SANDBOX_EMAIL_ENABLED') ?? '');
+  const twilio = { sid: env('PCRM_SANDBOX_TWILIO_SID'), token: env('PCRM_SANDBOX_TWILIO_TOKEN'), from: env('PCRM_SANDBOX_TWILIO_FROM') };
   const done: string[] = [];
 
   if (anthropic) {
@@ -315,6 +357,16 @@ export async function applySandboxSettings(log: FastifyBaseLogger): Promise<void
       [seal(postmark), postmark.slice(-4), from?.toLowerCase() ?? null, fromName, emailOn]
     );
     done.push(`Postmark (email ${emailOn && from ? 'on' : 'off'})`);
+  }
+  if (twilio.sid && twilio.token && twilio.from) {
+    await pool.query(
+      `with account as (
+         update auth.twilio_account set account_sid = $1, auth_token = $2, token_hint = $3, updated_by = 'system:sandbox', updated_at = now() where id
+       )
+       update auth.sms_settings set enabled = true, from_number = $4, messaging_service_sid = null, updated_by = 'system:sandbox', updated_at = now() where id`,
+      [twilio.sid, seal(twilio.token), twilio.token.slice(-4), twilio.from]
+    );
+    done.push('text messages');
   }
   log.info(`sandbox mode: ${done.length ? `set up ${done.join(', ')}` : 'no PCRM_SANDBOX_* keys given'}`);
 }

@@ -14,8 +14,9 @@ export function SmsAddNumber({ contactId, contactName, onSaved }: { contactId: s
   const [canEdit, setCanEdit] = useState<boolean | null>(null);
   // with the picked country's code in front
   const [number, setNumber] = useState('');
-  // as on the Phone property: a preset, or text of their own
-  const [label, setLabel] = useState('');
+  // as on the Phone property: a preset, or text of their own. Starts as Cell,
+  // since the number is added to send texts
+  const [label, setLabel] = useState('cell');
   const [custom, setCustom] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -53,7 +54,7 @@ export function SmsAddNumber({ contactId, contactName, onSaved }: { contactId: s
       <p>Add a phone number to {contactName || 'this contact'} to send a text.</p>
       <div className="sms-add-row">
         <div className="sms-add-phone" onFocus={check.onFocus} onBlur={check.onBlur}>
-          <PhoneInput value="" source={APP_PHONE} ariaLabel="Phone number" onChange={(v) => { setNumber(v); setError(null); }} />
+          <PhoneInput value="" source={APP_PHONE} ariaLabel="Phone number" placeholder="888-234-5678" onChange={(v) => { setNumber(v); setError(null); }} />
         </div>
         {custom ? (
           <input className="sms-add-label" value={label} maxLength={MAX_LABEL} placeholder="Label" aria-label="Label" autoFocus
@@ -63,7 +64,7 @@ export function SmsAddNumber({ contactId, contactName, onSaved }: { contactId: s
             onChange={(v) => { if (v === CUSTOM) { setCustom(true); setLabel(''); } else setLabel(v); }}
             options={[{ value: '', label: 'No label' }, ...MULTI_LABELS.phone.map((p) => ({ value: p.key, label: p.label })), { value: CUSTOM, label: 'Custom…' }]} />
         )}
-        <button type="submit" className="btn primary" disabled={busy || !check.display}>{busy ? 'Saving…' : 'Save'}</button>
+        <button type="submit" className="btn small primary" disabled={busy || !check.display}>{busy ? 'Saving…' : 'Save'}</button>
       </div>
       {wrong && <div className="field-error" role="alert">{wrong}</div>}
     </form>

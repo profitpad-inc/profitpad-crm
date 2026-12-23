@@ -12,6 +12,9 @@ export interface TextPicture {
   // to show it
   url: string;
   file?: File;
+  // a picture's size, known once it was shown in the message box
+  width?: number;
+  height?: number;
   // once it is uploaded; a text sent again does not upload it again
   fileId?: string;
 }

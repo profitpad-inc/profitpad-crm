@@ -15,6 +15,7 @@ import { canRecord, MAX_SECONDS, startRecording, type Recording } from '../lib/v
 import { useMediaQuery } from '../lib/use-mobile';
 import { Loading } from './Loading';
 import { EmojiPicker } from './EmojiPicker';
+import { PhotoViewer } from './PhotoViewer';
 import { SmsAddNumber } from './SmsAddNumber';
 import { Select } from './Select';
 import { clock, RecordingWave, VoiceNote } from './VoiceNote';
@@ -121,21 +122,46 @@ export function TextWithLinks({ text }: { text: string }) {
 
 const mediaUrl = (messageId: string, index: number) => `${API_BASE}/v1/sms/messages/${encodeURIComponent(messageId)}/media/${index}`;
 
-export function Media({ message, onLoad }: { message: Pick<SmsMessage, 'id' | 'media'>; onLoad?: () => void }) {
+// A picture as big as it gets in its bubble (sms-thread.css), so its place is
+// there before it is read
+const sized = (p: TextPicture | undefined) => {
+  if (!p?.width || !p.height) return undefined;
+  const k = Math.min(1, 320 / p.width, 320 / p.height);
+  return { width: `${p.width * k}px`, aspectRatio: `${p.width} / ${p.height}` };
+};
+
+// mine: the pictures as they were sent from here. They stay in the bubble when
+// the saved text comes back, so nothing is read or drawn again. id is null
+// while the text is still being sent
+export function Media({ message, onLoad, mine, sending }: { message: { id: string | null; media: SmsMessage['media'] }; onLoad?: () => void; mine?: TextPicture[]; sending?: boolean }) {
   const [broken, setBroken] = useState<Set<number>>(new Set());
+  const [photo, setPhoto] = useState<{ src: string; thumb: HTMLImageElement } | null>(null);
   return (
     <>
-      {message.media.map((m) => {
-        const url = mediaUrl(message.id, m.index);
+      {photo && <PhotoViewer {...photo} onClose={() => setPhoto(null)} />}
+      {message.media.map((m, i) => {
+        const own = mine?.[i];
+        const link = message.id ? mediaUrl(message.id, m.index) : undefined;
+        const url = own?.url ?? link ?? '';
         // some kinds of sound do not play in every browser (an iPhone's amr): those open as a file
         const audio = /^audio\//i.test(m.content_type) && !broken.has(m.index);
         if (audio) {
-          return <VoiceNote key={m.index} className="sms-bubble" src={url} label="Voice note" onError={() => setBroken((s) => new Set(s).add(m.index))} />;
+          return <VoiceNote key={m.index} className={`sms-bubble${sending ? ' sending' : ''}`} src={url} file={own?.file} label="Voice note" onError={() => setBroken((s) => new Set(s).add(m.index))} />;
         }
         const image = /^image\/(jpe?g|png|gif|webp)$/i.test(m.content_type) && !broken.has(m.index);
         return image ? (
-          <a key={m.index} className="sms-image" href={url} target="_blank" rel="noopener noreferrer">
-            <img src={url} alt="Picture in this text" onLoad={onLoad} onError={() => setBroken((s) => new Set(s).add(m.index))} />
+          <a key={m.index} className={`sms-image${sending ? ' sending' : ''}`} href={link ?? url} target="_blank" rel="noopener noreferrer" aria-haspopup="dialog" onClick={(e) => {
+            const thumb = e.currentTarget.querySelector('img');
+            // with a key held it opens in a new tab, like any link
+            if (!thumb || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+            e.preventDefault();
+            // the phone's keyboard goes, and does not come back when the picture closes
+            if (document.activeElement instanceof HTMLElement && document.activeElement.matches('input, textarea')) document.activeElement.blur();
+            // tapped while it still loads: as soon as it is there
+            if (thumb.naturalWidth) setPhoto({ src: url, thumb });
+            else thumb.decode().then(() => { if (thumb.isConnected) setPhoto({ src: url, thumb }); }, () => undefined);
+          }}>
+            <img src={url} alt="Picture in this text" style={sized(own)} onLoad={onLoad} onError={() => setBroken((s) => new Set(s).add(m.index))} />
           </a>
         ) : (
           <a key={m.index} className="sms-file" href={url} target="_blank" rel="noopener noreferrer">
@@ -200,6 +226,11 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
   const launch = useRef<Launch | null>(null);
   // a text keeps the key it had while it was sent, so its bubble is not drawn anew
   const sentKeys = useRef(new Map<string, string>());
+  const sentPictures = useRef(new Map<string, TextPicture[]>());
+  useEffect(() => {
+    const sent = sentPictures.current;
+    return () => { for (const list of sent.values()) list.forEach(dropPicture); };
+  }, []);
   const input = useRef<HTMLTextAreaElement>(null);
   const atBottom = useRef(!place);
   // held at that place while pictures load, until the person scrolls
@@ -303,12 +334,14 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
     look();
   }, []);
   const onMedia = settle;
+  // whether the message box had the keyboard open when the button was pressed
+  const typing = useRef(false);
   function toEnd() {
     const el = box.current;
     if (!el) return;
     holding.current = null;
     el.scrollTo({ top: el.scrollHeight, behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
-    if (!touch) input.current?.focus({ preventScroll: true });
+    if (!touch || typing.current) input.current?.focus({ preventScroll: true });
   }
 
   // On a phone the tab fills the screen and only the conversation scrolls
@@ -362,9 +395,19 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
   }, [phone, small]);
 
   const shownHighlight = useRef<string | null>(null);
+  // the newest text when last looked; null before the first
+  const lastSeen = useRef<string | null>(null);
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
+    // A new text: someone at the end goes along with it, wherever they came
+    // from; anyone further up stays where they are.
+    if (page && lastSeen.current !== null && (messages[messages.length - 1]?.id ?? '') !== lastSeen.current) {
+      if (seen.current.fromEnd < 40) {
+        holding.current = null;
+        atBottom.current = true;
+      } else if (!pending.length) atBottom.current = false;
+    }
     if (heightBefore.current !== null) {
       el.scrollTop = el.scrollHeight - heightBefore.current;
       heightBefore.current = null;
@@ -397,7 +440,6 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
     if (thread && rows.length) void flyIn(thread, el, rows[rows.length - 1]!, from);
   }, [pending]);
   // texts that came in while the conversation is open and at its end
-  const lastSeen = useRef<string | null>(null);
   useLayoutEffect(() => {
     const el = box.current;
     const before = lastSeen.current;
@@ -408,8 +450,8 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
     if (before && !from) return;
     const rows = messages.slice(from).slice(-5).filter((m) => !sentKeys.current.has(m.id))
       .map((m) => document.getElementById(`sms-${m.id}`)).filter((r) => r !== null);
-    if (rows.length) void popIn(el, rows);
-  }, [messages, page]);
+    if (rows.length) void popIn(el, rows, settle);
+  }, [messages, page, settle]);
   // the text to show is older than what is loaded: on to the page before, up to a thousand texts
   const looked = useRef(0);
   useEffect(() => {
@@ -634,7 +676,7 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
         e.preventDefault();
         el.scrollTop += e.deltaY;
       }
-      show(pull + e.deltaX, true);
+      show(pull + e.deltaX / 2, true);
       clearTimeout(timer);
       timer = setTimeout(() => show(0, false), 600);
     };
@@ -672,7 +714,7 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
         if (left < (byBrowser ? 24 : 8) || (!byBrowser && left < Math.abs(t.clientY - f.y0))) return;
         f.zero = t.clientX;
       }
-      show(f.zero - t.clientX, true);
+      show((f.zero - t.clientX) / 2, true); // half as far as the finger
       if (byBrowser) return;
       el.scrollTop -= down;
       f.speed = f.speed * 0.6 - (down / ms) * 0.4;
@@ -757,8 +799,8 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
       const files = await uploadPictures(pics, contactId);
       const sent = await api<SmsMessage>('POST', url, { body, to: number, ...(files.length ? { files } : {}) });
       sentKeys.current.set(sent.id, `pending-${item.key}`);
+      sentPictures.current.set(sent.id, pics); // dropped when the tab closes
       setPending((l) => l.filter((x) => x.key !== item.key));
-      pics.forEach(dropPicture);
       // live updates may have brought it already, perhaps with a newer status
       setMessages((old) => (old.some((m) => m.id === sent.id) ? old : [...old, sent]));
       onSent?.();
@@ -767,7 +809,7 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
     }
   }
 
-  // other contacts with the number being texted: replies may land on their conversation
+  // other contacts with the number being texted: its texts show on their SMS tab too
   const shared = usable.find((n) => n.value === target)?.shared_with ?? [];
 
   const body = text.trim();
@@ -782,6 +824,8 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
     if (!ready) return;
     const el = box.current;
     launch.current = el?.parentElement ? launchFrom(el.parentElement, el) : null;
+    const shown = [...(el?.parentElement?.querySelectorAll<HTMLImageElement>('.sms-pictures li:not(.voice) img') ?? [])];
+    pictures.filter((p) => p.kind === 'image').forEach((p, i) => { p.width = shown[i]?.naturalWidth; p.height = shown[i]?.naturalHeight; });
     setText('');
     setPictures([]);
     setPictureError(null);
@@ -804,7 +848,10 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
   const shownPending = pending.filter((p) => {
     if (p.error) return true;
     const made = messages.find((m) => m.direction === 'outbound' && (m.body ?? '') === p.body && m.media.length === p.pictures.length && !p.known.has(m.id));
-    if (made && !sentKeys.current.has(made.id) && ![...sentKeys.current.values()].includes(`pending-${p.key}`)) sentKeys.current.set(made.id, `pending-${p.key}`);
+    if (made && !sentKeys.current.has(made.id) && ![...sentKeys.current.values()].includes(`pending-${p.key}`)) {
+      sentKeys.current.set(made.id, `pending-${p.key}`);
+      sentPictures.current.set(made.id, p.pictures);
+    }
     return !made;
   });
   type Row = { key: string; out: boolean; at: string; who: string; message?: SmsMessage; pending?: Pending };
@@ -872,10 +919,10 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
                 className={`sms-row ${r.out ? 'out' : 'in'}${starts ? ' starts' : ''}${ends ? ' ends' : ''}${m && m.id === highlight ? ' marked' : ''}`}>
                 {named && <div className="sms-sender">{senderName(r)}</div>}
                 <span className="sr-only">{senderName(r)}, {timeFmt.format(at)}: </span>
-                {m && m.media.length > 0 && <Media message={m} onLoad={onMedia} />}
-                {r.pending?.pictures.map((x) => (x.kind === 'audio' ? <VoiceNote key={x.key} className={`sms-bubble${failed ? '' : ' sending'}`} src={x.url} file={x.file} label="Voice note" />
-                  : <span key={x.key} className={`sms-image${failed ? '' : ' sending'}`}><img src={x.url} alt="Picture in this text" onLoad={onMedia} /></span>
-                ))}
+                {(m ? m.media : r.pending!.pictures).length > 0 && (
+                  <Media onLoad={onMedia} sending={!!r.pending && !failed} mine={r.pending?.pictures ?? sentPictures.current.get(m!.id)}
+                    message={m ?? { id: null, media: r.pending!.pictures.map((x, index) => ({ index, content_type: x.kind === 'audio' ? 'audio/mpeg' : 'image/jpeg' })) }} />
+                )}
                 <span className="sms-time" aria-hidden>{timeFmt.format(at)}</span>
                 {(words || !(m?.media.length || r.pending?.pictures.length)) && (
                   <div className={`sms-bubble${emojiClass(words)}${failed ? ' failed' : ''}${status === 'queued' && r.pending ? ' sending' : ''}`} title={`${senderName(r)}, ${timeFmt.format(at)}`}>
@@ -911,7 +958,8 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
         </div>
       </div>
       {rows.length > 0 && (
-        <div className={`sms-down${away ? ' shown' : ''}`}><button type="button" onClick={toEnd} aria-label="Go to the newest texts" title="Newest texts"><ChevronDown size={20} aria-hidden /></button></div>
+        <div className={`sms-down${away ? ' shown' : ''}`}><button type="button" onClick={toEnd} onPointerDown={() => { typing.current = document.activeElement === input.current; }}
+          onMouseDown={(e) => e.preventDefault() /* or the box loses focus, and a phone closes its keyboard */} aria-label="Go to the newest texts" title="Newest texts"><ChevronDown size={20} aria-hidden /></button></div>
       )}
       {error && <div className="error sms-note">{error}</div>}
       {why ? (noNumber ? why : <div className="sms-note" role="note">{why}</div>) : (
@@ -927,9 +975,10 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
           {shared.length > 0 && (
             <div className="sms-shared">
               {/* the API lists three at most */}
-              {shared.length > 2 ? 'Other contacts have' : <>{shared.map((c, i) => <span key={c.id}>{i > 0 && ' and '}<Link to={`/objects/contacts/${c.id}`}>{c.name ?? 'another contact'}</Link></span>)} {shared.length > 1 ? 'have' : 'has'}</>} this number too. A reply goes to whoever was texted last.
+              {shared.length > 2 ? 'Other contacts have' : <>{shared.map((c, i) => <span key={c.id}>{i > 0 && ' and '}<Link to={`/objects/contacts/${c.id}`}>{c.name ?? 'another contact'}</Link></span>)} {shared.length > 1 ? 'have' : 'has'}</>} this number too, so texts with it show there as well.
             </div>
           )}
+          {sandbox && <div className="sms-shared">Text your own phone. The sandbox allows a few short texts a day, without links or pictures, and replies don’t show here.</div>}
           {(pictures.length > 0 || preparing > 0) && !voice && (
             <ul className="sms-pictures" aria-label="Attachments to send">
               {pictures.map((x, i) => (

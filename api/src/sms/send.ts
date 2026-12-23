@@ -6,7 +6,7 @@ import { mediaToText, textMediaLink } from '../files.js';
 import { entriesOf } from '../multi-values.js';
 import { assertAccessible, objectForWrite, visibleProperties } from '../records.js';
 import { getObject } from '../registry.js';
-import { requireNotSandbox } from '../sandbox-mode.js';
+import { SANDBOX_MODE, sandboxText } from '../sandbox-mode.js';
 import { requireVendor } from '../strict-mode.js';
 import { accountOf, loadSmsSettings, missingSettings, northAmerican, smsBaseUrl, smsReady, STATUS_PATH } from './settings.js';
 import { reasonFor, sendMessage, TwilioError } from './twilio.js';
@@ -81,9 +81,11 @@ async function readMessage(db: Db, id: string): Promise<SmsMessage> {
   return messageOut(rows[0]);
 }
 
-// Tells open pages of the contact to read its texts again (live.ts). Sent
-// when the transaction commits.
-async function notifyContacts(c: Db, contactIds: string[], actor: string): Promise<void> {
+// Tells open pages of the contacts, and of the others with this number (they
+// show the same texts), to read them again (live.ts). Sent when the
+// transaction commits. At most 100: a notice holds 8000 bytes.
+async function notifyContacts(c: Db, ids: string[], number: string | null, actor: string): Promise<void> {
+  const contactIds = [...new Set([...ids, ...(number ? (await contactsWithNumber(c, number)).map((x) => x.id) : [])])].slice(0, 100);
   if (contactIds.length) await c.query("select pg_notify('record_changes', $1)", [JSON.stringify({ c: contactIds.map((id) => [CONTACTS, id, actor]) })]);
 }
 
@@ -131,6 +133,22 @@ async function contactRow(p: Principal, id: string) {
   return rows[0] as { phone: unknown; opted_out: boolean; record_status: string };
 }
 
+// The texts with the numbers of the contacts in `people` (a query or CTE with
+// id and phone) that are on another contact who has the number now: contacts
+// with one number share its conversation. Rows are contact_id, text_id. A text
+// on a contact the reader may not see is left out (access is for alias s).
+const sharedTexts = (people: string, access: string) => `
+  select p.id as contact_id, x.pc_0069_id as text_id
+  from ${people} p
+  cross join lateral (
+    select distinct regexp_replace(e->>'value', 'ext.*$', '') as number
+    from jsonb_array_elements(case when jsonb_typeof(p.phone) = 'array' then p.phone else '[]'::jsonb end) e) n
+  join crm.pc_0069 x on (x.to_number = n.number and x.direction[1] = 'outbound') or (x.from_number = n.number and x.direction[1] = 'inbound')
+  join crm.associations_both a on a.object_type_id = '${TEXTS}' and a.record_id = x.pc_0069_id and a.other_object_type_id = '${CONTACTS}'
+  join crm.pc_0010 s on s.pc_0010_id = a.other_record_id
+  where s.record_status = 'active' and s.pc_0010_id <> p.id
+    and s.phone @> jsonb_build_array(jsonb_build_object('value', n.number)) and ${access}`;
+
 export async function contactThread(p: Principal, contactId: string, opts: { limit?: number; before?: string }) {
   requireScope(p, 'read');
   const texts = await getObject('sms_messages');
@@ -146,11 +164,13 @@ export async function contactThread(p: Principal, contactId: string, opts: { lim
     older = `and (${at}, t.pc_0069_id collate "C") < ($4::timestamptz, $5::text collate "C")`;
   }
   const access = recordFilter(p, texts, params);
+  const others = recordFilter(p, await getObject('contacts'), params, 's');
   const { rows } = await pool.query(
     `select ${COLUMNS}, to_char(${at} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as at
      from crm.pc_0069 t
      where t.record_status = 'active' and t.pc_0069_id in (select a.other_record_id from crm.associations_both a
-       where a.object_type_id = $1 and a.record_id = $2 and a.other_object_type_id = $3) ${older} and ${access}
+       where a.object_type_id = $1 and a.record_id = $2 and a.other_object_type_id = $3
+       union select text_id from (${sharedTexts('(select pc_0010_id as id, phone from crm.pc_0010 where pc_0010_id = $2)', others)}) shared) ${older} and ${access}
      order by ${at} desc, t.pc_0069_id collate "C" desc limit ${limit + 1}`,
     params
   );
@@ -167,14 +187,14 @@ export async function contactThread(p: Principal, contactId: string, opts: { lim
     ready: smsReady(s),
     can_send: mayCreate(p) && contact.record_status === 'active',
     // new pictures and voice notes are uploaded as files
-    can_send_pictures: !p.permissions || p.permissions.objects.get(FILES)?.create === true,
+    can_send_pictures: !SANDBOX_MODE && (!p.permissions || p.permissions.objects.get(FILES)?.create === true),
     from: s.from_number
   };
 }
 
-// Two contacts can have one number (a couple, an office line). Each has a
-// conversation of its own, and a reply is saved on the one last texted, so
-// the page says who else has the number.
+// Two contacts can have one number (a couple, an office line). Each text is
+// saved on one of them (a reply on the one last texted) and shows on both
+// (sharedTexts), so the page says who else has the number.
 async function addSharedWith(p: Principal, contactId: string, numbers: ContactNumber[]): Promise<void> {
   const contacts = await getObject('contacts');
   const named = visibleProperties(contacts, p).some((x) => x.api_name === 'name');
@@ -198,7 +218,8 @@ export interface ContactToText { id: string; name: string | null; texts: number;
 
 // The contacts associated with a company, deal, ticket, service or custom
 // object record, for its SMS tab: the one with the newest text first, then
-// the newest contacts. Only contacts and texts the caller may read count.
+// the newest contacts. Contacts with one number share its texts; the one they
+// were last saved on comes first. Only contacts and texts the caller may read count.
 // contact: one to include wherever it falls (the one being looked at).
 export async function contactsToText(p: Principal, objectKey: string, id: string, opts: { q?: string; contact?: string }):
   Promise<{ results: ContactToText[]; total: number; unlisted_number: string | null }> {
@@ -214,6 +235,7 @@ export async function contactsToText(p: Principal, objectKey: string, id: string
   const params: unknown[] = [obj.object_type_id, id, CONTACTS, TEXTS, opts.contact ?? null, CONTACTS_SHOWN];
   const contactAccess = recordFilter(p, contacts, params, 'c');
   const textAccess = recordFilter(p, texts, params, 't');
+  const sharedAccess = recordFilter(p, contacts, params, 's');
   let search = '';
   if (opts.q?.trim() && named) {
     params.push(`%${opts.q.trim().replace(/[\\%_]/g, (x) => `\\${x}`)}%`);
@@ -221,17 +243,21 @@ export async function contactsToText(p: Principal, objectKey: string, id: string
   }
   const { rows } = await pool.query(
     `with people as (
-       select c.pc_0010_id as id, ${named ? 'c.name' : 'null::text'} as name, c.created_at from crm.pc_0010 c
+       select c.pc_0010_id as id, ${named ? 'c.name' : 'null::text'} as name, c.phone, c.created_at from crm.pc_0010 c
        where c.record_status = 'active' and c.pc_0010_id in (select a.other_record_id from crm.associations_both a
          where a.object_type_id = $1 and a.record_id = $2 and a.other_object_type_id = $3) and ${contactAccess} ${search}
-     ), said as (
-       select a.record_id as id, count(distinct t.pc_0069_id)::int as texts, max(coalesce(t.sent_at, t.created_at)) as last_at
+     ), shown as (
+       select a.record_id as contact_id, a.other_record_id as text_id, true as own
        from people join crm.associations_both a on a.object_type_id = $3 and a.record_id = people.id and a.other_object_type_id = $4
-       join crm.pc_0069 t on t.pc_0069_id = a.other_record_id
+       union all select contact_id, text_id, false from (${sharedTexts('people', sharedAccess)}) shared
+     ), said as (
+       select shown.contact_id as id, count(distinct t.pc_0069_id)::int as texts, max(coalesce(t.sent_at, t.created_at)) as last_at,
+         max(coalesce(t.sent_at, t.created_at)) filter (where shown.own) as own_last_at
+       from shown join crm.pc_0069 t on t.pc_0069_id = shown.text_id
        where t.record_status = 'active' and ${textAccess} group by 1
      ), ranked as (
        select people.id, people.name, coalesce(said.texts, 0) as texts, said.last_at, count(*) over ()::int as total,
-         row_number() over (order by said.last_at desc nulls last, people.created_at desc, people.id desc) as place
+         row_number() over (order by said.last_at desc nulls last, said.own_last_at desc nulls last, people.created_at desc, people.id desc) as place
        from people left join said on said.id = people.id
      )
      select * from ranked where place <= $6 or id = $5 order by place`,
@@ -271,7 +297,6 @@ export const UNSURE_IF_SENT = 'Twilio did not answer in time, so this text may o
 // goes out without a trace; when Twilio refuses, the record says why.
 export async function sendText(input: { principal: Principal; contactId: string; body: string; files?: unknown; to?: string; ownerId?: string | null; source: string }): Promise<SmsMessage> {
   const p = input.principal;
-  requireNotSandbox('sms');
   requireScope(p, 'write');
   requireObjectPermission(p, await getObject('sms_messages'), 'create');
   const body = typeof input.body === 'string' ? input.body.trim() : '';
@@ -304,6 +329,8 @@ export async function sendText(input: { principal: Principal; contactId: string;
   const mediaUrls = attachments.map((x) => textMediaLink(x.id, x.phi)).filter((x): x is string => !!x);
   if (mediaUrls.length !== attachments.length) throw new ApiError(503, 'Attachments cannot be sent: Twilio can only read them from a CRM with a public https address.', 'sms_not_configured');
 
+  // the sandbox puts what it is in front, and refuses what it should not send
+  const words = sandboxText({ userId: p.userId, source: input.source, to, body, files: fileIds.length });
   const owner = input.ownerId === undefined ? p.userId : input.ownerId;
   const id = await withTx({ principal: p, source: input.source }, async (c) => {
     const { rows } = await c.query(
@@ -315,7 +342,7 @@ export async function sendText(input: { principal: Principal; contactId: string;
     await c.query('select meta.associate($1, $2, $3, $4)', [TEXTS, rows[0].id, CONTACTS, input.contactId]);
     // on the contact's files too, so erasing the contact finds them
     for (const x of attachments) await c.query('select meta.associate($1, $2, $3, $4)', [FILES, x.id, CONTACTS, input.contactId]);
-    await notifyContacts(c, [input.contactId], p.actor);
+    await notifyContacts(c, [input.contactId], to, p.actor);
     return rows[0].id as string;
   });
 
@@ -326,7 +353,7 @@ export async function sendText(input: { principal: Principal; contactId: string;
   let status = 'queued';
   let error: string | null = null;
   try {
-    const r = await sendMessage(account, { to, from: s.from_number, serviceSid: s.messaging_service_sid, body, mediaUrls, statusCallback });
+    const r = await sendMessage(account, { to, from: s.from_number, serviceSid: s.messaging_service_sid, body: words, mediaUrls, statusCallback });
     sid = r.sid || null;
     status = statusFor(r.status) ?? 'queued';
   } catch (err) {
@@ -343,7 +370,7 @@ export async function sendText(input: { principal: Principal; contactId: string;
          error = case when status[1] = 'queued' then $4 else error end where pc_0069_id = $1`,
       [id, sid, [status], error]
     );
-    await notifyContacts(c, [input.contactId], p.actor);
+    await notifyContacts(c, [input.contactId], to, p.actor);
   });
   return readMessage(pool, id);
 }
@@ -376,7 +403,7 @@ export async function handleStatus(params: Record<string, string>, messageId: st
   if (!status || !sid) return false;
   return withTx({ actor: 'system:sms', source: 'sms' }, async (c) => {
     const { rows } = await c.query(
-      `select pc_0069_id as id, status[1] as status, twilio_sid from crm.pc_0069
+      `select pc_0069_id as id, status[1] as status, twilio_sid, to_number from crm.pc_0069
        where record_status in ('active', 'archived') and direction[1] = 'outbound'
          and (twilio_sid = $1 or (pc_0069_id = $2 and twilio_sid is null)) for update`,
       [sid, messageId]
@@ -390,7 +417,7 @@ export async function handleStatus(params: Record<string, string>, messageId: st
          error = case when $3 then $5 else error end where pc_0069_id = $1`,
       [m.id, sid, on, [status], status === 'failed' ? reasonFor(params.ErrorCode, params.ErrorMessage) : null, at]
     );
-    if (on) await notifyContacts(c, await contactsOf(c, m.id), 'system:sms');
+    if (on) await notifyContacts(c, await contactsOf(c, m.id), m.to_number, 'system:sms');
     return on;
   });
 }
@@ -412,7 +439,7 @@ export function inboundMedia(params: Record<string, string>): StoredMedia[] {
     .filter((m) => m.url);
 }
 
-async function contactsWithNumber(c: pg.PoolClient, number: string): Promise<{ id: string; owner: string | null }[]> {
+async function contactsWithNumber(c: Db, number: string): Promise<{ id: string; owner: string | null }[]> {
   const { rows } = await c.query(
     `select pc_0010_id as id, owner[1] as owner from crm.pc_0010
      where record_status = 'active' and phone @> jsonb_build_array(jsonb_build_object('value', $1::text)) order by created_at, pc_0010_id`,
@@ -457,7 +484,7 @@ export async function handleInbound(params: Record<string, string>): Promise<boo
       await c.query('update crm.pc_0010 set sms_opt_out = $2, sms_opt_out_at = $3 where pc_0010_id = any ($1)',
         [contacts.map((x) => x.id), [word === 'stop' ? 'true' : 'false'], word === 'stop' ? new Date() : null]);
     }
-    if (contact) await notifyContacts(c, [contact.id], 'system:sms');
+    if (contact) await notifyContacts(c, [contact.id], number, 'system:sms');
     return true;
   });
 }

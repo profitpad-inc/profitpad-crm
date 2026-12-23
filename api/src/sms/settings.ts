@@ -49,7 +49,7 @@ export function missingSettings(s: SmsSettings): string[] {
   return out;
 }
 
-export const smsReady = (s: SmsSettings): boolean => !SANDBOX_MODE && missingSettings(s).length === 0;
+export const smsReady = (s: SmsSettings): boolean => missingSettings(s).length === 0;
 
 export const accountOf = (s: SmsSettings): TwilioAccount | null => (s.account_sid && s.token ? { accountSid: s.account_sid, authToken: s.token } : null);
 
@@ -59,7 +59,8 @@ export const smsBaseUrl = (req?: FastifyRequest): string => publicApiUrl || (req
 
 export function settingsOut(req: FastifyRequest, s: SmsSettings) {
   return {
-    enabled: s.enabled, account_sid: s.account_sid, has_token: s.has_token, token_hint: s.token_hint, token_unreadable: s.has_token && !s.token,
+    // in the sandbox everyone is an admin: whose account it is stays with ProfitPad
+    enabled: s.enabled, account_sid: SANDBOX_MODE ? null : s.account_sid, has_token: s.has_token, token_hint: SANDBOX_MODE ? null : s.token_hint, token_unreadable: s.has_token && !s.token,
     from_number: s.from_number, messaging_service_sid: s.messaging_service_sid, can_store_secrets: secretBoxReady(),
     inbound_url: `${smsBaseUrl(req)}${INBOUND_PATH}`, ready: smsReady(s), missing: missingSettings(s)
   };

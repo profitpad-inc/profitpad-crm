@@ -132,7 +132,53 @@ test('sandbox: the Postmark server token cannot be changed or removed', async ()
 test('sandbox: text messages cannot be set up', async () => {
   await assertLocked('PUT', '/v1/sms/settings', { account_sid: `AC${'a'.repeat(32)}`, auth_token: 'b'.repeat(32) }, 'sms');
   await assertLocked('POST', '/v1/sms/settings/webhook', {}, 'sms');
-  await assertLocked('POST', '/v1/contacts/0000000001/sms', { body: 'Hi' }, 'sms');
+  // everyone is an admin here, so whose account it is does not show
+  const r = await call('GET', '/v1/sms/settings');
+  assert.equal(r.statusCode, 200, r.body);
+  assert.equal(r.json().account_sid, null);
+  assert.equal(r.json().token_hint, null);
+});
+
+test('sandbox: a text says what it is, and links, attachments and automations are refused', () => {
+  const text = (over: Partial<Parameters<typeof sandbox.sandboxText>[0]> = {}) =>
+    sandbox.sandboxText({ userId: 'texter', source: 'sms', to: '+16135550100', body: 'Hi there. See you at 3 p.m.', files: 0, ...over });
+  const refused = (over: Parameters<typeof text>[0]) => assert.throws(() => text(over), (err: InstanceType<typeof ApiError>) => err.status === 403 && err.code === 'sandbox_locked');
+  assert.equal(text(), `${sandbox.SANDBOX_TEXT_INTRO}Hi there. See you at 3 p.m.`);
+  for (const body of ['https://evil.example', 'go to www.evil', 'win at evil.com now', 'bit.ly/abc', 'EVIL.CO/x', 'x'.repeat(301)]) refused({ body });
+  refused({ files: 1 });
+  refused({ source: 'automation' });
+  refused({ userId: null });
+});
+
+test('sandbox: texts have a daily limit for each number, each person and everyone', () => {
+  process.env.PCRM_SANDBOX_SMS_PER_DAY = '9';
+  try {
+    const text = (userId: string, n: number) => sandbox.sandboxText({ userId, source: 'sms', to: `+1613555020${n}`, body: 'Hi', files: 0 });
+    const over = (scope: string) => (err: InstanceType<typeof ApiError>) => err.status === 429 && err.code === 'sandbox_limit' && (err.details as { scope?: string })?.scope === scope;
+    for (let i = 0; i < 3; i++) text('a', 1);
+    assert.throws(() => text('b', 1), over('number'));
+    text('a', 2);
+    text('a', 2);
+    assert.throws(() => text('a', 3), over('you'), 'five a day each');
+    for (let i = 0; i < 3; i++) text('c', 4); // with the one in the test above, nine
+    assert.throws(() => text('d', 5), over('everyone'));
+  } finally {
+    delete process.env.PCRM_SANDBOX_SMS_PER_DAY;
+  }
+});
+
+test('sandbox: the Twilio account is written at startup only when all of it is given', async () => {
+  const log = { info: () => {}, error: () => {} } as unknown as import('fastify').FastifyBaseLogger;
+  const wrote = async () => { sent.length = 0; await sandbox.applySandboxSettings(log); return sent.some((s) => /update auth\.twilio_account/.test(s)); };
+  try {
+    process.env.PCRM_SANDBOX_TWILIO_SID = `AC${'a'.repeat(32)}`;
+    process.env.PCRM_SANDBOX_TWILIO_TOKEN = 'b'.repeat(32);
+    assert.equal(await wrote(), false);
+    process.env.PCRM_SANDBOX_TWILIO_FROM = '+16135550199';
+    assert.equal(await wrote(), true);
+  } finally {
+    for (const k of ['SID', 'TOKEN', 'FROM']) delete process.env[`PCRM_SANDBOX_TWILIO_${k}`];
+  }
 });
 
 test('sandbox: payments cannot be connected', async () => {

@@ -41,11 +41,13 @@
 .sms-row.in .sms-bubble { background: var(--sms-in); color: var(--text); }
 .sms-row.in .sms-bubble a { color: inherit; text-decoration: underline; }
 /* only when it takes a while */
-.sms-bubble.sending, span.sms-image.sending { animation: sms-dim 0.3s 1.5s both; }
+.sms-bubble.sending, .sms-image.sending { animation: sms-dim 0.3s 1.5s both; }
 @keyframes sms-dim { to { opacity: 0.75; } }
 /* a text on its way from the message box (lib/sms-fly.ts), and its place meanwhile */
 .sms-row[data-flying] > :is(.sms-bubble, .sms-image, .sms-file, .sms-sender, .sms-status) { opacity: 0; animation: none; }
 .sms-row > .sms-status { transition: opacity 0.2s; }
+/* a new text whose picture is still being read takes no room yet */
+.sms-item[data-waiting] { position: absolute; left: 0; right: 0; visibility: hidden; pointer-events: none; }
 .sms-row.sms-flying { position: absolute; z-index: 6; margin: 0; pointer-events: none; transform-origin: 0 0; will-change: transform, translate; }
 .sms-row.sms-flying > :is(.sms-time, .sms-sender, .sms-status) { visibility: hidden; }
 .sms-row.sms-flying > * { animation: none; }
@@ -82,9 +84,12 @@
 .sms-lane { position: relative; }
 .sms-scroll.springs { overflow: auto; scroll-snap-type: x mandatory; scroll-padding-left: 18px; margin-bottom: -16px; padding-bottom: 30px; }
 .sms-scroll.springs .sms-lane { min-height: 100%; scroll-snap-align: none start; }
-.sms-scroll.springs .sms-lane::after { content: ''; position: absolute; top: 0; right: -90px; width: 1px; height: 1px; }
+.sms-scroll.springs .sms-lane::after { content: ''; position: absolute; top: 0; right: -162px; width: 1px; height: 1px; }
 .sms-scroll.springs :is(.sms-lane > :not(.sms-item), .sms-heading, .sms-row.in > :not(.sms-time)) { animation: sms-stay linear both; animation-timeline: scroll(nearest x); }
-@keyframes sms-stay { to { transform: translateX(72px); } }
+@keyframes sms-stay { to { transform: translateX(144px); } }
+/* the scroll is 144px for the 72px the times need: they move half as far as the fingers */
+.sms-scroll.springs :is(.sms-row.out > *, .sms-time) { animation: sms-half linear both; animation-timeline: scroll(nearest x); }
+@keyframes sms-half { to { transform: translateX(72px); } }
 /* the bar for that scroll is under this */
 .sms-scroll.springs ~ :is(.sms-compose, .sms-note, .sms-add-number) { position: relative; background: var(--page-background); }
 
@@ -151,9 +156,22 @@
 .sms-note { margin: 0; padding: 12px 16px; border-top: 1px solid var(--hairline); font-size: 13px; color: var(--muted-text); text-align: center; }
 .sms-add-number { padding: 12px 16px 14px; border-top: 1px solid var(--hairline); text-align: center; }
 .sms-add-number p { margin: 0 0 8px; font-size: 13px; color: var(--muted-text); }
-.sms-add-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
-.sms-add-phone { flex: 0 1 270px; min-width: 0; }
-.sms-add-row .sms-add-label { flex: none; width: 124px; }
+/* one box around the country, number, label and Save, like the Phone property
+   being edited: the fields inside have no box or focus ring of their own */
+.sms-add-row {
+  display: flex; align-items: center; gap: 8px; max-width: 440px; margin: 0 auto; padding: 3px 4px 3px 12px;
+  border: 1px solid var(--control-edge); border-radius: var(--radius); background: var(--page-background); text-align: left;
+}
+.sms-add-row:focus-within { border-color: var(--primary); box-shadow: 0 0 0 3px var(--primary-soft); }
+.sms-add-row :is(input, .select-face), .sms-add-row :is(input, .select-face):focus {
+  padding-left: 0; border-color: transparent; background-color: transparent; box-shadow: none; outline: none;
+}
+.sms-add-phone { flex: 1; min-width: 0; }
+.sms-add-row .phone-country { padding-right: 20px; background-position: right 4px center; }
+.sms-add-row .sms-add-label { flex: none; width: auto; max-width: 130px; font-size: 12px; color: var(--muted-text); }
+.sms-add-row input.sms-add-label { width: 96px; }
+.sms-add-row .select-face.sms-add-label { padding-right: 18px; background-position: right 2px center; }
+.sms-add-row .btn { flex: none; }
 .sms-add-number .field-error { margin-top: 6px; }
 .error.sms-note { color: var(--danger); }
 
@@ -228,7 +246,9 @@
 .sms-count.over { color: var(--danger); }
 
 /* whose texts these are, on companies, deals and other records (SmsRecordTab) */
-.sms-who { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+.sms-who { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
+/* room for it under the message box without scrolling the page */
+.sms-thread:has(+ .sms-who) { height: clamp(300px, calc(100dvh - 300px), 720px); }
 .sms-who .select-face { width: auto; min-width: 200px; max-width: min(100%, 360px); }
 
 @media (max-width: 767px) {
@@ -237,8 +257,7 @@
   .sms-compose { padding: 8px; }
   /* 16px: iPhones zoom the page in on smaller text boxes */
   .sms-input textarea { font-size: 16px; min-height: 30px; padding-block: 5px; }
-  .sms-add-phone { flex: 1 0 100%; }
-  .sms-add-row .sms-add-label { flex: 1; width: auto; }
+  .sms-add-row input.sms-add-label { font-size: 16px; }
   .sms-send, .sms-attach { width: 30px; height: 30px; }
 }
 
@@ -255,7 +274,7 @@
   .record-page:has(.sms-tab) .record-middle { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 8px 16px max(12px, env(safe-area-inset-bottom)); }
   .sms-tab { flex: 1; min-height: 0; width: 100%; display: flex; flex-direction: column; }
   .record-page .activity.sms-tab > .tabs-scroll { flex: none; margin-bottom: 10px; }
-  .sms-tab > .sms-who { flex: none; margin-bottom: 8px; }
+  .sms-tab > .sms-who { flex: none; margin-top: 8px; }
   .sms-tab > .sms-thread { flex: 1; min-height: 0; height: auto; }
 
   /* one line: back, the name, the menu (SmsThread.tsx says when) */
@@ -279,7 +298,7 @@
   .sms-typing .record-page:has(.sms-tab) .record-identity h1 { font-size: 13px; line-height: 24px; text-align: center; letter-spacing: 0; }
   .sms-typing .app.mobile { height: var(--sms-room); }
   .sms-typing .record-page .sms-tab > .tabs-scroll { display: none; }
-  .sms-typing .sms-tab > .sms-who { margin-bottom: 4px; }
+  .sms-typing .sms-tab > .sms-who { margin-top: 4px; }
   .sms-typing .sms-shared { display: none; }
   .sms-typing .record-page:has(.sms-tab) .record-middle { padding-block: 0 6px; }
 }

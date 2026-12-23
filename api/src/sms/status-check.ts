@@ -1,5 +1,4 @@
 import { pool, withTx } from '../db.js';
-import { SANDBOX_MODE } from '../sandbox-mode.js';
 import { vendorAllowed } from '../strict-mode.js';
 import { handleStatus, statusFor, UNSURE_IF_SENT } from './send.js';
 import { accountOf, loadSmsSettings } from './settings.js';
@@ -18,7 +17,6 @@ const RUNNING = { queued: '6 hours', sent: '30 minutes' };
 const STARTING = { queued: '3 days', sent: '3 days' };
 
 export async function checkStatuses(look: { queued: string; sent: string }): Promise<number> {
-  if (SANDBOX_MODE) return 0;
   // the CRM stopped between saving the text and hearing Twilio's answer
   await withTx({ actor: 'system:sms', source: 'sms' }, (c) => c.query(
     `update crm.pc_0069 set status = '{failed}', error = $1

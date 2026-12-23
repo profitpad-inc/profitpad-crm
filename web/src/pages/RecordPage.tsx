@@ -103,6 +103,8 @@ interface ActivityPageResponse {
   next: string | null;
   counts: Record<string, number>;
   thread_sizes: Record<string, number>;
+  // false when this user cannot see a call's Type
+  call_type_filter: boolean;
 }
 // The activities a page shows as cards rather than in its stream (everywhere
 // else the stream pages them in itself and loadAssociated skips them).
@@ -1969,9 +1971,14 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   // opening/closing an activity replaces the history entry; tab clicks push one
   // (below) so the back button returns to the tab you came from
   const go = (search: string) => navigate({ search }, { replace: true });
+  const textKeys = useRef(new Map<string, string>());
   const [search, setSearch] = useUrlSearch();
   const [kind, setKind] = useState('');
   const [days, setDays] = useState('');
+  // the Calls tab's switcher: '' all, 'call' or 'meeting'
+  const [callType, setCallType] = useState('');
+  // not offered to a role that cannot see a call's Type
+  const [hasCallType, setHasCallType] = useState(false);
 
   // A customer accepting, signing or declining a quote (on the quote's page
   // and on the pages of records associated with it), taken from the quote's
@@ -2070,7 +2077,8 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   const serverTypes = !isStreamTab ? '' : tab !== 'activity' ? tab : kindFilter === 'quotes' || kindFilter === 'page_views' ? 'none' : kindFilter;
   const serverQ = isStreamTab ? typed.trim() : '';
   const serverDays = isStreamTab ? days : '';
-  const feedKey = `${object}/${id}|${serverTypes}|${serverQ}|${serverDays}`;
+  const serverCallType = tab === 'calls' && hasCallType ? callType : '';
+  const feedKey = `${object}/${id}|${serverTypes}|${serverCallType}|${serverQ}|${serverDays}`;
   const [feed, setFeed] = useState<{ key: string; items: StreamItem[]; next: string | null; loading: boolean; error: string | null }>(
     { key: '', items: [], next: null, loading: true, error: null }
   );
@@ -2092,6 +2100,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   const fetchActivities = (after: string | null, limit: number) => {
     const q = new URLSearchParams({ limit: String(limit) });
     if (serverTypes && serverTypes !== 'none') q.set('types', serverTypes);
+    if (serverCallType) q.set('call_type', serverCallType);
     if (serverQ) q.set('q', serverQ);
     if (serverDays) q.set('since', new Date(Date.now() - Number(serverDays) * 86400000).toISOString());
     if (after) q.set('after', after);
@@ -2110,6 +2119,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
         loaded.current = { key: feedKey, n: items.length };
         setFeed({ key: feedKey, items, next: serverTypes === 'none' ? null : r.next, loading: false, error: null });
         setCounts(r.counts);
+        setHasCallType(r.call_type_filter);
         setThreadSizeMap(r.thread_sizes);
       })
       .catch((err) => { if (live) setFeed((f) => ({ ...f, key: feedKey, loading: false, error: (err as Error).message })); });
@@ -2441,6 +2451,17 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
 
   // texts in a row are one conversation, drawn as on the SMS tab. One opened
   // from a copied link stays an entry of its own, with its comments
+  // A conversation keeps its key while texts are added at either end (new ones,
+  // older ones loaded): drawn anew, an open picture would close and a voice
+  // note stop.
+  const keysTaken = new Set<string>();
+  const textsKey = (texts: StreamItem[]) => {
+    const known = texts.map((x) => textKeys.current.get(x.record.id)).find((k) => k && !keysTaken.has(k));
+    const key = known ?? `texts-${texts[0]!.record.id}`;
+    keysTaken.add(key);
+    texts.forEach((x) => textKeys.current.set(x.record.id, key));
+    return key;
+  };
   const renderTexts = (texts: StreamItem[]) => {
     const Icon = objectIcon('sms_messages');
     const showText = (rid: string, smsTop: boolean) => navigate({ search: searchFor('sms_messages', 'sms_messages', rid) }, { state: { smsTop } });
@@ -2468,7 +2489,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
       else navigate({ search: searchFor('sms_messages', null) });
     };
     return (
-      <div key={`texts-${texts[texts.length - 1]!.record.id}`} className="activity-item sms-group" onClick={() => { if (!window.getSelection()?.toString()) openAt(); }}>
+      <div key={textsKey(texts)} className="activity-item sms-group" onClick={() => { if (!window.getSelection()?.toString()) openAt(); }}>
         <span className="activity-icon"><Icon size={15} strokeWidth={1.75} /></span>
         <div className="activity-body">
           <div className="activity-head">
@@ -2722,6 +2743,13 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
           {!hasAny && createButton && <div className="field-row history-filters">{createButton}</div>}
           {hasAny && (
             <div className="field-row history-filters">
+              {tab === 'calls' && hasCallType && (
+                <div className="segmented" role="group" aria-label="Calls or meetings">
+                  {[['', 'All'], ['call', 'Calls'], ['meeting', 'Meetings']].map(([v, label]) => (
+                    <button key={v} type="button" aria-pressed={callType === v} onClick={() => setCallType(v!)}>{label}</button>
+                  ))}
+                </div>
+              )}
               <input type="search" className="activity-search" placeholder="Search…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search activity" />
               {tab === 'activity' && kinds.length > 1 && (
                 <Select value={kind} onChange={(v) => setKind(v)} aria-label="Type">
@@ -2746,6 +2774,11 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
           {!feedLoading && items.length === 0 && filtered && hasAny && (
             <EmptyState icon={<Inbox size={18} />} title="Nothing matches these filters" action={<button className="btn small" onClick={clearFilters}>Clear filters</button>}>
               Try other words, another type or a longer time.
+            </EmptyState>
+          )}
+          {!feedLoading && items.length === 0 && !filtered && serverCallType && hasAny && !openedHidden && !pinnedNow?.item && !feed.error && (
+            <EmptyState icon={<Inbox size={18} />} title={serverCallType === 'meeting' ? 'No meetings yet' : 'No calls yet'}>
+              {`${serverCallType === 'meeting' ? 'Meetings' : 'Calls'} associated with this ${schema.label_singular.toLowerCase()} show here.`}
             </EmptyState>
           )}
           {/* under a pinned activity the big empty state would contradict it */}

@@ -77,6 +77,8 @@ export function searchPatterns(q: string | undefined): string[] {
 
 export interface ActivityQuery {
   types?: string[];
+  // only these calls: meetings, or every call that is not one (a call with no type is a call); other types are not filtered
+  callType?: string;
   q?: string;
   since?: string;
   after?: string;
@@ -99,6 +101,8 @@ export interface ActivityPage {
   counts: Record<string, number>;
   // for the emails on this page: how many emails of each thread are associated with the record
   thread_sizes: Record<string, number>;
+  // whether callType can be used: calls are listed here and the caller may see their type
+  call_type_filter: boolean;
 }
 
 // The activities associated with one record (already checked readable by the caller).
@@ -109,6 +113,7 @@ export async function listActivities(obj: ObjectDef, id: string, principal: Prin
     if (!(ACTIVITY_OBJECTS as readonly string[]).includes(t)) throw badRequest(`"${t}" is not an activity (${ACTIVITY_OBJECTS.join(', ')})`);
   }
   if (query.since !== undefined && Number.isNaN(Date.parse(query.since))) throw badRequest('since must be a date');
+  if (query.callType !== undefined && query.callType !== 'call' && query.callType !== 'meeting') throw badRequest('call_type must be call or meeting');
   const cursor = query.after ? decodeCursor(query.after) : null;
   const patterns = searchPatterns(query.q);
 
@@ -157,6 +162,10 @@ export async function listActivities(obj: ObjectDef, id: string, principal: Prin
     if (query.since) {
       params.push(query.since);
       where.push(`${at} >= $${params.length}::timestamptz`);
+    }
+    if (query.callType && other.api_name === 'calls') {
+      if (!has('call_type')) throw badRequest('unknown property "call_type"');
+      where.push(`coalesce(t.call_type[1] = 'meeting', false) = ${query.callType === 'meeting'}`);
     }
     if (cursor) {
       params.push(cursor.at, cursor.object, cursor.id);
@@ -240,5 +249,6 @@ export async function listActivities(obj: ObjectDef, id: string, principal: Prin
     );
     for (const r of rows) thread_sizes[r.thread as string] = r.n as number;
   }
-  return { results, next, counts, thread_sizes };
+  const call_type_filter = !!propsOf.get('calls')?.some((p) => p.api_name === 'call_type');
+  return { results, next, counts, thread_sizes, call_type_filter };
 }

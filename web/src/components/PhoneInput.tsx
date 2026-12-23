@@ -29,9 +29,10 @@ export interface PhoneSource {
 // The number box's error is tied to it (aria-describedby) and goes away as
 // soon as the number is typed into again, so a fixed number never keeps a
 // stale message.
-export function PhoneInput({ value, onChange, autoFocus, onCommit, source, check, classes, ariaLabel }: {
+export function PhoneInput({ value, onChange, autoFocus, onCommit, source, check, classes, ariaLabel, placeholder = '888-234-5678 ext9' }: {
   // the number box's name for screen readers ("Phone 1"); the country picker is "Country"
   ariaLabel?: string;
+  placeholder?: string;
   value: string;
   onChange: (v: string) => void;
   autoFocus?: boolean;
@@ -119,7 +120,7 @@ export function PhoneInput({ value, onChange, autoFocus, onCommit, source, check
           className={classes?.input}
           value={text}
           autoFocus={autoFocus}
-          placeholder="888-234-5678 ext9"
+          placeholder={placeholder}
           aria-label={ariaLabel}
           aria-invalid={error ? true : undefined}
           aria-describedby={error ? errorId : undefined}
