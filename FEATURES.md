@@ -83,7 +83,11 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 
 - Two-way texting with contacts through the install's own Twilio account, on an SMS tab that looks like a phone's messages, US and Canada numbers
 - Delivery status on each text, and the reason when one fails
-- Pictures sent by contacts show in the conversation
+- Pictures both ways: send up to 10 in a text (button, paste or drag), and the ones contacts send show in the conversation
+- GIFs, sent like pictures
+- Voice notes: record up to two minutes on the SMS tab, listen, then send; sound that contacts send plays in the conversation when the browser can
+- Pull the conversation to the left to see when each text was sent
+- Incoming HEIC and WebP pictures show as JPEG, and incoming GIFs keep playing
 - A contact who replies STOP is opted out and can no longer be texted
 - Automations can send transactional texts
 - Setup checklist in Settings > Text messages that checks each step, with Twilio too

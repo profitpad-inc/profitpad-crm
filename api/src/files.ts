@@ -192,6 +192,56 @@ export async function readFileBytesForJob(db: Db, id: string, maxBytes: number):
   return { bytes: await readFile(diskPath(f.storage_key)), mime_type: f.mime_type, name: f.name };
 }
 
+// The real type of a picture or voice note phones can get by text, from its first bytes
+// (the type a browser names can be wrong, and Twilio refuses a wrong one).
+export function textMediaType(b: Buffer): 'image/jpeg' | 'image/png' | 'image/gif' | 'audio/mpeg' | null {
+  if (b.length > 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+  if (b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (/^GIF8[79]a$/.test(b.subarray(0, 6).toString('latin1'))) return 'image/gif';
+  // MP3: its tag, or the start of a layer 3 frame
+  const mp3 = b.subarray(0, 3).toString('latin1') === 'ID3' || (b.length > 3 && b[0] === 0xff && (b[1]! & 0xe6) === 0xe2);
+  return mp3 ? 'audio/mpeg' : null;
+}
+
+// Twilio takes less of anything that is not a picture
+const MAX_TEXT_AUDIO_BYTES = 500_000;
+
+// Pictures and voice notes to text to someone (sms/send.ts): files the caller
+// may open.
+export async function mediaToText(p: Principal, ids: string[], maxBytes: number): Promise<{ id: string; content_type: string; phi: boolean }[]> {
+  const out = [];
+  let total = 0;
+  for (const id of ids) {
+    const f = await fileFor(pool, p, id);
+    if (!isReady(f) || !f.storage_key || f.record_status !== 'active') throw new ApiError(409, 'An attachment has not finished uploading.', 'conflict');
+    total += Number(f.size_bytes);
+    if (total > maxBytes) throw badRequest(`The attachments are too large: at most ${Math.round(maxBytes / 1_000_000)} MB together in one text.`);
+    const { bytes } = await readFileBytes(pool, p, id, maxBytes);
+    const type = textMediaType(bytes);
+    if (!type || type !== (f.mime_type === 'image/jpg' ? 'image/jpeg' : f.mime_type)) throw badRequest('Only JPEG, PNG and GIF pictures and MP3 voice notes can be sent.');
+    if (type === 'audio/mpeg' && bytes.length > MAX_TEXT_AUDIO_BYTES) throw badRequest('The voice note is too long to send by text.');
+    out.push({ id: f.id, content_type: type, phi: isPhi(f) });
+  }
+  return out;
+}
+
+// The link Twilio reads such a file from while it takes the text. Null
+// when the CRM has no public https address.
+const TEXT_LINK_SECONDS = HOUR;
+export function textMediaLink(id: string, phi: boolean): string | null {
+  if (!publicApiUrl.startsWith('https://')) return null;
+  const exp = Math.floor(Date.now() / 1000) + (phi ? PHI_LINK_SECONDS : TEXT_LINK_SECONDS);
+  return `${publicApiUrl}/v1/files/${id}/raw?d=0&exp=${exp}&sig=${sign(id, exp, '0')}`;
+}
+
+// A picture or voice note in a sent text, for someone who may read that text. Files with
+// PHI keep their own rule.
+export async function sentMedia(p: Principal, id: string, maxBytes: number): Promise<Buffer | null> {
+  const f = await loadFile(pool, id);
+  if (!f || !isReady(f) || f.record_status !== 'active') return null;
+  return (isPhi(f) ? await readFileBytes(pool, p, id, maxBytes) : await readFileBytesForJob(pool, id, maxBytes)).bytes;
+}
+
 // Name, type, size and status of the files the caller can open, in the order
 // asked; others are left out (render_view answers a view's getFiles with it).
 export async function fileSummaries(db: Db, p: Principal, ids: string[]) {

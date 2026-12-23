@@ -5,8 +5,12 @@ The CRM sends and receives text messages through the install's own Twilio accoun
 ## How it works
 
 - Every text is a `sms_messages` record (`pc_0069`, migration 0207) associated with its contact. Its content and status are read-only; only the texting API (`api/src/sms/`) writes them.
-- **Sending:** from the SMS tab on a contact, or from an automation. Up to 1,600 characters. Pictures cannot be sent.
+- **Sending:** from the SMS tab on a contact, or from an automation. Up to 1,600 characters.
+- **Sending pictures:** from the SMS tab only (the picture button, paste or drag), up to 10 and 5 MB in one text, as JPEG, PNG or GIF. The browser makes large photos smaller and turns other kinds into JPEG first. Each one is saved as a file associated with the contact. Twilio reads it from a signed link that works for an hour (five minutes for files with PHI), so the CRM needs a public https address. Automations cannot send pictures.
+- **Voice notes:** the microphone in the message box (shown while it is empty) records up to two minutes. The browser turns the recording into an MP3 (`web/src/lib/voice-note.ts`, 32 kbps, so it stays under Twilio's 500 KB for sound), and it goes out like a picture. An incoming sound plays in the conversation when the browser can play it; others (an iPhone's AMR) open as a file.
+- **GIFs:** sent as GIF files with the picture button, paste or drag. They are never made smaller, so one over 5 MB is refused. There is no GIF search: GIPHY needs its own approved key and does not allow storing copies, and Tenor takes no new API clients (checked 2026-12-22).
 - **Receiving:** Twilio calls the CRM when a text comes in. The CRM checks Twilio's signature with the auth token and saves the text on the contact with that number. A text from a number no contact has is still saved, in the Text messages table, without a contact.
+- **Pictures that come in:** HEIC and WebP are shown as JPEG, converted on the server with ImageMagick as they are opened (`api/src/image-convert.ts`; without it the original is given instead). Carriers shrink pictures, GIFs most of all, and can drop a GIF's repeat setting: the CRM puts that back and draws small pictures larger, but lost detail is lost.
 - **Status:** queued, sent, delivered or failed, as Twilio reports it. A failed text keeps the reason.
 - **Opting out:** a contact who replies STOP gets "Opted out of text messages" set to Yes, and the CRM refuses to text them. It can also be set by hand.
 - **Roles:** the migration gives each role the same access to text messages as it has to emails. Change it in Settings > Roles.

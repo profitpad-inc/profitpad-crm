@@ -430,7 +430,7 @@ Two-way SMS through the tenant's Twilio account, US and Canada numbers only. Set
 
 - One `sms_messages` record (`pc_0069`) per text, associated only with contacts (`meta.association_allowed`). Everything but `owner` is read-only; `twilio_sid` is unique, so a repeated call from Twilio cannot store a text twice. Roles copied their reach from emails.
 - `auth.twilio_account` (one row): account SID and sealed auth token, apart from texting so calling can share it later. `auth.sms_settings` (one row): on or off, number, optional Messaging Service SID. `GET/PUT /v1/sms/settings`, `POST /v1/sms/settings/webhook` (Integrations permission; locked in the sandbox).
-- `GET/POST /v1/contacts/:id/sms` reads and writes a contact's conversation; `GET /v1/sms/messages/:id/media/:index` passes on an inbound attachment. Automations send through `sendText` (`src/sms/send.ts`).
+- `GET/POST /v1/contacts/:id/sms` reads and writes a contact's conversation; `GET /v1/sms/messages/:id/media/:index` passes on an inbound attachment or a sent picture. Sent pictures are files (`files: [ids]` in the POST), and Twilio reads them through `textPictureLink` (`src/files.ts`). Automations send through `sendText` (`src/sms/send.ts`).
 - Contacts have `sms_opt_out` (set by a STOP reply or by hand) and `sms_opt_out_at`.
 - Changes are sent as live updates for the contact, so an open conversation refreshes itself.
 - `twilio` is a vendor in `auth.vendor_agreements` (Strict mode). `meta.erase_contact_plan` wipes a contact's texts.

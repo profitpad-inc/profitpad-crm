@@ -2,6 +2,7 @@ import type pg from 'pg';
 import { pool, withTx, type Db } from '../db.js';
 import { ApiError, badRequest } from '../errors.js';
 import { recordFilter, requireObjectPermission, requireScope, type Principal } from '../auth.js';
+import { mediaToText, textMediaLink } from '../files.js';
 import { entriesOf } from '../multi-values.js';
 import { assertAccessible } from '../records.js';
 import { getObject } from '../registry.js';
@@ -15,6 +16,10 @@ import { reasonFor, sendMessage, TwilioError } from './twilio.js';
 // Its properties are read only, so only this file writes them.
 
 export const MAX_BODY = 1600;
+// Twilio's limits for one text: ten attachments, 5 MB in all with the words
+export const MAX_MEDIA = 10;
+export const MAX_MEDIA_BYTES = 4_900_000;
+const FILES = 'pc_0050';
 const CONTACTS = 'pc_0010';
 const TEXTS = 'pc_0069';
 
@@ -29,19 +34,24 @@ export interface SmsMessage {
   sent_at: string;
   delivered_at: string | null;
   sender: { id: string; name: string | null } | null;
-  media: { index: number; content_type: string }[];
+  // file_id: the CRM file of a picture or voice note that was sent
+  media: { index: number; content_type: string; file_id?: string }[];
 }
 
-export interface StoredMedia { url: string; content_type: string }
+// url: at Twilio (incoming). file_id: a CRM file (sent from here)
+export type StoredMedia = { content_type: string } & ({ url: string; file_id?: undefined } | { file_id: string; url?: undefined });
 export function mediaOf(raw: unknown): StoredMedia[] {
   if (typeof raw !== 'string' || !raw) return [];
   try {
     const v = JSON.parse(raw) as unknown;
-    return Array.isArray(v) ? v.filter((m): m is StoredMedia => !!m && typeof m.url === 'string' && typeof m.content_type === 'string') : [];
+    return Array.isArray(v) ? v.filter((m): m is StoredMedia => !!m && (typeof m.url === 'string' || typeof m.file_id === 'string') && typeof m.content_type === 'string') : [];
   } catch {
     return [];
   }
 }
+
+// Pictures that came in as HEIC or WebP are shown as JPEG (routes.ts)
+export const isConverted = (type: string): boolean => /^image\/(hei[cf](-sequence)?|webp)$/i.test(type.trim());
 
 const COLUMNS = `t.pc_0069_id as id, t.direction[1] as direction, t.body, t.status[1] as status, t.error, t.from_number, t.to_number,
   coalesce(t.sent_at, t.created_at) as sent_at, t.delivered_at, t.media, t.owner[1] as owner,
@@ -56,7 +66,7 @@ function messageOut(r: Record<string, unknown>): SmsMessage {
     sent_at: iso(r.sent_at)!, delivered_at: iso(r.delivered_at),
     // an incoming text's owner is the contact's owner, not who wrote it
     sender: outbound && r.owner ? { id: String(r.owner), name: (r.owner_name as string | null) ?? null } : null,
-    media: mediaOf(r.media).map((m, index) => ({ index, content_type: m.content_type }))
+    media: mediaOf(r.media).map((m, index) => ({ index, content_type: !m.file_id && isConverted(m.content_type) ? 'image/jpeg' : m.content_type, ...(m.file_id ? { file_id: m.file_id } : {}) }))
   };
 }
 
@@ -148,6 +158,8 @@ export async function contactThread(p: Principal, contactId: string, opts: { lim
     opted_out: contact.opted_out,
     ready: smsReady(s),
     can_send: mayCreate(p) && contact.record_status === 'active',
+    // new pictures and voice notes are uploaded as files
+    can_send_pictures: !p.permissions || p.permissions.objects.get(FILES)?.create === true,
     from: s.from_number
   };
 }
@@ -165,13 +177,17 @@ export async function messageMedia(p: Principal, id: string, index: number): Pro
 
 // Texts one contact. The record is saved before Twilio is called, so nothing
 // goes out without a trace; when Twilio refuses, the record says why.
-export async function sendText(input: { principal: Principal; contactId: string; body: string; to?: string; ownerId?: string | null; source: string }): Promise<SmsMessage> {
+export async function sendText(input: { principal: Principal; contactId: string; body: string; files?: unknown; to?: string; ownerId?: string | null; source: string }): Promise<SmsMessage> {
   const p = input.principal;
   requireNotSandbox('sms');
   requireScope(p, 'write');
   requireObjectPermission(p, await getObject('sms_messages'), 'create');
   const body = typeof input.body === 'string' ? input.body.trim() : '';
-  if (!body) throw badRequest('Write a message first.');
+  const files = input.files ?? [];
+  if (!Array.isArray(files) || files.some((f) => typeof f !== 'string')) throw badRequest('files must be a list of file ids');
+  const fileIds = [...new Set(files as string[])];
+  if (fileIds.length > MAX_MEDIA) throw badRequest(`A text can have at most ${MAX_MEDIA} attachments.`);
+  if (!body && !fileIds.length) throw badRequest('Write a message first.');
   if (body.length > MAX_BODY) throw badRequest(`A text can have at most ${MAX_BODY} characters (this one has ${body.length}).`);
   const contact = await contactRow(p, input.contactId);
   if (contact.record_status !== 'active') throw badRequest('This contact is archived, so it cannot be texted.');
@@ -192,15 +208,21 @@ export async function sendText(input: { principal: Principal; contactId: string;
   const account = accountOf(s);
   if (!smsReady(s) || !account) throw new ApiError(503, `Text messages are not set up yet. They need ${missingSettings(s).join(', ')} (Settings > Text messages).`, 'sms_not_configured');
   await requireVendor('twilio');
+  const attachments = fileIds.length ? await mediaToText(p, fileIds, MAX_MEDIA_BYTES) : [];
+  const mediaUrls = attachments.map((x) => textMediaLink(x.id, x.phi)).filter((x): x is string => !!x);
+  if (mediaUrls.length !== attachments.length) throw new ApiError(503, 'Attachments cannot be sent: Twilio can only read them from a CRM with a public https address.', 'sms_not_configured');
 
   const owner = input.ownerId === undefined ? p.userId : input.ownerId;
   const id = await withTx({ principal: p, source: input.source }, async (c) => {
     const { rows } = await c.query(
-      `insert into crm.pc_0069 (name, body, direction, status, from_number, to_number, sent_at, owner)
-       values ($1, $2, '{outbound}', '{queued}', $3, $4, now(), $5) returning pc_0069_id as id`,
-      [shortName(body), body, s.from_number, to, owner ? [owner] : null]
+      `insert into crm.pc_0069 (name, body, direction, status, from_number, to_number, sent_at, owner, media)
+       values ($1, $2, '{outbound}', '{queued}', $3, $4, now(), $5, $6) returning pc_0069_id as id`,
+      [body ? shortName(body) : attachments.every((x) => x.content_type === 'audio/mpeg') ? 'Voice note' : 'Picture', body, s.from_number, to, owner ? [owner] : null,
+        attachments.length ? JSON.stringify(attachments.map((x) => ({ file_id: x.id, content_type: x.content_type }))) : null]
     );
     await c.query('select meta.associate($1, $2, $3, $4)', [TEXTS, rows[0].id, CONTACTS, input.contactId]);
+    // on the contact's files too, so erasing the contact finds them
+    for (const x of attachments) await c.query('select meta.associate($1, $2, $3, $4)', [FILES, x.id, CONTACTS, input.contactId]);
     await notifyContacts(c, [input.contactId], p.actor);
     return rows[0].id as string;
   });
@@ -212,7 +234,7 @@ export async function sendText(input: { principal: Principal; contactId: string;
   let status = 'queued';
   let error: string | null = null;
   try {
-    const r = await sendMessage(account, { to, from: s.from_number, serviceSid: s.messaging_service_sid, body, statusCallback });
+    const r = await sendMessage(account, { to, from: s.from_number, serviceSid: s.messaging_service_sid, body, mediaUrls, statusCallback });
     sid = r.sid || null;
     status = statusFor(r.status) ?? 'queued';
   } catch (err) {

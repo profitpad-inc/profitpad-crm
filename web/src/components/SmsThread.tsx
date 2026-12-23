@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowUp, MessageCircle, Paperclip } from 'lucide-react';
+import { ArrowUp, ImagePlus, MessageCircle, Mic, Paperclip, Square, X } from 'lucide-react';
 import { API_BASE, api, can } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { useLiveStamp } from '../lib/live';
@@ -8,6 +8,8 @@ import { displayPhone } from '../lib/phone-display';
 import { labelText } from '../lib/multi-values';
 import { useSandbox } from '../lib/sandbox';
 import { TextArea } from '../lib/snippets';
+import { dropPicture, MAX_PICTURE_BYTES, MAX_PICTURES, preparePicture, sizeOf, uploadPictures, type TextPicture, voiceNote } from '../lib/text-pictures';
+import { canRecord, MAX_SECONDS, startRecording, type Recording } from '../lib/voice-note';
 import { useMediaQuery } from '../lib/use-mobile';
 import { Loading } from './Loading';
 import { Select } from './Select';
@@ -30,7 +32,7 @@ interface SmsMessage {
   sent_at: string;
   delivered_at: string | null;
   sender: { id: string; name: string | null } | null;
-  media: { index: number; content_type: string }[];
+  media: { index: number; content_type: string; file_id?: string }[];
 }
 interface SmsNumber { value: string; label: string | null; ok: boolean; reason: string | null }
 interface SmsPage {
@@ -40,20 +42,24 @@ interface SmsPage {
   opted_out: boolean;
   ready: boolean;
   can_send: boolean;
+  can_send_pictures: boolean;
   from: string | null;
 }
 // A text on its way to the API, or one the API never took (error).
 // known: the texts on screen when it was sent, so its own record is recognised
-interface Pending { key: number; body: string; to: string; at: string; error: string | null; known: Set<string> }
+interface Pending { key: number; body: string; pictures: TextPicture[]; to: string; at: string; error: string | null; known: Set<string> }
 
 const PAGE = 50;
 const MAX_CHARS = 1600;
 const COUNT_FROM = 1400;
+// how far the conversation moves to show the times (px)
+const TIME_PULL = 72;
 // a pause this long gets a new time heading
 const GAP_MS = 60 * 60_000;
 
 // what was typed but not sent, per contact, so looking at another tab keeps it
 const drafts = new Map<string, string>();
+const pictureDrafts = new Map<string, TextPicture[]>();
 
 const timeFmt = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 const weekdayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'long' });
@@ -70,6 +76,8 @@ function dayName(d: Date): string {
   if (days > 1 && days < 7) return weekdayFmt.format(d);
   return d.getFullYear() === now.getFullYear() ? dayFmt.format(d) : yearDayFmt.format(d);
 }
+
+const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 
 const newHeading = (prev: string | undefined, at: string) => {
   if (!prev) return true;
@@ -89,12 +97,19 @@ function TextWithLinks({ text }: { text: string }) {
   );
 }
 
+const mediaUrl = (messageId: string, index: number) => `${API_BASE}/v1/sms/messages/${encodeURIComponent(messageId)}/media/${index}`;
+
 function Media({ message, onLoad }: { message: SmsMessage; onLoad: () => void }) {
   const [broken, setBroken] = useState<Set<number>>(new Set());
   return (
     <>
       {message.media.map((m) => {
-        const url = `${API_BASE}/v1/sms/messages/${encodeURIComponent(message.id)}/media/${m.index}`;
+        const url = mediaUrl(message.id, m.index);
+        // some kinds of sound do not play in every browser (an iPhone's amr): those open as a file
+        const audio = /^audio\//i.test(m.content_type) && !broken.has(m.index);
+        if (audio) {
+          return <audio key={m.index} className="sms-audio" controls preload="metadata" src={url} aria-label="Voice note" onError={() => setBroken((s) => new Set(s).add(m.index))} />;
+        }
         const image = /^image\/(jpe?g|png|gif|webp)$/i.test(m.content_type) && !broken.has(m.index);
         return image ? (
           <a key={m.index} className="sms-image" href={url} target="_blank" rel="noopener noreferrer">
@@ -132,12 +147,25 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
   const [olderError, setOlderError] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending[]>([]);
   const [text, setTextState] = useState(() => drafts.get(contactId) ?? '');
+  const [pictures, setPicturesState] = useState<TextPicture[]>(() => pictureDrafts.get(contactId) ?? []);
+  const [preparing, setPreparing] = useState(0);
+  const [pictureError, setPictureError] = useState<string | null>(null);
   const [to, setTo] = useState('');
   const setText = (v: string) => {
     setTextState(v);
     if (v) drafts.set(contactId, v);
     else drafts.delete(contactId);
   };
+
+  // the latest list, for pictures that get ready one after another
+  const picturesRef = useRef(pictures);
+  const setPictures = (list: TextPicture[]) => {
+    picturesRef.current = list;
+    setPicturesState(list);
+    if (list.length) pictureDrafts.set(contactId, list);
+    else pictureDrafts.delete(contactId);
+  };
+  const picker = useRef<HTMLInputElement>(null);
 
   const box = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLTextAreaElement>(null);
@@ -202,6 +230,38 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
   // a picture that finishes loading makes the thread taller
   const onMedia = useCallback(() => { if (atBottom.current) toBottom(); }, []);
 
+  // On a phone the tab fills the screen and only the conversation scrolls
+  // (sms-thread.css). Small screens, and any phone while its keyboard is open,
+  // get a one-line header; with the keyboard open the page is only as tall as
+  // what is left above it, so the message box stays in sight.
+  const small = useMediaQuery('(max-width: 359px), (max-width: 767px) and (max-height: 600px)');
+  const phone = useMediaQuery('(max-width: 767px)');
+  useLayoutEffect(() => {
+    if (!phone) return;
+    const root = document.documentElement;
+    const vv = window.visualViewport;
+    const fit = () => {
+      const typing = !!vv && vv.scale < 1.05 && window.innerHeight - vv.height > 120 && document.activeElement === input.current;
+      root.classList.toggle('sms-typing', typing);
+      root.classList.toggle('sms-compact', small || typing);
+      if (!typing) return;
+      root.style.setProperty('--sms-room', `${Math.round(vv.height)}px`);
+      // iOS moves the whole page up for the keyboard: back to the top
+      if (window.scrollY !== 0) window.scrollTo(0, 0);
+    };
+    fit();
+    vv?.addEventListener('resize', fit);
+    vv?.addEventListener('scroll', fit);
+    document.addEventListener('focusin', fit);
+    return () => {
+      vv?.removeEventListener('resize', fit);
+      vv?.removeEventListener('scroll', fit);
+      document.removeEventListener('focusin', fit);
+      root.classList.remove('sms-typing', 'sms-compact');
+      root.style.removeProperty('--sms-room');
+    };
+  }, [phone, small]);
+
   const shownHighlight = useRef<string | null>(null);
   useLayoutEffect(() => {
     const el = box.current;
@@ -243,13 +303,197 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
   })();
   const target = (usable.some((n) => n.value === to) ? to : null) ?? lastUsed ?? usable[0]?.value ?? '';
 
-  async function send(body: string, number: string) {
-    const item: Pending = { key: ++keys.current, body, to: number, at: new Date().toISOString(), error: null, known: new Set(current.current.messages.map((m) => m.id)) };
+  async function addPictures(files: File[]) {
+    setPictureError(null);
+    setPreparing((n) => n + 1);
+    try {
+      for (const file of files) {
+        if (picturesRef.current.length >= MAX_PICTURES) throw new Error(`A text can have at most ${MAX_PICTURES} pictures.`);
+        const p = await preparePicture(file);
+        if (sizeOf([...picturesRef.current, p]) > MAX_PICTURE_BYTES) {
+          dropPicture(p);
+          throw new Error(`${file.name || 'This picture'} does not fit: the pictures in one text can be 5 MB in all.`);
+        }
+        setPictures([...picturesRef.current, p]);
+      }
+    } catch (err) {
+      setPictureError((err as Error).message);
+    } finally {
+      setPreparing((n) => n - 1);
+      input.current?.focus();
+    }
+  }
+
+  function removePicture(p: TextPicture) {
+    dropPicture(p);
+    setPictures(picturesRef.current.filter((x) => x.key !== p.key));
+    setPictureError(null);
+    input.current?.focus();
+  }
+
+  const imagesIn = (d: DataTransfer | null) => [...(d?.files ?? [])].filter((f) => f.type.startsWith('image/'));
+  function onPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
+    const files = imagesIn(e.clipboardData);
+    if (!files.length || !page?.can_send_pictures) return;
+    e.preventDefault();
+    void addPictures(files);
+  }
+  // ---- a voice note ----
+  const [recording, setRecording] = useState<'starting' | 'on' | null>(null);
+  const [seconds, setSeconds] = useState(0);
+  const recorder = useRef<Recording | null>(null);
+  const gone = useRef(false);
+  // the microphone never stays on after leaving the tab
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+      recorder.current?.cancel();
+      recorder.current = null;
+    };
+  }, []);
+
+  async function record() {
+    setPictureError(null);
+    setSeconds(0);
+    setRecording('starting');
+    try {
+      const r = await startRecording(() => void finishRecording());
+      if (gone.current) return r.cancel();
+      recorder.current = r;
+      setRecording('on');
+    } catch (err) {
+      setRecording(null);
+      setPictureError((err as Error).message);
+    }
+  }
+
+  function cancelRecording() {
+    recorder.current?.cancel();
+    recorder.current = null;
+    setRecording(null);
+    input.current?.focus();
+  }
+
+  async function finishRecording() {
+    const r = recorder.current;
+    if (!r) return;
+    recorder.current = null;
+    setRecording(null);
+    setPreparing((n) => n + 1);
+    try {
+      const file = await r.stop();
+      if (!file) throw new Error('Nothing was recorded.');
+      const note = voiceNote(file);
+      if (picturesRef.current.length >= MAX_PICTURES || sizeOf([...picturesRef.current, note]) > MAX_PICTURE_BYTES) {
+        dropPicture(note);
+        throw new Error('The voice note does not fit in this text. Remove a picture first.');
+      }
+      setPictures([...picturesRef.current, note]);
+    } catch (err) {
+      setPictureError((err as Error).message);
+    } finally {
+      setPreparing((n) => n - 1);
+      input.current?.focus();
+    }
+  }
+
+  const finishRef = useRef(finishRecording);
+  finishRef.current = finishRecording;
+  useEffect(() => {
+    if (recording !== 'on') return;
+    const began = Date.now();
+    const t = setInterval(() => {
+      const s = Math.floor((Date.now() - began) / 1000);
+      setSeconds(Math.min(s, MAX_SECONDS));
+      if (s >= MAX_SECONDS) void finishRef.current();
+    }, 250);
+    return () => clearInterval(t);
+  }, [recording]);
+
+  // ---- the times ----
+  // Pulling the conversation to the left shows when each text was sent, as in
+  // Messages: two fingers on a trackpad, one on a touch screen. It goes back
+  // by itself.
+  const loaded = !!page;
+  // the newest text stays in sight when the box gets shorter (the keyboard, pictures added)
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const o = new ResizeObserver(() => { if (atBottom.current) toBottom(); });
+    o.observe(el);
+    return () => o.disconnect();
+  }, [loaded]);
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    let pull = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let start: { id: number; x: number; y: number } | null = null;
+    const show = (px: number, dragging: boolean) => {
+      pull = Math.max(0, Math.min(TIME_PULL, px));
+      el.classList.toggle('pulling', dragging);
+      el.style.setProperty('--pull', `${pull}px`);
+    };
+    const wheel = (e: WheelEvent) => {
+      if (e.ctrlKey || Math.abs(e.deltaX) <= Math.abs(e.deltaY) || (e.deltaX < 0 && pull === 0)) return;
+      e.preventDefault(); // else the browser may go forward or back a page
+      show(pull + e.deltaX, true);
+      clearTimeout(timer);
+      timer = setTimeout(() => show(0, false), 700);
+    };
+    // touch-action: pan-y in the stylesheet leaves sideways moves to this
+    const down = (e: PointerEvent) => { if (e.pointerType === 'touch' && e.isPrimary) start = { id: e.pointerId, x: e.clientX, y: e.clientY }; };
+    const move = (e: PointerEvent) => {
+      if (!start || e.pointerId !== start.id) return;
+      const left = start.x - e.clientX;
+      if (pull === 0 && (left < 8 || left < Math.abs(e.clientY - start.y))) return;
+      show(left - 8, true);
+    };
+    const up = () => {
+      if (start && pull) show(0, false);
+      start = null;
+    };
+    el.addEventListener('wheel', wheel, { passive: false });
+    el.addEventListener('pointerdown', down);
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+    window.addEventListener('pointercancel', up);
+    return () => {
+      clearTimeout(timer);
+      el.removeEventListener('wheel', wheel);
+      el.removeEventListener('pointerdown', down);
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      window.removeEventListener('pointercancel', up);
+    };
+  }, [loaded]);
+
+  const [dropping, setDropping] = useState(false);
+  function onDragOver(e: DragEvent) {
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault(); // else the browser leaves the page to open the file
+    if (canPicture) setDropping(true);
+  }
+  function onDrop(e: DragEvent) {
+    if (!e.dataTransfer.types.includes('Files')) return;
+    e.preventDefault();
+    setDropping(false);
+    if (!canPicture) return;
+    const files = imagesIn(e.dataTransfer);
+    if (files.length) void addPictures(files);
+    else setPictureError('Only pictures and GIFs can be dropped here.');
+  }
+
+  async function send(body: string, number: string, pics: TextPicture[] = []) {
+    const item: Pending = { key: ++keys.current, body, pictures: pics, to: number, at: new Date().toISOString(), error: null, known: new Set(current.current.messages.map((m) => m.id)) };
     atBottom.current = true;
     setPending((l) => [...l, item]);
     try {
-      const sent = await api<SmsMessage>('POST', url, { body, to: number });
+      const files = await uploadPictures(pics, contactId);
+      const sent = await api<SmsMessage>('POST', url, { body, to: number, ...(files.length ? { files } : {}) });
       setPending((l) => l.filter((x) => x.key !== item.key));
+      pics.forEach(dropPicture);
       // live updates may have brought it already, perhaps with a newer status
       setMessages((old) => (old.some((m) => m.id === sent.id) ? old : [...old, sent]));
       onSent?.();
@@ -261,12 +505,15 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
   const body = text.trim();
   const tooLong = body.length > MAX_CHARS;
   const blocked = !page || archived || page.opted_out || !page.ready || !page.can_send || usable.length === 0;
-  const ready = !blocked && !!body && !tooLong && !!target;
+  const ready = !blocked && (!!body || pictures.length > 0) && !preparing && !tooLong && !!target;
+  const canPicture = !blocked && !!page?.can_send_pictures;
 
   function submit() {
     if (!ready) return;
     setText('');
-    void send(body, target);
+    setPictures([]);
+    setPictureError(null);
+    void send(body, target, pictures);
     input.current?.focus();
   }
 
@@ -282,7 +529,7 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
   }
 
   // the record the API made for a text still being sent can arrive first: one bubble, not two
-  const shownPending = pending.filter((p) => p.error || !messages.some((m) => m.direction === 'outbound' && m.body === p.body && !p.known.has(m.id)));
+  const shownPending = pending.filter((p) => p.error || !messages.some((m) => m.direction === 'outbound' && (m.body ?? '') === p.body && m.media.length === p.pictures.length && !p.known.has(m.id)));
   type Row = { key: string; out: boolean; at: string; who: string; message?: SmsMessage; pending?: Pending };
   const rows: Row[] = [
     ...messages.map((m) => ({ key: m.id, out: m.direction === 'outbound', at: m.sent_at, who: m.direction === 'outbound' ? m.sender?.id ?? 'crm' : 'them', message: m })),
@@ -304,8 +551,9 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
     : null;
 
   return (
-    <section className="sms-thread" aria-label={`Text messages with ${first}`}>
-      <div className="sms-scroll" ref={box} onScroll={onScroll} role="log" aria-label="Messages" aria-live="polite" tabIndex={0}>
+    <section className={`sms-thread${dropping ? ' dropping' : ''}`} aria-label={`Text messages with ${first}`}
+      onDragOver={onDragOver} onDrop={onDrop} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false); }}>
+      <div className="sms-scroll" ref={box} onScroll={onScroll} role="log" aria-label="Messages" aria-live="polite" tabIndex={-1}>
         {showOlderSpinner && <Loading label="Loading older messages" />}
         {olderError && <div className="sms-older-error"><span className="error">{olderError}</span> <button type="button" className="btn small" onClick={() => void loadOlder()}>Try again</button></div>}
         {/* a short thread cannot be scrolled up, so older texts need a button */}
@@ -328,6 +576,9 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
           const at = new Date(r.at);
           // a colleague's or an automation's texts say so above their run
           const named = r.out && starts && senderName(r) !== 'You';
+          // a sent text's pictures are CRM files, so they can go out again
+          const retryPictures: TextPicture[] = r.pending ? r.pending.pictures
+            : (m?.media ?? []).filter((x) => x.file_id).map((x) => ({ key: `${m!.id}-${x.index}`, kind: x.content_type.startsWith('audio/') ? 'audio' as const : 'image' as const, url: mediaUrl(m!.id, x.index), fileId: x.file_id }));
           const retryTo = r.pending?.to ?? m?.to_number ?? '';
           return (
             <div key={r.key} className="sms-item">
@@ -337,7 +588,11 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
                 {named && <div className="sms-sender">{senderName(r)}</div>}
                 <span className="sr-only">{senderName(r)}, {timeFmt.format(at)}: </span>
                 {m && m.media.length > 0 && <Media message={m} onLoad={onMedia} />}
-                {(words || !m?.media.length) && (
+                {r.pending?.pictures.map((x) => (x.kind === 'audio' ? <audio key={x.key} className="sms-audio" controls src={x.url} aria-label="Voice note" />
+                  : <span key={x.key} className={`sms-image${failed ? '' : ' sending'}`}><img src={x.url} alt="Picture in this text" onLoad={onMedia} /></span>
+                ))}
+                <span className="sms-time" aria-hidden>{timeFmt.format(at)}</span>
+                {(words || !(m?.media.length || r.pending?.pictures.length)) && (
                   <div className={`sms-bubble${failed ? ' failed' : ''}${status === 'queued' && r.pending ? ' sending' : ''}`} title={`${senderName(r)}, ${timeFmt.format(at)}`}>
                     <span className="sms-words">{words ? <TextWithLinks text={words} /> : 'Empty message'}</span>
                   </div>
@@ -345,17 +600,18 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
                 {failed ? (
                   <div className="sms-status failed">
                     <span><strong>Not delivered.</strong>{reason ? ` ${reason}` : ''}</span>
-                    {!blocked && words && usable.some((n) => n.value === retryTo) && (
+                    {!blocked && (words || retryPictures.length > 0) && usable.some((n) => n.value === retryTo) && (
                       <button type="button" className="sms-retry" onClick={() => {
                         if (r.pending) setPending((l) => l.filter((x) => x.key !== r.pending!.key));
-                        void send(words, retryTo);
+                        void send(words, retryTo, retryPictures);
                       }}>Try again</button>
                     )}
                     {r.pending && (
                       <button type="button" className="sms-retry" onClick={() => {
                         const p = r.pending!;
                         setPending((l) => l.filter((x) => x.key !== p.key));
-                        setText(text.trim() ? `${text}\n${p.body}` : p.body);
+                        setText(text.trim() && p.body ? `${text}\n${p.body}` : text.trim() ? text : p.body);
+                        setPictures([...picturesRef.current, ...p.pictures].slice(0, MAX_PICTURES));
                         input.current?.focus();
                       }}>Edit</button>
                     )}
@@ -378,13 +634,50 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
                 options={usable.map((n) => ({ value: n.value, label: displayPhone(n.value), hint: n.label ? labelText(n.label) : undefined }))} />
             </div>
           )}
-          <div className="sms-input">
+          {(pictures.length > 0 || preparing > 0) && (
+            <ul className="sms-pictures" aria-label="Attachments to send">
+              {pictures.map((x, i) => (
+                <li key={x.key} className={x.kind === 'audio' ? 'voice' : undefined}>
+                  {x.kind === 'audio' ? <audio controls src={x.url} aria-label="Voice note to send" /> : <img src={x.url} alt={`Picture ${i + 1} to send`} />}
+                  <button type="button" onClick={() => removePicture(x)} aria-label={x.kind === 'audio' ? 'Remove the voice note' : `Remove picture ${i + 1}`} title="Remove"><X size={13} strokeWidth={2.75} aria-hidden /></button>
+                </li>
+              ))}
+              {preparing > 0 && <li className="wait"><Loading inline label="Preparing the attachment" /></li>}
+            </ul>
+          )}
+          {pictureError && <div className="error sms-picture-error" role="alert">{pictureError}</div>}
+          {recording ? (
+            <div className="sms-input recording" role="group" aria-label="Recording a voice note">
+              <button type="button" className="sms-attach" onClick={cancelRecording} disabled={recording === 'starting'} aria-label="Cancel the voice note" title="Cancel"><X size={18} aria-hidden /></button>
+              <span className="sms-recording">
+                {recording === 'starting' ? 'Waiting for the microphone…' : <><span className="sms-rec-dot" aria-hidden /> Recording <span className="sms-rec-time">{clock(seconds)}</span> <span className="muted">of {clock(MAX_SECONDS)}</span></>}
+              </span>
+              <button type="button" className="sms-send" autoFocus={recording === 'on'} onClick={() => void finishRecording()} disabled={recording === 'starting'} aria-label="Stop recording" title="Stop"><Square size={12} fill="currentColor" aria-hidden /></button>
+            </div>
+          ) : <div className="sms-input">
+            {page.can_send_pictures && (
+              <>
+                <input ref={picker} type="file" accept="image/*" multiple hidden tabIndex={-1} onChange={(e) => {
+                  const files = [...(e.target.files ?? [])];
+                  e.target.value = ''; // so the same picture can be picked again
+                  if (files.length) void addPictures(files);
+                }} />
+                <button type="button" className="sms-attach" onClick={() => picker.current?.click()} disabled={pictures.length >= MAX_PICTURES} aria-label="Add pictures or GIFs" title="Add pictures or GIFs">
+                  <ImagePlus size={18} aria-hidden />
+                </button>
+              </>
+            )}
             <TextArea ref={input} grow rows={1} placeholder="Text message" aria-label={`Text message to ${first}`} aria-describedby={body.length >= COUNT_FROM ? 'sms-count' : undefined}
-              aria-invalid={tooLong || undefined} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKeyDown} />
-            <button type="button" className="sms-send" onClick={submit} disabled={!ready} aria-label="Send text message" title="Send">
-              <ArrowUp size={17} strokeWidth={2.75} aria-hidden />
-            </button>
-          </div>
+              aria-invalid={tooLong || undefined} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKeyDown} onPaste={onPaste} />
+            {canPicture && !text && !pictures.length && !preparing && canRecord() ? (
+              // as in Messages: the microphone until there is something to send
+              <button type="button" className="sms-attach" onClick={() => void record()} aria-label="Record a voice note" title="Record a voice note"><Mic size={18} aria-hidden /></button>
+            ) : (
+              <button type="button" className="sms-send" onClick={submit} disabled={!ready} aria-label="Send text message" title="Send">
+                <ArrowUp size={17} strokeWidth={2.75} aria-hidden />
+              </button>
+            )}
+          </div>}
           {body.length >= COUNT_FROM && (
             <div id="sms-count" className={`sms-count${tooLong ? ' over' : ''}`}>
               {body.length.toLocaleString()} of {MAX_CHARS.toLocaleString()} characters{tooLong ? '. Shorten it to send.' : ''}

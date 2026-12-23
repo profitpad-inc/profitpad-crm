@@ -3,6 +3,10 @@
 FROM node:24-alpine
 # Tesseract reads business cards for the card scanner (src/card-scan.ts)
 RUN apk add --no-cache tesseract-ocr tesseract-ocr-data-eng
+# ImageMagick turns HEIC and WebP pictures from text messages into JPEG
+# (src/image-convert.ts). The second line stops the build if a kind is missing.
+RUN apk add --no-cache imagemagick imagemagick-heic imagemagick-webp imagemagick-jpeg \
+  && for f in 'HEIC\*\? .* r' 'WEBP\*\? .* r' 'JPEG\*\? .* rw'; do magick -list format | grep -q "$f" || { echo "ImageMagick cannot use: $f"; exit 1; }; done
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund

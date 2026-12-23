@@ -46,7 +46,8 @@ function csp(apiUrl: string): Plugin {
     .replace("font-src 'self' data:", "font-src 'self' data: https://fonts.gstatic.com")
     .replace("connect-src 'self'", `connect-src 'self' ${google} data: blob:`)
     .replace("frame-src 'self'", "frame-src 'self' https://*.google.com")
-    + "; worker-src 'self' blob:";
+    // blob: a voice note played before it is sent
+    + `; worker-src 'self' blob:; media-src 'self' blob:${api ? ` ${api}` : ''}`;
   const policyFor = (path: string) => {
     const p = path.replace(/\\/g, '/');
     if (/(^|\/)p\/page\/index\.html$/.test(p)) return pagePolicy;

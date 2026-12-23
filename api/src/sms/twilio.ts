@@ -43,17 +43,18 @@ export class TwilioError extends Error {
   }
 }
 
-const call = (a: TwilioAccount, method: 'GET' | 'POST', path: string, form?: Record<string, string>, timeout?: number) =>
+type Form = Record<string, string | string[]>; // a list repeats the field
+const call = (a: TwilioAccount, method: 'GET' | 'POST', path: string, form?: Form, timeout?: number) =>
   request(a, method, `${apiBase()}/2010-04-01/Accounts/${encodeURIComponent(a.accountSid)}${path}`, form, timeout);
 
-async function request(a: TwilioAccount, method: 'GET' | 'POST', url: string, form?: Record<string, string>, timeout = TIMEOUT_MS): Promise<Record<string, unknown>> {
+async function request(a: TwilioAccount, method: 'GET' | 'POST', url: string, form?: Form, timeout = TIMEOUT_MS): Promise<Record<string, unknown>> {
   let res: Response;
   let data: Record<string, unknown> | null;
   try {
     res = await fetch(url, {
       method,
       headers: { authorization: authHeader(a), ...(form ? { 'content-type': 'application/x-www-form-urlencoded' } : {}) },
-      body: form ? new URLSearchParams(form).toString() : undefined,
+      body: form ? new URLSearchParams(Object.entries(form).flatMap(([k, v]) => [v].flat().map((x) => [k, x]))).toString() : undefined,
       signal: AbortSignal.timeout(timeout)
     });
     data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
@@ -79,8 +80,10 @@ export async function checkAccount(a: TwilioAccount): Promise<void> {
   }
 }
 
-export async function sendMessage(a: TwilioAccount, m: { to: string; from: string | null; serviceSid: string | null; body: string; statusCallback: string | null }): Promise<{ sid: string; status: string }> {
-  const form: Record<string, string> = { To: m.to, Body: m.body };
+export async function sendMessage(a: TwilioAccount, m: { to: string; from: string | null; serviceSid: string | null; body: string; mediaUrls?: string[]; statusCallback: string | null }): Promise<{ sid: string; status: string }> {
+  const form: Form = { To: m.to };
+  if (m.body) form.Body = m.body;
+  if (m.mediaUrls?.length) form.MediaUrl = m.mediaUrls;
   if (m.from) form.From = m.from;
   if (m.serviceSid) form.MessagingServiceSid = m.serviceSid;
   if (m.statusCallback) form.StatusCallback = m.statusCallback;

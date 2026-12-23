@@ -2,8 +2,10 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { logEvent } from '../audit.js';
 import { requirePermission, requireRecentSignIn } from '../auth.js';
 import { ApiError, notFound } from '../errors.js';
+import { sentMedia } from '../files.js';
+import { loopGif, toJpeg } from '../image-convert.js';
 import { requireVendor } from '../strict-mode.js';
-import { contactThread, handleInbound, handleStatus, messageMedia, sendText } from './send.js';
+import { contactThread, isConverted, handleInbound, handleStatus, MAX_MEDIA_BYTES, messageMedia, sendText } from './send.js';
 import { accountOf, connectNumber, INBOUND_PATH, loadSmsSettings, saveSmsSettings, settingsOutWithStatus, smsBaseUrl, STATUS_PATH } from './settings.js';
 import { fetchMedia, signatureOk } from './twilio.js';
 
@@ -13,7 +15,19 @@ import { fetchMedia, signatureOk } from './twilio.js';
 //   Twilio's calls       POST /v1/twilio/inbound, /v1/twilio/status (signed, no session)
 
 const EMPTY_TWIML = '<?xml version="1.0" encoding="UTF-8"?><Response></Response>';
-const INLINE = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
+// what opens in the browser; the rest downloads
+const INLINE = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/ogg', 'audio/webm', 'audio/aac', 'audio/3gpp']);
+
+// One range of a file ("bytes=0-1"): Safari plays sound only from a server
+// that answers these. Null: send it whole. 'bad': past its end.
+export function byteRange(header: unknown, size: number): { start: number; end: number } | 'bad' | null {
+  const m = typeof header === 'string' ? /^bytes=(\d*)-(\d*)$/.exec(header.trim()) : null;
+  if (!m || (!m[1] && !m[2])) return null;
+  const start = m[1] ? Number(m[1]) : Math.max(0, size - Number(m[2]));
+  const end = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
+  if (start >= size) return 'bad';
+  return end < start ? null : { start, end };
+}
 
 // The form fields of a call Twilio signed, or a 403.
 async function signedParams(req: FastifyRequest): Promise<Record<string, string>> {
@@ -30,18 +44,38 @@ export async function smsRoutes(app: FastifyInstance) {
   app.get<{ Params: { id: string }; Querystring: { limit?: string; before?: string } }>('/v1/contacts/:id/sms', async (req) =>
     contactThread(req.principal!, req.params.id, { limit: req.query.limit ? Number(req.query.limit) : undefined, before: req.query.before || undefined }));
 
-  app.post<{ Params: { id: string }; Body: { body?: string; to?: string } }>('/v1/contacts/:id/sms', { bodyLimit: 32 * 1024 }, async (req) =>
-    sendText({ principal: req.principal!, contactId: req.params.id, body: req.body?.body ?? '', to: req.body?.to, source: 'sms' }));
+  app.post<{ Params: { id: string }; Body: { body?: string; to?: string; files?: string[] } }>('/v1/contacts/:id/sms', { bodyLimit: 32 * 1024 }, async (req) =>
+    sendText({ principal: req.principal!, contactId: req.params.id, body: req.body?.body ?? '', to: req.body?.to, files: req.body?.files, source: 'sms' }));
 
   app.get<{ Params: { id: string; index: string } }>('/v1/sms/messages/:id/media/:index', async (req, reply) => {
     const media = await messageMedia(req.principal!, req.params.id, Number(req.params.index));
-    const account = accountOf(await loadSmsSettings());
-    if (!media || !account) throw notFound('This attachment was not found.');
-    await requireVendor('twilio');
-    const bytes = await fetchMedia(account, media.url);
-    const inline = INLINE.has(media.content_type);
+    if (!media) throw notFound('This attachment was not found.');
+    let bytes: Buffer | null = null;
+    let type = media.content_type;
+    if (media.file_id !== undefined) bytes = await sentMedia(req.principal!, media.file_id, MAX_MEDIA_BYTES);
+    else {
+      const account = accountOf(await loadSmsSettings());
+      if (account) {
+        await requireVendor('twilio');
+        bytes = await fetchMedia(account, media.url);
+        const jpeg = isConverted(type) ? await toJpeg(bytes) : null;
+        if (jpeg) {
+          bytes = jpeg;
+          type = 'image/jpeg';
+        } else if (type === 'image/gif') bytes = loopGif(bytes);
+      }
+    }
+    if (!bytes) throw notFound('This attachment was not found.');
+    const inline = INLINE.has(type);
+    reply.header('accept-ranges', 'bytes');
+    const range = byteRange(req.headers.range, bytes.length);
+    if (range === 'bad') return reply.code(416).header('content-range', `bytes */${bytes.length}`).send();
+    if (range) {
+      reply.code(206).header('content-range', `bytes ${range.start}-${range.end}/${bytes.length}`);
+      bytes = bytes.subarray(range.start, range.end + 1);
+    }
     return reply
-      .header('content-type', inline ? media.content_type : 'application/octet-stream')
+      .header('content-type', inline ? type : 'application/octet-stream')
       .header('content-disposition', inline ? 'inline' : 'attachment')
       .header('content-security-policy', "default-src 'none'; sandbox")
       .header('cache-control', 'private, max-age=3600')

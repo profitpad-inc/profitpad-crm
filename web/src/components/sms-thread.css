@@ -11,17 +11,18 @@
 :root[data-mode='dark'] .sms-thread { --sms-in: #333a47; }
 
 .sms-scroll {
-  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; overflow-anchor: none;
+  --pull: 0px;
+  flex: 1; min-height: 0; overflow: hidden auto; touch-action: pan-y; overscroll-behavior: contain; overflow-anchor: none;
   padding: 10px 18px 14px;
 }
-.sms-scroll:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; border-radius: var(--radius-lg); }
+.sms-scroll:focus { outline: none; }
 .sms-older, .sms-older-error { display: flex; justify-content: center; align-items: center; gap: 8px; padding: 4px 0; }
 
 .sms-heading { margin: 16px 0 8px; text-align: center; font-size: 11.5px; color: var(--muted-text); }
 .sms-heading strong { font-weight: 600; }
 .sms-item:first-of-type .sms-heading { margin-top: 6px; }
 
-.sms-row { display: flex; flex-direction: column; margin-top: 2px; }
+.sms-row { position: relative; display: flex; flex-direction: column; margin-top: 2px; }
 .sms-row.starts { margin-top: 10px; }
 .sms-heading + .sms-row { margin-top: 0; }
 .sms-row.out { align-items: flex-end; }
@@ -48,8 +49,21 @@
 .sms-row.ends.in .sms-bubble::before { left: -6px; width: 18px; background: var(--sms-in); border-bottom-right-radius: 15px 13px; }
 .sms-row.ends.in .sms-bubble::after { left: -26px; width: 26px; background: var(--page-background); border-bottom-right-radius: 10px; }
 
+/* when it was sent, out of sight on the right until the conversation is pulled
+   to the left (SmsThread.tsx); sent texts move over for it */
+.sms-time {
+  position: absolute; top: 50%; right: -72px; width: 54px; margin-top: -8px;
+  font-size: 11px; line-height: 16px; text-align: right; white-space: nowrap; color: var(--muted-text);
+}
+.sms-row.out > *, .sms-time { transform: translateX(calc(-1 * var(--pull))); transition: transform 0.25s ease-out; }
+.sms-scroll.pulling :is(.sms-row.out > *, .sms-time) { transition: none; }
+@media (prefers-reduced-motion: reduce) { .sms-row.out > *, .sms-time { transition: none; } }
+
+.sms-audio { display: block; width: min(75%, 300px); height: 40px; margin-bottom: 2px; }
 .sms-image { display: block; max-width: min(75%, 320px); margin-bottom: 2px; }
-.sms-image img { display: block; max-width: 100%; max-height: 320px; border-radius: 18px; }
+/* carriers shrink pictures, a GIF to the size of a stamp: small ones are drawn larger */
+.sms-image img { display: block; min-width: 220px; max-width: 100%; max-height: 320px; object-fit: cover; border-radius: 18px; }
+span.sms-image.sending { opacity: 0.75; }
 .sms-file {
   display: inline-flex; align-items: center; gap: 6px; margin-bottom: 2px; padding: 7px 13px; border-radius: 18px;
   background: var(--sms-in); color: var(--text); font-size: 13.5px;
@@ -79,15 +93,75 @@
 }
 .sms-send:disabled { background: var(--control-edge); opacity: 0.6; }
 .sms-send:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.sms-attach {
+  flex: none; display: grid; place-items: center; width: 28px; height: 28px; padding: 0;
+  border: 0; border-radius: 50%; background: none; color: var(--muted-text);
+}
+@media (hover: hover) { .sms-attach:hover:not(:disabled) { background: var(--surface); color: var(--text); } }
+.sms-attach:disabled { opacity: 0.5; }
+.sms-attach:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.sms-pictures { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 2px 8px; padding: 0; list-style: none; max-height: 160px; overflow-y: auto; }
+.sms-pictures li { position: relative; width: 68px; height: 68px; }
+.sms-pictures li.wait { display: grid; place-items: center; overflow: hidden; }
+.sms-pictures img { display: block; width: 100%; height: 100%; object-fit: cover; border: 1px solid var(--hairline); border-radius: 12px; }
+.sms-pictures li.voice { width: min(100%, 300px); height: 44px; padding-right: 30px; }
+.sms-pictures audio { display: block; width: 100%; height: 44px; }
+.sms-pictures li.voice button { top: 11px; }
+.sms-input.recording { align-items: center; }
+.sms-recording { flex: 1; min-width: 0; display: flex; align-items: center; gap: 6px; padding: 0 6px; min-height: 28px; font-size: 14px; }
+.sms-rec-dot { width: 9px; height: 9px; border-radius: 50%; background: var(--danger); animation: sms-rec 1.2s ease-in-out infinite; }
+.sms-rec-time { font-variant-numeric: tabular-nums; }
+@keyframes sms-rec { 50% { opacity: 0.25; } }
+@media (prefers-reduced-motion: reduce) { .sms-rec-dot { animation: none; } }
+.sms-pictures button {
+  position: absolute; top: 3px; right: 3px; display: grid; place-items: center; width: 22px; height: 22px; padding: 0;
+  border: 0; border-radius: 50%; background: rgb(0 0 0 / 65%); color: #fff;
+}
+.sms-pictures button:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.sms-picture-error { margin: 0 4px 8px; font-size: 13px; }
+.sms-thread.dropping { outline: 2px dashed var(--primary); outline-offset: -4px; }
 .sms-count { margin: 6px 6px 0; font-size: 12px; text-align: right; color: var(--muted-text); }
 .sms-count.over { color: var(--danger); }
 
 @media (max-width: 767px) {
-  .sms-thread { height: clamp(320px, calc(100dvh - 230px), 640px); }
   .sms-scroll { padding: 8px 14px 12px; }
   .sms-bubble, .sms-status { max-width: 82%; }
   .sms-compose { padding: 8px; }
   /* 16px: iPhones zoom the page in on smaller text boxes */
   .sms-input textarea { font-size: 16px; min-height: 30px; padding-block: 5px; }
-  .sms-send { width: 30px; height: 30px; }
+  .sms-send, .sms-attach { width: 30px; height: 30px; }
+}
+
+/* The SMS tab on a phone fills the screen above the bottom bar: the header and
+   the tabs stay put and only the conversation scrolls. The email and the
+   Call, Email, Note and Task buttons are left out for room. */
+@media (max-width: 767px) {
+  .main:has(.sms-tab) { overflow: hidden; }
+  .record-page:has(.sms-tab) { height: 100%; }
+  .record-page:has(.sms-tab) .record-left { flex: none; padding: 12px 16px 0; border-bottom: 0; }
+  .record-page:has(.sms-tab) .record-head { margin-bottom: 0; }
+  .record-page:has(.sms-tab) :is(.record-quick-actions, .header-email) { display: none; }
+  .record-page:has(.sms-tab) .record-middle { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 8px 16px 12px; }
+  .sms-tab { flex: 1; min-height: 0; width: 100%; display: flex; flex-direction: column; }
+  .record-page .activity.sms-tab > .tabs-scroll { flex: none; margin-bottom: 10px; }
+  .sms-tab > .sms-thread { flex: 1; min-height: 0; height: auto; }
+
+  /* one line: back, the name, the menu (SmsThread.tsx says when) */
+  .sms-compact .record-page:has(.sms-tab) .record-left { padding: 8px 10px 0; }
+  .sms-compact .record-page:has(.sms-tab) .record-head { display: flex; flex-wrap: wrap; align-items: center; padding: 4px; }
+  .sms-compact .record-page:has(.sms-tab) .record-head-bar { display: contents; }
+  .sms-compact .record-page:has(.sms-tab) .record-head-bar .back { order: 1; margin: 0; padding: 4px 6px; font-size: 0; }
+  .sms-compact .record-page:has(.sms-tab) .record-identity { order: 2; flex: 1; min-width: 0; padding: 0 4px; }
+  .sms-compact .record-page:has(.sms-tab) .record-head-bar .menu-anchor { order: 3; }
+  .sms-compact .record-page:has(.sms-tab) .record-archived { order: 4; width: 100%; }
+  .sms-compact .record-page:has(.sms-tab) :is(.record-avatar, .record-subtitle) { display: none; }
+  .sms-compact .record-page:has(.sms-tab) .record-identity h1 { display: block; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .sms-compact .record-page:has(.sms-tab) .record-middle { padding: 2px 10px 8px; }
+  .sms-compact .record-page .activity.sms-tab > .tabs-scroll { margin-bottom: 6px; }
+  .sms-compact .sms-scroll > .empty-state { padding-block: 12px; }
+
+  /* the keyboard is open: the tabs and the bottom bar make room for the conversation */
+  .sms-typing .app.mobile { height: var(--sms-room); }
+  .sms-typing :is(.bottom-bar, .sms-tab > .tabs-scroll) { display: none; }
+  .sms-typing .record-page:has(.sms-tab) .record-middle { padding-top: 8px; }
 }

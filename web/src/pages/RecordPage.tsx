@@ -984,7 +984,7 @@ export function RecordPage() {
               <h1 title={name.length > 60 ? name : undefined}>{name}</h1>
               {((subtitle && subtitle !== name) || headerPhone?.href) && (
                 <div className="record-subtitle">
-                  {subtitle && subtitle !== name && (headerEmail ? <a className="contact-link" href={headerEmail} title={`Email ${subtitle}`}>{subtitle}</a> : subtitle)}
+                  {subtitle && subtitle !== name && (headerEmail ? <a className="contact-link header-email" href={headerEmail} title={`Email ${subtitle}`}>{subtitle}</a> : subtitle)}
                   {subtitle && subtitle !== name && headerPhone?.href && <span aria-hidden> · </span>}
                   {headerPhone?.href && <a className="contact-link" href={headerPhone.href} title={`Call ${headerPhone.text}`}>{headerPhone.text}</a>}
                 </div>
@@ -2547,7 +2547,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   };
 
   return (
-    <div className="activity">
+    <div className={`activity${smsTab ? ' sms-tab' : ''}`}>
       <div className={`tabs-scroll${cut.left ? ' cut-left' : ''}${cut.right ? ' cut-right' : ''}`}>
         <div className="tabs" ref={tabsRef}>
           {tabs.map((t) => (

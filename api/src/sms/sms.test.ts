@@ -1,8 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { contactNumbers, inboundMedia, mediaOf, movesOn, optOutWord, statusFor } from './send.js';
+import { textMediaType } from '../files.js';
+import { byteRange } from './routes.js';
 import { northAmerican } from './settings.js';
-import { inboundSetup, inboundState, isTwilioMedia, reasonFor, signatureFor, signatureOk, usRegistration, usRegistrationOf } from './twilio.js';
+import { inboundSetup, inboundState, isTwilioMedia, reasonFor, sendMessage, signatureFor, signatureOk, usRegistration, usRegistrationOf } from './twilio.js';
 
 test('the signature matches the example in Twilio\'s own library tests', () => {
   const params = { CallSid: 'CA1234567890ABCDE', Digits: '1234', From: '+12349013030', To: '+18005551212', Caller: '+12349013030' };
@@ -97,4 +99,43 @@ test('the setup steps ask Twilio for the number, the service and its registratio
     `https://messaging.twilio.com/v1/Services/${sid}`,
     `https://messaging.twilio.com/v1/Services/${sid}/Compliance/Usa2p`
   ]);
+});
+
+test('attachments are told by their bytes, and sent pictures are kept by file', () => {
+  assert.equal(textMediaType(Buffer.from([0xff, 0xd8, 0xff, 0xe0])), 'image/jpeg');
+  assert.equal(textMediaType(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0])), 'image/png');
+  assert.equal(textMediaType(Buffer.from('GIF89a..')), 'image/gif');
+  assert.equal(textMediaType(Buffer.from('ID3....')), 'audio/mpeg');
+  assert.equal(textMediaType(Buffer.from([0xff, 0xf3, 0x44, 0xc4])), 'audio/mpeg');
+  assert.equal(textMediaType(Buffer.from([0xff, 0xf1, 0x50, 0x80])), null, 'AAC is not MP3');
+  assert.equal(textMediaType(Buffer.from('<svg onload=alert(1)>')), null);
+  assert.equal(textMediaType(Buffer.alloc(0)), null);
+  const sent = [{ file_id: '00000000f1', content_type: 'image/jpeg' }];
+  assert.deepEqual(mediaOf(JSON.stringify(sent)), sent);
+});
+
+test('each picture goes to Twilio as its own MediaUrl, words or not', async (t) => {
+  const forms: URLSearchParams[] = [];
+  t.mock.method(globalThis, 'fetch', async (_url: string, init: RequestInit) => {
+    forms.push(new URLSearchParams(String(init.body)));
+    return new Response(JSON.stringify({ sid: 'SM1', status: 'queued' }), { status: 201 });
+  });
+  const a = { accountSid: `AC${'0'.repeat(32)}`, authToken: '0'.repeat(32) };
+  const m = { to: '+14169671111', from: '+12367074003', serviceSid: null, statusCallback: null };
+  await sendMessage(a, { ...m, body: '', mediaUrls: ['https://crm.example.com/a?x=1&y=2', 'https://crm.example.com/b'] });
+  await sendMessage(a, { ...m, body: 'Hi' });
+  assert.deepEqual(forms[0]!.getAll('MediaUrl'), ['https://crm.example.com/a?x=1&y=2', 'https://crm.example.com/b']);
+  assert.equal(forms[0]!.has('Body'), false);
+  assert.equal(forms[1]!.has('MediaUrl'), false);
+  assert.equal(forms[1]!.get('Body'), 'Hi');
+});
+
+test('one range of an attachment, for players that ask in parts', () => {
+  assert.deepEqual(byteRange('bytes=0-1', 100), { start: 0, end: 1 });
+  assert.deepEqual(byteRange('bytes=10-', 100), { start: 10, end: 99 });
+  assert.deepEqual(byteRange('bytes=-20', 100), { start: 80, end: 99 });
+  assert.deepEqual(byteRange('bytes=50-500', 100), { start: 50, end: 99 });
+  assert.equal(byteRange('bytes=100-', 100), 'bad');
+  assert.equal(byteRange('bytes=0-1,5-6', 100), null);
+  assert.equal(byteRange(undefined, 100), null);
 });
