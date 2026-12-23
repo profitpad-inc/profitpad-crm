@@ -3,13 +3,14 @@ import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { isTopDialog, useFocusTrap } from '../lib/focus-trap';
 import { useLockPageScroll } from '../lib/pin-editor';
+import { VideoPlayer, type VideoHandle } from './VideoPlayer';
 import './photo-viewer.css';
 
 // A text's picture over the whole screen, as in Messages: it grows out of its
 // bubble and goes back into it. It closes with the X, Escape, a tap beside it,
 // or by dragging it up or down, when it follows the finger. Two fingers or a
-// double tap zoom in. A video plays there with the browser's own controls, so
-// drags and taps on it are left to those.
+// double tap zoom in. A video plays there with its own controls
+// (VideoPlayer.tsx); a tap on it plays or pauses.
 
 const OPEN_MS = 340;
 const CLOSE_MS = 280;
@@ -29,7 +30,9 @@ export function PhotoViewer({ src, thumb, video, onClose }: { src: string; onClo
   const root = useRef<HTMLDivElement>(null);
   const back = useRef<HTMLDivElement>(null);
   const stage = useRef<HTMLDivElement>(null);
-  const img = useRef<HTMLImageElement & HTMLVideoElement>(null);
+  // the picture, or the box around the video and its controls
+  const img = useRef<HTMLElement | null>(null);
+  const player = useRef<VideoHandle>(null);
   const view = useRef<View>(REST);
   const closing = useRef(false);
   useFocusTrap(root);
@@ -72,7 +75,7 @@ export function PhotoViewer({ src, thumb, video, onClose }: { src: string; onClo
     const from = inBubble();
     thumb.style.visibility = 'hidden';
     // still part of the click, so it may play with sound
-    if (video) img.current?.play().catch(() => undefined);
+    if (video) player.current?.play();
     if (!calm()) {
       img.current?.animate(from ? [from, { transform: css(REST), clipPath: WHOLE }] : [{ opacity: 0 }, { opacity: 1 }], { duration: OPEN_MS, easing: EASE });
       root.current?.querySelectorAll('.photo-back, .photo-close').forEach((el) => el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: OPEN_MS * 0.8, easing: 'ease-out' }));
@@ -142,7 +145,7 @@ export function PhotoViewer({ src, thumb, video, onClose }: { src: string; onClo
 
   function onDown(e: ReactPointerEvent) {
     if (closing.current || (e.pointerType === 'mouse' && e.button !== 0)) return;
-    if (video && e.target === img.current) return;
+    if ((e.target as Element).closest('.video-bar, .video-big')) return;
     stage.current?.setPointerCapture(e.pointerId);
     if (!fingers.current.size) from.current = { ...from.current, moved: false, dragging: false };
     fingers.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -191,6 +194,7 @@ export function PhotoViewer({ src, thumb, video, onClose }: { src: string; onClo
     if (e.type !== 'pointerup' || e.timeStamp - f.at > 350) return;
     const r = img.current!.getBoundingClientRect();
     if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return close();
+    if (video) return player.current?.toggle();
     const t = tapped.current;
     if (e.timeStamp - t.at < 320 && Math.hypot(e.clientX - t.x, e.clientY - t.y) < 30) {
       tapped.current = { x: 0, y: 0, at: 0 };
@@ -202,7 +206,8 @@ export function PhotoViewer({ src, thumb, video, onClose }: { src: string; onClo
   const size = video ?? { width: thumb.naturalWidth, height: thumb.naturalHeight };
   const ratio = (size.width || 1) / (size.height || 1);
   // a small picture (a GIF from a phone) grows, but not to a blur across a big screen
-  const widest = Math.max(size.width * 2, 360);
+  // a video from a phone is tiny too, and is watched large: its long side at least 900
+  const widest = Math.max(size.width * 2, video ? 900 * Math.min(1, ratio) : 360);
   const place = { aspectRatio: String(ratio), width: `min(100%, calc((100dvh - var(--photo-gap) * 2) * ${ratio}), ${widest}px)` };
   const stop = (e: { stopPropagation: () => void }) => e.stopPropagation(); // to React, this is still inside the bubble
   return createPortal(
@@ -210,8 +215,8 @@ export function PhotoViewer({ src, thumb, video, onClose }: { src: string; onClo
       <div ref={back} className="photo-back" />
       <div ref={stage} className="photo-stage" onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}>
         {video
-          ? <video ref={img} src={src} poster={video.poster} controls playsInline aria-label="Video in this text" style={place} />
-          : <img ref={img} src={src} alt="Picture in this text" draggable={false} style={place} />}
+          ? <div ref={(el) => { img.current = el; }} className="photo-video" style={place}><VideoPlayer src={src} poster={video.poster} label="Video in this text" handle={player} inViewer /></div>
+          : <img ref={(el) => { img.current = el; }} src={src} alt="Picture in this text" draggable={false} style={place} />}
       </div>
       <button type="button" className="photo-close" onClick={close} aria-label="Close" title="Close"><X size={20} aria-hidden /></button>
     </div>,

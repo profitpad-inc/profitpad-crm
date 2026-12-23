@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { Download, ExternalLink, File as FileIcon, FileArchive, FileAudio, FileCode, FileImage, FileSpreadsheet, FileText, FileVideo, Presentation, X } from 'lucide-react';
 import { fileInfo, fileLink, formatBytes, openFile, type FileInfo } from '../lib/files';
 import { Loading } from './Loading';
+import { VideoPlayer } from './VideoPlayer';
 import { VoiceNote } from './VoiceNote';
 import './sms-thread.css'; // the wave player's look
 import { useIsMobile } from '../lib/use-mobile';
@@ -110,7 +111,7 @@ export function FileViewer({ fileId, onClose }: { fileId: string; onClose?: () =
           </button>
         )}
         {ready && url && kind === 'video' && (
-          <video src={url} controls preload="metadata" onError={() => setFailed('This video cannot play in the browser.')} />
+          <VideoPreview url={url} name={name} onError={() => setFailed('This video cannot play in the browser.')} />
         )}
         {ready && url && kind === 'audio' && (
           <div className="file-stage-audio">
@@ -141,6 +142,15 @@ export function FileViewer({ fileId, onClose }: { fileId: string; onClose?: () =
       </div>
       {error && <div className="error">{error}</div>}
     </div>
+  );
+}
+
+// At its own shape, as large as fits: videos that came by text are tiny
+function VideoPreview({ url, name, onError }: { url: string; name: string; onError: () => void }) {
+  const [ratio, setRatio] = useState(16 / 9);
+  return (
+    <VideoPlayer src={url} label={name} onError={onError} className="file-stage-video" style={{ ['--ratio' as string]: ratio }}
+      onSize={(w, h) => { if (w && h) setRatio(w / h); }} />
   );
 }
 

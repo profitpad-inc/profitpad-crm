@@ -16,6 +16,7 @@ import { CallingProvider } from './lib/calling';
 import { navLink } from './lib/nav';
 import { installTooltips } from './lib/tooltips';
 import { installNoAutofill } from './lib/no-autofill';
+import { installViewPrefetch } from './lib/view-prefetch';
 import './lib/install-app'; // catches the install event before Home is drawn
 import { Sidebar } from './components/Sidebar';
 import { BottomBar } from './components/MobileNav';
@@ -51,6 +52,7 @@ function Layout() {
 
 function Pages() {
   const mobile = useIsMobile();
+  useEffect(installViewPrefetch, []);
   // every page scrolls in this one element, so another page would open as far down as the last one was;
   // tabs and filters only change the search (?tab=), and keep their place
   const mainRef = useRef<HTMLElement>(null);

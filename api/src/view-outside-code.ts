@@ -279,8 +279,23 @@ export function frameCsp(scriptHashes: string[], domains: string[], ancestors: s
 // What GET /v1/view-frame sends: the HTML and its policy, framed only by the
 // CRM itself ('self' covers the UI when the API shares its address, as in
 // the install and in local development behind Vite's proxy).
-export async function viewFrameResponse(): Promise<{ html: string; csp: string }> {
-  const { html, scriptHashes } = frameParts(await loadFrameHtml());
+// etag covers both, so a browser keeps its copy until either changes (weak:
+// the proxies compress it). The hashing is done once per build of the frame.
+let parts: { built: string; html: string; scriptHashes: string[]; hash: string } | null = null;
+
+export async function viewFrameResponse(): Promise<{ html: string; csp: string; etag: string }> {
+  const built = await loadFrameHtml();
+  if (parts?.built !== built) {
+    const p = frameParts(built);
+    parts = { built, ...p, hash: createHash('sha256').update(p.html).digest('base64url') };
+  }
+  const { html, scriptHashes, hash } = parts;
   const csp = frameCsp(scriptHashes, await viewScriptDomains(), ["'self'", ...ownOrigins()]);
-  return { html, csp };
+  return { html, csp, etag: `W/"${createHash('sha256').update(hash).update(csp).digest('base64url')}"` };
+}
+
+// If-None-Match may list several, or be *
+export function sameEtag(ifNoneMatch: string | undefined, etag: string): boolean {
+  const bare = (t: string) => t.trim().replace(/^W\//, '');
+  return !!ifNoneMatch && ifNoneMatch.split(',').some((t) => t.trim() === '*' || bare(t) === bare(etag));
 }

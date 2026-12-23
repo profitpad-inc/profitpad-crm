@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { compileSource } from './views.js';
-import { coveredBy, frameCsp, frameParts, normalizeDomain, outsideHosts, urlImportProblem, urlImports } from './view-outside-code.js';
+import { coveredBy, frameCsp, frameParts, normalizeDomain, outsideHosts, sameEtag, urlImportProblem, urlImports } from './view-outside-code.js';
 
 test('urlImportProblem: pinned https modules pass', () => {
   for (const u of [
@@ -79,4 +79,13 @@ test('frameCsp: allowed domains open scripts, connections, workers and frames to
   assert.match(csp, /worker-src blob: https:\/\/googleapis\.com/);
   assert.match(csp, /img-src data: blob: https:\/\/googleapis\.com/);
   assert.ok(!/frame-ancestors/.test(csp));
+});
+
+test('sameEtag: weak and strong tags match, lists and * too; others do not', () => {
+  assert.equal(sameEtag('W/"a"', 'W/"a"'), true);
+  assert.equal(sameEtag('"a"', 'W/"a"'), true);
+  assert.equal(sameEtag('"b", W/"a"', 'W/"a"'), true);
+  assert.equal(sameEtag('*', 'W/"a"'), true);
+  assert.equal(sameEtag('W/"b"', 'W/"a"'), false);
+  assert.equal(sameEtag(undefined, 'W/"a"'), false);
 });

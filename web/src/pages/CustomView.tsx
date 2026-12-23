@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } fr
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ChevronUp, SlidersHorizontal } from 'lucide-react';
 import { api, API_BASE, ApiError, getSchema, type ObjectDef } from '../lib/api';
+import { fetchView, forgetFetchedViews } from '../lib/view-prefetch';
 import { useApp } from '../lib/app-context';
 import { useIsMobile } from '../lib/use-mobile';
 import { Modal } from '../components/ui';
@@ -126,7 +127,7 @@ const THEME_VARS = ['--primary', '--primary-fill', '--page-background', '--surfa
 // have answered, then shows once, whole: SETTLE_MS of quiet after the last
 // answer (a query that starts when another answers still counts), at most
 // MAX_HIDDEN_MS, so a slow or stuck query cannot hide the view for good.
-const SETTLE_MS = 150;
+const SETTLE_MS = 30;
 const MAX_HIDDEN_MS = 10_000;
 // the calls that read what the view first shows (a query often waits on a setting)
 const HOLDING_CALLS = new Set<string>(['query', 'getSettings', 'objectFields', 'getFiles']);
@@ -232,7 +233,6 @@ export function CustomView() {
   // fill views (export const frame = 'fill') get the visible height and scroll themselves
   const [fill, setFill] = useState(false);
   const [fillHeight, setFillHeight] = useState(400);
-  const [frameKey, setFrameKey] = useState(0);
   // true until the frame has loaded the view's code and starts drawing it
   const [starting, setStarting] = useState(true);
   // false until the first queries have answered (SETTLE_MS); the frame lays out hidden until then
@@ -242,6 +242,11 @@ export function CustomView() {
   const settleTimer = useRef<number | undefined>(undefined);
   const maxTimer = useRef<number | undefined>(undefined);
   const [reloads, setReloads] = useState(0);
+  // a new frame for each view opened; it loads beside the view's code, not after it
+  const frameKey = `${slug}|${draft}|${reloads}`;
+  // the frame that has said it is ready, and the one sent its view
+  const readyFrame = useRef<Window | null>(null);
+  const startedFrame = useRef<Window | null>(null);
   const [busy, setBusy] = useState(false);
   // A view's record changes are asked about once per view: the first yes
   // allows them for everyone, from then on (0062). Calls made while the
@@ -288,12 +293,11 @@ export function CustomView() {
     setError(null);
     if (!slug) return;
     let live = true;
-    api<ViewPayload>('GET', `/v1/views/${encodeURIComponent(slug)}${draft ? '?draft=1' : ''}`)
+    fetchView<ViewPayload>(slug, draft)
       .then((v) => {
         if (!live) return;
         setView(v);
         allowWrites.current = v.writes_allowed === true;
-        setFrameKey((k) => k + 1);
       })
       .catch((e: Error) => live && setError(e instanceof ApiError && e.status === 404 ? 'This view does not exist or has not been published.' : e.message));
     return () => {
@@ -432,6 +436,7 @@ export function CustomView() {
     setBusy(true);
     try {
       await api('POST', `/v1/views/${encodeURIComponent(v.slug)}/${action}`);
+      forgetFetchedViews();
       toast(action === 'publish' ? 'Published' : 'Draft reverted');
       reloadCustomViews().catch(() => undefined);
       setReloads((n) => n + 1);
@@ -764,23 +769,34 @@ export function CustomView() {
     throw new Error(`unknown call ${method}`);
   }, [navigate, location.pathname, location.search, location.hash, objectByName, confirmWrite, send, me.user?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // The view starts once both are here, in either order: the frame (its ready
+  // message) and the view's code.
+  const startFrame = useCallback(() => {
+    const v = latest.current.view;
+    const frame = frameRef.current?.contentWindow;
+    if (!v || !frame || readyFrame.current !== frame || startedFrame.current === frame) return;
+    startedFrame.current = frame;
+    send({
+      type: 'pcrm:init',
+      module: v.module,
+      queries: v.queries,
+      ...currentTheme(),
+      me: { id: me.user?.id ?? null, name: me.user?.name ?? null, is_admin: me.is_admin },
+      params: latest.current.params,
+      view: { id: v.id, name: v.name, slug: v.slug, draft: v.draft },
+      snippets: v.allow_snippets !== false,
+      crm_url: CRM_URL
+    });
+  }, [me, send]);
+  useEffect(() => { startFrame(); }, [view, startFrame]);
+
   useEffect(() => {
     const onMessage = (e: MessageEvent<FromFrame>) => {
       if (!frameRef.current || e.source !== frameRef.current.contentWindow || !e.data || typeof e.data !== 'object') return;
       const msg = e.data;
-      const v = latest.current.view;
-      if (msg.type === 'pcrm:ready' && v) {
-        send({
-          type: 'pcrm:init',
-          module: v.module,
-          queries: v.queries,
-          ...currentTheme(),
-          me: { id: me.user?.id ?? null, name: me.user?.name ?? null, is_admin: me.is_admin },
-          params: latest.current.params,
-          view: { id: v.id, name: v.name, slug: v.slug, draft: v.draft },
-          snippets: v.allow_snippets !== false,
-          crm_url: CRM_URL
-        });
+      if (msg.type === 'pcrm:ready') {
+        readyFrame.current = frameRef.current.contentWindow;
+        startFrame();
       } else if (msg.type === 'pcrm:mode') {
         setFill(msg.fill === true);
         setStarting(false);
@@ -843,7 +859,7 @@ export function CustomView() {
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [me, runCall, send, toast, reportErrors, reveal, settleSoon]);
+  }, [startFrame, runCall, send, toast, reportErrors, reveal, settleSoon]);
 
   return (
     <>
@@ -887,7 +903,7 @@ export function CustomView() {
         {slug && !error && (!view || starting || !settled) && (
           <Loading className="view-loading muted" />
         )}
-        {view && !error && (
+        {slug && !error && (
           <div className={`custom-view-stage${settled ? '' : ' laying-out'}`}>
           <iframe
             key={frameKey}
@@ -895,7 +911,7 @@ export function CustomView() {
             className="custom-view-frame"
             // a name for screen readers; a title would also pop up the app's
             // tooltip over the whole view whenever the pointer rests on it
-            aria-label={view.name ?? view.slug}
+            aria-label={view?.name ?? slug}
             src={FRAME_URL}
             sandbox="allow-scripts"
             // stays hidden (but running) until the view starts drawing, then

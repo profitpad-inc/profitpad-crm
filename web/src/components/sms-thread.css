@@ -142,7 +142,13 @@
 }
 
 /* texts in a row on the Activity tab (SmsConversation.tsx) */
-.sms-conversation { max-width: 620px; padding: 2px 10px 4px 8px; }
+/* in a box, its heading on top, so the bubbles read as one entry of the timeline */
+.record-page .activity-item.sms-group > .activity-body {
+  margin: 2px 0; padding: 0; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--page-background); transition: border-color 0.15s;
+}
+.sms-group > .activity-body > .activity-head { margin: 0; padding: 5px 14px; border-bottom: 1px solid var(--hairline); }
+@media (hover: hover) { .record-page .activity-item.sms-group:hover > .activity-body { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); } }
+.sms-conversation { padding: 6px 16px 12px; }
 /* smaller than on the SMS tab, so a conversation leaves room for the rest */
 .sms-conversation .sms-row.starts { margin-top: 7px; }
 .sms-conversation .sms-bubble { padding: 5px 11px; border-radius: 15px; font-size: 13px; }

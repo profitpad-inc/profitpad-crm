@@ -4,7 +4,7 @@ import { badRequest } from '../errors.js';
 import { requireScope } from '../auth.js';
 import { ICON_NAMES } from '../icons.js';
 import { loadSettings as loadAddressSettings } from '../address.js';
-import { viewFrameResponse } from '../view-outside-code.js';
+import { sameEtag, viewFrameResponse } from '../view-outside-code.js';
 import {
   allowWrites, canEditViews, requireViewEdit, createView, getViewSettings, listViewErrors, listViews, loadView, logViewErrors, openView, parseQueries, publishView, revertDraft, runQuery, runViewQuery,
   saveDraft, setViewSetting, viewOut, writesAllowed, type DraftInput
@@ -18,12 +18,15 @@ export async function viewRoutes(app: FastifyInstance) {
   // Content-Security-Policy header from Settings > Security > View script
   // domains (view-outside-code.ts). No sign-in: it holds no data, and the
   // page sends it everything over the bridge. Framed only by the CRM.
-  app.get('/v1/view-frame', async (_req, reply) => {
-    const { html, csp } = await viewFrameResponse();
+  // no-cache: the browser asks each time, and gets a 304 while its copy is current.
+  app.get('/v1/view-frame', async (req, reply) => {
+    const { html, csp, etag } = await viewFrameResponse();
     reply.header('content-security-policy', csp);
     // Google and other browser keys are restricted by website: send the CRM's address
     reply.header('referrer-policy', 'strict-origin-when-cross-origin');
     reply.header('cache-control', 'no-cache');
+    reply.header('etag', etag);
+    if (sameEtag(req.headers['if-none-match'], etag)) return reply.code(304).send();
     reply.type('text/html; charset=utf-8');
     return html;
   });
