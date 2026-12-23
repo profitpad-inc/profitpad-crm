@@ -1,0 +1,649 @@
+# Changelog
+
+What changed in each release, newest first, in plain words. The full list of features is in `FEATURES.md`; the detailed working log is in `docs/history.md`.
+
+Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the working log.
+
+## Unreleased
+
+- Long email threads fold like Gmail: the middle of a thread of more than four emails sits behind a circle with the number hidden
+- The Prospecting view has its own icon, a person with a magnifying glass
+
+## v0.3.49 (2026-12-23)
+
+- Texts can be scheduled, edited and cancelled before they go out
+- PDFs in texts are sent as links
+- Videos texted in play in the conversation, in our own video player, with black bars cropped off
+- Attachments contacts text in are saved to Files
+- Sound files show their wave when previewed
+- Call transcripts made on the CRM's own server (off until turned on in Settings > Calling)
+- Prospecting by lead stage is a built-in view; new CRMs no longer come with Contacts and companies
+- Text conversations on the Activity tab sit in an outlined box
+- Custom views open faster
+
+## v0.3.48 (2026-12-23)
+
+- Sandbox: texts put the message on a new line under the demo intro
+
+## v0.3.47 (2026-12-23)
+
+- The Emails and SMS tabs in custom views load at once
+- Call icons in tables show on hover
+- Pulling a text conversation aside for its send times moves more slowly
+
+## v0.3.46 (2026-12-23)
+
+Phone calls:
+- Calls in and out through Twilio, in the browser or on your own phone, with phone menus, voicemail and optional recording
+- A call icon beside phone numbers on computers
+- All, Calls and Meetings switcher on the Calls tab
+
+Text messages:
+- Pictures, GIFs, voice notes and emojis by text; pictures open full screen
+- SMS tab on companies, deals, tickets, services and custom objects, not only contacts
+- A phone number can be added from the SMS tab, and contacts who share a number share its texts
+- Texts show as conversations on the Activity tab
+- Text reminders before booked meetings
+- Consent to texts on forms that ask for a phone number, and agreeing to the terms is required where they show
+- Setup steps in Settings > Text messages; texting and email cannot be turned on before their details are in
+
+Email:
+- Reply, Reply all and Forward
+- The Emails tab looks like the Gmail app's inbox, and an email opens on its own screen
+- One set of comments per email thread
+- Stop logging & archive thread
+- Mailboxes are checked five at a time
+
+Also:
+- The Emails and SMS tabs can be used in custom views
+- Automations that retry no longer lose or repeat a change, an email or a notification
+- Phone extensions can be typed as "e"
+- Error messages are never blank
+- "Other" is no longer a default lifecycle stage
+- Connect ChatGPT and Connect Gemini are hidden for now
+- The sandbox can send texts, and its sample data has text conversations
+
+## v0.3.45 (2026-12-22)
+
+- Security update of a dependency (`domutils`)
+
+## v0.3.44 (2026-12-22)
+
+- One-to-one text messages through Twilio, for the US and Canada
+- Landing pages remember where the visitor was on the page
+
+## v0.3.43 (2026-12-22)
+
+- The open deals report opens deals in a side panel
+- Every page opens at its top
+
+## v0.3.42 (2026-12-22)
+
+- Fixed: ChatGPT was refused when connecting
+
+## v0.3.41 (2026-12-21)
+
+- Sandbox: the example prompt publishes its report
+- The Copy button keeps its size
+
+## v0.3.40 (2026-12-21)
+
+- Connect ChatGPT and Connect Gemini buttons
+- Charts in custom views follow dark mode, and the open deals report fits on phones
+
+## v0.3.39 (2026-12-21)
+
+- A ready-made open deals report that AI apps can add in one step
+
+## v0.3.38 (2026-12-21)
+
+- Connect Claude shows only the Add to Claude button on phones
+- The sandbox's connector is named ProfitPad CRM Sandbox
+
+## v0.3.37 (2026-12-21)
+
+- Phones: a tapped property no longer stays highlighted
+- Sandbox: Request a demo button in the menu
+
+## v0.3.36 (2026-12-21)
+
+- Sandbox: light and dark button in the menu, no add to home screen card
+
+## v0.3.35 (2026-12-21)
+
+- Phones: address suggestions no longer cover the box being typed in
+- Sandbox: Home lists five things to try
+
+## v0.3.34 (2026-12-21)
+
+- Phones: easier column editor, and Settings > Navigation menus opens on the mobile hotbar
+- Sandbox: Home suggests things to try
+
+## v0.3.33 (2026-12-21)
+
+- Phones match the device's light or dark mode
+- A card on Home shows how to add the CRM to the phone's home screen
+- Phones: Edit columns is in the three dots menu
+- The frame around a landing page takes the page's background colour
+
+## v0.3.32 (2026-12-21)
+
+- Signing: known contact details are filled in, Signing and Forms tabs, full-height document
+
+## v0.3.31 (2026-12-21)
+
+- Sandbox: locked settings are greyed out, and the sign-in page says an account is made for you
+
+## v0.3.30 (2026-12-21)
+
+- Sandbox: shorter banner on phones
+
+## v0.3.29 (2026-12-21)
+
+- Fixed: landing pages drew narrow or cut off on some screens after v0.3.28
+- Sandbox: the banner no longer shows the next wipe date
+
+## v0.3.28 (2026-12-21)
+
+- Public sandbox CRM, wiped every week
+- Connect Claude has Add to Claude buttons
+- Gmail-style email threads
+- Territories: owner rotations with a booking page per member, values for everywhere else, and hover cards that look up zips
+- Forms: Form, Results and Form submissions tabs, a Standard form type, and the page address as the only key
+- Custom views can load scripts from allowed domains and import packages from a CDN
+- A role permission for creating, changing and archiving views
+- Backups can go to Google Drive or OneDrive
+- Landing pages on phones: Preview and HTML tabs
+- A preferred name replaces only the first name
+- Settings > ProfitPad about page, new logo and favicon
+- Search engines are kept out of the CRM
+
+## v0.3.27 (2026-12-04)
+
+- Phones: smaller controls and icons; tidier email threads and settings tabs
+- Save turns the primary colour once something has changed
+
+## v0.3.26 (2026-12-04)
+
+- Phones: the address editor scrolls inside itself above the keyboard, and settings tabs drag sideways only
+
+## v0.3.25 (2026-12-04)
+
+- An address is one field on record pages, tables, the create panel and forms, with an optional county
+
+## v0.3.24 (2026-12-04)
+
+- Territories: hover card on the map and shift-click to pick rows
+- Phones: more compact controls
+
+## v0.3.23 (2026-12-03)
+
+- Territories: mass remove of counties, automatic zip outlines, clearer upload, and only the owner's own booking pages to pick from
+
+## v0.3.22 (2026-12-03)
+
+- Territories: the map keeps its zoom, plus fixes from testing
+
+## v0.3.21 (2026-12-03)
+
+- Territories: each map uses zips or counties, with the list beside the map and a lasso
+
+## v0.3.20 (2026-12-03)
+
+- Territories: map labels, outlines when zoomed in, theme colours
+
+## v0.3.19 (2026-12-03)
+
+- Fixed: Google Maps was blocked in the CRM
+
+## v0.3.18 (2026-12-03)
+
+- Territories: route records by zip or address, with a map to build regions
+- Address lookup on forms
+
+## v0.3.17 (2026-12-03)
+
+- Fixed: the update to v0.3.16 on CRMs that already had forms
+
+## v0.3.16 (2026-12-03)
+
+- Document signing, with an optional form first
+- NPS and CSAT surveys on forms
+- Keyboard shortcuts people add themselves
+
+## v0.3.15 (2026-12-02)
+
+- Optional sharing of AI app usage with ProfitPad, off by default (Settings > Security)
+
+## v0.3.14 (2026-12-02)
+
+- Connect Claude button
+- Clearer guidance for AI apps building in the CRM; card scans open the contact
+- Connections to Slack, Teams, Discord, Zapier and Make by webhook address
+- `docs/DEPENDENCIES.md`: every outside service and what breaks when it is down
+
+## v0.3.13 (2026-12-02)
+
+- Clone copies the code of landing pages, views, automations, document templates and email campaigns
+- Automations have a Number of runs column
+
+## v0.3.12 (2026-12-02)
+
+- Custom views repaint at once when switching between light and dark
+- Tidier account menu
+- Removed records are called "archived" everywhere
+- The card scanner reads the label printed beside the main phone number
+
+## v0.3.11 (2026-12-02)
+
+- Phones: compact association cards, menus and buttons; the page no longer scrolls past the app
+
+## v0.3.10 (2026-12-02)
+
+- Fixes across the whole CRM from a user experience audit: record pages, tables, Home, search, settings, quotes, marketing and dark mode
+- Home is a daily workspace, and tables can be reset to their saved view
+- Guided setup with an AI assistant
+
+## v0.3.9 (2026-12-01)
+
+- GDPR: erase a person, export their data, and tracking consent settings
+- Any currency can be the base currency, and the currency list shows only those in use
+- View tabs scroll on phones
+
+## v0.3.8 (2026-12-01)
+
+- **Breaking:** view integrations are removed; automations replace them
+- Strict mode also covers outside calls from automations
+- Card scanner: several people on one card, and extra fields per CRM
+- Defense package 0.4.0
+
+## v0.3.7 (2026-12-01)
+
+- Creating a record opens a side panel, with the same keys as forms: Enter for the next field, Cmd or Ctrl+Enter to save
+- Full export of a CRM's data, and a certificate of destruction, for when a client leaves
+- Strict mode limits what landing pages and views can load
+- Phone fixes
+
+## v0.3.6 (2026-12-01)
+
+- A trail at the top shows where you are and how you got there
+- Back closes a view's side panel
+
+## v0.3.5 (2026-12-01)
+
+- The activity stream ends with when, how and by whom the record was created
+- Links to the right Postmark pages in the email settings
+
+## v0.3.4 (2026-12-01)
+
+- The defense package's AI features are built-in automations and no longer need n8n
+- Filter records by enrolled in or modified by an automation
+
+## v0.3.3 (2026-11-30)
+
+- Enroll existing records into an automation, and filter tables by automation
+- Publishing an automation asks whether to turn it on
+- Many phone fixes: compact headers, tabs on every record page, menu editing by touch, the home screen app
+- Search has a chip per object
+
+## v0.3.2 (2026-11-30)
+
+- Fixed: the update to v0.3.1 on CRMs that already had users
+
+## v0.3.1 (2026-11-30)
+
+- Built-in automations: written through an AI app, run in a sandbox, no n8n needed
+
+## v0.3.0 (2026-11-30)
+
+- More reliable hover reveal of protected health values
+- The healthcare package comes with starter medications
+
+## v0.2.64 (2026-11-30)
+
+- Protected health values reveal on the whole row or cell
+- Roles and Users settings fit narrow screens
+
+## v0.2.63 (2026-11-30)
+
+- Sign-in limits set by Super Admins in Settings > Security, with no forced sign-out in Strict mode
+- Fixed: protected health values could stay visible after quick mouse moves
+
+## v0.2.62 (2026-11-30)
+
+- Strict mode for sensitive data such as health records
+- Protected health (PHI) files and properties, and a healthcare package
+- The installer can set up nightly encrypted backups, and has stricter HTTPS settings
+
+## v0.2.61 (2026-11-30)
+
+- **Breaking:** associations are never called links, and the old names in the API and custom views are gone
+- **Breaking:** landing pages open only at `/p/page/<address>`
+
+## v0.2.60 (2026-11-30)
+
+- New CRMs come with a few example records
+- Better sample data, email marketing included
+
+## v0.2.59 (2026-11-28)
+
+- Long activity streams and association cards load in pages
+- No email is sent to reserved test domains
+
+## v0.2.58 (2026-11-28)
+
+- Calculations recompute every night at a time set in Settings, and follow longer chains of associations
+- Users get an email when a Super Admin signs in as them
+- Landing page HTML can be edited by hand
+- Defense quote template
+
+## v0.2.57 (2026-11-27)
+
+- View code can be edited by hand
+- Menu paths are written with ">"
+
+## v0.2.56 (2026-11-27)
+
+- Tidier recipient row in the email composer and header on open activities
+
+## v0.2.55 (2026-11-27)
+
+- "Build it with AI" note explaining how to connect an AI app, on landing pages, views and templates
+
+## v0.2.54 (2026-11-27)
+
+- Campaigns can have several emails in sequence and A/B tests
+- Campaign previews as a chosen contact, and tests to several users
+- Page views have their own tab on contacts
+- The browser tab icon follows the CRM's logo
+
+## v0.2.53 (2026-11-27)
+
+- Email footers managed in one place in Settings
+- Send a campaign to more people after it went out
+- Tabs on the campaign page
+
+## v0.2.52 (2026-11-27)
+
+- Campaign emails can be opened from the contact's timeline
+- Shorter footer with just Unsubscribe
+
+## v0.2.51 (2026-11-27)
+
+- Campaigns have a default subscription type and sender
+- Faster list refreshes
+
+## v0.2.50 (2026-11-27)
+
+- Campaign activity: who did what and when, also as list filters
+- Opens by security scanners are told apart from real ones
+- Campaigns carry a plain-text version
+
+## v0.2.49 (2026-11-27)
+
+- Lists, static and dynamic, that campaigns can send to
+- Email subscription types, so contacts can pick topics
+- Many more currencies, with automatic daily rates by default
+
+## v0.2.48 (2026-11-27)
+
+- Select all, with bulk changes running in the background
+- The installer sets up behind an existing web server by default
+
+## v0.2.47 (2026-11-27)
+
+- AI apps can show records, lists and charts in the chat
+- Filter by association label
+- Receiving replies to Postmark email is a switch, off by default, with a default reply-to address
+- Tables load 100 rows a page
+
+## v0.2.46 (2026-11-27)
+
+- Notification emails can go through Postmark
+- Contacts that Postmark refuses are marked as opted out
+- Dropdown filters accept "contains"
+- Much faster filters on associated records
+
+## v0.2.45 (2026-11-27)
+
+- Tidier filter links
+
+## v0.2.44 (2026-11-27)
+
+- Faster record counts and saves on large CRMs
+- A spinner shows while a table reloads
+
+## v0.2.43 (2026-11-27)
+
+- Exact record counts again, and faster searches and text filters
+
+## v0.2.42 (2026-11-27)
+
+- Faster association filters
+- The installer sizes the database's memory for the server
+
+## v0.2.41 (2026-11-27)
+
+- Faster search and sorting, tested with a million contacts
+
+## v0.2.40 (2026-11-26)
+
+- Advanced filters on every table, kept in the page's address
+
+## v0.2.39 (2026-11-26)
+
+- Properties have Access and Usage tabs
+- Every built-in property has a description
+
+## v0.2.38 (2026-11-26)
+
+- Tables in custom views: bulk actions, copying by drag, sorting and phone cards
+- Fields in custom views edit like the record page
+
+## v0.2.37 (2026-11-25)
+
+- Example views that AI apps can start from
+- Super Admins can connect mailboxes and calendars for other users
+- Co-hosts on a booking page, with an optional calendar check
+- Visitors can label their email or phone number on forms
+- Table columns move reliably by mouse
+
+## v0.2.36 (2026-11-25)
+
+- Group meetings are one meeting with several hosts
+- The booking page editor has a single Save
+
+## v0.2.35 (2026-11-24)
+
+- Booking pages: guests, group meetings, and emails to the visitor
+- Owner rotations, in order or by percentage
+
+## v0.2.34 (2026-11-24)
+
+- Open and click tracking for emails sent from the composer
+- Page view analytics for landing pages and outside websites
+- Each menu can have its own start page
+
+## v0.2.33 (2026-11-24)
+
+- A 30-day log of mailbox checks
+- The More menu can be turned off per menu
+
+## v0.2.32 (2026-11-24)
+
+- Phones: address suggestions fit above the keyboard
+
+## v0.2.31 (2026-11-24)
+
+- Code blocks and copy buttons in custom views
+- An address can be kept as typed
+
+## v0.2.30 (2026-11-24)
+
+- Code folding and a copy button in code boxes
+- Copy full address button
+
+## v0.2.29 (2026-11-24)
+
+- Preview tab on landing pages and quotes
+
+## v0.2.28 (2026-11-24)
+
+- Address suggestions in every address box, zip and postal codes included
+- Custom views can manage dropdown choices
+- Defense views open records in side panels
+
+## v0.2.27 (2026-11-24)
+
+- Web addresses show as links
+- Escape closes any unchanged field, and dropdowns open on the first click
+
+## v0.2.26 (2026-11-24)
+
+- Email and phone properties hold several entries, each with a label
+- Products can be found by SKU
+
+## v0.2.25 (2026-11-24)
+
+- Save stays greyed out until something changed
+- Phones: line items show as cards
+
+## v0.2.24 (2026-11-24)
+
+- Custom views can show Markdown
+- The built-in Product association label is removed
+
+## v0.2.23 (2026-11-24)
+
+- Association labels can be edited
+- Dates read like "Oct 30, 2026" when not being edited
+
+## v0.2.22 (2026-11-24)
+
+- Custom views use the CRM's date picker
+
+## v0.2.21 (2026-11-24)
+
+- Phones: record lists show as cards, and every record page has tabs
+- AI apps can change the sidebar menus
+- Edit, history and copy buttons on hovering a property
+- Attachments show on emails sent from the CRM
+
+## v0.2.20 (2026-11-23)
+
+- Landing pages
+- Knowledge base that AI apps read and write
+- Imports and exports in the CRM, with their history
+- Merge and clone records
+- Role permissions, including owned or all records
+- Shared snippets, object icons, user photos, and buttons as a way to show text
+- Forms keep campaign tracking details
+- Browser and password manager autofill is blocked
+
+## v0.2.19 (2026-11-22)
+
+- Packages can set up the outside connections their views need
+
+## v0.2.18 (2026-11-22)
+
+- Back returns to the previous tab on a record page
+- Emails are tagged incoming or outgoing
+
+## v0.2.17 (2026-11-22)
+
+- Tablets: properties stay on the left and Associations is the first tab
+
+## v0.2.16 (2026-11-22)
+
+- File viewer on file records, and previews of attachments
+- Phones: Properties and Associations are tabs
+
+## v0.2.15 (2026-11-22)
+
+- Calendar meetings with contacts are logged, with Zoom, Meet and Teams links and recordings
+- Contacts can have more than one email
+
+## v0.2.14 (2026-11-22)
+
+- The mobile hotbar is back to 5 icons
+
+## v0.2.13 (2026-11-22)
+
+- Fixed: creating a user with the View Only role failed
+- The first admin gets only the Super Admin role
+
+## v0.2.12 (2026-11-22)
+
+- Create user opens faster
+- Phones: Mentions open as a full page
+
+## v0.2.11 (2026-11-22)
+
+- Gmail and Outlook emails with contacts are logged automatically
+- AI apps can read and change the theme
+- Create user form
+
+## v0.2.10 (2026-11-22)
+
+- Phones: no top bar; the hotbar starts with Menu or Home
+
+## v0.2.9 (2026-11-22)
+
+- Fixed: the hotbar's Menu row could not be managed in the menu editor
+
+## v0.2.8 (2026-11-22)
+
+- Discounts on a whole quote
+- The mobile hotbar is free to arrange, and objects can be hidden from More
+- More defense views
+
+## v0.2.7 (2026-11-22)
+
+- Larger loading spinner, and no hover tooltips on sidebar sections
+
+## v0.2.6 (2026-11-21)
+
+- Custom views look right on phones
+
+## v0.2.5 (2026-11-20)
+
+- Defense BANT calculator has more fields
+- Dependency updates
+
+## v0.2.4 (2026-11-20)
+
+- Notification emails, with settings per user, and email invites for new users
+- Sidebar sections open a flyout and can have an icon
+- Searches are kept in the page's address
+- Built-in lists of provinces, states and countries
+
+## v0.2.3 (2026-11-18)
+
+- Light and dark mode, each with its own colours
+
+## v0.2.2 (2026-11-18)
+
+- Fixed: checking a package before installing it
+
+## v0.2.1 (2026-11-18)
+
+- Packages, starting with one for defense sellers
+- Dropdowns can share one list of choices
+
+## v0.2.0 (2026-11-18)
+
+- Several CRMs can run on one server
+- Super Admin and View Only roles, and a default role for new users
+
+## v0.1.0 (2026-11-08)
+
+The first release, installed from ready-made images.
+
+- Contacts, companies, deals, tickets, quotes, invoices, products and custom objects, with table views and record pages
+- Sign-in with Google and Microsoft, roles and sharing rules, and a security log
+- Forms, quote pages with signatures, and online payments
+- Meeting booking pages with Google and Microsoft calendars
+- Email from Gmail or Outlook, and campaigns through Postmark
+- An MCP server for AI apps, and custom views built through it
+- Webhooks, file storage, address suggestions, a business card scanner, currencies and document templates
+- Comments with mentions, and live updates on record pages

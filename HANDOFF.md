@@ -26,6 +26,7 @@ ProfitPad CRM (working name): an object-based, AI-customizable CRM in the spirit
 - `AGENTS.md`: rules for agents, release and deploy steps, UI wording
 - `LOCAL.md` (gitignored): server address, SSH, database access, backup commands. Tracked files say "see LOCAL.md" and never name its values
 - `FEATURES.md`: plain list of every feature. **Update it in the same change** as any feature added, changed or removed
+- `CHANGELOG.md`: what changed in each release, in plain words. Add a line under "Unreleased" with each noticeable change
 - `docs/architecture.md`: how each part of the code works, one section per area. Large (230 KB): list its headings with `grep -n '^##' docs/architecture.md` and read only the section you need
 - `docs/RULES.md`: rules for changing a tenant. `docs/property-types.md`: property types
 - By area: `docs/automations.md`, `docs/sms.md`, `docs/calling.md`, `docs/signing.md`, `docs/currency-rates.md`, `docs/sandbox.md`, `docs/hipaa.md`, `docs/gdpr.md`, `docs/offboarding.md`
