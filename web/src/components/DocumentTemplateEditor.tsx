@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { FileDown, Pencil, RefreshCw } from 'lucide-react';
-import { API_BASE, api, type CrmRecord, type SearchResult } from '../lib/api';
+import { API_BASE, api, failureMessage, type CrmRecord, type SearchResult } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { Select } from './Select';
 import { confirmDialog } from './confirm';
@@ -169,7 +169,7 @@ export function DocumentTemplateEditor({ record, onChanged }: { record: CrmRecor
         method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ record_id: recordId || undefined, draft: which === 'draft', format: 'pdf' })
       });
-      if (!res.ok) throw new Error((await res.json().catch(() => null))?.message ?? res.statusText);
+      if (!res.ok) throw new Error(failureMessage(res.status, (await res.json().catch(() => null))?.message));
       const url = URL.createObjectURL(await res.blob());
       window.open(url, '_blank', 'noopener');
       setTimeout(() => URL.revokeObjectURL(url), 60_000);

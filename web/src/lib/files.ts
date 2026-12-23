@@ -1,4 +1,4 @@
-import { API_BASE, ApiError, api } from './api';
+import { API_BASE, ApiError, api, failureMessage } from './api';
 
 // Files stored by the API (api/src/files.ts): uploads go up in chunks so a
 // large video survives a dropped connection; files open through signed links.
@@ -38,7 +38,7 @@ async function putChunk(id: string, offset: number, chunk: Blob): Promise<{ rece
     body: chunk
   });
   const data = await res.json().catch(() => null);
-  if (!res.ok) throw new ApiError(res.status, data?.message ?? res.statusText, data?.error, data?.details);
+  if (!res.ok) throw new ApiError(res.status, failureMessage(res.status, data?.message), data?.error, data?.details);
   return data;
 }
 

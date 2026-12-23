@@ -26,6 +26,18 @@ export class ApiError extends Error {
   }
 }
 
+// What to say about a refused request. A reply that never came from the API (the
+// proxy's 502 while the CRM restarts, its rate limit) has no message, and
+// res.statusText is always empty over HTTP/2, so never show that: the error box
+// would be blank.
+export function failureMessage(status: number, message?: unknown): string {
+  if (typeof message === 'string' && message.trim()) return message;
+  if (status === 502 || status === 503 || status === 504) return 'The CRM is not responding, it may be restarting. Try again in a minute.';
+  if (status === 429) return 'Too many requests. Wait a minute, then try again.';
+  if (status === 413) return 'This is too large to send.';
+  return `Something went wrong (error ${status}). Try again.`;
+}
+
 // Where the API lives. Empty in dev (Vite proxies /v1) and in the published
 // image (Caddy serves the UI and the API on one address); set
 // VITE_API_URL=https://<api host> only when the UI is built for a static
@@ -62,7 +74,7 @@ async function send<T>(method: string, path: string, body: unknown, retried: boo
       await alertDialog(data.message, { title: 'Sign in as ended' });
       window.location.reload();
     }
-    throw new ApiError(res.status, data?.message ?? res.statusText, data?.error, data?.details);
+    throw new ApiError(res.status, failureMessage(res.status, data?.message), data?.error, data?.details);
   }
   return data as T;
 }

@@ -1256,8 +1256,9 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
   // false when the editor reopens after a refused save: it shows the text
   // without taking focus back from wherever the user went
   const [focusEditor, setFocusEditor] = useState(true);
-  // a refused save, shown under that property; failed: the value refused
-  const [error, setError] = useState<{ property: string; message: string; failed: string } | null>(null);
+  // a refused save, shown under that property; failed: the value refused;
+  // retry: the CRM did not answer or broke, so the same value may be sent again
+  const [error, setError] = useState<{ property: string; message: string; failed: string; retry?: boolean } | null>(null);
   // collapsed sections; System starts closed
   const [closed, setClosed] = useState<Record<string, boolean>>({ system: true });
   // an HTML property (display "html": email signatures, template bodies) open
@@ -1349,7 +1350,8 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
   }
 
   // A refused value stays in the box with the reason under it; it is not
-  // saved, and leaving it unchanged does not try again.
+  // saved, and leaving it unchanged does not try again (unless the CRM never
+  // judged it: no answer, or a server error).
   async function commit(p: Property, final?: string) {
     if (editing !== p.api_name || cancelled.current === p.api_name) return;
     const text = final ?? draft;
@@ -1368,7 +1370,7 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
       setError(null);
       return;
     }
-    if (error?.property === p.api_name && error.failed === text) {
+    if (error?.property === p.api_name && error.failed === text && !error.retry) {
       setEditing(p.api_name);
       setFocusEditor(false);
       return;
@@ -1393,7 +1395,7 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
       // the message names the property; under the field that is redundant
       const raw = (err as Error).message;
       const message = raw.startsWith(`${p.label}: `) ? raw.slice(p.label.length + 2) : raw;
-      setError({ property: p.api_name, message, failed: text });
+      setError({ property: p.api_name, message, failed: text, retry: !(err instanceof ApiError) || err.status >= 500 });
       setDraft(text);
       setEditing(p.api_name);
       // email and phone lists save only from their button, so focus can go

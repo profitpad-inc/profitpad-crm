@@ -279,8 +279,15 @@ test('sandbox: an automation that texts, or emails anyone but CRM users, is refu
 test('sandbox: saving through the API refuses it too, before anything is written', async () => {
   sent.length = 0;
   const { createAutomation } = await import('./automations/store.js');
-  await assert.rejects(() => createAutomation(admin, { name: 'Text them', source: "import { sendText } from '@pcrm/automation';\nexport default async function run() { await sendText({}); }" }),
-    (err: InstanceType<typeof ApiError>) => err.code === 'sandbox_locked');
+  // an empty registry: only its version is asked for by name
+  const before = stub.query;
+  stub.query = async (sql: unknown, p?: unknown[]) => (/meta\.schema_changes/.test(String(sql)) ? { rows: [{ v: '1' }], rowCount: 1 } as never : answer(sql, p));
+  try {
+    await assert.rejects(() => createAutomation(admin, { name: 'Text them', source: "import { sendText } from '@pcrm/automation';\nexport default async function run() { await sendText({}); }" }),
+      (err: InstanceType<typeof ApiError>) => err.code === 'sandbox_locked');
+  } finally {
+    stub.query = before;
+  }
   assert.ok(!sent.some((s) => /insert into (crm\.pc_0065|ui\.automation_versions)/.test(s)));
 });
 

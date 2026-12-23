@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { api, API_BASE, ApiError } from '../lib/api';
+import { api, API_BASE, ApiError, failureMessage } from '../lib/api';
 import { Modal } from './ui';
 import { Loading } from './Loading';
 
@@ -27,7 +27,7 @@ export async function downloadPersonalData(id: string): Promise<void> {
   const res = await fetch(`${API_BASE}/v1/objects/contacts/${id}/personal-data`, { credentials: 'include' });
   if (!res.ok) {
     const data = await res.json().catch(() => null) as { message?: string; error?: string } | null;
-    throw new ApiError(res.status, data?.message ?? res.statusText, data?.error);
+    throw new ApiError(res.status, failureMessage(res.status, data?.message), data?.error);
   }
   const blob = await res.blob();
   const name = /filename="([^"]+)"/.exec(res.headers.get('content-disposition') ?? '')?.[1] ?? `personal-data-contact-${id}.zip`;
