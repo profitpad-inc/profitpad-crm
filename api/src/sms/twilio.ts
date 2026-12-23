@@ -191,6 +191,14 @@ export function isTwilioMedia(url: string): boolean {
 }
 
 const MAX_MEDIA_BYTES = 20 * 1024 * 1024;
+// A file of any size, as it arrives
+export async function mediaStream(a: TwilioAccount, url: string): Promise<AsyncIterable<Uint8Array>> {
+  if (!isTwilioMedia(url)) throw new Error('not a Twilio file');
+  const res = await fetch(url, { headers: { authorization: authHeader(a) }, signal: AbortSignal.timeout(10 * 60_000) });
+  if (!res.ok || !res.body) throw new Error(`Twilio did not return the recording (${res.status})`);
+  return res.body as unknown as AsyncIterable<Uint8Array>;
+}
+
 export async function fetchMedia(a: TwilioAccount, url: string): Promise<Buffer> {
   if (!isTwilioMedia(url)) throw new ApiError(404, 'This attachment cannot be opened.', 'not_found');
   let bytes: Buffer;

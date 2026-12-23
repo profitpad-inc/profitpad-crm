@@ -33,6 +33,10 @@ For the conversations about how people aren't going to want to pay for SaaS anym
 
 For the emoji names and search words in the emoji picker (`web/src/lib/emoji-data.json`), from emojibase-data 18 by Miles Johnson, MIT licence.
 
+## NVIDIA and sherpa-onnx
+
+For call transcripts: the speech model Parakeet TDT 0.6b v3 by NVIDIA ([CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)), converted to a smaller ONNX version by the [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) project, whose program runs it, and the Silero voice detector.
+
 ## Claude
 
 For building everything 💯

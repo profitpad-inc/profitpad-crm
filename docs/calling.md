@@ -6,7 +6,7 @@ The CRM makes and takes phone calls through the install's own Twilio account, th
 
 1. Settings > Text messages: the Account SID and Auth Token.
 2. Settings > Calling: the main number (a number on that account with Voice; it can be the one texts use), then Save.
-3. **Set up on Twilio.** It makes an API key and a TwiML app named "CRM calling" (browsers sign in with them; the key's secret is stored sealed) and points every number on the page at the CRM. Do it again after adding a number.
+3. **Set up on Twilio.** It makes an API key and a TwiML app named "CRM calling" (browsers sign in with them; the key's secret is stored sealed) and points every number on the page at the CRM. Once done, the row says Set up; after adding a number the button becomes Connect the new number.
 4. Turn on Make and take calls, then Save.
 
 The CRM needs a public https address. It cannot call 911 or other emergency numbers, and refuses them.
@@ -20,7 +20,13 @@ The CRM needs a public https address. It cannot call 911 or other emergency numb
 - **Phone menus:** up to 12 keys each, a key can open another menu. After three tries without a key the menu's "No key pressed" action runs.
 - **Ringing:** every open CRM tab of the person shows the call and one plays the ring. Their own phone rings too when they turn it on; they press 1 to answer, so their voicemail never takes the call. Twilio rings at most ten browsers and phones at once.
 - **Voicemail and missed calls:** the people who were rung get an email (Settings > Notification emails must be on). In Strict mode the email has no name or number.
-- **Recording** is off to begin with. When on, both sides are told before they talk. Recordings and voicemails stay in the Twilio account and play in the CRM through the API; the bin button beside one deletes it at Twilio.
+- **Recording** is off to begin with. When on, both sides are told before they talk. Recordings and voicemails stay in the Twilio account and play in the CRM through the API, always in mono: Twilio keeps each side of a call on its own track, so a transcript can tell who spoke, and mixes them when asked (`RequestedChannels=1`); the bin button beside one deletes it at Twilio.
+- **Transcripts** (Settings > Calling > Transcripts, off to begin with) are written on this server by `speech.ts`: NVIDIA's Parakeet TDT 0.6b v3 run by sherpa-onnx, so the sound goes to no transcription company. It knows 25 European languages, French among them.
+  - Turning it on downloads the model (490 MB, checked by its SHA-256) from sherpa-onnx's GitHub releases into `MODELS_DIR` (`/data/models`, the `pc_models` volume; not in the backups). The program itself is in the API image (`/opt/stt`).
+  - `transcripts.ts` queues each new recording and voicemail in `auth.call_transcripts` and does one at a time, each track on its own, then writes both sides in order on the call's Transcript property. The names come from who dialled: Twilio puts that side on the first track.
+  - It runs on at most half a core at low priority and uses about 1.6 GB of memory, only while it works. With less than 2 GB free it waits, and the switch does not turn on.
+  - Calls recorded earlier have a Transcribe button. It never writes over a transcript that is there. Deleting a recording keeps its transcript.
+  - A failed one is tried 3 times. Names, email addresses and unclear words can come out wrong.
 
 ## Safety
 

@@ -79,6 +79,8 @@ export function ring(o: {
   }, ...nouns);
 }
 
+// Each side on its own track at Twilio, so a transcript could tell who spoke.
+// People hear both in both ears: the CRM plays them mixed (recordingUrl)
 export const recordAttrs = (on: boolean, callback: string): Attrs =>
   (on ? { record: 'record-from-answer-dual', recordingStatusCallback: callback, recordingStatusCallbackEvent: 'completed' } : {});
 
@@ -87,6 +89,9 @@ export function voicemail(greeting: string, action: string, callback: string): s
     maxLength: 180, timeout: 6, finishOnKey: '#', playBeep: true, action, recordingStatusCallback: callback, recordingStatusCallbackEvent: 'completed'
   }) + hangup();
 }
+
+export const recordingUrl = (accountSid: string, sid: string) =>
+  `https://api.twilio.com/2010-04-01/Accounts/${accountSid}/Recordings/${sid}.mp3?RequestedChannels=1`;
 
 // Whether a person was on the other end. DialCallStatus says completed when
 // someone picked up but hung up before being connected (did not press 1).

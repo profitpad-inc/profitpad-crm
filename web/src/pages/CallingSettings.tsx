@@ -23,17 +23,19 @@ interface Group { id: string; name: string; user_ids: string[] }
 interface PhoneMenu { id: string; name: string; greeting: string; options: { digit: string; action: Action }[]; fallback: Action }
 type Hours = Record<string, [string, string]>;
 interface Fields {
-  enabled: boolean; main_number: string | null; ring_seconds: number; recording: boolean; recording_notice: string; voicemail_greeting: string;
+  enabled: boolean; main_number: string | null; ring_seconds: number; recording: boolean; transcripts: boolean; recording_notice: string; voicemail_greeting: string;
   groups: Group[]; menus: PhoneMenu[]; main_group: string | null; incoming: Action; hours: Hours | null; time_zone: string; after_hours: Action;
 }
+interface Transcription { available: boolean; model: { state: 'ready' | 'downloading' | 'failed' | 'none'; percent: number; error: string | null }; waiting: number; low_memory: boolean }
 interface State extends Fields {
+  transcription: Transcription;
   has_account: boolean; set_up: boolean; ready: boolean; text_number: string | null; incoming_url: string;
   numbers: Record<string, string>; number_states: Record<string, 'ok' | 'missing' | 'not_found' | 'no_voice'>;
 }
 interface Draft extends Fields { main_number: string; people: { user_id: string; number: string }[] }
 
 const draftOf = (s: State): Draft => ({
-  enabled: s.enabled, main_number: s.main_number ? displayPhone(s.main_number) : '', ring_seconds: s.ring_seconds, recording: s.recording,
+  enabled: s.enabled, main_number: s.main_number ? displayPhone(s.main_number) : '', ring_seconds: s.ring_seconds, recording: s.recording, transcripts: s.transcripts,
   recording_notice: s.recording_notice, voicemail_greeting: s.voicemail_greeting, groups: s.groups, menus: s.menus, main_group: s.main_group, incoming: s.incoming,
   hours: s.hours, time_zone: s.time_zone, after_hours: s.after_hours, people: Object.entries(s.numbers).map(([user_id, n]) => ({ user_id, number: displayPhone(n) }))
 });
@@ -94,7 +96,7 @@ export function CallingSettings() {
   };
   async function connect() {
     if (await confirmDialog('Incoming calls to the numbers on this page will come to this CRM. This replaces where Twilio sends them now, so anything else answering them stops.',
-      { title: 'Set up calls on Twilio?', confirmLabel: 'Set up' })) {
+      { title: state?.set_up ? 'Update calls on Twilio?' : 'Set up calls on Twilio?', confirmLabel: state?.set_up ? 'Update' : 'Set up' })) {
       await run(() => api<State>('POST', '/v1/calls/settings/connect'), 'Twilio now sends calls to this CRM.');
     }
   }
@@ -106,10 +108,13 @@ export function CallingSettings() {
   const lists = { users, groups: draft.groups.map((g) => ({ value: g.id, label: g.name || 'Unnamed group' })), menus: draft.menus.map((m) => ({ value: m.id, label: m.name || 'Unnamed menu' })) };
   const mainState = state.main_number ? state.number_states[state.main_number] : undefined;
   const connected = state.set_up && Object.values(state.number_states).length > 0 && Object.values(state.number_states).every((x) => x === 'ok');
+  // set up before, but these numbers' calls still go elsewhere (added since, or changed at Twilio)
+  const unconnected = state.set_up ? Object.values(state.number_states).filter((x) => x === 'missing').length : 0;
+  const connectLabel = !state.set_up ? 'Set up on Twilio' : unconnected ? `Connect ${unconnected === 1 ? 'the new number' : 'the new numbers'}` : 'Run setup again';
   const steps: SetupStep[] = [
     { done: state.has_account, label: 'Twilio account', target: 'calling-account', hint: state.has_account ? 'Shared with text messages.' : 'Add it on Settings > Text messages.' },
     { done: !!state.main_number, label: 'Main number', target: 'calling-main', hint: state.main_number ? displayPhone(state.main_number) : 'A number on that account with Voice, then Save.' },
-    { done: connected, label: 'Set up on Twilio', target: 'calling-connect', hint: connected ? 'Calls come to this CRM.' : 'Click Set up on Twilio below, again after adding a number.' },
+    { done: connected, label: 'Set up on Twilio', target: 'calling-connect', hint: connected ? 'Calls come to this CRM.' : `Click ${connectLabel} below.` },
     { done: state.enabled, label: 'Calling turned on', target: 'calling-enabled', hint: state.enabled ? 'On.' : 'The last step, then Save.' }
   ];
   const canTurnOn = state.has_account && state.set_up && !!draft.main_number.trim();
@@ -146,8 +151,9 @@ export function CallingSettings() {
           })}
           <button type="button" className="btn small" disabled={off} onClick={() => set({ people: [...draft.people, { user_id: '', number: '' }] })}><Plus size={14} aria-hidden /> Add a number</button>
         </SettingRow>
-        <SettingRow label="Twilio" id="calling-connect-row" hint="Points your numbers at this CRM and makes the key browsers call with.">
-          <button type="button" id="calling-connect" className="btn" disabled={off || dirty || !state.has_account || !state.main_number} title={dirty ? 'Save your changes first.' : undefined} onClick={() => void connect()}>Set up on Twilio</button>
+        <SettingRow label="Twilio" id="calling-connect-row" hint={connected ? 'Your numbers send their calls to this CRM. Run setup again only if calls stop arriving.' : unconnected ? 'Some numbers do not send their calls to this CRM yet.' : 'Points your numbers at this CRM and makes the key browsers call with.'}>
+          {connected && <StatusPill tone="on">Set up</StatusPill>}
+          <button type="button" id="calling-connect" className={connected ? 'btn small' : 'btn'} disabled={off || dirty || !state.has_account || !state.main_number} title={dirty ? 'Save your changes first.' : undefined} onClick={() => void connect()}>{busy ? 'Working…' : connectLabel}</button>
         </SettingRow>
       </SettingsSection>
 
@@ -257,6 +263,10 @@ export function CallingSettings() {
             <input id="calling-notice" value={draft.recording_notice} disabled={off} maxLength={300} onChange={(e) => set({ recording_notice: e.target.value })} />
           </SettingRow>
         )}
+        <SettingRow label="Transcripts" htmlFor="calling-transcripts" hint="Writes what was said on new recordings and voicemails. Made on this server, so the sound goes to no other company. Needs 2 GB of free memory while it works.">
+          <label className="toggle"><input id="calling-transcripts" type="checkbox" role="switch" checked={draft.transcripts} disabled={off || (!draft.transcripts && !state.transcription.available)} onChange={(e) => set({ transcripts: e.target.checked })} /> {draft.transcripts ? 'On' : 'Off'}</label>
+          {!state.transcription.available ? <p className="muted small">This server cannot make transcripts yet. Update the CRM first.</p> : state.transcripts && draft.transcripts && <TranscriptsNow initial={state.transcription} />}
+        </SettingRow>
       </SettingsSection>
 
       <SaveBar dirty={dirty} error={error}>
@@ -265,6 +275,20 @@ export function CallingSettings() {
       </SaveBar>
     </SettingsPage>
   );
+}
+
+// The speech model's download, then how many recordings wait
+function TranscriptsNow({ initial }: { initial: Transcription }) {
+  const [t, setT] = useState(initial);
+  useEffect(() => {
+    const every = window.setInterval(() => void api<Transcription>('GET', '/v1/calls/settings/transcripts').then(setT).catch(() => undefined), 5000);
+    return () => window.clearInterval(every);
+  }, []);
+  const { state, percent, error } = t.model;
+  if (state === 'failed') return <p className="small"><StatusPill tone="failed">Download failed</StatusPill> The speech model could not be downloaded: {error}. Turn transcripts off and on to try again.</p>;
+  if (state !== 'ready') return <p className="small" role="status"><StatusPill tone="pending">Getting ready</StatusPill> Downloading the speech model (490 MB){percent ? `, ${percent}%` : ''}. Recordings wait until it is here.</p>;
+  if (t.low_memory && t.waiting) return <p className="small"><StatusPill tone="pending">Waiting for memory</StatusPill> {t.waiting} waiting. The server has less than 2 GB of free memory.</p>;
+  return <p className="small"><StatusPill tone="on">Ready</StatusPill>{t.waiting ? ` ${t.waiting} waiting` : ''}</p>;
 }
 
 function Remove({ what, disabled, onClick }: { what: string; disabled: boolean; onClick: () => void }) {

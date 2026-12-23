@@ -646,6 +646,31 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
       el.removeEventListener('touchmove', move);
     };
   }, [loaded]);
+  // On a phone a drag on the message box does nothing: iOS would slide the
+  // whole page under the keyboard. A draft too long for the box still scrolls
+  // inside it, as do the emojis and the pictures to send.
+  const [compose, setCompose] = useState<HTMLDivElement | null>(null);
+  useEffect(() => {
+    if (!compose || !phone) return;
+    let last = 0;
+    const start = (e: TouchEvent) => { last = e.touches[0]!.clientY; };
+    const move = (e: TouchEvent) => {
+      const y = e.touches[0]!.clientY;
+      const by = y - last;
+      last = y;
+      if (!e.cancelable) return; // already scrolling the draft
+      const at = e.target instanceof Element ? e.target : null;
+      if (at?.closest('.emoji-picker, .sms-pictures')) return;
+      if (at instanceof HTMLTextAreaElement && (by > 0 ? at.scrollTop > 0 : by < 0 && at.scrollTop + at.clientHeight < at.scrollHeight - 1)) return;
+      e.preventDefault();
+    };
+    compose.addEventListener('touchstart', start, { passive: true });
+    compose.addEventListener('touchmove', move, { passive: false });
+    return () => {
+      compose.removeEventListener('touchstart', start);
+      compose.removeEventListener('touchmove', move);
+    };
+  }, [compose, phone]);
   // leaving the tab: remember the place, unless it was the end
   useLayoutEffect(() => {
     const el = box.current;
@@ -980,7 +1005,7 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
       )}
       {error && <div className="error sms-note">{error}</div>}
       {why ? (noNumber ? why : <div className="sms-note" role="note">{why}</div>) : (
-        <div className="sms-compose">
+        <div className="sms-compose" ref={setCompose}>
           {emojis && !touch && !recording && <EmojiPicker onPick={addEmoji} onClose={closeEmojis} />}
           {usable.length > 1 && (
             <div className="sms-to">

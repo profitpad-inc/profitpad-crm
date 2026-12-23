@@ -31,7 +31,13 @@
   .call-dock { left: 10px; right: 10px; bottom: calc(66px + env(safe-area-inset-bottom)); width: auto; max-height: calc(100dvh - 90px); }
 }
 .call-recording { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
-.call-recording .voice-note { flex: 1; max-width: 420px; color: var(--text); }
+.call-recording .voice-note { flex: 1; color: var(--text); }
+.call-transcript { margin: 8px 0 12px; border: 1px solid var(--border); border-radius: var(--radius); }
+.call-transcript summary { padding: 6px 10px; font-weight: 500; cursor: pointer; }
+.call-transcript > div { max-height: 360px; overflow-y: auto; padding: 0 10px 4px; border-top: 1px solid var(--border); }
+.call-transcript p { margin: 8px 0; overflow-wrap: anywhere; }
+.call-transcript p > span { display: block; }
+.call-transcribe { display: flex; align-items: center; gap: 8px; margin: 8px 0 12px; }
 .call-recording .voice-play { background: var(--primary-fill); color: #fff; }
 
 /* the phone beside a number (CallIcon.tsx) */

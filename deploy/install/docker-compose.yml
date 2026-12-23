@@ -176,6 +176,9 @@ services:
       PAGE_SHELL_URL: http://web/p/page/index.html
     volumes:
       - ${PCRM_FILES_DIR:-pc_files}:/data/files
+      # the speech model for call transcripts (about 700 MB), downloaded when an
+      # admin turns them on; not in the backups
+      - pc_models:/data/models
       # the last backup's result, /data/backup-status/status.json (written by
       # the backup services below)
       - pc_backup_status:/data/backup-status:ro
@@ -531,6 +534,8 @@ volumes:
     name: ${PCRM_DB_VOLUME:-pcrm${PCRM_INSTANCE:+_${PCRM_INSTANCE}}_db_data}
   pc_files:
     name: pcrm${PCRM_INSTANCE:+_${PCRM_INSTANCE}}_files
+  pc_models:
+    name: pcrm${PCRM_INSTANCE:+_${PCRM_INSTANCE}}_models
   caddy_data:
     name: pcrm${PCRM_INSTANCE:+_${PCRM_INSTANCE}}_caddy_data
   caddy_config:

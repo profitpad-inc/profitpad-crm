@@ -95,7 +95,7 @@ It removes, and prints a line for each:
 
 - the backup timer and service (`profitpad-crm[-<instance>]-backup`), stopped first;
 - every container of the install (`pc[-<instance>]-db`, `-api`, `-web`, `-migrate`, `-renderer`, and any compose made from this folder), with their Docker logs;
-- the volumes: database (`pcrm[_<instance>]_db_data`, or `PCRM_DB_VOLUME`), stored files (`_files`), backup staging (`_backup`), backup status (`_backup_status`), and Caddy's certificates and config (`_caddy_data`, `_caddy_config`);
+- the volumes: database (`pcrm[_<instance>]_db_data`, or `PCRM_DB_VOLUME`), stored files (`_files`), the speech model (`_models`), backup staging (`_backup`), backup status (`_backup_status`), and Caddy's certificates and config (`_caddy_data`, `_caddy_config`);
 - a `PCRM_FILES_DIR` folder, if the install keeps its files on a host folder (it refuses system folders such as `/` or `/var`);
 - the install's Docker networks;
 - the install's file in `/var/lib/profitpad-crm/pg-installs` (other installs on the server keep theirs; restart them so Postgres plans its memory again);

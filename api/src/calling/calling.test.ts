@@ -2,7 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { callable, checkAction, checkGroups, checkHours, checkMenus } from './settings.js';
-import { isOpen, outcomeOf, response, ring, ringPlan, say, userOfIdentity, voiceToken, wasBridged, type RingTarget } from './twiml.js';
+import { readSaid } from './speech.js';
+import { sidesOf, transcriptOf } from './transcripts.js';
+import { isTwilioMedia } from '../sms/twilio.js';
+import { isOpen, outcomeOf, recordingUrl, response, ring, ringPlan, say, userOfIdentity, voiceToken, wasBridged, type RingTarget } from './twiml.js';
 
 const A = '00000000aa';
 const B = '00000000bb';
@@ -45,6 +48,27 @@ test('what is rung, and nothing said by a caller can break the answer', () => {
   const many: RingTarget[] = Array.from({ length: 8 }, () => ({ user_id: A, browser: true, phone: '+14169672222' }));
   assert.equal(ring({ ...o, targets: many }).match(/<(Client|Number) /g)!.length, 10, 'Twilio\'s limit');
   assert.equal(response(say('<Dial>1</Dial> & "x"')), '<?xml version="1.0" encoding="UTF-8"?><Response><Say>&lt;Dial&gt;1&lt;/Dial&gt; &amp; &quot;x&quot;</Say></Response>');
+});
+
+test('recordings play in mono, from Twilio only', () => {
+  const url = recordingUrl('AC1', 'RE1');
+  assert.equal(new URL(url).searchParams.get('RequestedChannels'), '1');
+  assert.ok(new URL(url).pathname.endsWith('/RE1.mp3') && isTwilioMedia(url));
+});
+
+test('transcripts put both sides in the order they spoke', () => {
+  const us = readSaid('Started\n0.998 -- 6.924: Good morning.\n30.2 -- 38.2: It is about$650.\n31.9 -- 33.0:  \n');
+  assert.deepEqual(us, [{ start: 0.998, text: 'Good morning.' }, { start: 30.2, text: 'It is about $650.' }]);
+  const them = readSaid('7.654 -- 13.580: Hi: two things.\n14.1 -- 15.2: Delivery, and price.\n3700.4 -- 3701.0: Bye.');
+  assert.equal(transcriptOf([{ who: 'Sam *Lee*', said: us }, { who: 'Mike', said: them }]),
+    '**Sam Lee** (00:00): Good morning.\n\n**Mike** (00:07): Hi: two things. Delivery, and price.\n\n**Sam Lee** (00:30): It is about $650.\n\n**Mike** (01:01:40): Bye.');
+  assert.equal(transcriptOf([{ who: 'Mike', said: [] }]), '');
+});
+
+test('the side that dialled is on the first track', () => {
+  assert.deepEqual(sidesOf('outbound', 2, 'us', 'them'), ['us', 'them']);
+  assert.deepEqual(sidesOf('inbound', 2, 'us', 'them'), ['them', 'us']);
+  assert.deepEqual(sidesOf('inbound', 1, 'us', 'them'), ['them']); // a voicemail
 });
 
 test('a call counts as answered only when people were connected', () => {

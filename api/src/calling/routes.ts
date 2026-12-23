@@ -12,12 +12,14 @@ import {
   deleteRecording, dial, hangUp, liveCall, onBridge, onDone, onEnded, onIncoming, onLeg, onMenu, onNext, onNotice, onOutgoing, onRecording, onScreen, recordingOf
 } from './calls.js';
 import { callSettingsOut, callsReady, connectCalling, loadCallSettings, loadPrefs, saveCallSettings, savePrefs, VOICE_PATH } from './settings.js';
-import { response, TOKEN_SECONDS, voiceToken } from './twiml.js';
+import { startTranscript, transcriptsOut, transcriptState } from './transcripts.js';
+import { recordingUrl, response, TOKEN_SECONDS, voiceToken } from './twiml.js';
 
 // Phone calls (docs/calling.md):
 //   the caller's own     GET/PUT /v1/calls/me, POST /v1/calls/token, POST /v1/calls/dial
-//   one call             GET /v1/calls/:id/live, POST /v1/calls/:id/hangup, GET/DELETE /v1/calls/:id/recording
-//   Settings             GET/PUT /v1/calls/settings, POST /v1/calls/settings/connect
+//   one call             GET /v1/calls/:id/live, POST /v1/calls/:id/hangup, GET/DELETE /v1/calls/:id/recording,
+//                        GET/POST /v1/calls/:id/transcript (how it is going, start one)
+//   Settings             GET/PUT /v1/calls/settings, POST /v1/calls/settings/connect, GET /v1/calls/settings/transcripts
 //   Twilio's requests    POST /v1/twilio/voice/... (signed, no session)
 
 const person = (p: Principal): string => {
@@ -61,7 +63,7 @@ export async function callingRoutes(app: FastifyInstance) {
     const account = (await loadCallSettings()).account;
     if (!account) throw new ApiError(503, 'The Twilio account is not set up.', 'calling_not_configured');
     await requireVendor('twilio');
-    let bytes = await fetchMedia(account, `https://api.twilio.com/2010-04-01/Accounts/${account.accountSid}/Recordings/${sid}.mp3`);
+    let bytes = await fetchMedia(account, recordingUrl(account.accountSid, sid));
     reply.header('accept-ranges', 'bytes');
     const range = byteRange(req.headers.range, bytes.length);
     if (range === 'bad') return reply.code(416).header('content-range', `bytes */${bytes.length}`).send();
@@ -76,6 +78,18 @@ export async function callingRoutes(app: FastifyInstance) {
   app.delete<{ Params: { id: string } }>('/v1/calls/:id/recording', async (req) => {
     await deleteRecording(req.principal!, req.params.id);
     return { ok: true };
+  });
+
+  app.get<{ Params: { id: string } }>('/v1/calls/:id/transcript', async (req) => transcriptState(req.principal!, req.params.id));
+
+  app.post<{ Params: { id: string } }>('/v1/calls/:id/transcript', async (req) => {
+    await startTranscript(req.principal!, req.params.id);
+    return { state: 'waiting' };
+  });
+
+  app.get('/v1/calls/settings/transcripts', async (req) => {
+    requirePermission(req.principal!, 'integrations', { write: false });
+    return transcriptsOut();
   });
 
   app.get('/v1/calls/settings', async (req) => {

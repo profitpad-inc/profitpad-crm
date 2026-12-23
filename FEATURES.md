@@ -54,6 +54,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 ## Customization
 
 - Custom views: pages admins build through their AI, with no deploy (dashboards, tools, calculators, reports)
+- Two views come with every CRM: Reporting (counts, pipeline, won deals, open tickets) and Prospecting by lead stage (contacts by lifecycle stage with counts, leads qualified and new customers, owner filters, and a side panel per lead with its companies, emails and texts); both are in the sidebar
 - Custom views can hold the record page's own Emails and SMS tabs for any record (`<RecordTabs>`), for example in a contact's side panel: the same inbox and text conversation, with sending, replies, live updates and animations; the view's code never sees the messages
 - Custom views can use outside code from domains a Super Admin allows (Settings > Security > View script domains): hosted scripts with loadScript, npm packages imported by pinned URL sharing the view's React, and the CRM's browser keys (Google Maps); an AI building a view can ask for a domain but not add one
 - Customizable navigation: default menu, menus per group, personal menus, menu groups, More menu, mobile hotbar
@@ -120,6 +121,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - One main number, and optionally a number of their own for some people
 - Voicemail that plays on the call, with an email to the people who missed it
 - Optional call recording, off to begin with, announced to both sides
+- Optional transcripts of recorded calls and voicemails, showing who said what, written on your own server with no per-minute cost
 - Every call is logged on the contact with its outcome, length and notes
 
 ## Meetings and calendars

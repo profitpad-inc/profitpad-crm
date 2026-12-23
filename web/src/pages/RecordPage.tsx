@@ -727,7 +727,7 @@ export function RecordPage() {
   const headerEmail = subtitle && subtitle === primaryValue(record.properties.email) ? mailtoHref(subtitle) : null;
   const headerPhoneValue = schema.properties.some((p) => p.api_name === 'phone' && p.type === 'phone') ? primaryValue(record.properties.phone) : null;
   const headerPhone = headerPhoneValue ? { text: displayPhone(headerPhoneValue), href: telHref(headerPhoneValue) } : null;
-  const callSound = object === 'calls' && <CallRecording key={record.id} id={record.id} recordingSid={record.properties.recording_sid} voicemail={firstOf(record.properties.call_outcome) === 'voicemail'} canDelete={schema.permissions.delete} />;
+  const callSound = object === 'calls' && <CallRecording key={record.id} id={record.id} recordingSid={record.properties.recording_sid} voicemail={firstOf(record.properties.call_outcome) === 'voicemail'} canDelete={schema.permissions.delete} transcript={record.properties.transcript} />;
   // with calling set up (lib/calling.tsx), its numbers are called from the CRM
   const callable = calling?.on && headerPhone ? phoneValues(record.properties.phone) : [];
   const callNumber = (to: string) => void calling?.start({ to, name, ...(object === 'contacts' ? { contact_id: record.id } : { object, id: record.id }) } satisfies Dial);
@@ -3755,7 +3755,7 @@ function ActivityExpanded({ object, id, initial, page, onPageAssociationChanged,
       {ownHead && <EmailPeopleHead record={record} detailsOpen={peopleOpen} onDetails={() => setPeopleOpen((v) => !v)} />}
       {details && <div className="email-card-details" onClick={(e) => e.stopPropagation()}>{details}{fieldList}</div>}
       {error && <div className="error">{error}</div>}
-      {object === 'calls' && <CallRecording id={id} recordingSid={p.recording_sid} voicemail={firstOf(p.call_outcome) === 'voicemail'} canDelete={canDelete} />}
+      {object === 'calls' && <CallRecording id={id} recordingSid={p.recording_sid} voicemail={firstOf(p.call_outcome) === 'voicemail'} canDelete={canDelete} transcript={p.transcript} />}
       {object === 'form_submissions' ? (
         <Answers record={record} />
       ) : editing ? (

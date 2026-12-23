@@ -117,7 +117,7 @@ destroy_install() {
       done
       docker ps -a --filter "label=com.docker.compose.project.working_dir=$PWD" --format '{{.Names}}' || true
     } | sort -u)
-  for v in "$db_volume" "pcrm${inst:+_$inst}_files" "pcrm${inst:+_$inst}_caddy_data" "pcrm${inst:+_$inst}_caddy_config" \
+  for v in "$db_volume" "pcrm${inst:+_$inst}_files" "pcrm${inst:+_$inst}_models" "pcrm${inst:+_$inst}_caddy_data" "pcrm${inst:+_$inst}_caddy_config" \
            "pcrm${inst:+_$inst}_backup" "pcrm${inst:+_$inst}_backup_status" "pcrm${inst:+_$inst}_backup_remote"; do
     docker volume inspect "$v" >/dev/null 2>&1 && volumes+=("$v")
   done

@@ -9,6 +9,7 @@ import { requireNotSandbox } from '../sandbox-mode.js';
 import { contactNumbers } from '../sms/send.js';
 import { call as twilio } from '../sms/twilio.js';
 import { requireVendor, STRICT_MODE, vendorAllowed } from '../strict-mode.js';
+import { queueTranscript } from './transcripts.js';
 import { callable, callsReady, loadCallSettings, loadPrefs, missingForCalls, voiceUrl, type CallSettings } from './settings.js';
 import {
   el, hangup, isOpen, outcomeOf, recordAttrs, response, ring, ringPlan, say, userOfIdentity, voicemail, wasBridged,
@@ -22,7 +23,7 @@ import {
 
 const CALLS = 'pc_0030';
 const CONTACTS = 'pc_0010';
-const SYSTEM = { actor: 'system:calling', source: 'calling' };
+export const SYSTEM = { actor: 'system:calling', source: 'calling' };
 
 export interface Session {
   call_id: string; twilio_sid: string | null; direction: 'inbound' | 'outbound'; via: 'browser' | 'phone' | null; user_id: string | null; contact_id: string | null;
@@ -37,7 +38,7 @@ async function session(callId: string | undefined): Promise<Session> {
 }
 
 // Open pages of the contact read its calls again (live.ts)
-async function notify(c: Db, s: Pick<Session, 'contact_id' | 'call_id'>, actor = SYSTEM.actor): Promise<void> {
+export async function notify(c: Db, s: Pick<Session, 'contact_id' | 'call_id'>, actor = SYSTEM.actor): Promise<void> {
   await c.query("select pg_notify('record_changes', $1)", [JSON.stringify({ c: [[CALLS, s.call_id, actor], ...(s.contact_id ? [[CONTACTS, s.contact_id, actor]] : [])] })]);
 }
 
@@ -424,6 +425,7 @@ export async function onEnded(p: Params): Promise<void> {
 export async function onRecording(q: Query, p: Params): Promise<void> {
   if (!/^RE[0-9a-f]{32}$/.test(p.RecordingSid ?? '') || p.RecordingStatus !== 'completed' || !/^[0-9a-f]{10}$/.test(q.c ?? '')) return;
   const mail = q.k === 'voicemail';
+  let saved = false;
   if (mail && (Number(p.RecordingDuration) || 0) < 2) return; // hung up at the tone
   await withTx(SYSTEM, async (c) => {
     const { rows } = await c.query(
@@ -433,14 +435,16 @@ export async function onRecording(q: Query, p: Params): Promise<void> {
       [q.c, p.RecordingSid, mail, Math.round(Number(p.RecordingDuration) || 0)]
     );
     if (!rows[0]) return;
+    saved = true;
     const contact = await c.query('select contact_id from auth.call_sessions where call_id = $1', [q.c]);
     await notify(c, { call_id: q.c!, contact_id: contact.rows[0]?.contact_id ?? null });
   });
+  if (saved && (await loadCallSettings()).transcripts) await queueTranscript(q.c!);
 }
 
 // ---- recordings -------------------------------------------------------------------------------------
 
-export async function recordingOf(p: Principal, callId: string, mode: 'read' | 'delete'): Promise<string> {
+export async function recordingOf(p: Principal, callId: string, mode: 'read' | 'edit' | 'delete'): Promise<string> {
   requireScope(p, mode === 'read' ? 'read' : 'write');
   const calls = await getObject('calls');
   requireObjectPermission(p, calls, mode);
