@@ -8,9 +8,6 @@ import { useIsMobile } from '../lib/use-mobile';
 import { useLockPageScroll } from '../lib/pin-editor';
 import { useApp } from '../lib/app-context';
 import { api, can, getSchema, type CrmRecord, type ObjectDef, type SearchResult } from '../lib/api';
-import { CallIcon } from './CallIcon';
-import { primaryValue } from '../lib/multi-values';
-import { displayPhone } from '../lib/phone-display';
 import { HomeIcon, formatValue, nameProperties, objectIcon, recordName } from '../lib/display';
 import { ACCOUNT_SECTIONS, SETTINGS_PAGES, flatNavLinks, scrollToSection, settingsAllowed } from '../lib/nav';
 import { ViewIcon } from '../lib/lucide-icons';
@@ -345,19 +342,14 @@ export function SearchPalette({ onClose }: { onClose: () => void }) {
                 {result.results.map((r) => {
                   const i = ++rowIndex;
                   const detail = recordDetail(object, schema, r);
-                  // its number, when the second line shows it
-                  const phone = primaryValue(r.properties.phone);
                   return (
-                    <div key={r.id} className="palette-record">
-                    <button className={`palette-row${i === active ? ' palette-active' : ''}`} onMouseMove={() => setActive(i)} onClick={() => go(`/objects/${object}/${r.id}`)}>
+                    <button key={r.id} className={`palette-row${i === active ? ' palette-active' : ''}`} onMouseMove={() => setActive(i)} onClick={() => go(`/objects/${object}/${r.id}`)}>
                       <Icon size={16} strokeWidth={1.75} />
                       <span className="palette-row-text">
                         <span className="palette-row-label">{recordName(r)}</span>
                         {detail && <span className="palette-row-detail">{detail}</span>}
                       </span>
                     </button>
-                    {phone && detail.includes(displayPhone(phone)) && <CallIcon value={phone} object={object} id={r.id} onCall={onClose} />}
-                    </div>
                   );
                 })}
                 {result.total > result.results.length && (() => {

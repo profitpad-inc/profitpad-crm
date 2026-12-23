@@ -61,6 +61,8 @@ const MAX_CHARS = 1600;
 const COUNT_FROM = 1400;
 // how far the conversation moves to show the times (px)
 const TIME_PULL = 72;
+// they move a quarter as far as the fingers; sms-thread.css has the same for trackpads
+const PULL_RATIO = 1 / 4;
 // a pause this long gets a new time heading
 const GAP_MS = 60 * 60_000;
 
@@ -677,7 +679,7 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
         e.preventDefault();
         el.scrollTop += e.deltaY;
       }
-      show(pull + e.deltaX / 2, true);
+      show(pull + e.deltaX * PULL_RATIO, true);
       clearTimeout(timer);
       timer = setTimeout(() => show(0, false), 600);
     };
@@ -717,7 +719,7 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
         if (left < (byBrowser ? 24 : 8) || (!byBrowser && left < Math.abs(t.clientY - f.y0))) return;
         f.zero = t.clientX;
       }
-      show((f.zero - t.clientX) / 2, true); // half as far as the finger
+      show((f.zero - t.clientX) * PULL_RATIO, true);
       if (byBrowser) return;
       el.scrollTop -= down;
       f.speed = f.speed * 0.6 - (down / ms) * 0.4;

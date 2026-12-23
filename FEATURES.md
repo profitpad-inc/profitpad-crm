@@ -113,7 +113,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 ## Phone calls
 
 - Call contacts and companies from their page, or any US or Canada number from the sidebar, through your own Twilio account
-- On computers, a call icon beside every phone number: tables, lists, records, calls and texts, form answers and search
+- On computers, a call icon beside phone numbers on records and form answers, and in tables while you point at the number
 - Talk in the browser (mute, keypad, notes during the call) or on your own phone, each person's choice
 - Incoming calls ring the contact's owner, then a group, in the CRM and on their own phones
 - Phone menus (press 1 for sales), menus inside menus, business hours and an after-hours choice

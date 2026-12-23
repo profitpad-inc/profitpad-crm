@@ -1755,7 +1755,7 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
         <div className="prop-value">{objectByName.get(record.properties[p.api_name] as string)?.label_plural ?? (record.properties[p.api_name] as string)}</div>
       ) : (
         <div className="prop-value">{isNumberText(schema.api_name, p.api_name) && record.properties[p.api_name]
-          ? <MaybePhone value={record.properties[p.api_name]} object={schema.api_name} id={record.id} />
+          ? displayPhone(String(record.properties[p.api_name]))
           : propValue(p, record.properties[p.api_name], record.properties)}</div>
       )}
       {editing === p.api_name && JSON.stringify(record.properties[p.api_name] ?? null) !== startValue.current && (
@@ -3744,7 +3744,7 @@ function ActivityExpanded({ object, id, initial, page, onPageAssociationChanged,
           <dt>{f.label}</dt>
           <dd>{empty(p[f.api_name]) ? <EmptyValue />
             : f.api_name === 'routed_booking_page_id' && typeof p[f.api_name] === 'string' ? <BookingPageLink id={p[f.api_name] as string} />
-            : isNumberText(object, f.api_name) ? <MaybePhone value={p[f.api_name]} object={page.object} id={page.id} />
+            : isNumberText(object, f.api_name) ? displayPhone(String(p[f.api_name]))
             : displayValue(f, p[f.api_name])}</dd>
         </div>
       ))}

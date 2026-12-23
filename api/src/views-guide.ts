@@ -222,10 +222,11 @@ Topic design, "Side panels for adding and editing", says when and how.
   - Size: directly inside a SidePanel (not in a Stack or Card in it) it fills the panel under what is above it, and only its content scrolls: the best place for it, in a fill view. Anywhere else it is 560px tall; pass height, or style={{ flex: 1, minHeight: 360, height: 'auto' }} in a flex column of a fill view. Give it at least 320px of width and 360px of height. Never put it in a Card or a box with padding of its own: it draws its own frames.
   - hidden={true} keeps it but out of sight. Show and hide the Emails one with hidden instead of removing it, so an email being written survives a look at another tab. (Unsent texts are kept either way.)
   - onCounts={(c) => ...}: { emails, sms }, how many the record has, at first and whenever they change; for the count of the view's own Tabs. One RecordTabs on the page is enough for both, also while it is hidden.
-  - A contact's side panel with tabs of its own:
-    const [tab, setTab] = useState('about'); const [counts, setCounts] = useState({});
+  - A contact's side panel with tabs of its own. The open tab is kept in the address, so coming back from a record the viewer opened finds it (and the email that was open) again:
+    const { tab = 'about' } = useParams(); const [counts, setCounts] = useState({});
+    const close = () => setParams({ id: '', tab: '' });
     <SidePanel key={c.id} title={c.name} onClose={close} onOpenRecord={() => openRecord('contacts', c.id)}>
-      <Tabs look="record" value={tab} onChange={setTab} tabs={[{ key: 'about', label: 'Properties' }, { key: 'emails', label: 'Emails', count: counts.emails }, { key: 'sms', label: 'SMS', count: counts.sms }]} />
+      <Tabs look="record" value={tab} onChange={(tab) => setParams({ tab })} tabs={[{ key: 'about', label: 'Properties' }, { key: 'emails', label: 'Emails', count: counts.emails }, { key: 'sms', label: 'SMS', count: counts.sms }]} />
       {tab === 'about' && <PropertyList>...</PropertyList>}
       <RecordTabs object="contacts" id={c.id} tabs="emails" hidden={tab !== 'emails'} onCounts={setCounts} />
       {tab === 'sms' && <RecordTabs object="contacts" id={c.id} tabs="sms" />}

@@ -8,8 +8,9 @@ import './call-dock.css';
 // The phone to the right of a number on computers: a click calls it from the
 // CRM (lib/calling.tsx). Nothing where calling is not set up, for numbers the
 // CRM cannot call (outside the US and Canada) and for the CRM's own numbers.
-// Phones have none: there the number itself is the link.
-export function CallIcon({ value, object, id, hidden, onCall }: {
+// Phones have none: there the number itself is the link. In tables it shows
+// while the pointer is on the cell (call-dock.css).
+export function CallIcon({ value, object, id, hidden }: {
   // as stored (+18882345678ext9) or as shown (+1 888-234-5678 ext9)
   value: unknown;
   // the record the number is on, so the call is saved there
@@ -17,7 +18,6 @@ export function CallIcon({ value, object, id, hidden, onCall }: {
   id?: string;
   // health information: the number is not in the hint either
   hidden?: boolean;
-  onCall?: () => void;
 }) {
   const calling = useCalling();
   const mobile = useIsMobile();
@@ -29,7 +29,7 @@ export function CallIcon({ value, object, id, hidden, onCall }: {
   return (
     <button type="button" className="call-icon" aria-label={label} title={label} disabled={calling.dialing}
       onPointerDown={keep} onMouseDown={keep} onDoubleClick={keep} onKeyDown={keep}
-      onClick={(e) => { e.preventDefault(); e.stopPropagation(); onCall?.(); void calling.start({ to, ...(object && id ? { object, id } : {}) }); }}>
+      onClick={(e) => { e.preventDefault(); e.stopPropagation(); void calling.start({ to, ...(object && id ? { object, id } : {}) }); }}>
       <Phone size={13} strokeWidth={2} aria-hidden />
     </button>
   );

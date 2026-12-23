@@ -235,7 +235,7 @@ function TasksCard({ userId }: { userId: string }) {
         : !data ? <Loading />
           : data.rows.length === 0 ? (
             <EmptyState compact title="No open tasks" action={<Link to="/objects/tasks?create=1" className="btn small">Create task</Link>}>
-              Tasks assigned to you show here, the soonest due first.
+              Tasks assigned to you show here.
             </EmptyState>
           ) : (
             <ul className="home-list">
@@ -331,7 +331,7 @@ function DealsCard({ userId }: { userId: string }) {
         : !data ? <Loading />
           : data.rows.length === 0 ? (
             <EmptyState compact title="No open deals" action={<Link to="/objects/deals?create=1" className="btn small">Create deal</Link>}>
-              Deals you own that are not yet won or lost show here, by stage.
+              Deals you own that are not yet won or lost show here.
             </EmptyState>
           ) : (
             <div className="home-stages">

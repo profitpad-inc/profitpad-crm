@@ -576,8 +576,10 @@ function trackPreviews(on: boolean) {
   if (on && !previewTimer) {
     window.addEventListener('scroll', schedulePreviews, { capture: true, passive: true });
     window.addEventListener('resize', schedulePreviews);
-    // menus opening and layout changes move nothing that fires an event
-    previewTimer = setInterval(schedulePreviews, 250);
+    // menus opening and layout changes move nothing that fires an event. Measured
+    // here, not in an animation frame: a frame still hidden (a view that is
+    // loading) gets none, and the boxes would wait for the first repaint
+    previewTimer = setInterval(measurePreviews, 250);
   } else if (!on && previewTimer) {
     window.removeEventListener('scroll', schedulePreviews, { capture: true });
     window.removeEventListener('resize', schedulePreviews);
@@ -659,7 +661,7 @@ export function RecordTabs({ object, id, tabs = ['emails', 'sms'], height, hidde
   useEffect(() => {
     post({ type: 'pcrm:preview', id: box, content: id ? { record: { object, id: String(id), tabs: names.split(',') as RecordTab[] } } : null });
     lastBoxes = '';
-    schedulePreviews();
+    measurePreviews();
   }, [box, object, id, names]);
   // before the browser paints, so switching tabs does not flash the last one
   useLayoutEffect(() => { measurePreviews(); }, [hidden]);

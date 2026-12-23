@@ -43,9 +43,14 @@
 .call-icon:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
 .call-icon:disabled { opacity: 0.5; cursor: default; }
 .with-call { white-space: nowrap; }
-.palette-record { position: relative; }
-.palette-record:has(> .call-icon) > .palette-row { padding-right: 48px; }
-.palette-record > .call-icon { position: absolute; right: 12px; top: 50%; translate: 0 -50%; width: 28px; height: 28px; margin: 0; }
+/* tables: only while the pointer is on the cell, like the pencil; its room is
+   kept, so nothing moves. Touch screens cannot point, so there it stays */
+@media (hover: hover) {
+  td .call-icon { visibility: hidden; }
+  td:hover .call-icon, td .call-icon:focus-visible { visibility: visible; }
+  /* the Phone property on a record page is a table too, but not a list of records */
+  .mv-table td .call-icon { visibility: visible; }
+}
 /* the record header, where links are lines of their own */
 .record-subtitle .with-call { display: flex; align-items: center; }
 .record-subtitle .with-call .contact-link { min-width: 0; }
