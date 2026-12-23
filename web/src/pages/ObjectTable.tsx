@@ -45,7 +45,7 @@ const MAX_WIDTH = 1000;
 // created another way (uploads, a parent record, an associated activity, the user form)
 const NO_IMPORT = ['files', 'lines', 'comments', 'users'];
 // objects built through the MCP rather than a builder: their list says so
-const MCP_KINDS: McpKind[] = ['landing_pages', 'views', 'email_templates', 'document_templates'];
+const MCP_KINDS: McpKind[] = ['landing_pages', 'views', 'email_templates', 'document_templates', 'automations'];
 // phone cards: the name is the card's title, then at most this many of the view's other columns
 const CARD_FIELDS = 5;
 // already in the card's title

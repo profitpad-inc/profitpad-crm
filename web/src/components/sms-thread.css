@@ -1,7 +1,8 @@
 /* The SMS tab on a contact (SmsThread.tsx), drawn like a phone's messages app.
-   The blue is a shade darker than Apple's so white words keep 4.5 to 1. */
+   Sent texts are in the CRM's own colour, dark enough for white words
+   (lib/theme.ts). */
 .sms-thread {
-  --sms-out: #0071e3;
+  --sms-out: var(--primary-fill);
   --sms-in: #e9e9eb;
   display: flex; flex-direction: column; overflow: hidden;
   height: clamp(340px, calc(100dvh - 260px), 760px);

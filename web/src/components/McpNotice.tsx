@@ -73,7 +73,7 @@ function McpExplainer({ kind, onClose }: { kind: McpKind; onClose: () => void })
       <section>
         <h3>Why we built it this way</h3>
         <ul>
-          <li>Instead of a drag-and-drop builder for templates, pages and views, you build them with AI.</li>
+          <li>Instead of a drag-and-drop builder for templates, pages, views and automations, you build them with AI.</li>
           <li>Builders are clunky, annoying to use and restrictive, and they only do what their buttons allow.</li>
           <li>With the MCP you get unlimited customization in any style you want, and you just say what you want in plain English.</li>
         </ul>

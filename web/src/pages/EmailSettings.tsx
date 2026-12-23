@@ -146,11 +146,15 @@ export function EmailSettings() {
     return <SettingsPage title="Sending email" description={description}>{error ? <div className="error">{error}</div> : <TableSkeleton rows={4} />}</SettingsPage>;
   }
 
-  const dirty = draft.enabled !== state.enabled || draft.replies_enabled !== state.replies_enabled || FIELDS.some((f) => draft[f] !== (state[f] ?? ''))
+  // what sending still needs (the token has its own Save; the address counts as
+  // soon as it is typed). Until then the switch is off and cannot be used
+  const needs = [...(state.has_token ? [] : ['a server token']), ...(draft.from_address.trim() ? [] : ['a one-to-one from address'])];
+  const enabled = draft.enabled && needs.length === 0;
+  const dirty = enabled !== state.enabled || draft.replies_enabled !== state.replies_enabled || FIELDS.some((f) => draft[f] !== (state[f] ?? ''))
     || (['marketing', 'transactional'] as const).some((k) => footerToSave(state, k, draft[`${k}_footer`]) !== state[`${k}_footer`]);
   const set = (f: Field) => (e: { target: { value: string } }) => setDraft({ ...draft, [f]: e.target.value });
   const save = () => put({
-    enabled: draft.enabled,
+    enabled,
     replies_enabled: draft.replies_enabled,
     marketing_footer: footerToSave(state, 'marketing', draft.marketing_footer),
     transactional_footer: footerToSave(state, 'transactional', draft.transactional_footer),
@@ -214,8 +218,8 @@ export function EmailSettings() {
             )
           )}
         </SettingRow>
-        <SettingRow label="Send email" htmlFor="pm-enabled" hint={state.has_token ? 'Turn off to stop all email (campaigns wait) without removing the token.' : 'Add a token and a from address first.'}>
-          <label className="toggle"><input id="pm-enabled" type="checkbox" role="switch" checked={draft.enabled} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} /> {draft.enabled ? 'On' : 'Off'}</label>
+        <SettingRow label="Send email" htmlFor="pm-enabled" hint={needs.length ? `First add ${needs.join(' and ')}.` : 'Turn off to stop all email (campaigns wait) without removing the token.'}>
+          <label className="toggle"><input id="pm-enabled" type="checkbox" role="switch" checked={enabled} disabled={busy || needs.length > 0} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} /> {enabled ? 'On' : 'Off'}</label>
         </SettingRow>
         <SettingRow label="Broadcast stream ID" htmlFor="pm-broadcast" hint="The stream campaigns use, as Postmark shows it. Set its unsubscribe handling to none: the CRM adds its own link.">
           <input id="pm-broadcast" value={draft.broadcast_stream} onChange={set('broadcast_stream')} />

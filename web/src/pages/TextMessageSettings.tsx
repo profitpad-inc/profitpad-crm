@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { displayPhone } from '../lib/phone-display';
@@ -6,6 +6,8 @@ import { useDirty } from '../lib/use-dirty';
 import { SANDBOX_LOCKED, useSandbox } from '../lib/sandbox';
 import { confirmDialog } from '../components/confirm';
 import { SetupSteps, type SetupStep } from '../components/SetupSteps';
+import type { PhoneResult } from '../components/PhoneInput';
+import { APP_PHONE } from '../components/ui';
 import { CopyField, SaveBar, SavedSecret, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
 
 // Settings > Text messages (api/src/sms/settings.ts): the Twilio account texts
@@ -36,6 +38,41 @@ const draftOf = (s: State): Draft => ({
   enabled: s.enabled, account_sid: s.account_sid ?? '', from_number: s.from_number ? displayPhone(s.from_number) : '', messaging_service_sid: s.messaging_service_sid ?? '', token: ''
 });
 const EMPTY: Draft = { enabled: false, account_sid: '', from_number: '', messaging_service_sid: '', token: '' };
+
+// Checks the number while it is typed, a moment after each key, with the same
+// check the API makes when it is saved. A number that is only unfinished is
+// not called wrong until the box is left.
+type NumberCheck = { number: string; problem: string | null; unfinished: boolean; display: string | null };
+function useNumberCheck(number: string, saved: string) {
+  const [result, setResult] = useState<NumberCheck | null>(null);
+  const [left, setLeft] = useState(false);
+  const typed = number.trim();
+  const same = typed === saved;
+  useEffect(() => {
+    if (!typed || same) return;
+    let live = true;
+    const t = setTimeout(() => {
+      APP_PHONE.check(typed).then((res) => { if (live) setResult(numberProblem(typed, res)); })
+        .catch(() => {}); // offline or refused: saving checks it again
+    }, 250);
+    return () => { live = false; clearTimeout(t); };
+  }, [typed, same]);
+  const current = typed && !same && result?.number === typed ? result : null;
+  return {
+    wrong: !!current?.problem,
+    shown: current?.problem && (left || !current.unfinished) ? current.problem : null,
+    display: current?.display ?? null,
+    onFocus: () => setLeft(false),
+    onBlur: () => setLeft(true)
+  };
+}
+function numberProblem(number: string, res: PhoneResult): NumberCheck {
+  const digits = number.replace(/\D/g, '');
+  const unfinished = !res.valid && digits.length < (/^\+?\s*1/.test(number) ? 11 : 10);
+  const problem = !res.valid ? `Not a valid phone number${res.reason ? ` (${res.reason})` : ''}.`
+    : res.region !== 'US' && res.region !== 'CA' ? 'Enter a US or Canada number.' : null;
+  return { number, problem, unfinished, display: problem ? null : res.display };
+}
 
 export function TextMessageSettings() {
   const { toast } = useApp();
@@ -87,12 +124,28 @@ export function TextMessageSettings() {
     }
   }
 
+  const number = useNumberCheck(draft.from_number, state?.from_number ? displayPhone(state.from_number) : '');
+  // a checked number is shown formatted once the box is left, not under the cursor
+  const inNumber = useRef(false);
+  useEffect(() => {
+    if (!inNumber.current && number.display && number.display !== draft.from_number) setDraft((d) => ({ ...d, from_number: number.display! }));
+  }, [number.display, draft.from_number]);
+
+  // what texting still needs, counting what is typed but not saved yet, so it
+  // can all be saved at once. Until then the switch is off and cannot be used
+  const needs = !state ? [] : [
+    ...(draft.account_sid.trim() ? [] : ['the Account SID']),
+    ...(draft.token.trim() || (state.has_token && !state.token_unreadable) ? [] : ['the Auth Token']),
+    ...(number.wrong ? ['a valid phone number'] : draft.from_number.trim() || draft.messaging_service_sid.trim() ? [] : ['the phone number'])
+  ];
+  const enabled = draft.enabled && needs.length === 0;
+
   function save() {
     if (!state) return;
     const was = draftOf(state);
     const orNull = (v: string) => v.trim() || null;
     void put({
-      ...(draft.enabled !== was.enabled ? { enabled: draft.enabled } : {}),
+      ...(enabled !== was.enabled ? { enabled } : {}),
       ...(draft.account_sid !== was.account_sid ? { account_sid: orNull(draft.account_sid) } : {}),
       ...(draft.token.trim() ? { auth_token: draft.token.trim() } : {}),
       ...(draft.from_number !== was.from_number ? { from_number: orNull(draft.from_number) } : {}),
@@ -142,9 +195,9 @@ export function TextMessageSettings() {
       {locked ? <div className="callout">{SANDBOX_LOCKED}</div> : <TextSetup state={state} />}
       <SettingsSection title="Texting">
         <SettingRow label="Send and receive texts" htmlFor="sms-enabled"
-          hint={state.ready ? undefined : state.missing.length ? `Still needed: ${state.missing.join(', ')}.` : undefined}>
+          hint={needs.length ? `First add ${listOf(needs)} below.` : undefined}>
           <label className="toggle">
-            <input id="sms-enabled" type="checkbox" role="switch" checked={draft.enabled} disabled={locked || busy} onChange={(e) => set({ enabled: e.target.checked })} /> {draft.enabled ? 'On' : 'Off'}
+            <input id="sms-enabled" type="checkbox" role="switch" checked={enabled} disabled={locked || busy || needs.length > 0} onChange={(e) => set({ enabled: e.target.checked })} /> {enabled ? 'On' : 'Off'}
           </label>
         </SettingRow>
       </SettingsSection>
@@ -169,7 +222,16 @@ export function TextMessageSettings() {
           )}
         </SettingRow>
         <SettingRow label="Phone number" htmlFor="sms-from" hint="The US or Canada number on this Twilio account that texts come from.">
-          <input id="sms-from" type="tel" value={draft.from_number} disabled={locked || busy} maxLength={40} placeholder="+1 555-555-5555" onChange={(e) => set({ from_number: e.target.value })} />
+          <input id="sms-from" type="tel" value={draft.from_number} disabled={locked || busy} maxLength={40} placeholder="+1 555-555-5555"
+            aria-invalid={number.shown ? true : undefined} aria-describedby={number.shown ? 'sms-from-error' : undefined}
+            onFocus={() => { inNumber.current = true; number.onFocus(); }}
+            onBlur={() => {
+              inNumber.current = false;
+              number.onBlur();
+              if (number.display) set({ from_number: number.display });
+            }}
+            onChange={(e) => set({ from_number: e.target.value })} />
+          {number.shown && <div id="sms-from-error" className="field-error" role="alert">{number.shown}</div>}
         </SettingRow>
         <SettingRow label="Messaging Service SID" htmlFor="sms-service" hint="Optional. Starts with MG. Texts then go out through that Messaging Service.">
           <input id="sms-service" value={draft.messaging_service_sid} disabled={locked || busy} maxLength={64} spellCheck={false} placeholder="MG…" onChange={(e) => set({ messaging_service_sid: e.target.value })} />
@@ -187,12 +249,13 @@ export function TextMessageSettings() {
 
       <SaveBar dirty={dirty} error={error}>
         <button className="btn" disabled={!dirty || busy} onClick={() => { setDraft(draftOf(state)); setReplacing(false); setError(null); }}>Discard</button>
-        <button className="btn primary" disabled={!dirty || busy || locked} onClick={save}>{busy ? 'Saving…' : 'Save'}</button>
+        <button className="btn primary" disabled={!dirty || busy || locked || number.wrong} onClick={save}>{busy ? 'Saving…' : 'Save'}</button>
       </SaveBar>
     </SettingsPage>
   );
 }
 
+const listOf = (l: string[]) => (l.length < 2 ? l.join('') : `${l.slice(0, -1).join(', ')} and ${l[l.length - 1]}`);
 const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 
 // The checklist at the top, until everything but the US registration is done.
@@ -210,7 +273,7 @@ function TextSetup({ state: s }: { state: State }) {
       done: !!s.from_number || !!s.messaging_service_sid, label: 'Phone number', target: 'sms-from',
       hint: s.from_number ? displayPhone(s.from_number) : s.messaging_service_sid ? 'Texts go out through the Messaging Service.' : 'Buy a US or Canada number with SMS in Twilio, then enter it below.'
     },
-    { done: s.enabled, label: 'Texting turned on', target: 'sms-enabled', hint: s.enabled ? 'On.' : 'The Send and receive texts switch, then Save.' },
+    { done: s.enabled, label: 'Texting turned on', target: 'sms-enabled', hint: s.enabled ? 'On.' : 'After the account and number: the Send and receive texts switch, then Save.' },
     { done: s.inbound === 'ok', label: 'Incoming texts connected', target: 'sms-inbound', hint: inboundHint(s, account) },
     { done: !!s.last_delivered_at && !!s.last_received_at, label: 'Tested both ways', target: 'sms-inbound', hint: testHint(s) },
     { done: s.us_registration === 'verified', label: 'US registration (A2P 10DLC)', target: 'sms-service', tag: 'US numbers only', hint: registrationHint(s) }
