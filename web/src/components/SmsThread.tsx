@@ -524,6 +524,29 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
       by.forEach((e) => el.removeEventListener(e, moved));
     };
   }, [loaded, settle]);
+  // A finger swiped down from the conversation onto the message box puts the
+  // keyboard away, as in Messages. There it follows the finger; a page can only
+  // close it, so it goes as soon as the finger is over the box.
+  useEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    let last = 0;
+    const start = (e: TouchEvent) => { last = e.touches[0]!.clientY; };
+    const move = (e: TouchEvent) => {
+      const y = e.touches[0]!.clientY;
+      const down = y > last;
+      last = y;
+      const at = document.activeElement;
+      if (down && e.touches.length === 1 && y >= el.getBoundingClientRect().bottom && at instanceof HTMLElement
+        && at.matches('textarea, input') && el.parentElement?.contains(at)) at.blur();
+    };
+    el.addEventListener('touchstart', start, { passive: true });
+    el.addEventListener('touchmove', move, { passive: true });
+    return () => {
+      el.removeEventListener('touchstart', start);
+      el.removeEventListener('touchmove', move);
+    };
+  }, [loaded]);
   // leaving the tab: remember the place, unless it was the end
   useLayoutEffect(() => {
     const el = box.current;

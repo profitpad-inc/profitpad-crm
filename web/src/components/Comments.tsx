@@ -38,8 +38,12 @@ const ago = (iso: string) => {
 const full = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const authorName = (c: Comment) => c.author?.name ?? (c.created_by.startsWith('api:') ? 'API key' : 'Someone');
 
-export function Comments({ object, id, readOnly = false, onCount, highlight, heading = true }: {
+export function Comments({ object, id, postTo, refresh, readOnly = false, onCount, highlight, heading = true }: {
   object: string; id: string; readOnly?: boolean;
+  // the record a new comment goes on, when not this one (an email thread's newest email)
+  postTo?: string;
+  // loads them again when it changes
+  refresh?: string;
   // false in a Comments tab, whose label already says it
   heading?: boolean;
   // called with the number of comments after each load and change
@@ -70,7 +74,7 @@ export function Comments({ object, id, readOnly = false, onCount, highlight, hea
         else setError((err as Error).message);
       });
     return () => { cancelled = true; };
-  }, [object, id, version]);
+  }, [object, id, version, refresh]);
 
   useEffect(() => {
     if (!highlight || !list?.some((c) => c.id === highlight)) return;
@@ -111,7 +115,7 @@ export function Comments({ object, id, readOnly = false, onCount, highlight, hea
           ))}
         </ul>
       )}
-      {list && !readOnly && <CommentBox object={object} id={id} onPosted={(c) => change([...list, c])} />}
+      {list && !readOnly && <CommentBox object={object} id={postTo ?? id} onPosted={(c) => change([...list, c])} />}
       {list && list.length === 0 && readOnly && <div className="muted small">No comments</div>}
     </div>
   );

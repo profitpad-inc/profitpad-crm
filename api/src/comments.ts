@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { pool, quoteIdent, withTx } from './db.js';
 import { badRequest, forbidden, notFound } from './errors.js';
-import { requireObjectPermission, requireScope, type Principal } from './auth.js';
+import { recordFilter, requireObjectPermission, requireScope, type Principal } from './auth.js';
 import { getObject, type ObjectDef } from './registry.js';
 import { batchReadRecords, createRecord, getRecord, mentionGrant, updateRecord } from './records.js';
 import { isAdmin } from './routes/ui.js';
@@ -88,6 +88,20 @@ async function readableTarget(p: Principal, obj: ObjectDef, id: string): Promise
   return { id: r.id, viaMention: r.via_mention === true };
 }
 
+// The emails of an email's thread (thread_id: the thread's first email) that
+// the caller can read, itself included.
+async function threadEmails(p: Principal, emails: ObjectDef, id: string): Promise<string[]> {
+  const params: unknown[] = [id];
+  const access = recordFilter(p, emails, params);
+  const { rows } = await pool.query(
+    `with th as (select coalesce(nullif(thread_id, ''), pc_0031_id) as id from crm.pc_0031 where pc_0031_id = $1)
+     select t.pc_0031_id as id from crm.pc_0031 t
+     where (t.pc_0031_id = (select id from th) or t.thread_id = (select id from th)) and t.record_status = 'active' and ${access}`,
+    params
+  );
+  return [...new Set([id, ...rows.map((r) => r.id as string)])];
+}
+
 // Reading comments needs read on comments, unless the record they are on was
 // opened by an @mention of the caller.
 async function requireCommentRead(p: Principal, viaMention: boolean) {
@@ -133,14 +147,15 @@ async function reload(p: Principal, id: string) {
 
 // ---- shared with the MCP server ----------------------------------------------------
 
-// The record's comments, oldest first.
+// The record's comments, oldest first. An email's are its whole thread's: the
+// ones on any email of the thread the caller can read.
 export async function listComments(p: Principal, object: string, recordId: string) {
   const obj = await targetObject(object);
   const { id, viaMention } = await readableTarget(p, obj, recordId);
   await requireCommentRead(p, viaMention);
   const { rows } = await pool.query<CommentRow>(
-    `${SELECT} and a.other_object_type_id = $1 and a.other_record_id = $2 order by c.created_at, c.pc_0034_id`,
-    [obj.object_type_id, id]
+    `${SELECT} and a.other_object_type_id = $1 and a.other_record_id = any ($2) order by c.created_at, c.pc_0034_id`,
+    [obj.object_type_id, obj.api_name === 'emails' && !viaMention ? await threadEmails(p, obj, id) : [id]]
   );
   return rows.map((c) => commentOut(c, p));
 }

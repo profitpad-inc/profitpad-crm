@@ -1864,7 +1864,8 @@ function emailSnippet(body: unknown): string {
   if (typeof body !== 'string' || !body.trim()) return '';
   const text = /<[a-z][\s\S]*>/i.test(body) ? plain(readEmailHtml(body).trimmed) : plain(trimEmailText(body).trimmed);
   // the stream sends a flattened excerpt, one line: cut at the reply header wherever it falls
-  const at = text.search(/\s(?:On\s[^]{4,200}?\swrote:|-{2,}\s*Original Message|From:\s[^]{1,200}?\sSent:)/i);
+  // ("On" with a capital and a date after it: "is on its way. On Tue, Dec 22 ... wrote:" is cut at the second)
+  const at = text.search(/\s(?:On\s(?=[^]{0,40}?\d)[^]{4,200}?\s[Ww]rote:|-{2,}\s*(?:Original Message|ORIGINAL MESSAGE)|From:\s[^]{1,200}?\sSent:)/);
   return at > 0 ? text.slice(0, at).trim() : text;
 }
 
@@ -2181,26 +2182,9 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
     .sort((x, y) => y.at.localeCompare(x.at));
 
   // Email threads: emails sharing thread_id (the id of the thread's first
-  // email, which has none of its own). The Emails tab groups them (or lists
-  // them, the viewer's choice, kept in localStorage); elsewhere each email
+  // email, which has none of its own). The Emails tab groups them; elsewhere each email
   // says how many its thread has here (the server counts each loaded thread).
   const threadSizes = new Map(Object.entries(threadSizeMap));
-  const [emailView, setEmailViewState] = useState<'threads' | 'list'>(() => {
-    try {
-      return localStorage.getItem('pc.emails.view') === 'list' ? 'list' : 'threads';
-    } catch {
-      return 'threads';
-    }
-  });
-  const setEmailView = (v: 'threads' | 'list') => {
-    setEmailViewState(v);
-    try {
-      localStorage.setItem('pc.emails.view', v);
-    } catch {
-      // private window: the choice lasts for this page only
-    }
-  };
-  const grouped = tab === 'emails' && emailView === 'threads';
   // Clicking an email or a thread goes into it, like the Gmail app: its own
   // screen (EmailScreen) in place of the Emails tab's list, in the URL as an
   // opened activity (?pc_0031=), with its own history entry, so the browser's
@@ -2229,7 +2213,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
     scrollerOf(stream.current).scrollTop = emailScreen ? 0 : listScroll.current;
   }, [emailScreen]);
   const threadGroups = (() => {
-    if (!grouped) return [];
+    if (tab !== 'emails') return [];
     const map = new Map<string, typeof items>();
     for (const x of items) {
       const k = threadOf(x.record);
@@ -2424,9 +2408,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
     page: { object, id },
     openedId: opened?.object === 'emails' ? opened.id : null,
     onChanged: changed,
-    onCopyLink: (rid) => void copyLink('emails', rid),
-    highlightComment: params.get('comment'),
-    onCommentCount: (rid, n) => setCommentCounts((m) => ({ ...m, [`emails-${rid}`]: n }))
+    onCopyLink: (rid) => void copyLink('emails', rid)
   };
 
   // texts in a row are one conversation, drawn as on the SMS tab. One opened
@@ -2543,12 +2525,6 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
       return (
         <EmailRow key={key} id={`activity-${key}`} avatar={from} userId={item.from_user_id} from={from} subject={title} snippet={body}
           direction={p.direction} at={at} unread={isUnread(item)} attachments={item.attachments} comments={commentCounts[key] ?? 0} onOpen={toggle}>
-          {!grouped && (threadSizes.get(threadOf(r)) ?? 0) > 1 && (
-            <button type="button" className="email-thread-tag" title="Show the whole thread"
-              onClick={(e) => { e.stopPropagation(); toggle(); }}>
-              <Mails size={12} strokeWidth={1.75} aria-hidden /> Thread ({threadSizes.get(threadOf(r))})
-            </button>
-          )}
           {EMAIL_SEND_STATES.includes(String(p.status)) && <EmailSendState emailId={r.id} status={String(p.status)} scheduledAt={p.scheduled_at as string | null} onChanged={changed} />}
           <EmailTracking p={p} />
         </EmailRow>
@@ -2592,7 +2568,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
               </span>
             ) : (
               <span className="activity-kind push-right">
-                {o === 'emails' && !grouped && (threadSizes.get(threadOf(r)) ?? 0) > 1 && (
+                {o === 'emails' && (threadSizes.get(threadOf(r)) ?? 0) > 1 && (
                   <button type="button" className="email-thread-tag" title="Show the whole thread"
                     onClick={(e) => { e.stopPropagation(); toggle(); }}>
                     <Mails size={12} strokeWidth={1.75} aria-hidden /> Thread ({threadSizes.get(threadOf(r))})
@@ -2679,7 +2655,8 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
       ) : emailScreen ? (
         openedEmail ? (
           <EmailScreen key={threadOf(openedEmail.record)} threadId={threadOf(openedEmail.record)} opened={openedEmail} loaded={feedItems.filter((x) => x.object === 'emails' && threadOf(x.record) === threadOf(openedEmail.record))}
-            refresh={`${liveStamp}-${reloadKey}`} onBack={closeEmail} onRead={markRead} cards={threadCards} onReply={composing ? null : onReply} />
+            refresh={`${liveStamp}-${reloadKey}`} onBack={closeEmail} onRead={markRead} cards={threadCards} highlightComment={params.get('comment')}
+            onComments={(ids, n) => setCommentCounts((m) => ({ ...m, ...Object.fromEntries(ids.map((x, i) => [`emails-${x}`, i === 0 ? n : 0])) }))} onReply={composing ? null : onReply} />
         ) : (
           <div className="email-screen">
             <div className="email-screen-bar"><button type="button" className="email-screen-back" onClick={closeEmail} aria-label="Back to emails" title="Back to emails"><ChevronLeft size={20} /></button></div>
@@ -2706,12 +2683,6 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
                 <option value="365">Last 12 months</option>
               </Select>
               {filtered && <button className="btn small" onClick={clearFilters}>Clear</button>}
-              {tab === 'emails' && (
-                <div className="segmented" role="group" aria-label="Show emails">
-                  <button type="button" aria-pressed={emailView === 'threads'} onClick={() => setEmailView('threads')}>Threads</button>
-                  <button type="button" aria-pressed={emailView === 'list'} onClick={() => setEmailView('list')}>List</button>
-                </div>
-              )}
               {createButton}
             </div>
           )}
@@ -2743,13 +2714,11 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
           {/* the Emails tab is an inbox like Gmail's: no day headings, each row says its day */}
           {tab === 'emails' ? items.length > 0 && (
             <div className="mail-list">
-              {grouped
-                ? threadGroups.map((g) => (g.rows.length === 1 && (threadSizes.get(g.thread) ?? 0) <= 1
-                  ? renderItem(g.rows[0]!)
-                  : <EmailThreadRow key={`thread-${g.thread}`} threadId={g.thread} rows={g.rows.map((x) => ({ ...x, unread: isUnread(x) }))} myId={me?.user?.id ?? null}
-                      comments={g.rows.reduce((n, x) => n + (commentCounts[`emails-${x.record.id}`] ?? 0), 0)}
-                      onOpen={() => openEmail(g.rows[0]!)} onChanged={changed} />))
-                : items.map(renderItem)}
+              {threadGroups.map((g) => (g.rows.length === 1 && (threadSizes.get(g.thread) ?? 0) <= 1
+                ? renderItem(g.rows[0]!)
+                : <EmailThreadRow key={`thread-${g.thread}`} threadId={g.thread} rows={g.rows.map((x) => ({ ...x, unread: isUnread(x) }))} myId={me?.user?.id ?? null}
+                    comments={g.rows.reduce((n, x) => n + (commentCounts[`emails-${x.record.id}`] ?? 0), 0)}
+                    onOpen={() => openEmail(g.rows[0]!)} onChanged={changed} />))}
             </div>
           ) : byDay(items, (x) => x.at).map(({ day, rows }) => (
             <LedgerDay key={day} day={day}>
@@ -2934,8 +2903,6 @@ interface ThreadCardProps {
   openedId: string | null;
   onChanged: () => Promise<void>;
   onCopyLink: (id: string) => void;
-  highlightComment: string | null;
-  onCommentCount: (id: string, n: number) => void;
 }
 // Several emails of one thread, as one row of the Emails tab: who wrote, the
 // subject, the newest email's text and direction, and a count.
@@ -3026,8 +2993,10 @@ async function filesOf(emailId: string): Promise<{ files: NonNullable<ComposeSta
 // expanded, the others one line each. More than four: the first, an "N older
 // messages" bar, the last two. Every email of the thread the user may read
 // is here, also ones the list's search left out or that are associated with other records only.
-function EmailScreen({ threadId, opened, loaded, refresh, onBack, onRead, cards, onReply }: {
+function EmailScreen({ threadId, opened, loaded, refresh, onBack, onRead, cards, highlightComment, onComments, onReply }: {
   threadId: string; opened: ThreadRow; loaded: ThreadRow[]; refresh: string; onBack: () => void; onRead: (ids: string[]) => void; cards: ThreadCardProps;
+  // a comment to scroll to; onComments: how many the thread has, with its emails' ids
+  highlightComment: string | null; onComments: (ids: string[], n: number) => void;
   onReply: ((to: string[], start: ComposeStart) => void) | null;
 }) {
   const [thread, setThread] = useState<{ ignored: boolean; rows: ThreadRow[] } | null>(null);
@@ -3063,8 +3032,10 @@ function EmailScreen({ threadId, opened, loaded, refresh, onBack, onRead, cards,
     scrolled.current = true;
     if (!openedId || openedId === last || !rows.some((x) => x.record.id === openedId)) return;
     setUnfolded(true);
+    // (a link to a comment goes to the comment)
+    if (highlightComment) return;
     window.requestAnimationFrame(() => document.getElementById(`activity-emails-${openedId}`)?.scrollIntoView({ block: 'start' }));
-  }, [ready, openedId, last, rows]);
+  }, [ready, openedId, last, rows, highlightComment]);
   const flip = (set: React.Dispatch<React.SetStateAction<Set<string>>>, rid: string) =>
     set((s) => { const n = new Set(s); if (n.has(rid)) n.delete(rid); else n.add(rid); return n; });
 
@@ -3088,6 +3059,7 @@ function EmailScreen({ threadId, opened, loaded, refresh, onBack, onRead, cards,
   const folded = !unfolded && rows.length > 4;
   const shown: (ThreadRow | 'fold')[] = folded ? [rows[0]!, 'fold', ...rows.slice(-2)] : rows;
   return (
+    <>
     <div className="email-screen">
       <div className="email-screen-bar">
         <button type="button" className="email-screen-back" onClick={onBack} aria-label="Back to emails" title="Back to emails"><ChevronLeft size={20} /></button>
@@ -3117,6 +3089,14 @@ function EmailScreen({ threadId, opened, loaded, refresh, onBack, onRead, cards,
         </div>
       )}
     </div>
+    {/* one set of comments for the whole thread, after the reply being written; a new one goes on the newest email */}
+    {ready && (
+      <div className="email-thread-comments">
+        <Comments object="emails" id={rows[0]!.record.id} postTo={last} refresh={refresh} readOnly={opened.record.record_status === 'archived'}
+          highlight={highlightComment} onCount={(n) => onComments(rows.map((x) => x.record.id), n)} />
+      </div>
+    )}
+    </>
   );
 }
 
@@ -3181,8 +3161,8 @@ function EmailPeopleBox({ record: r, at }: { record: CrmRecord; at: string | nul
 // One email on an email's screen, a tile like the list's rows. Collapsed: avatar,
 // sender, date and a line of its text. Expanded: the sender line (a click collapses it), "to ... ⌄"
 // (its From, To, Cc and Date box), the body with the quote behind "•••",
-// then the email's comments and associations as anywhere else.
-function EmailCard({ record: r, at, userId, onReply, expanded, detailsOpen, onToggle, onDetails, page, openedId, onChanged, onCopyLink, highlightComment, onCommentCount }: {
+// then the email's associations as anywhere else (comments are the thread's).
+function EmailCard({ record: r, at, userId, onReply, expanded, detailsOpen, onToggle, onDetails, page, onChanged, onCopyLink }: {
   record: CrmRecord; at: string; userId?: string; onReply: (() => void) | null; expanded: boolean; detailsOpen: boolean; onToggle: () => void; onDetails: () => void;
 } & ThreadCardProps) {
   const p = r.properties;
@@ -3217,8 +3197,7 @@ function EmailCard({ record: r, at, userId, onReply, expanded, detailsOpen, onTo
         </span>
       )} />
       {EMAIL_SEND_STATES.includes(String(p.status)) && <EmailSendState emailId={r.id} status={String(p.status)} scheduledAt={p.scheduled_at as string | null} onChanged={onChanged} />}
-      <ActivityExpanded object="emails" id={r.id} initial={r} page={page} onPageAssociationChanged={onChanged}
-        onCommentCount={(n) => onCommentCount(r.id, n)} highlightComment={openedId === r.id ? highlightComment : null} card={{ details: box }} />
+      <ActivityExpanded object="emails" id={r.id} initial={r} page={page} onPageAssociationChanged={onChanged} card={{ details: box }} />
     </div>
   );
 }
@@ -3589,7 +3568,8 @@ function ActivityExpanded({ object, id, initial, page, onPageAssociationChanged,
       )}
       {object === 'emails' && !showAttachments && !restricted && <EmailFiles emailId={id} reloadKey={associationsKey} />}
       {!boxed && fieldList}
-      {COMMENT_TARGETS.includes(object) && (
+      {/* an email on its thread's screen: the comments are under the thread (EmailScreen) */}
+      {COMMENT_TARGETS.includes(object) && !card && (
         <Comments object={object} id={id} readOnly={record.record_status === 'archived'} onCount={onCommentCount} highlight={highlightComment} />
       )}
       {!restricted && (

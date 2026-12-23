@@ -75,6 +75,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Automatic logging of email exchanged with contacts, grouped into threads
 - The Emails tab looks like the Gmail app's inbox: sender avatar (a CRM user's profile photo), sender, subject and one line of text, the time or day, attachment names, the Incoming or Outgoing tag, and a blue dot and bold text until you open an incoming email (each user has their own)
 - Reply, Reply all and Forward from an email's screen: the reply goes out from the address the email came to, stays in the same conversation in Gmail and other mail apps, and carries the earlier email under it (can be turned off); a forward brings the attachments
+- Comments on an email are shared by its whole thread, in one place under it
 - Clicking an email opens it on its own screen, like the Gmail app: a back button, the subject, and the whole thread oldest to newest with the newest open, older messages folded, a "to ... ⌄" box with From, To, Cc and Date, and quoted replies hidden behind "•••"
 - Email signatures
 - Email templates

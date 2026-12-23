@@ -579,7 +579,7 @@ export function buildServer(p: Principal, icons: { src: string; mimeType: string
 
   server.registerTool('list_comments', {
     title: 'List comments',
-    description: 'The comments on a call, email, note, task, form submission, marketing event participation or object event occurrence, oldest first, with author and whether you may edit or delete each.',
+    description: 'The comments on a call, email, note, task, form submission, marketing event participation or object event occurrence, oldest first, with author and whether you may edit or delete each. For an email: the comments on its whole thread.',
     inputSchema: z.object({ object: commentTargetArg, id: z.string().describe('The record\'s id') }),
     annotations: { readOnlyHint: true }
   }, async ({ object, id }) => run(async () => {

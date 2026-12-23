@@ -67,6 +67,7 @@ export const RichTextEditor = forwardRef<RichTextHandle, {
     setMenu((old) => ({ from, to: $from.pos, items, active: old && old.from === from ? Math.min(old.active, items.length - 1) : 0, left: at.left, top: at.bottom + 4 }));
   }
 
+  const wantFocus = useRef(false);
   const editor = useEditor({
     extensions: [
       // TipTap 3's StarterKit brings underline and link itself; trailingNode
@@ -127,10 +128,19 @@ export const RichTextEditor = forwardRef<RichTextHandle, {
 
   useImperativeHandle(ref, () => ({
     setHTML: (html: string) => {
-      editor?.commands.setContent(html, { emitUpdate: true });
+      if (editor && !editor.isDestroyed) editor.commands.setContent(html, { emitUpdate: true });
     },
-    focus: () => editor?.commands.focus('end')
+    // not there yet, or just replaced by a new one (its commands throw then): focused once it is
+    focus: () => {
+      if (editor && !editor.isDestroyed) editor.commands.focus('end');
+      else wantFocus.current = true;
+    }
   }), [editor]);
+  useEffect(() => {
+    if (!wantFocus.current || !editor || editor.isDestroyed) return;
+    wantFocus.current = false;
+    editor.commands.focus('end');
+  }, [editor]);
 
   useEffect(() => () => setMenu(null), []);
 
