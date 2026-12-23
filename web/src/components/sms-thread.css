@@ -63,6 +63,17 @@
 .sms-scroll.pulling :is(.sms-row.out > *, .sms-time) { transition: none; }
 @media (prefers-reduced-motion: reduce) { .sms-row.out > *, .sms-time { transition: none; } }
 
+/* with a trackpad: a real scroll to the side, back to its start when the
+   fingers lift. What does not move for the times is moved along with it */
+.sms-lane { position: relative; }
+.sms-scroll.springs { overflow: auto; scroll-snap-type: x mandatory; scroll-padding-left: 18px; margin-bottom: -16px; padding-bottom: 30px; }
+.sms-scroll.springs .sms-lane { min-height: 100%; scroll-snap-align: none start; }
+.sms-scroll.springs .sms-lane::after { content: ''; position: absolute; top: 0; right: -90px; width: 1px; height: 1px; }
+.sms-scroll.springs :is(.sms-lane > :not(.sms-item), .sms-heading, .sms-row.in > :not(.sms-time)) { animation: sms-stay linear both; animation-timeline: scroll(nearest x); }
+@keyframes sms-stay { to { transform: translateX(72px); } }
+/* the bar for that scroll is under this */
+.sms-scroll.springs ~ :is(.sms-compose, .sms-note) { position: relative; background: var(--page-background); }
+
 /* browsers draw a small emoji wider than its place, so neighbours would overlap */
 .sms-emoji { font-size: 1.15em; line-height: 1; letter-spacing: 3px; }
 .sms-bubble.emoji .sms-emoji { font-size: inherit; letter-spacing: inherit; }
@@ -208,7 +219,7 @@ span.sms-image.sending { opacity: 0.75; }
   .sms-compact .record-page:has(.sms-tab) .record-identity h1 { display: block; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .sms-compact .record-page:has(.sms-tab) .record-middle { padding: 2px 10px max(8px, env(safe-area-inset-bottom)); }
   .sms-compact .record-page .activity.sms-tab > .tabs-scroll { margin-bottom: 6px; }
-  .sms-compact .sms-scroll > .empty-state { padding-block: 12px; }
+  .sms-compact .sms-lane > .empty-state { padding-block: 12px; }
 
   /* the keyboard is open: no tabs, and only the name, small, above the conversation */
   .sms-typing .record-page:has(.sms-tab) .record-left { padding: 0 10px; }

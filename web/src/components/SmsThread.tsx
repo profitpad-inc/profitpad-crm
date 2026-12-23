@@ -435,6 +435,11 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
   // Pulling the conversation to the left shows when each text was sent, as in
   // Messages: two fingers on a trackpad, one on a touch screen. It goes back
   // by itself.
+  // With a trackpad the times are out for as long as the fingers are down. A
+  // page is not told when they lift, but the browser's own scrolling knows: so
+  // the times are a real scroll to the side that springs back (scroll snap in
+  // the stylesheet), and what stays in place is moved along with it.
+  const springs = !touch && typeof CSS !== 'undefined' && CSS.supports('animation-timeline: scroll(nearest x)');
   const loaded = !!page;
   // the newest text stays in sight when the box gets shorter (the keyboard, pictures added)
   useEffect(() => {
@@ -455,9 +460,9 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
       el.style.setProperty('--pull', `${pull}px`);
     };
 
-    // Trackpad: sideways pulls and up and down scrolls, in one movement.
+    // A trackpad where the browser cannot do it (springs, below): sideways pulls and up and down scrolls, in one movement.
     const wheel = (e: WheelEvent) => {
-      if (e.ctrlKey || e.deltaMode !== 0) return; // zooming, or a mouse wheel in lines
+      if (springs || e.ctrlKey || e.deltaMode !== 0) return; // zooming, or a mouse wheel in lines
       const starts = e.deltaX > 0 && e.deltaX > Math.abs(e.deltaY) * 0.6;
       if (pull === 0 && !starts) return;
       // Stopped, or the browser may go forward or back a page; then the up and
@@ -540,7 +545,7 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
       el.removeEventListener('touchcancel', end);
       el.removeEventListener('pointercancel', taken);
     };
-  }, [loaded]);
+  }, [loaded, springs]);
 
   const [dropping, setDropping] = useState(false);
   function onDragOver(e: DragEvent) {
@@ -649,7 +654,8 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
   return (
     <section className={`sms-thread${dropping ? ' dropping' : ''}`} aria-label={`Text messages with ${first}`}
       onDragOver={onDragOver} onDrop={onDrop} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropping(false); }}>
-      <div className="sms-scroll" ref={box} onScroll={onScroll} role="log" aria-label="Messages" aria-live="polite" tabIndex={-1}>
+      <div className={`sms-scroll${springs ? ' springs' : ''}`} ref={box} onScroll={onScroll} role="log" aria-label="Messages" aria-live="polite" tabIndex={-1}>
+        <div className="sms-lane">
         {showOlderSpinner && <Loading label="Loading older messages" />}
         {olderError && <div className="sms-older-error"><span className="error">{olderError}</span> <button type="button" className="btn small" onClick={() => void loadOlder()}>Try again</button></div>}
         {/* a short thread cannot be scrolled up, so older texts need a button */}
@@ -719,6 +725,7 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
             </div>
           );
         })}
+        </div>
       </div>
       {error && <div className="error sms-note">{error}</div>}
       {why ? <div className="sms-note" role="note">{why}</div> : (

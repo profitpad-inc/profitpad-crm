@@ -184,6 +184,9 @@ export function TextMessageSettings() {
   if (!state) {
     return <SettingsPage title="Text messages" description={description}>{error ? <div className="error">{error}</div> : <TableSkeleton rows={4} />}</SettingsPage>;
   }
+  // straight to this account's page once its SID is in the box
+  const sid = draft.account_sid.trim();
+  const consoleUrl = /^AC[0-9a-f]{32}$/.test(sid) ? `https://1console.twilio.com/account/${sid}` : 'https://console.twilio.com';
   const tokenShown = state.has_token && !replacing;
   const connectWhy = locked ? SANDBOX_LOCKED : dirty ? 'Save your changes first.'
     : !state.account_sid || !state.has_token || !state.from_number ? 'Save the Account SID, Auth Token and phone number first.' : null;
@@ -202,7 +205,7 @@ export function TextMessageSettings() {
         </SettingRow>
       </SettingsSection>
 
-      <SettingsSection title="Twilio account" description={<>Copy the Account SID and Auth Token from the <a href="https://console.twilio.com" target="_blank" rel="noreferrer">Twilio Console</a>.</>}>
+      <SettingsSection title="Twilio account" description={<>Copy the Account SID and Auth Token from the <a href={consoleUrl} target="_blank" rel="noreferrer">Twilio Console</a>.</>}>
         <SettingRow label="Account SID" htmlFor="sms-sid" hint="Starts with AC.">
           <input id="sms-sid" value={draft.account_sid} disabled={locked || busy} maxLength={64} spellCheck={false} placeholder="AC…" onChange={(e) => set({ account_sid: e.target.value })} />
         </SettingRow>
