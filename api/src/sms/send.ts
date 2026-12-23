@@ -50,8 +50,13 @@ export function mediaOf(raw: unknown): StoredMedia[] {
   }
 }
 
-// Pictures that came in as HEIC or WebP are shown as JPEG (routes.ts)
-export const isConverted = (type: string): boolean => /^image\/(hei[cf](-sequence)?|webp)$/i.test(type.trim());
+// Pictures that came in as HEIC or WebP are shown as JPEG, and a phone's
+// voice notes play as MP3 (routes.ts). Null: shown as it came
+export function convertedType(type: string): 'image/jpeg' | 'audio/mpeg' | null {
+  const t = type.trim().toLowerCase();
+  if (/^image\/(hei[cf](-sequence)?|webp)$/.test(t)) return 'image/jpeg';
+  return /^audio\/(x-)?(amr(-[nw]b)?|3gpp2?)$/.test(t) ? 'audio/mpeg' : null;
+}
 
 const COLUMNS = `t.pc_0069_id as id, t.direction[1] as direction, t.body, t.status[1] as status, t.error, t.from_number, t.to_number,
   coalesce(t.sent_at, t.created_at) as sent_at, t.delivered_at, t.media, t.owner[1] as owner,
@@ -66,7 +71,7 @@ function messageOut(r: Record<string, unknown>): SmsMessage {
     sent_at: iso(r.sent_at)!, delivered_at: iso(r.delivered_at),
     // an incoming text's owner is the contact's owner, not who wrote it
     sender: outbound && r.owner ? { id: String(r.owner), name: (r.owner_name as string | null) ?? null } : null,
-    media: mediaOf(r.media).map((m, index) => ({ index, content_type: !m.file_id && isConverted(m.content_type) ? 'image/jpeg' : m.content_type, ...(m.file_id ? { file_id: m.file_id } : {}) }))
+    media: mediaOf(r.media).map((m, index) => ({ index, content_type: (!m.file_id && convertedType(m.content_type)) || m.content_type, ...(m.file_id ? { file_id: m.file_id } : {}) }))
   };
 }
 

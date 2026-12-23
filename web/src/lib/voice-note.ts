@@ -13,6 +13,8 @@ export interface Recording {
   // null: nothing was recorded
   stop: () => Promise<File | null>;
   cancel: () => void;
+  // how loud it is right now, 0 to 1
+  level: () => number;
 }
 
 // Asks for the microphone and starts. onEnd: the microphone went away.
@@ -25,7 +27,11 @@ export async function startRecording(onEnd: () => void): Promise<Recording> {
     throw new Error(name === 'NotAllowedError' ? 'The browser is not allowed to use the microphone. Allow it for this site, then try again.'
       : name === 'NotFoundError' ? 'No microphone was found.' : 'The microphone could not be started. Another app may be using it.');
   }
-  const release = () => stream.getTracks().forEach((t) => t.stop());
+  const meter = listen(stream);
+  const release = () => {
+    meter.close();
+    stream.getTracks().forEach((t) => t.stop());
+  };
   let recorder: MediaRecorder;
   const parts: Blob[] = [];
   let stopped: Promise<void>;
@@ -45,6 +51,7 @@ export async function startRecording(onEnd: () => void): Promise<Recording> {
     release();
   };
   return {
+    level: meter.level,
     cancel: () => void finish(),
     stop: async () => {
       await finish();
@@ -52,6 +59,30 @@ export async function startRecording(onEnd: () => void): Promise<Recording> {
       return blob.size ? toMp3(await blob.arrayBuffer()) : null;
     }
   };
+}
+
+// Only for drawing: without it the recording works all the same.
+function listen(stream: MediaStream): { level: () => number; close: () => void } {
+  try {
+    const context = new AudioContext();
+    const analyser = context.createAnalyser();
+    analyser.fftSize = 1024;
+    context.createMediaStreamSource(stream).connect(analyser);
+    void context.resume().catch(() => undefined);
+    const data = new Uint8Array(analyser.fftSize);
+    return {
+      level: () => {
+        analyser.getByteTimeDomainData(data);
+        let sum = 0;
+        for (const v of data) sum += ((v - 128) / 128) ** 2;
+        // speech is quiet as numbers go: drawn on a curve that shows it
+        return Math.min(1, Math.sqrt(Math.sqrt(sum / data.length)) * 1.6);
+      },
+      close: () => void context.close().catch(() => undefined)
+    };
+  } catch {
+    return { level: () => 0, close: () => undefined };
+  }
 }
 
 async function toMp3(recorded: ArrayBuffer): Promise<File | null> {

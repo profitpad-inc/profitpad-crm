@@ -4,10 +4,11 @@ import { pool, quoteIdent, withTx, type Db } from '../db.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
 import { recordFilter, type Principal } from '../auth.js';
 import { getObject, type ObjectDef } from '../registry.js';
-import { assertAccessible, createRecord } from '../records.js';
+import { assertAccessible, createRecord, visibleProperties } from '../records.js';
 import { fileSummaries, readFileBytesForJob } from '../files.js';
 import { cleanEmailHtml, htmlToText, MAX_BODY, tightParagraphs, withSignature } from './html.js';
 import { buildMime } from './mime.js';
+import { conversationOf, gmailThreadId, quoteHtml, replyHeaders, type Quoted, type ReplyMode } from './reply.js';
 import { domainOf, loadProviders, MailAuthError, MailSendError, sendMessage, type MailProvider, type OutgoingMessage } from './providers.js';
 import { resolveSender, userName } from './senders.js';
 import { isGmailTypo } from '../email-typo.js';
@@ -62,6 +63,12 @@ export interface SendInput {
   add_signature?: unknown;
   scheduled_at?: unknown;
   track?: unknown;
+  // the email it answers or forwards (reply.ts); quote false leaves the
+  // earlier email out of a reply; time_zone dates the quote
+  reply_to_email_id?: unknown;
+  reply_mode?: unknown;
+  quote?: unknown;
+  time_zone?: unknown;
 }
 
 export interface SendResult {
@@ -89,6 +96,21 @@ async function matchingContacts(db: Db, p: Principal, addresses: string[]): Prom
   return rows.map((r) => r.id as string);
 }
 
+// The email a reply or forward is about: one the sender may read, without
+// what their role hides.
+async function answered(p: Principal, id: unknown): Promise<{ id: string; thread_id: string | null } & Quoted> {
+  if (typeof id !== 'string' || !/^[0-9a-f]{10}$/.test(id)) throw badRequest('reply_to_email_id must be an email id', { property: 'reply_to_email_id' });
+  const emails = await getObject('emails');
+  await assertAccessible(pool, emails, p, [id]);
+  const { rows } = await pool.query(
+    `select pc_0031_id as id, thread_id, subject, body, from_address, to_addresses, cc_addresses, coalesce(sent_at, created_at) as at from crm.pc_0031 where pc_0031_id = $1`,
+    [id]
+  );
+  const visible = new Set(visibleProperties(emails, p).map((x) => x.api_name));
+  for (const k of ['subject', 'body', 'from_address', 'to_addresses', 'cc_addresses']) if (!visible.has(k)) rows[0][k] = null;
+  return rows[0];
+}
+
 // handingOver: called right before the email goes to the provider; an error
 // thrown before that sent nothing
 export async function createSend(p: Principal, b: SendInput, opts: { handingOver?: () => void } = {}): Promise<SendResult> {
@@ -103,6 +125,11 @@ export async function createSend(p: Principal, b: SendInput, opts: { handingOver
   // who sends it
   if (typeof b.sender !== 'string' || typeof b.from_address !== 'string') throw badRequest('choose a mailbox and a from address', { property: 'sender' });
   const sender = await resolveSender(p.userId, b.sender, b.from_address);
+
+  // what it answers or forwards
+  const answering = b.reply_to_email_id === undefined || b.reply_to_email_id === null ? null : await answered(p, b.reply_to_email_id);
+  if (b.reply_mode !== undefined && b.reply_mode !== 'reply' && b.reply_mode !== 'forward') throw badRequest('reply_mode must be reply or forward', { property: 'reply_mode' });
+  const mode: ReplyMode = b.reply_mode === 'forward' ? 'forward' : 'reply';
 
   // to whom
   const to = cleanAddresses(b.to, 'to');
@@ -120,11 +147,18 @@ export async function createSend(p: Principal, b: SendInput, opts: { handingOver
   if (typeof b.body_html !== 'string') throw badRequest('body_html must be text', { property: 'body_html' });
   if (b.body_html.length > MAX_BODY) throw badRequest('the email is too long', { property: 'body_html' });
   let html = cleanEmailHtml(b.body_html);
-  if (!htmlToText(html) && !/<img\b/i.test(html)) throw badRequest('write something in the email', { property: 'body_html' });
+  // (a forward may go with no words of its own)
+  if (!(answering && mode === 'forward') && !htmlToText(html) && !/<img\b/i.test(html)) throw badRequest('write something in the email', { property: 'body_html' });
   html = tightParagraphs(html);
   if (b.add_signature !== false) {
     const { signature } = await userName(pool, p.userId);
     html = withSignature(html, signature ? cleanEmailHtml(signature) : null);
+  }
+  if (answering && (mode === 'forward' || b.quote !== false)) {
+    const quoted = html + quoteHtml(answering, mode, typeof b.time_zone === 'string' ? b.time_zone : null);
+    if (quoted.length <= MAX_BODY) html = quoted;
+    else if (mode === 'forward') throw badRequest('this email is too long to forward', { property: 'body_html' });
+    // a reply too long with it goes without the earlier email
   }
 
   // attachments
@@ -178,10 +212,25 @@ export async function createSend(p: Principal, b: SendInput, opts: { handingOver
     }, associations);
     // Sent as: One to one (read-only to people, so set here rather than above)
     await client.query(`update crm.${quoteIdent(emails.object_type_id)} set stream = '{one_to_one}' where ${quoteIdent(emails.id_column)} = $1`, [id]);
+    if (answering) {
+      // in the CRM it joins the conversation, and stays with what that is logged on, as a logged reply does (sync.ts)
+      const thread = answering.thread_id ?? answering.id;
+      await client.query(`update crm.pc_0031 set thread_id = $2 where pc_0031_id = $1`, [id, thread]);
+      if (!answering.thread_id) await client.query(`update crm.pc_0031 set thread_id = $1 where pc_0031_id = $1 and thread_id is null`, [answering.id]);
+      if (mode === 'reply') {
+        await client.query(
+          `select meta.associate('pc_0031', $2, a.other_object_type_id, a.other_record_id) from (
+             select other_object_type_id, other_record_id from crm.associations_both
+             where object_type_id = 'pc_0031' and record_id = $1 and other_object_type_id in ('pc_0010', 'pc_0011', 'pc_0012', 'pc_0013')
+             except select other_object_type_id, other_record_id from crm.associations_both where object_type_id = 'pc_0031' and record_id = $2) a`,
+          [answering.id, id]
+        );
+      }
+    }
     await client.query(
-      `insert into auth.mailbox_sends (email_id, user_id, provider, mailbox, from_address, from_name, file_ids, scheduled_at, status, track, track_token)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
-      [id, p.userId, sender.cfg.provider, sender.mailbox, sender.from, sender.fromName, ids, scheduledAt, scheduledAt ? 'scheduled' : 'sending', track, track ? newTrackToken() : null]
+      `insert into auth.mailbox_sends (email_id, user_id, provider, mailbox, from_address, from_name, file_ids, scheduled_at, status, track, track_token, reply_to_email_id)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
+      [id, p.userId, sender.cfg.provider, sender.mailbox, sender.from, sender.fromName, ids, scheduledAt, scheduledAt ? 'scheduled' : 'sending', track, track ? newTrackToken() : null, answering?.id ?? null]
     );
     return id;
   });
@@ -209,6 +258,7 @@ interface SendRow {
   status: string;
   track: boolean;
   track_token: string | null;
+  reply_to_email_id: string | null;
 }
 
 const split = (s: unknown) => (typeof s === 'string' ? s.split(',').map((x) => x.trim()).filter(Boolean) : []);
@@ -244,7 +294,7 @@ async function setOutcome(row: SendRow, emails: ObjectDef, outcome: { status: 's
 // (send now, where the user is waiting).
 export async function deliver(emailId: string, opts: { retry: boolean; handingOver?: () => void }): Promise<{ ok: boolean; error: string | null; maybe_sent?: true }> {
   const { rows } = await pool.query<SendRow>(
-    `select id::text as id, email_id, user_id, provider, mailbox, from_address, from_name, file_ids, attempts, status, track, track_token
+    `select id::text as id, email_id, user_id, provider, mailbox, from_address, from_name, file_ids, attempts, status, track, track_token, reply_to_email_id
      from auth.mailbox_sends where email_id = $1`,
     [emailId]
   );
@@ -280,6 +330,10 @@ export async function deliver(emailId: string, opts: { retry: boolean; handingOv
       html = t.html;
       await pool.query(`update auth.mailbox_sends set track_links = $2 where id = $1`, [row.id, t.links]);
     }
+    // a reply or forward names the conversation, as its emails' Message-IDs are now
+    const thread = row.reply_to_email_id ? await conversationOf(pool, row.reply_to_email_id) : [];
+    const reply = row.reply_to_email_id ? replyHeaders(thread, row.reply_to_email_id) : null;
+    const inThread = reply ? await gmailThreadId(cfg, row.mailbox, thread.map((e) => e.id)) : undefined;
     const msg: OutgoingMessage = {
       mailbox: row.mailbox,
       from: { address: row.from_address, name: row.from_name },
@@ -291,6 +345,8 @@ export async function deliver(emailId: string, opts: { retry: boolean; handingOv
       html,
       text: htmlToText(written),
       attachments,
+      ...(reply ? { reply } : {}),
+      ...(inThread ? { gmailThreadId: inThread } : {}),
       ...(cfg.provider === 'google' ? { messageId: newMessageId(emailId, row.from_address) } : {})
     };
     opts.handingOver?.();

@@ -302,3 +302,81 @@ test('a send with no clear answer may have gone out; a refusal did not', async (
   process.env.GOOGLE_TOKEN_URL = `${fake.url}/token`;
   assert.equal(await maybeSent(google), false);
 });
+
+test('replies: Gmail gets the headers and the conversation, and goes without it when refused', async () => {
+  let refuse = false;
+  const fake = await fakeServer((path) => {
+    if (path === '/token') return { json: { access_token: 'g-token', expires_in: 3600 } };
+    if (path.includes('uploadType=multipart') && refuse) return { status: 404, json: { error: { code: 404, message: 'Requested entity was not found.' } } };
+    return { json: { id: 'gmail-msg-2' } };
+  });
+  process.env.GOOGLE_TOKEN_URL = `${fake.url}/token`;
+  process.env.GMAIL_API_URL = fake.url;
+  forgetProvider();
+  try {
+    const cfg = row({ google_key: seal(keyJson) });
+    const msg = message({ reply: { inReplyTo: '<b@x.com>', references: ['<a@x.com>', '<b@x.com>'] }, gmailThreadId: 'th-1' });
+    assert.equal(await sendMessage(cfg, msg, () => buildMime(msg)), 'gmail-msg-2');
+    const send = fake.calls.at(-1)!;
+    assert.match(send.path, /uploadType=multipart$/);
+    const boundary = /^multipart\/related; boundary=(\S+)$/.exec(send.type!)![1];
+    const parts = send.data.toString().split(`--${boundary}`);
+    assert.equal(parts.length, 4);
+    assert.match(parts[1], /application\/json[\s\S]*\{"threadId":"th-1"\}/);
+    assert.match(parts[2], /^In-Reply-To: <b@x\.com>/m);
+    assert.match(parts[2], /^References: <a@x\.com> <b@x\.com>/m);
+    refuse = true;
+    assert.equal(await sendMessage(cfg, msg, () => buildMime(msg)), 'gmail-msg-2');
+    assert.match(fake.calls.at(-1)!.path, /uploadType=media$/);
+    assert.match(fake.calls.at(-1)!.data.toString(), /^In-Reply-To: <b@x\.com>/m);
+  } finally {
+    await fake.close();
+  }
+});
+
+test('replies: Microsoft gets the Exchange reply properties, and a plain email when it refuses them', async () => {
+  const fake = await fakeServer((path, _req, data) => {
+    if (path.endsWith('/oauth2/v2.0/token')) return { json: { access_token: 'm-token', expires_in: 3600 } };
+    return data.toString().includes('singleValueExtendedProperties') && data.toString().includes('refuse me') ? { status: 400, json: { error: { message: 'bad property' } } } : { status: 202 };
+  });
+  process.env.MICROSOFT_LOGIN_URL = fake.url;
+  process.env.MICROSOFT_GRAPH_URL = fake.url;
+  forgetProvider();
+  try {
+    const cfg = row({ provider: 'microsoft', ms_tenant_id: '11111111-2222-3333-4444-555555555555', ms_client_id: 'aaaaaaaa-2222-3333-4444-555555555555', ms_client_secret: seal('secret-value-123') });
+    const reply = { inReplyTo: '<b@x.com>', references: ['<a@x.com>', '<b@x.com>'] };
+    await sendMessage(cfg, message({ reply }), () => Promise.reject(new Error('unused')));
+    assert.deepEqual(JSON.parse(fake.calls.at(-1)!.data.toString()).message.singleValueExtendedProperties,
+      [{ id: 'String 0x1042', value: '<b@x.com>' }, { id: 'String 0x1039', value: '<a@x.com> <b@x.com>' }]);
+    const before = fake.calls.length;
+    await sendMessage(cfg, message({ reply, subject: 'refuse me' }), () => Promise.reject(new Error('unused')));
+    assert.equal(fake.calls.length, before + 2);
+    assert.equal(JSON.parse(fake.calls.at(-1)!.data.toString()).message.singleValueExtendedProperties, undefined);
+  } finally {
+    await fake.close();
+  }
+});
+
+test('replies: the headers name the conversation up to the answered email', async () => {
+  const { replyHeaders } = await import('./reply.js');
+  const thread = [{ id: '1', message_id: '<a@x>' }, { id: '2', message_id: null }, { id: '3', message_id: '<m@box.crm.invalid>' }, { id: '4', message_id: '<d@x>' }];
+  assert.deepEqual(replyHeaders(thread, '4'), { inReplyTo: '<d@x>', references: ['<a@x>', '<d@x>'] });
+  assert.deepEqual(replyHeaders(thread, '3'), { inReplyTo: '<a@x>', references: ['<a@x>'] });
+  assert.equal(replyHeaders([{ id: '1', message_id: null }], '1'), null);
+  const long = Array.from({ length: 30 }, (_, i) => ({ id: String(i), message_id: `<${i}@x>` }));
+  const h = replyHeaders(long, '29')!;
+  assert.equal(h.references.length, 20);
+  assert.equal(h.references[0], '<0@x>');
+  assert.equal(h.references.at(-1), '<29@x>');
+});
+
+test('replies: the earlier email is quoted safely, in the sender\'s time zone', async () => {
+  const { quoteHtml } = await import('./reply.js');
+  const q = { subject: 'Hi', from_address: 'Ana <ana@x.com>', to_addresses: 'sam@y.com', cc_addresses: null, at: new Date('2026-12-22T20:35:00Z'),
+    body: '<html><head><style>p{}</style></head><body><p onclick="x()">Hello<script>bad()</script></p><img src="cid:logo"></body></html>' };
+  const reply = quoteHtml(q, 'reply', 'America/Toronto');
+  assert.match(reply, /On Tue, Dec 22, 2026 at 3:35\sPM, Ana &lt;ana@x\.com&gt; wrote:/);
+  assert.match(reply, /<blockquote class="gmail_quote"[^>]*><p>Hello<\/p><\/blockquote>/);
+  const fwd = quoteHtml({ ...q, body: 'a < b\nnext' }, 'forward', 'Nowhere/Bad');
+  assert.match(fwd, /Forwarded message[\s\S]*From: Ana &lt;ana@x\.com&gt;<br>Date: Tue, Dec 22, 2026 at 8:35\sPM<br>Subject: Hi<br>To: sam@y\.com<br><\/div><br>a &lt; b<br>next<\/div>$/);
+});

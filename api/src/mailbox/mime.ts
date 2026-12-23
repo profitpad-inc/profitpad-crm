@@ -14,6 +14,7 @@ export function buildMime(msg: OutgoingMessage): Promise<Buffer> {
     replyTo: msg.replyTo ?? undefined,
     subject: msg.subject,
     ...(msg.messageId ? { messageId: msg.messageId } : {}),
+    ...(msg.reply ? { inReplyTo: msg.reply.inReplyTo, references: msg.reply.references } : {}),
     html: msg.html,
     text: msg.text,
     attachments: msg.attachments.map((a) => ({ filename: a.filename, contentType: a.contentType, content: a.content }))

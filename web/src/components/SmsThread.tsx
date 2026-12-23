@@ -4,6 +4,7 @@ import { ArrowUp, ImagePlus, MessageCircle, Mic, Paperclip, Square, X, Smile } f
 import { API_BASE, api, can } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { useLiveStamp } from '../lib/live';
+import { bigEmoji, EMOJI_RUN } from '../lib/big-emoji';
 import { displayPhone } from '../lib/phone-display';
 import { labelText } from '../lib/multi-values';
 import { useSandbox } from '../lib/sandbox';
@@ -14,6 +15,7 @@ import { useMediaQuery } from '../lib/use-mobile';
 import { Loading } from './Loading';
 import { EmojiPicker } from './EmojiPicker';
 import { Select } from './Select';
+import { clock, RecordingWave, VoiceNote } from './VoiceNote';
 import { EmptyState } from './settings';
 import './sms-thread.css';
 
@@ -78,7 +80,6 @@ function dayName(d: Date): string {
   return d.getFullYear() === now.getFullYear() ? dayFmt.format(d) : yearDayFmt.format(d);
 }
 
-const clock = (s: number) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 
 const newHeading = (prev: string | undefined, at: string) => {
   if (!prev) return true;
@@ -87,20 +88,26 @@ const newHeading = (prev: string | undefined, at: string) => {
   return dayStart(a) !== dayStart(b) || b.getTime() - a.getTime() > GAP_MS;
 };
 
+// one to three emojis on their own are drawn big, without the bubble
+export const emojiClass = (words: string) => {
+  const n = bigEmoji(words);
+  return n ? ` emoji${n === 1 ? ' one' : ''}` : '';
+};
+
 // web addresses in a text open in a new tab
-function TextWithLinks({ text }: { text: string }) {
+export function TextWithLinks({ text }: { text: string }) {
   return (
     <>
       {text.split(/(https?:\/\/[^\s<>"]*[^\s<>".,;:!?)\]}'])/g).map((part, i) => (i % 2 === 1
         ? <a key={i} href={part} target="_blank" rel="noopener noreferrer">{part}</a>
-        : part))}
+        : part.split(EMOJI_RUN).map((x, k) => (k % 2 === 1 ? <span key={`${i}-${k}`} className="sms-emoji">{x}</span> : x))))}
     </>
   );
 }
 
 const mediaUrl = (messageId: string, index: number) => `${API_BASE}/v1/sms/messages/${encodeURIComponent(messageId)}/media/${index}`;
 
-function Media({ message, onLoad }: { message: SmsMessage; onLoad: () => void }) {
+export function Media({ message, onLoad }: { message: Pick<SmsMessage, 'id' | 'media'>; onLoad?: () => void }) {
   const [broken, setBroken] = useState<Set<number>>(new Set());
   return (
     <>
@@ -109,7 +116,7 @@ function Media({ message, onLoad }: { message: SmsMessage; onLoad: () => void })
         // some kinds of sound do not play in every browser (an iPhone's amr): those open as a file
         const audio = /^audio\//i.test(m.content_type) && !broken.has(m.index);
         if (audio) {
-          return <audio key={m.index} className="sms-audio" controls preload="metadata" src={url} aria-label="Voice note" onError={() => setBroken((s) => new Set(s).add(m.index))} />;
+          return <VoiceNote key={m.index} className="sms-bubble" src={url} label="Voice note" onError={() => setBroken((s) => new Set(s).add(m.index))} />;
         }
         const image = /^image\/(jpe?g|png|gif|webp)$/i.test(m.content_type) && !broken.has(m.index);
         return image ? (
@@ -442,43 +449,96 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
     if (!el) return;
     let pull = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let start: { id: number; x: number; y: number } | null = null;
     const show = (px: number, dragging: boolean) => {
       pull = Math.max(0, Math.min(TIME_PULL, px));
       el.classList.toggle('pulling', dragging);
       el.style.setProperty('--pull', `${pull}px`);
     };
+
+    // Trackpad: sideways pulls and up and down scrolls, in one movement.
     const wheel = (e: WheelEvent) => {
-      if (e.ctrlKey || Math.abs(e.deltaX) <= Math.abs(e.deltaY) || (e.deltaX < 0 && pull === 0)) return;
-      e.preventDefault(); // else the browser may go forward or back a page
+      if (e.ctrlKey || e.deltaMode !== 0) return; // zooming, or a mouse wheel in lines
+      const starts = e.deltaX > 0 && e.deltaX > Math.abs(e.deltaY) * 0.6;
+      if (pull === 0 && !starts) return;
+      // Stopped, or the browser may go forward or back a page; then the up and
+      // down part is ours too. Once it scrolls by itself it cannot be stopped.
+      if (e.cancelable) {
+        e.preventDefault();
+        el.scrollTop += e.deltaY;
+      }
       show(pull + e.deltaX, true);
       clearTimeout(timer);
-      timer = setTimeout(() => show(0, false), 700);
+      timer = setTimeout(() => show(0, false), 600);
     };
-    // touch-action: pan-y in the stylesheet leaves sideways moves to this
-    const down = (e: PointerEvent) => { if (e.pointerType === 'touch' && e.isPrimary) start = { id: e.pointerId, x: e.clientX, y: e.clientY }; };
-    const move = (e: PointerEvent) => {
-      if (!start || e.pointerId !== start.id) return;
-      const left = start.x - e.clientX;
-      if (pull === 0 && (left < 8 || left < Math.abs(e.clientY - start.y))) return;
-      show(left - 8, true);
+
+    // Touch: the browser scrolls when the finger starts up or down (it says so
+    // with pointercancel) and the sideways part is read along with it. When it
+    // starts sideways the browser leaves it all to us (touch-action: pan-y), so
+    // up and down is done here, gliding on after the finger lifts.
+    // x0, y0: where it started. zero: where the pull began, once there is one.
+    // y, at, speed: the last move, for scrolling and gliding on
+    let finger: { id: number; x0: number; y0: number; zero: number | null; y: number; at: number; speed: number } | null = null;
+    let byBrowser = false;
+    let glide = 0;
+    const touchOf = (e: TouchEvent) => [...e.changedTouches].find((t) => t.identifier === finger?.id);
+    const start = (e: TouchEvent) => {
+      cancelAnimationFrame(glide);
+      if (e.touches.length > 1) return end();
+      const t = e.changedTouches[0]!;
+      byBrowser = false;
+      finger = { id: t.identifier, x0: t.clientX, y0: t.clientY, zero: null, y: t.clientY, at: e.timeStamp, speed: 0 };
     };
-    const up = () => {
-      if (start && pull) show(0, false);
-      start = null;
+    const taken = (e: PointerEvent) => { if (e.pointerType === 'touch') byBrowser = true; };
+    const move = (e: TouchEvent) => {
+      const f = finger;
+      const t = f && touchOf(e);
+      if (!f || !t) return;
+      const down = t.clientY - f.y;
+      const ms = Math.max(1, e.timeStamp - f.at);
+      f.y = t.clientY;
+      f.at = e.timeStamp;
+      if (f.zero === null) {
+        f.x0 = Math.max(f.x0, t.clientX);
+        const left = f.x0 - t.clientX;
+        // a scroll that drifts a little to the side is only a scroll
+        if (left < (byBrowser ? 24 : 8) || (!byBrowser && left < Math.abs(t.clientY - f.y0))) return;
+        f.zero = t.clientX;
+      }
+      show(f.zero - t.clientX, true);
+      if (byBrowser) return;
+      el.scrollTop -= down;
+      f.speed = f.speed * 0.6 - (down / ms) * 0.4;
+    };
+    const end = (e?: TouchEvent) => {
+      if (!finger || (e && !touchOf(e))) return;
+      let speed = !byBrowser && finger.zero !== null && e && e.timeStamp - finger.at < 80 ? finger.speed : 0;
+      finger = null;
+      show(0, false);
+      let last = performance.now();
+      const step = (now: number) => {
+        const ms = now - last;
+        last = now;
+        el.scrollTop += speed * ms;
+        speed *= 0.996 ** ms;
+        if (Math.abs(speed) > 0.02) glide = requestAnimationFrame(step);
+      };
+      if (Math.abs(speed) > 0.1) glide = requestAnimationFrame(step);
     };
     el.addEventListener('wheel', wheel, { passive: false });
-    el.addEventListener('pointerdown', down);
-    window.addEventListener('pointermove', move);
-    window.addEventListener('pointerup', up);
-    window.addEventListener('pointercancel', up);
+    el.addEventListener('touchstart', start, { passive: true });
+    el.addEventListener('touchmove', move, { passive: true });
+    el.addEventListener('touchend', end);
+    el.addEventListener('touchcancel', end);
+    el.addEventListener('pointercancel', taken);
     return () => {
       clearTimeout(timer);
+      cancelAnimationFrame(glide);
       el.removeEventListener('wheel', wheel);
-      el.removeEventListener('pointerdown', down);
-      window.removeEventListener('pointermove', move);
-      window.removeEventListener('pointerup', up);
-      window.removeEventListener('pointercancel', up);
+      el.removeEventListener('touchstart', start);
+      el.removeEventListener('touchmove', move);
+      el.removeEventListener('touchend', end);
+      el.removeEventListener('touchcancel', end);
+      el.removeEventListener('pointercancel', taken);
     };
   }, [loaded]);
 
@@ -540,6 +600,8 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
   const tooLong = body.length > MAX_CHARS;
   const blocked = !page || archived || page.opted_out || !page.ready || !page.can_send || usable.length === 0;
   const ready = !blocked && (!!body || pictures.length > 0) && !preparing && !tooLong && !!target;
+  // a voice note on its own takes the place of the message box, as in Messages
+  const voice = pictures.length === 1 && pictures[0]!.kind === 'audio' && !text && !preparing ? pictures[0]! : null;
   const canPicture = !blocked && !!page?.can_send_pictures;
 
   function submit() {
@@ -622,12 +684,12 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
                 {named && <div className="sms-sender">{senderName(r)}</div>}
                 <span className="sr-only">{senderName(r)}, {timeFmt.format(at)}: </span>
                 {m && m.media.length > 0 && <Media message={m} onLoad={onMedia} />}
-                {r.pending?.pictures.map((x) => (x.kind === 'audio' ? <audio key={x.key} className="sms-audio" controls src={x.url} aria-label="Voice note" />
+                {r.pending?.pictures.map((x) => (x.kind === 'audio' ? <VoiceNote key={x.key} className={`sms-bubble${failed ? '' : ' sending'}`} src={x.url} file={x.file} label="Voice note" />
                   : <span key={x.key} className={`sms-image${failed ? '' : ' sending'}`}><img src={x.url} alt="Picture in this text" onLoad={onMedia} /></span>
                 ))}
                 <span className="sms-time" aria-hidden>{timeFmt.format(at)}</span>
                 {(words || !(m?.media.length || r.pending?.pictures.length)) && (
-                  <div className={`sms-bubble${failed ? ' failed' : ''}${status === 'queued' && r.pending ? ' sending' : ''}`} title={`${senderName(r)}, ${timeFmt.format(at)}`}>
+                  <div className={`sms-bubble${emojiClass(words)}${failed ? ' failed' : ''}${status === 'queued' && r.pending ? ' sending' : ''}`} title={`${senderName(r)}, ${timeFmt.format(at)}`}>
                     <span className="sms-words">{words ? <TextWithLinks text={words} /> : 'Empty message'}</span>
                   </div>
                 )}
@@ -669,11 +731,11 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
                 options={usable.map((n) => ({ value: n.value, label: displayPhone(n.value), hint: n.label ? labelText(n.label) : undefined }))} />
             </div>
           )}
-          {(pictures.length > 0 || preparing > 0) && (
+          {(pictures.length > 0 || preparing > 0) && !voice && (
             <ul className="sms-pictures" aria-label="Attachments to send">
               {pictures.map((x, i) => (
                 <li key={x.key} className={x.kind === 'audio' ? 'voice' : undefined}>
-                  {x.kind === 'audio' ? <audio controls src={x.url} aria-label="Voice note to send" /> : <img src={x.url} alt={`Picture ${i + 1} to send`} />}
+                  {x.kind === 'audio' ? <VoiceNote src={x.url} file={x.file} label="Voice note to send" /> : <img src={x.url} alt={`Picture ${i + 1} to send`} />}
                   <button type="button" onClick={() => removePicture(x)} aria-label={x.kind === 'audio' ? 'Remove the voice note' : `Remove picture ${i + 1}`} title="Remove"><X size={13} strokeWidth={2.75} aria-hidden /></button>
                 </li>
               ))}
@@ -682,12 +744,24 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
           )}
           {pictureError && <div className="error sms-picture-error" role="alert">{pictureError}</div>}
           {recording ? (
-            <div className="sms-input recording" role="group" aria-label="Recording a voice note">
-              <button type="button" className="sms-attach" onClick={cancelRecording} disabled={recording === 'starting'} aria-label="Cancel the voice note" title="Cancel"><X size={18} aria-hidden /></button>
-              <span className="sms-recording">
-                {recording === 'starting' ? 'Waiting for the microphone…' : <><span className="sms-rec-dot" aria-hidden /> Recording <span className="sms-rec-time">{clock(seconds)}</span> <span className="muted">of {clock(MAX_SECONDS)}</span></>}
-              </span>
-              <button type="button" className="sms-send" autoFocus={recording === 'on'} onClick={() => void finishRecording()} disabled={recording === 'starting'} aria-label="Stop recording" title="Stop"><Square size={12} fill="currentColor" aria-hidden /></button>
+            <div className="sms-voice" role="group" aria-label="Recording a voice note">
+              <button type="button" className="sms-discard" onClick={cancelRecording} disabled={recording === 'starting'} aria-label="Cancel the voice note" title="Cancel"><X size={18} aria-hidden /></button>
+              <div className="sms-input">
+                {recording === 'starting' ? <span className="sms-recording">Waiting for the microphone…</span> : <>
+                  <RecordingWave recorder={recorder} />
+                  <span className="sms-rec-time" title={`Up to ${clock(MAX_SECONDS)}`}>{clock(seconds)}</span>
+                  <span className="sr-only">Recording</span>
+                </>}
+                <button type="button" className="sms-send stop" autoFocus={recording === 'on'} onClick={() => void finishRecording()} disabled={recording === 'starting'} aria-label="Stop recording" title="Stop"><Square size={12} fill="currentColor" aria-hidden /></button>
+              </div>
+            </div>
+          ) : voice ? (
+            <div className="sms-voice" role="group" aria-label="Voice note to send">
+              <button type="button" className="sms-discard" onClick={() => removePicture(voice)} aria-label="Remove the voice note" title="Remove"><X size={18} aria-hidden /></button>
+              <div className="sms-input">
+                <VoiceNote key={voice.key} src={voice.url} file={voice.file} label="Voice note" />
+                <button type="button" className="sms-send" autoFocus onClick={submit} disabled={!ready} aria-label="Send voice note" title="Send"><ArrowUp size={17} strokeWidth={2.75} aria-hidden /></button>
+              </div>
             </div>
           ) : <div className="sms-input">
             {page.can_send_pictures && (

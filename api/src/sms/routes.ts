@@ -3,10 +3,11 @@ import { logEvent } from '../audit.js';
 import { requireObjectPermission, requirePermission, requireRecentSignIn, requireScope } from '../auth.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
 import { sentMedia } from '../files.js';
+import { toMp3 } from '../audio-convert.js';
 import { gifInfo, loopGif, shrinkGif, toJpeg } from '../image-convert.js';
 import { getObject } from '../registry.js';
 import { requireVendor } from '../strict-mode.js';
-import { contactThread, isConverted, handleInbound, handleStatus, MAX_MEDIA_BYTES, messageMedia, sendText } from './send.js';
+import { contactThread, convertedType, handleInbound, handleStatus, MAX_MEDIA_BYTES, messageMedia, sendText } from './send.js';
 import { accountOf, connectNumber, INBOUND_PATH, loadSmsSettings, saveSmsSettings, settingsOutWithStatus, smsBaseUrl, STATUS_PATH } from './settings.js';
 import { fetchMedia, signatureOk } from './twilio.js';
 
@@ -29,6 +30,15 @@ export function byteRange(header: unknown, size: number): { start: number; end: 
   const end = m[1] && m[2] ? Math.min(Number(m[2]), size - 1) : size - 1;
   if (start >= size) return 'bad';
   return end < start ? null : { start, end };
+}
+
+// Players ask for one voice note in several parts: the last few converted
+// ones are kept, by text and place in it. Only read after the access check.
+const voices = new Map<string, Buffer>();
+function keepVoice(key: string, mp3: Buffer) {
+  if (mp3.length > 3_000_000) return;
+  voices.set(key, mp3);
+  if (voices.size > 20) voices.delete(voices.keys().next().value!);
 }
 
 // The form fields of a call Twilio signed, or a 403.
@@ -78,11 +88,15 @@ export async function smsRoutes(app: FastifyInstance) {
       const account = accountOf(await loadSmsSettings());
       if (account) {
         await requireVendor('twilio');
-        bytes = await fetchMedia(account, media.url);
-        const jpeg = isConverted(type) ? await toJpeg(bytes) : null;
-        if (jpeg) {
-          bytes = jpeg;
-          type = 'image/jpeg';
+        const want = convertedType(type);
+        const key = `${req.params.id}/${req.params.index}`;
+        const ready = want === 'audio/mpeg' ? voices.get(key) : undefined;
+        bytes = ready ?? await fetchMedia(account, media.url);
+        const made = ready ?? (want === 'image/jpeg' ? await toJpeg(bytes) : want ? await toMp3(bytes) : null);
+        if (want && made) {
+          bytes = made;
+          type = want;
+          if (want === 'audio/mpeg' && !ready) keepVoice(key, made);
         } else if (type === 'image/gif') bytes = loopGif(bytes);
       }
     }

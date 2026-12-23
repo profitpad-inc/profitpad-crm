@@ -1,4 +1,4 @@
-import { createHash, createSign } from 'node:crypto';
+import { createHash, createSign, randomBytes } from 'node:crypto';
 import { pool, type Db } from '../db.js';
 import { open } from '../secret-box.js';
 import { requireVendor } from '../strict-mode.js';
@@ -224,7 +224,7 @@ export async function serviceToken(cfg: ProviderRow, mailbox: string, purpose: T
 const NOT_CONNECTED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']);
 
 // sends: this call is the one that sends the email
-async function call(cfg: ProviderRow, mailbox: string, url: string, init: RequestInit = {}, read = false, sends = false): Promise<Response> {
+async function call(cfg: ProviderRow, mailbox: string, url: string, init: RequestInit = {}, read = false, sends = false, notFoundRefused = false): Promise<Response> {
   await requireVendor(mailVendor(cfg.provider));
   const token = await accessToken(cfg, mailbox, read);
   let res: Response;
@@ -257,7 +257,9 @@ async function call(cfg: ProviderRow, mailbox: string, url: string, init: Reques
     );
   }
   if (read && (res.status === 404 || res.status === 410)) return res;
+  if (res.status === 404 && notFoundRefused) throw new MailRefused(`${who}: ${message}`, false);
   if (res.status === 404) throw new MailAuthError(`${who} has no mailbox ${mailbox}`);
+  if (res.status === 400) throw new MailRefused(`${who}: ${message}`, false);
   throw new MailSendError(`${who}: ${message}`, res.status === 429 || res.status >= 500, sends && res.status >= 500);
 }
 
@@ -354,7 +356,14 @@ export interface OutgoingMessage {
   // always makes its own). Either way the mailbox sync later finds the sent
   // copy and gives the email the Message-ID that really went out
   messageId?: string;
+  // a reply or forward: the Message-IDs of the conversation it belongs to, and
+  // Gmail's own id of that conversation in the sending mailbox when known
+  reply?: { inReplyTo: string; references: string[] };
+  gmailThreadId?: string;
 }
+
+// The provider turned the request down as wrong (nothing was sent).
+class MailRefused extends MailSendError {}
 
 // Sends the message and returns the provider's id for it (when it gives one).
 // Gmail gets the whole MIME message (raw, built by mime.ts); Microsoft gets
@@ -362,6 +371,15 @@ export interface OutgoingMessage {
 export async function sendMessage(cfg: ProviderRow, msg: OutgoingMessage, mime: () => Promise<Buffer>): Promise<string | null> {
   if (cfg.provider === 'google') {
     const raw = await mime();
+    if (msg.gmailThreadId) {
+      try {
+        return await sendGmailInThread(cfg, msg, raw, msg.gmailThreadId);
+      } catch (err) {
+        // the conversation is gone from the mailbox, or Gmail does not take this
+        // subject in it: nothing was sent, so it goes without (the headers still tie it)
+        if (!(err instanceof MailRefused)) throw err;
+      }
+    }
     const res = await call(cfg, msg.mailbox, `${gmailUrl()}/upload/gmail/v1/users/${encodeURIComponent(msg.mailbox)}/messages/send?uploadType=media`, {
       method: 'POST',
       headers: { 'content-type': 'message/rfc822' },
@@ -370,7 +388,30 @@ export async function sendMessage(cfg: ProviderRow, msg: OutgoingMessage, mime: 
     const data = (await res.json().catch(() => ({}))) as { id?: string };
     return data.id ?? null;
   }
-  return sendGraph(cfg, msg);
+  try {
+    return await sendGraph(cfg, msg);
+  } catch (err) {
+    // refused with the reply properties (nothing was sent): better a plain email than none
+    if (!msg.reply || !(err instanceof MailRefused)) throw err;
+    return sendGraph(cfg, { ...msg, reply: undefined });
+  }
+}
+
+// The same upload with the conversation named beside the message (Gmail's
+// multipart upload: a JSON part, then the message).
+async function sendGmailInThread(cfg: ProviderRow, msg: OutgoingMessage, raw: Buffer, threadId: string): Promise<string | null> {
+  const boundary = `pcrm_${randomBytes(18).toString('hex')}`;
+  const data = Buffer.concat([
+    Buffer.from(`--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify({ threadId })}\r\n--${boundary}\r\nContent-Type: message/rfc822\r\n\r\n`),
+    raw,
+    Buffer.from(`\r\n--${boundary}--\r\n`)
+  ]);
+  const res = await call(cfg, msg.mailbox, `${gmailUrl()}/upload/gmail/v1/users/${encodeURIComponent(msg.mailbox)}/messages/send?uploadType=multipart`, {
+    method: 'POST',
+    headers: { 'content-type': `multipart/related; boundary=${boundary}` },
+    body: new Uint8Array(data)
+  }, false, true, true);
+  return ((await res.json().catch(() => ({}))) as { id?: string }).id ?? null;
 }
 
 const SMALL_ATTACHMENT = 3 * 1024 ** 2;
@@ -386,6 +427,14 @@ function graphMessage(msg: OutgoingMessage) {
     ccRecipients: rcpt(msg.cc),
     bccRecipients: rcpt(msg.bcc),
     ...(msg.replyTo ? { replyTo: rcpt([msg.replyTo]) } : {}),
+    // Graph takes only x- headers, so In-Reply-To and References are set as the
+    // Exchange properties they come from: PidTagInReplyToId and
+    // PidTagInternetReferences (MS-OXPROPS). Its own reply calls need
+    // Mail.ReadWrite, which the app is not asked for.
+    ...(msg.reply ? { singleValueExtendedProperties: [
+      { id: 'String 0x1042', value: msg.reply.inReplyTo },
+      { id: 'String 0x1039', value: msg.reply.references.join(' ') }
+    ] } : {}),
     ...(fromAlias ? { from: { emailAddress: { address: msg.from.address, ...(msg.from.name ? { name: msg.from.name } : {}) } } } : {})
   };
 }

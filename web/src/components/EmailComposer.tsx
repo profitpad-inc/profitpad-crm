@@ -22,8 +22,13 @@ export interface Attachable { id: string; name: string | null; size_bytes: numbe
 
 export interface Attached { id: string; name: string; size: number | null }
 
-// what a view's composeEmail starts the email with (CustomView.tsx)
-export interface ComposeStart { subject?: string; html?: string; files?: Attached[] }
+// what a view's composeEmail starts the email with (CustomView.tsx), or a reply
+// or forward from an email's screen: reply names the email it answers, from the
+// addresses to send from if they are the user's (the ones it was sent to)
+export interface ComposeStart {
+  subject?: string; html?: string; files?: Attached[]; cc?: string[]; from?: string[];
+  reply?: { emailId: string; threadId: string; mode: 'reply' | 'forward' };
+}
 
 const MAX_BYTES = 25 * 1024 ** 2;
 const EMAIL_RE = /^(?!.*\.\.)[^@\s<>(),;:"[\]\\]+@[^@\s<>(),;:"[\]\\]+\.[^@\s<>(),;:"[\]\\]+$/;
@@ -259,10 +264,12 @@ export function EmailComposer({ page, pageLabel, recipients, prefill, attachable
   const [senderKey, setSenderKey] = useState('');
   const [from, setFrom] = useState('');
   const [to, setTo] = useState<string[]>(prefill);
-  const [cc, setCc] = useState<string[]>([]);
+  const [cc, setCc] = useState<string[]>(start?.cc ?? []);
   const [bcc, setBcc] = useState<string[]>([]);
   const [replyTo, setReplyTo] = useState<string[]>([]);
-  const [show, setShow] = useState({ cc: false, bcc: false, replyTo: false });
+  const [show, setShow] = useState({ cc: !!start?.cc?.length, bcc: false, replyTo: false });
+  // the earlier email under a reply (the API adds it); a forward always carries it
+  const [quote, setQuote] = useState(true);
   const [subject, setSubject] = useState(start?.subject ?? '');
   const [body, setBody] = useState({ html: start?.html ?? '', empty: !start?.html });
   const [files, setFiles] = useState<Attached[]>(start?.files ?? []);
@@ -299,7 +306,12 @@ export function EmailComposer({ page, pageLabel, recipients, prefill, attachable
         setSenders(list);
         setCanTrack(tracking);
         const first = list[0];
-        if (first) {
+        // a reply goes from the address the email came to, when it is one of theirs
+        const wanted = start?.from?.length ? list.flatMap((s) => s.aliases.map((a) => ({ key: s.key, address: a.address }))).find((a) => start.from!.includes(a.address.toLowerCase())) : undefined;
+        if (wanted) {
+          setSenderKey(wanted.key);
+          setFrom(wanted.address);
+        } else if (first) {
           setSenderKey(first.key);
           setFrom(first.aliases[0]?.address ?? first.mailbox);
         }
@@ -309,15 +321,21 @@ export function EmailComposer({ page, pageLabel, recipients, prefill, attachable
       .then((r) => !cancelled && setTemplates(r.results))
       .catch(() => !cancelled && setTemplates([]));
     return () => { cancelled = true; };
+    // start is what this composer was made with (a new one has its own key)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   useEffect(() => {
     box.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
-    if (prefill.length) box.current?.querySelector<HTMLInputElement>('.ec-subject')?.focus({ preventScroll: true });
+    if (start?.reply && prefill.length) editor.current?.focus();
+    else if (prefill.length) box.current?.querySelector<HTMLInputElement>('.ec-subject')?.focus({ preventScroll: true });
     else box.current?.querySelector<HTMLInputElement>('.ec-row input')?.focus({ preventScroll: true });
   }, [focusKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const dirty = !!subject.trim() || !body.empty || files.length > 0 || cc.length > 0 || bcc.length > 0;
+  // a reply starts filled in: only what the user changed counts
+  const dirty = start?.reply
+    ? !body.empty || subject !== (start.subject ?? '') || files.length !== (start.files?.length ?? 0) || to.join() !== prefill.join() || cc.join() !== (start.cc ?? []).join() || bcc.length > 0
+    : !!subject.trim() || !body.empty || files.length > 0 || cc.length > 0 || bcc.length > 0;
   useEffect(() => { onDirty?.(dirty); }, [dirty, onDirty]);
 
   // marked placeholders a template left in the subject or body
@@ -326,7 +344,7 @@ export function EmailComposer({ page, pageLabel, recipients, prefill, attachable
   const sender = senders?.find((s) => s.key === senderKey) ?? null;
   const total = files.reduce((n, f) => n + (f.size ?? 0), 0);
   const badAddress = [...to, ...cc, ...bcc, ...replyTo].find((a) => addressProblem(a));
-  const ready = !!sender && !!from && to.length > 0 && !!subject.trim() && !body.empty && !badAddress && total <= MAX_BYTES && !uploading;
+  const ready = !!sender && !!from && to.length > 0 && !!subject.trim() && (!body.empty || start?.reply?.mode === 'forward') && !badAddress && total <= MAX_BYTES && !uploading;
   const laterDate = later ? new Date(later) : null;
   const laterOk = !laterDate || (!Number.isNaN(laterDate.getTime()) && laterDate.getTime() > Date.now() + 60_000);
 
@@ -417,6 +435,7 @@ export function EmailComposer({ page, pageLabel, recipients, prefill, attachable
         file_ids: files.map((f) => f.id),
         add_signature: signature,
         track: canTrack && track,
+        ...(start?.reply ? { reply_to_email_id: start.reply.emailId, reply_mode: start.reply.mode, quote, time_zone: zoneName || null } : {}),
         scheduled_at: laterDate ? laterDate.toISOString() : null
       });
       // a failed email is saved on the record with its own Send again, so the
@@ -506,6 +525,7 @@ export function EmailComposer({ page, pageLabel, recipients, prefill, attachable
           {total > MAX_BYTES && <span className="error small">Attachments are over 25 MB.</span>}
         </div>
       )}
+      {start?.reply?.mode === 'forward' && <div className="composer-note muted small">The email you are forwarding goes under what you write.</div>}
       {later !== null && (
         <div className="ec-row ec-later">
           <span className="ec-label">Send at</span>
@@ -544,6 +564,9 @@ export function EmailComposer({ page, pageLabel, recipients, prefill, attachable
           )}
           {me.user?.email_signature && (
             <label className="ec-switch small"><input type="checkbox" role="switch" checked={signature} onChange={(e) => setSignature(e.target.checked)} /> Signature</label>
+          )}
+          {start?.reply?.mode === 'reply' && (
+            <label className="ec-switch small" title="Put the earlier email under your reply, as mail apps do"><input type="checkbox" role="switch" checked={quote} onChange={(e) => setQuote(e.target.checked)} /> Include earlier email</label>
           )}
           {canTrack && (
             <label className="ec-switch small" title="Count when the email is opened and its links are clicked (shown on the email in the CRM)">

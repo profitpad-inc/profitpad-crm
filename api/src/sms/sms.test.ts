@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { contactNumbers, inboundMedia, mediaOf, movesOn, optOutWord, statusFor } from './send.js';
+import { contactNumbers, convertedType, inboundMedia, mediaOf, movesOn, optOutWord, statusFor } from './send.js';
 import { textMediaType } from '../files.js';
 import { byteRange } from './routes.js';
 import { northAmerican } from './settings.js';
@@ -150,4 +150,12 @@ test('a text\'s status can be asked for, and one Twilio does not have is no erro
   assert.equal(await messageStatus(a, 'SM1'), null);
   status = 500;
   await assert.rejects(messageStatus(a, 'SM1'));
+});
+
+test('kinds browsers do not show or play are converted', () => {
+  assert.equal(convertedType('audio/amr'), 'audio/mpeg');
+  assert.equal(convertedType('audio/AMR-WB'), 'audio/mpeg');
+  assert.equal(convertedType('audio/3gpp'), 'audio/mpeg');
+  assert.equal(convertedType('image/heic'), 'image/jpeg');
+  for (const t of ['audio/mpeg', 'audio/mp4', 'image/gif', 'video/3gpp', 'text/vcard']) assert.equal(convertedType(t), null, t);
 });

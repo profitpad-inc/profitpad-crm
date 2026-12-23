@@ -24,7 +24,7 @@ const STREAM_PROPS: Record<string, string[]> = {
   calls: ['name', 'call_type', 'direction', 'status', 'started_at', 'duration_seconds', 'body', 'created_at', 'logged_via'],
   emails: ['name', 'subject', 'body', 'direction', 'status', 'from_address', 'to_addresses', 'cc_addresses', 'sent_at', 'scheduled_at', 'created_at',
     'stream', 'delivered_at', 'first_opened_at', 'open_count', 'first_clicked_at', 'click_count', 'replied_at', 'thread_id', 'logged_via'],
-  sms_messages: ['name', 'body', 'direction', 'status', 'error', 'from_number', 'to_number', 'sent_at', 'owner', 'created_at'],
+  sms_messages: ['name', 'body', 'direction', 'status', 'error', 'from_number', 'to_number', 'sent_at', 'media', 'owner', 'created_at'],
   notes: ['name', 'body', 'created_at'],
   tasks: ['name', 'task_type', 'status', 'priority', 'due_at', 'body', 'created_at'],
   signing_requests: ['name', 'owner', 'status', 'sent_at', 'submitted_at', 'completed_at', 'expires_at', 'decline_reason', 'ended_at', 'created_at'],

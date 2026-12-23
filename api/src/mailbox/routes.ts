@@ -6,7 +6,8 @@ import { hasPermission, recordFilter, requireRecentSignIn, requireScope, type Pr
 import { logEvent } from '../audit.js';
 import { isAdmin } from '../routes/ui.js';
 import { getObject } from '../registry.js';
-import { assertAccessible } from '../records.js';
+import { assertAccessible, visibleProperties } from '../records.js';
+import { emailExtras } from '../email-reads.js';
 import { seal, secretBoxReady } from '../secret-box.js';
 import { renderSnippet } from '../snippets.js';
 import { fillSurveyTags, surveyLiquid, surveyRefs, surveyTarget, themePrimary } from '../survey-links.js';
@@ -477,7 +478,7 @@ export async function mailboxRoutes(app: FastifyInstance) {
     const params: unknown[] = [threadId];
     const access = recordFilter(p, emails, params, 't', 'read');
     const { rows } = await pool.query(
-      `select t.pc_0031_id as id, t.subject, t.from_address, t.to_addresses, t.cc_addresses, t.direction[1] as direction,
+      `select t.pc_0031_id as id, t.subject, t.from_address, t.to_addresses, t.cc_addresses, t.reply_to, t.direction[1] as direction,
          t.status[1] as status, t.sent_at, t.created_at, t.logged_via[1] as logged_via, t.body
        from crm.pc_0031 t
        where (t.thread_id = $1 or t.pc_0031_id = $1) and t.record_status = 'active' and ${access}
@@ -486,7 +487,11 @@ export async function mailboxRoutes(app: FastifyInstance) {
     );
     if (!rows.length) throw notFound('thread not found');
     const ignored = (await pool.query('select 1 from auth.email_thread_ignores where thread_id = $1', [threadId])).rowCount === 1;
-    return { thread_id: threadId, ignored, results: rows };
+    // without what the caller's role hides, and with what the stream adds to an email
+    const visible = new Set(visibleProperties(emails, p).map((x) => x.api_name));
+    for (const row of rows) for (const k of Object.keys(row)) if (k !== 'id' && k !== 'created_at' && !visible.has(k)) row[k] = null;
+    const extras = await emailExtras(p, rows.map((x) => ({ id: x.id, from: x.from_address })));
+    return { thread_id: threadId, ignored, results: rows.map((x) => ({ ...x, ...extras.get(x.id) })) };
   });
 
   // Stop (or start again) logging new emails of a thread, for every mailbox.

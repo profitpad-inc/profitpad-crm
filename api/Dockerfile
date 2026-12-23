@@ -8,6 +8,9 @@ RUN apk add --no-cache tesseract-ocr tesseract-ocr-data-eng
 RUN apk add --no-cache imagemagick imagemagick-heic imagemagick-webp imagemagick-jpeg \
   && for f in 'HEIC\*\? .* r' 'WEBP\*\? .* r' 'JPEG\*\? .* rw'; do magick -list format | grep -q "$f" || { echo "ImageMagick cannot use: $f"; exit 1; }; done
 WORKDIR /app
+# ffmpeg turns a phone's voice notes (AMR, 3GPP) into MP3 (src/audio-convert.ts)
+RUN apk add --no-cache ffmpeg \
+  && ffmpeg -hide_banner -decoders | grep -q ' amrnb ' && ffmpeg -hide_banner -decoders | grep -q ' amrwb ' && ffmpeg -hide_banner -encoders | grep -q ' libmp3lame '
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
 COPY tsconfig.json ./

@@ -74,7 +74,8 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Write and send email from record pages as yourself or from shared mailboxes, with aliases, scheduling, attachments and templates
 - Automatic logging of email exchanged with contacts, grouped into threads
 - The Emails tab looks like the Gmail app's inbox: sender avatar (a CRM user's profile photo), sender, subject and one line of text, the time or day, attachment names, the Incoming or Outgoing tag, and a blue dot and bold text until you open an incoming email (each user has their own)
-- Gmail-style threads on the Emails tab: a count after the subject, the email cards oldest to newest with the newest open, older messages folded, a "to ... ⌄" box with From, To, Cc and Date, and quoted replies hidden behind "•••"
+- Reply, Reply all and Forward from an email's screen: the reply goes out from the address the email came to, stays in the same conversation in Gmail and other mail apps, and carries the earlier email under it (can be turned off); a forward brings the attachments
+- Clicking an email opens it on its own screen, like the Gmail app: a back button, the subject, and the whole thread oldest to newest with the newest open, older messages folded, a "to ... ⌄" box with From, To, Cc and Date, and quoted replies hidden behind "•••"
 - Email signatures
 - Email templates
 - Email campaigns through Postmark: multi-step, A/B variants, test sends, audience counts, tracking
@@ -83,12 +84,15 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 ## Text messages
 
 - Two-way texting with contacts through the install's own Twilio account, on an SMS tab that looks like a phone's messages, US and Canada numbers
+- On a contact's Activity tab, texts in a row show as one conversation with the same bubbles
 - Delivery status on each text, and the reason when one fails
 - Pictures both ways: send up to 10 in a text (button, paste or drag), and the ones contacts send show in the conversation
 - GIFs, sent like pictures
 - Voice notes: record up to two minutes on the SMS tab, listen, then send; sound that contacts send plays in the conversation when the browser can
 - Pull the conversation to the left to see when each text was sent
+- Voice notes both ways, drawn with their sound wave; ones from phones (AMR) play in the browser
 - Big GIFs are made smaller before they are sent, so carriers do not ruin them
+- Texts of one to three emojis show big, without a bubble
 - Emoji button on computers, with a search and the ones used lately
 - Incoming HEIC and WebP pictures show as JPEG, and incoming GIFs keep playing
 - A contact who replies STOP is opted out and can no longer be texted

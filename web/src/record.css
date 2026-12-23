@@ -880,16 +880,14 @@ button.le-tile:hover { border-color: var(--primary); }
   .record-page .activity-item.open { padding: 12px; gap: 0; }
   .record-page .activity-item.open > .activity-icon { display: none; }
   /* (no icon to reach under, so none of the negative margins further down) */
-  /* (the thread selector carries .activity-item so it beats the -30px rule further down, which comes later) */
-  .record-page .activity-item.open > .activity-body > .activity-expanded,
-  .record-page .activity-item.email-thread.open > .activity-body > .email-thread-items { margin-left: 0; }
+  .record-page .activity-item.open > .activity-body > .activity-expanded { margin-left: 0; }
   /* a closed activity's title gets more of the row: tighter gaps, no right padding, and an email's
      "Email" label dropped (the envelope icon and the direction pill already say it) */
   .record-page .activity-item:not(.open) { gap: 10px; padding-right: 0; }
   .record-page .activity-item:not(.open) > .activity-body > .activity-head { gap: 6px; }
   .activity-kind > .kind-email { display: none; }
-  /* a card's sender line keeps its width: the direction pill and Copy link are dropped (Open's page has Copy link) */
-  .email-card-tools .email-direction, .email-card-tools .email-card-copy { display: none; }
+  /* a card's sender line keeps its width: Copy link is dropped (Open's page has it) */
+  .email-card-tools .email-card-copy { display: none; }
   .activity-item.open .activity-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 14px; }
   .record-page .activity-item.open > .activity-body > .activity-head { flex-wrap: wrap; align-items: flex-start; row-gap: 4px; }
   .activity-item.open > .activity-body > .activity-head > .activity-toggle { align-items: flex-start; }
@@ -1056,12 +1054,6 @@ a.comment-author:hover { color: var(--primary); }
 }
 .email-direction.inbound { --tone: var(--money); }
 .email-direction.outbound { --tone: var(--primary); }
-.email-thread-items { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
-/* the count after a thread's subject */
-.email-thread-count {
-  flex: none; align-self: center; margin-left: 6px; padding: 0 6px; min-width: 18px; height: 18px; line-height: 18px;
-  border-radius: 999px; background: var(--surface); color: var(--muted-text); font-size: 11.5px; font-weight: 600; text-align: center;
-}
 
 /* The Emails tab as the Gmail app's inbox (EmailRow in RecordPage.tsx): tiles a hair apart, the first and last
    with big outer corners; an opened email or thread is the usual card between them */
@@ -1110,9 +1102,18 @@ a.comment-author:hover { color: var(--primary); }
   .mail-row-tag { display: inline-flex; flex: none; }
 }
 
-/* An open thread's emails as Gmail-style cards (EmailCard in RecordPage.tsx) */
-.email-card { border: 1px solid var(--border); border-radius: 14px; background: var(--page-background); min-width: 0; }
-.email-card.linked { border-color: var(--primary); }
+/* An email's own screen (EmailScreen in RecordPage.tsx), like the Gmail app: back, subject, the thread as tiles */
+.email-screen { min-width: 0; }
+.email-screen-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 36px; margin-top: 4px; }
+.email-screen-back {
+  display: grid; place-items: center; width: 36px; height: 36px; padding: 0 2px 0 0; border: 1px solid var(--border); border-radius: 999px;
+  background: var(--page-background); color: var(--text); cursor: pointer;
+}
+.email-screen-back:hover { background: var(--surface); }
+.email-screen-subject { margin: 14px 4px 16px; font-size: 21px; font-weight: 500; line-height: 1.3; letter-spacing: -0.01em; overflow-wrap: anywhere; }
+.email-card { min-width: 0; border-radius: 4px; background: var(--surface); }
+.mail-list > .email-card:first-child { border-top-left-radius: 18px; border-top-right-radius: 18px; }
+.mail-list > .email-card:last-child { border-bottom-left-radius: 18px; border-bottom-right-radius: 18px; }
 .email-avatar {
   flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 999px;
   color: #fff; font-size: 14px; font-weight: 600; user-select: none; overflow: hidden;
@@ -1120,17 +1121,18 @@ a.comment-author:hover { color: var(--primary); }
 .email-avatar img { display: block; width: 100%; height: 100%; object-fit: cover; }
 /* collapsed: one button, avatar then name and date over a line of text */
 .email-card-row {
-  display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 12px; border: 0; border-radius: 14px;
+  display: flex; align-items: center; gap: 14px; width: 100%; padding: 14px 16px 14px 14px; border: 0; border-radius: inherit;
   background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
 }
-.email-card-row:hover { background: var(--surface); }
+@media (hover: hover) { .email-card-row:hover { background: color-mix(in srgb, var(--text) 5%, transparent); } }
+.email-card .email-avatar { width: 40px; height: 40px; font-size: 17px; }
 .email-card-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .email-card-top { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.email-card-top strong { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13.5px; }
-.email-card-top time, .email-card-tools time { flex: none; font-size: 12px; color: var(--muted-text); }
+.email-card-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 15px; }
+.email-card-top time, .email-card-from time { flex: none; font-size: 12px; color: var(--muted-text); }
 .email-card-preview { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; color: var(--muted-text); }
 /* expanded: avatar over two rows, the sender (a click collapses) and the "to ... v" button under it */
-.email-card.open { padding: 10px 12px 12px; }
+.email-card.open { padding: 14px 16px 14px 14px; }
 .email-card-head { display: grid; grid-template-columns: 32px minmax(0, 1fr) auto; column-gap: 12px; align-items: center; }
 .email-card-head > .email-avatar { grid-row: span 2; }
 /* an email opened on its own: no buttons column (they are in the activity's head) */
@@ -1144,7 +1146,11 @@ span.email-card-from { cursor: auto; }
 .email-card-tools { display: inline-flex; align-items: center; gap: 6px; }
 .email-card-tools .email-direction { margin-left: 0; }
 .email-card-tools a.btn { color: var(--text); text-decoration: none; }
-.email-card-tools .btn.icon-only { width: 30px; padding: 0; justify-content: center; }
+/* on the screen: the name, the date right after it, and quiet icons */
+.email-card .email-card-head { grid-template-columns: 40px minmax(0, 1fr) auto; column-gap: 14px; }
+.email-card button.email-card-from { display: flex; align-items: baseline; gap: 8px; font-size: 15px; }
+.email-card button.email-card-from > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.email-card-tools .icon-btn { width: 30px; height: 30px; padding: 0; }
 .email-card-to {
   grid-column: 2 / 4; justify-self: start; display: inline-flex; align-items: center; gap: 2px; max-width: 100%; min-width: 0;
   padding: 0; border: 0; background: none; color: var(--muted-text); font: inherit; font-size: 12.5px; cursor: pointer;
@@ -1152,8 +1158,10 @@ span.email-card-from { cursor: auto; }
 .email-card-to > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .email-card-caret { flex: none; transition: transform 0.15s; }
 .email-card-caret.up { transform: rotate(180deg); }
-/* (beats the -44px pull further down: a card's body sits inside the card) */
-.record-page .activity-item.open .email-card .activity-expanded { margin-left: 0; margin-top: 12px; }
+.email-card .activity-expanded { margin-top: 14px; }
+.email-card .activity-plain { font-size: 15px; }
+.email-card .email-card-details { background: color-mix(in srgb, var(--text) 5%, var(--surface)); }
+.activity-html.seamless { border: 0; border-radius: var(--radius-lg); }
 .email-card-details { display: flex; flex-direction: column; gap: 10px; padding: 10px 12px; border-radius: var(--radius-lg); background: var(--surface); }
 .email-card-details .activity-fields { padding-top: 10px; }
 .email-card-people { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 14px; margin: 0; font-size: 13px; }
@@ -1180,21 +1188,44 @@ span.email-card-from { cursor: auto; }
 /* in an HTML email's white box: the frame borderless, the pill under the text in Gmail's light grey (the box stays white in dark mode) */
 .activity-html-box { overflow: hidden; padding-bottom: 12px; }
 .activity-html-box > iframe { display: block; width: 100%; border: 0; }
+/* a message on its email's screen: straight on the tile */
+.activity-html.blend { background: transparent; border-radius: 0; padding-bottom: 0; }
 .activity-html-box > .email-quote-toggle { margin: 0 0 0 16px; border-color: #dadce0; background: #f1f3f4; color: #5f6368; }
 .activity-html-box > .email-quote-toggle:hover, .activity-html-box > .email-quote-toggle[aria-expanded='true'] { border-color: #bdc1c6; background: #e8eaed; color: #202124; }
+.activity-html-box.blend > .email-quote-toggle { margin: 8px 0 0; border-color: var(--border); background: transparent; color: var(--muted-text); }
 .email-missing-images { margin-bottom: -6px; }
-/* an open thread's emails hang from the thread icon instead of its text column (icon 30px, gap 14px) */
-.record-page .email-thread.open > .activity-body > .email-thread-items { margin-left: -30px; }
 /* an opened activity's content uses the card's full width under its icon (icon 30px, gap 14px) */
 .record-page .activity-item.open .activity-expanded,
 .mentioned-activity.activity-item.open .activity-expanded { margin-left: -44px; }
-.email-thread-elsewhere { display: grid; gap: 4px; margin: 8px 0 2px 8px; }
-.email-thread-extra {
-  display: flex; gap: 8px; align-items: baseline; min-width: 0; padding: 4px 6px; border-radius: var(--radius);
-  color: inherit; text-decoration: none; font-size: 13px;
+
+/* Reply all, Reply and Forward, always in reach at the bottom of an email's screen */
+/* (a sticky box stops at the scroller's padding: 40px of it, .record-middle's) */
+.email-screen-reply { position: sticky; bottom: -40px; z-index: 2; display: flex; gap: 8px; margin: 10px 0 -40px; padding: 10px 0 16px; background: var(--page-background); }
+.email-screen-reply button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 38px; border: 0; border-radius: 999px;
+  background: var(--primary-soft); color: var(--primary); font: inherit; font-size: 14px; font-weight: 500; cursor: pointer;
 }
-.email-thread-extra > span:nth-child(2) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.email-thread-extra:hover { background: var(--surface); }
+.email-screen-reply button.wide { padding: 0 20px; }
+.email-screen-reply button.round { width: 38px; padding: 0; }
+.email-screen-reply button:disabled { opacity: 0.6; cursor: default; }
+@media (hover: hover) { .email-screen-reply button:hover:not(:disabled) { background: color-mix(in srgb, var(--primary) 16%, var(--primary-soft)); } }
+/* a reply is written under its thread (the composer comes first in the page, so a draft survives leaving the screen) */
+.activity.email-open { display: flex; flex-direction: column; }
+.activity.email-open > .email-composer { order: 2; width: 100%; margin: 12px 0 0; }
+.activity.email-open > .email-composer[hidden] { display: none; }
+@media (max-width: 767px) {
+  .email-screen-reply { bottom: 0; margin-bottom: -20px; padding-bottom: 10px; }
+  .email-screen-reply button.wide { flex: 1; }
+  /* the newest email's reply is the bar under it: its sender's name gets the room */
+  .mail-list > .email-card:last-child .email-card-reply { display: none; }
+  /* an email's screen is the whole page: no record header and no tabs, only back */
+  .record-page:has(.email-open) .record-left, .record-page .activity.email-open > .tabs-scroll { display: none; }
+  .email-screen-bar { margin-top: 0; }
+  .email-screen-subject { margin: 12px 4px 14px; font-size: 20px; }
+  .email-card-row, .email-card.open { padding: 12px 12px 12px 10px; }
+  .email-card-row { gap: 12px; }
+  .email-card .email-card-head { column-gap: 12px; }
+}
 
 /* Attachments of an auto-logged email, fetched from the mailbox on request */
 .email-attachments { margin: 4px 0 8px; }

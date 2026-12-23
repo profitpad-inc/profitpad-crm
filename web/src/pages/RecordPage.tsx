@@ -1,8 +1,8 @@
 import { useCrumbLabel, useTrailBack } from '../lib/trail';
 import { friendlyDate } from '../lib/date-format';
-import { Fragment, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { Archive, ArrowDownLeft, ArrowRight, ArrowUpRight, AtSign, BellOff, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Ellipsis, EllipsisVertical, ExternalLink, File as FileIcon, History, Inbox, KeyRound, Link2, Lock, MapPin, MessageSquare, Mails, Paperclip, Pencil, Plus, Table2, Tag, Unlink, X } from 'lucide-react';
+import { Archive, ArrowDownLeft, ArrowRight, ArrowUpRight, AtSign, BellOff, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Ellipsis, EllipsisVertical, ExternalLink, File as FileIcon, History, Inbox, KeyRound, Link2, Lock, MapPin, MessageSquare, Mails, Paperclip, Pencil, Plus, Forward, Reply, ReplyAll, Table2, Tag, Unlink, X } from 'lucide-react';
 import { fileInfo, formatBytes, uploadFile } from '../lib/files';
 import { api, ApiError, can, getAssociationLabels, getSchema, type AssociationLabel, type CrmRecord, type ObjectDef, type Property, type SearchResult } from '../lib/api';
 import { useApp } from '../lib/app-context';
@@ -45,12 +45,13 @@ import { ActivityComposer, COMPOSE_OBJECTS, COMPOSE_VERB, type ComposeObject } f
 import type { Attachable, ComposeStart, Recipient } from '../components/EmailComposer';
 import { SendSignatureModal, SigningRequestPanel, SigningStatusPill, type EmailStarter } from '../components/SigningCards';
 import { SigningFlowCard } from '../components/SigningFlowCard';
+import { SmsConversation } from '../components/SmsConversation';
 import { SmsThread } from '../components/SmsThread';
 
 type Compose = { object: ComposeObject; key: number; mode?: 'send'; to?: string[]; start?: ComposeStart };
 // the rich text editor is big: loaded when someone writes an email
 const EmailComposer = lazy(() => import('../components/EmailComposer').then((m) => ({ default: m.EmailComposer })));
-import { loadCanSend, type SendStatus } from '../lib/mailbox';
+import { loadCanSend, loadSenders, type SendStatus } from '../lib/mailbox';
 import { SnippetRecordProvider, TextArea } from '../lib/snippets';
 import { filterParam } from '../lib/filters';
 import { MentionText } from '../components/MentionText';
@@ -737,16 +738,19 @@ export function RecordPage() {
       && !(NO_CALL_OR_EMAIL.includes(object) && (o === 'calls' || o === 'emails'))) : [];
   // opens the box on that activity's tab; a draft of another kind is only thrown away once confirmed
   async function startCompose(o: ComposeObject, mode?: 'send', begun?: { to: string[]; start: ComposeStart }) {
-    if (compose && (compose.object !== o || compose.mode !== mode || begun) && composeDirty.current) {
+    if (compose && (compose.object !== o || compose.mode !== mode || begun || compose.start) && composeDirty.current) {
       const was = (objectByName.get(compose.object)?.label_singular ?? compose.object).toLowerCase();
       if (!(await confirmDialog(`Your ${was} is not saved. Starting a ${(objectByName.get(o)?.label_singular ?? o).toLowerCase()} throws it away.`,
         { title: `Discard this ${was}?`, confirmLabel: 'Discard', danger: true }))) return;
     }
-    if (compose?.object !== o || compose.mode !== mode || begun) composeDirty.current = false;
+    if (compose?.object !== o || compose.mode !== mode || begun || compose.start) composeDirty.current = false;
     setCompose({ object: o, key: Date.now(), mode, ...begun });
     const next = new URLSearchParams(location.search);
     next.set('tab', o);
-    navigate({ search: `?${next.toString()}` }, { replace: true });
+    // a new email is written over the list; a reply stays on its email's screen
+    const emailCode = objectByName.get('emails')?.object_type_id;
+    if (o === 'emails' && emailCode && !begun?.start.reply) next.delete(emailCode);
+    navigate({ search: `?${next.toString()}` }, { replace: true, state: location.state });
   }
   // a form submission's comment thread, under its answers (the other activities have a Comments tab)
   const commentThread = COMMENT_TARGETS.includes(object) && (
@@ -776,7 +780,7 @@ export function RecordPage() {
     : object === 'signing_flows' ? (record.record_status === 'archived'
       ? <div className="card muted">Archived signing flows cannot be sent. Restore this flow to use it.</div>
       : <SigningFlowCard record={record} />) : undefined;
-  const streamProps = { preview, object, id, record, associated, onChanged: loadAssociations, onLoaded: onStreamLoaded, schema, compose, onComposeDirty, canSend, onEmailSigning: emailSigning, onCompose: (o: ComposeObject | null, mode?: 'send') => { if (o) void startCompose(o, mode); else { composeDirty.current = false; setCompose(null); } } };
+  const streamProps = { preview, object, id, record, associated, onChanged: loadAssociations, onLoaded: onStreamLoaded, schema, compose, onComposeDirty, canSend, onEmailSigning: emailSigning, onReply: canSend && composable.includes('emails') ? (to: string[], start: ComposeStart) => void startCompose('emails', 'send', { to, start }) : null, onCompose: (o: ComposeObject | null, mode?: 'send') => { if (o) void startCompose(o, mode); else { composeDirty.current = false; setCompose(null); } } };
   const propertyList = <PropertyList schema={schema} record={record} lock={recordLock(object, record, associated)} onSaved={saved} flash={flash} changedBy={changedBy} />;
   // deals and tickets (and any object whose stage follows a pipeline): the stage bar over the middle column
   const stageProp = schema.properties.find((p) => p.api_name === 'stage' && p.type === 'dropdown');
@@ -1889,7 +1893,7 @@ function activitySearch(params: URLSearchParams, tab: Tab, open: { code: string;
   return q ? `?${q}` : '';
 }
 
-function ActivityStream({ preview, object, id, record, associated, onChanged, onLoaded, schema, compose, onCompose, onComposeDirty, canSend, onEmailSigning = null, panels = [], bare = false }: {
+function ActivityStream({ preview, object, id, record, associated, onChanged, onLoaded, schema, compose, onCompose, onComposeDirty, canSend, onEmailSigning = null, onReply = null, panels = [], bare = false }: {
   // the Preview tab's content (landing pages, quotes); files show the file
   preview?: ReactNode;
   object: string; id: string; record: CrmRecord; associated: Associated[]; onChanged: () => Promise<void>; schema: ObjectDef;
@@ -1897,6 +1901,8 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   canSend: boolean; panels?: StreamPanel[];
   // starts a signing link's email in this page's composer (the Signing requests tab's send dialog)
   onEmailSigning?: EmailStarter;
+  // starts a reply or forward in the composer; null when the user cannot send
+  onReply?: ((to: string[], start: ComposeStart) => void) | null;
   // told which activities are loaded (object:id, newest first), for live updates
   onLoaded?: (keys: string[]) => void;
   // only the panels and Changes: no activity tabs (custom views)
@@ -1904,6 +1910,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
 }) {
   const { objectByName, toast, me } = useApp();
   const navigate = useNavigate();
+  const location = useLocation();
   const [params] = useSearchParams();
   const liveStamp = useLiveStamp();
   const associatesWith = objectByName.get(object)?.associates_with ?? [];
@@ -2193,24 +2200,34 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
       // private window: the choice lasts for this page only
     }
   };
-  const [openThreads, setOpenThreads] = useState<Set<string>>(new Set());
   const grouped = tab === 'emails' && emailView === 'threads';
-  const openedEmail = opened?.object === 'emails' ? [...feedItems, ...(pinnedNow?.item ? [pinnedNow.item] : [])].find((x) => x.object === 'emails' && x.record.id === opened.id) : undefined;
-  const openedThread = openedEmail ? threadOf(openedEmail.record) : null;
-  const threadOpen = (t: string) => openThreads.has(t) || t === openedThread;
-  const toggleThread = (t: string) => {
-    if (threadOpen(t)) {
-      setOpenThreads((s) => { const n = new Set(s); n.delete(t); return n; });
-      if (t === openedThread) go(searchFor(tab, null));
-    } else {
-      setOpenThreads((s) => new Set(s).add(t));
-    }
+  // Clicking an email or a thread goes into it, like the Gmail app: its own
+  // screen (EmailScreen) in place of the Emails tab's list, in the URL as an
+  // opened activity (?pc_0031=), with its own history entry, so the browser's
+  // and the phone's back return to the list. seed: the row that was clicked,
+  // shown until this tab's own feed has it (opened from the Activity tab).
+  const seed = useRef<StreamItem | null>(null);
+  const openedEmail = opened?.object !== 'emails' ? undefined
+    : [...feedItems, ...(pinnedNow?.item ? [pinnedNow.item] : []), ...(seed.current ? [seed.current] : [])].find((x) => x.object === 'emails' && x.record.id === opened.id);
+  const emailScreen = tab === 'emails' && opened?.object === 'emails' && !openedHidden;
+  const stream = useRef<HTMLDivElement>(null);
+  const listScroll = useRef(0);
+  const openEmail = (item: StreamItem) => {
+    seed.current = item;
+    listScroll.current = scrollerOf(stream.current).scrollTop;
+    navigate({ search: searchFor('emails', 'emails', item.record.id) }, { state: { fromList: true } });
   };
-  const showThread = (t: string) => {
-    setEmailView('threads');
-    setOpenThreads((s) => new Set(s).add(t));
-    go(searchFor('emails', null));
+  const closeEmail = () => {
+    if ((location.state as { fromList?: boolean } | null)?.fromList) navigate(-1);
+    else go(searchFor('emails', null));
   };
+  // the screen starts at its top; back, the list is where it was
+  const screenShown = useRef(emailScreen);
+  useLayoutEffect(() => {
+    if (screenShown.current === emailScreen) return;
+    screenShown.current = emailScreen;
+    scrollerOf(stream.current).scrollTop = emailScreen ? 0 : listScroll.current;
+  }, [emailScreen]);
   const threadGroups = (() => {
     if (!grouped) return [];
     const map = new Map<string, typeof items>();
@@ -2224,7 +2241,10 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
 
   // each call, email, note and task tab has its own button; the box shows on that tab only
   const composeTab = (COMPOSE_OBJECTS as readonly string[]).includes(tab) && record.record_status !== 'archived' ? tab as ComposeObject : null;
-  const composing = !!composeTab && compose?.object === composeTab;
+  // a reply is written on its email's screen, anything else over the list
+  const replying = compose?.start?.reply;
+  const composing = !!composeTab && compose?.object === composeTab
+    && (replying ? emailScreen && !!openedEmail && threadOf(openedEmail.record) === replying.threadId : !emailScreen);
   // the Signing requests tab sends a document for signature from contacts, companies and deals
   const [sendingSignature, setSendingSignature] = useState(false);
   const signingFrom = SIGNING_FROM.find((o) => o === object) ?? null;
@@ -2243,17 +2263,17 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
       </button>
     </span>
   );
-  // an email is read once it is opened here, alone or in its thread, or on its own page
+  // an email is read once it is opened here, in its thread's screen (which
+  // says which ones) or in the Activity tab, or on its own page
   const [readHere, setReadHere] = useState<Set<string>>(new Set());
   const isUnread = (x: StreamItem) => !!x.unread && !readHere.has(x.record.id);
-  const readNow = items.filter((x) => x.object === 'emails' && isUnread(x)
-    && (`emails-${x.record.id}` === openedKey || (grouped && threadOpen(threadOf(x.record))))).slice(0, 200).map((x) => x.record.id).join(',');
-  useEffect(() => {
-    if (!readNow) return;
-    const ids = readNow.split(',');
+  const markRead = useCallback((ids: string[]) => {
+    if (!ids.length) return;
     setReadHere((s) => new Set([...s, ...ids]));
-    api('POST', '/v1/emails/read', { ids }).catch(() => undefined);
-  }, [readNow]);
+    api('POST', '/v1/emails/read', { ids: ids.slice(0, 200) }).catch(() => undefined);
+  }, []);
+  const readNow = items.find((x) => `emails-${x.record.id}` === openedKey && x.object === 'emails' && isUnread(x))?.record.id;
+  useEffect(() => { if (readNow) markRead([readNow]); }, [readNow, markRead]);
   useEffect(() => {
     if (object === 'emails') api('POST', '/v1/emails/read', { ids: [id] }).catch(() => undefined);
   }, [object, id]);
@@ -2311,10 +2331,11 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   const scrolledTo = useRef<string | null>(null);
   const openedListed = items.some((x) => !x.quoteResponse && `${x.object}-${x.record.id}` === openedKey);
   useEffect(() => {
-    if (!openedKey || !openedListed || scrolledTo.current === openedKey) return;
+    // (an email's screen scrolls by itself)
+    if (!openedKey || !openedListed || emailScreen || scrolledTo.current === openedKey) return;
     scrolledTo.current = openedKey;
     document.getElementById(`activity-${openedKey}`)?.scrollIntoView({ block: 'center' });
-  }, [openedKey, openedListed]);
+  }, [openedKey, openedListed, emailScreen]);
 
   // the tab strip scrolls sideways on narrow screens: keep the open tab in view
   // (a Call, Email, Note or Task button can open one that is off to the right)
@@ -2408,6 +2429,26 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
     onCommentCount: (rid, n) => setCommentCounts((m) => ({ ...m, [`emails-${rid}`]: n }))
   };
 
+  // texts in a row are one conversation, drawn as on the SMS tab. One opened
+  // from a copied link stays an entry of its own, with its comments
+  const renderTexts = (texts: StreamItem[]) => {
+    const Icon = objectIcon('sms_messages');
+    const openAt = (rid?: string) => navigate({ search: rid ? searchFor('sms_messages', 'sms_messages', rid) : searchFor('sms_messages', null) });
+    return (
+      <div key={`texts-${texts[texts.length - 1]!.record.id}`} className="activity-item sms-group" onClick={() => { if (!window.getSelection()?.toString()) openAt(); }}>
+        <span className="activity-icon"><Icon size={15} strokeWidth={1.75} /></span>
+        <div className="activity-body">
+          <div className="activity-head">
+            <button type="button" className="activity-toggle" onClick={(e) => { e.stopPropagation(); openAt(); }}><strong>{texts.length > 1 ? 'Text conversation' : smsTitle(texts[0]!.record.properties)}</strong></button>
+            <span className="activity-kind push-right">{texts.length > 1 ? `${texts.length} texts` : 'Text message'}</span>
+            <time className="ledger-time" dateTime={texts[0]!.at}>{timeOf(texts[0]!.at)}</time>
+          </div>
+          <SmsConversation texts={texts} contactName={displayName(record.properties, id)} timeOf={timeOf} onOpen={openAt} />
+        </div>
+      </div>
+    );
+  };
+
   const renderItem = (item: StreamItem) => {
     const { object: o, record: r, at, quoteResponse, text, signing } = item;
     const visit = o === 'page_views' ? visitById.get(r.id) : undefined;
@@ -2495,7 +2536,8 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
     const body = o === 'emails' ? emailSnippet(p.body) : o === 'sms_messages' ? smsText(p) : plain(p.body);
     const key = `${o}-${r.id}`;
     const open = openedKey === key;
-    const toggle = () => go(open ? searchFor(tab, null) : searchFor(tab, o, r.id));
+    // an email opens on its own screen, whichever tab it was clicked on
+    const toggle = () => (o === 'emails' && !open && tabs.includes('emails') ? openEmail(item) : go(open ? searchFor(tab, null) : searchFor(tab, o, r.id)));
     if (o === 'emails' && tab === 'emails' && !open) {
       const from = fromOf(r);
       return (
@@ -2503,7 +2545,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
           direction={p.direction} at={at} unread={isUnread(item)} attachments={item.attachments} comments={commentCounts[key] ?? 0} onOpen={toggle}>
           {!grouped && (threadSizes.get(threadOf(r)) ?? 0) > 1 && (
             <button type="button" className="email-thread-tag" title="Show the whole thread"
-              onClick={(e) => { e.stopPropagation(); showThread(threadOf(r)); }}>
+              onClick={(e) => { e.stopPropagation(); toggle(); }}>
               <Mails size={12} strokeWidth={1.75} aria-hidden /> Thread ({threadSizes.get(threadOf(r))})
             </button>
           )}
@@ -2552,7 +2594,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
               <span className="activity-kind push-right">
                 {o === 'emails' && !grouped && (threadSizes.get(threadOf(r)) ?? 0) > 1 && (
                   <button type="button" className="email-thread-tag" title="Show the whole thread"
-                    onClick={(e) => { e.stopPropagation(); showThread(threadOf(r)); }}>
+                    onClick={(e) => { e.stopPropagation(); toggle(); }}>
                     <Mails size={12} strokeWidth={1.75} aria-hidden /> Thread ({threadSizes.get(threadOf(r))})
                   </button>
                 )}
@@ -2583,12 +2625,16 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   };
 
   return (
-    <div className={`activity${smsTab ? ' sms-tab' : ''}`}>
+    <div ref={stream} className={`activity${smsTab ? ' sms-tab' : ''}${emailScreen ? ' email-open' : ''}`}>
       <div className={`tabs-scroll${cut.left ? ' cut-left' : ''}${cut.right ? ' cut-right' : ''}`}>
         <div className="tabs" ref={tabsRef}>
           {tabs.map((t) => (
             <div key={t} className={`tab${tab === t ? ' active' : ''}`}>
-              <button onClick={() => { if (t !== tab) navigate({ search: searchFor(t, opened?.object ?? null, opened?.id) }); }}>
+              <button onClick={() => {
+                // out of an email's screen: its own tab goes back to the list, another tab does not keep it open
+                if (emailScreen && t === tab) closeEmail();
+                else if (t !== tab) navigate({ search: emailScreen ? searchFor(t, null) : searchFor(t, opened?.object ?? null, opened?.id) });
+              }}>
                 {panels.find((p) => p.key === t)?.label ?? (t === 'preview' ? (object === 'automations' ? 'Automation' : object === 'signing_flows' ? 'Signing flow' : 'Preview') : t === 'activity' ? 'Activity' : t === 'page_views' ? 'Page views' : t === 'automations' ? 'Automations' : t === 'changes' ? 'Changes' : ACTIVITY_TAB_LABELS[t] ?? objectByName.get(t)?.label_plural)}
                 {tabCount(t) > 0 && <span className="tab-count">{tabCount(t)}</span>}
               </button>
@@ -2630,6 +2676,16 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
           <ChangeHistory object={object} id={id} schema={schema} />
           <RecordAccessLog object={object} id={id} />
         </>
+      ) : emailScreen ? (
+        openedEmail ? (
+          <EmailScreen key={threadOf(openedEmail.record)} threadId={threadOf(openedEmail.record)} opened={openedEmail} loaded={feedItems.filter((x) => x.object === 'emails' && threadOf(x.record) === threadOf(openedEmail.record))}
+            refresh={`${liveStamp}-${reloadKey}`} onBack={closeEmail} onRead={markRead} cards={threadCards} onReply={composing ? null : onReply} />
+        ) : (
+          <div className="email-screen">
+            <div className="email-screen-bar"><button type="button" className="email-screen-back" onClick={closeEmail} aria-label="Back to emails" title="Back to emails"><ChevronLeft size={20} /></button></div>
+            <Loading />
+          </div>
+        )
       ) : (
         <div className="timeline">
           {!hasAny && createButton && <div className="field-row history-filters">{createButton}</div>}
@@ -2690,14 +2746,15 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
               {grouped
                 ? threadGroups.map((g) => (g.rows.length === 1 && (threadSizes.get(g.thread) ?? 0) <= 1
                   ? renderItem(g.rows[0]!)
-                  : <EmailThread key={`thread-${g.thread}`} threadId={g.thread} rows={g.rows.map((x) => ({ ...x, unread: isUnread(x) }))} myId={me?.user?.id ?? null}
+                  : <EmailThreadRow key={`thread-${g.thread}`} threadId={g.thread} rows={g.rows.map((x) => ({ ...x, unread: isUnread(x) }))} myId={me?.user?.id ?? null}
                       comments={g.rows.reduce((n, x) => n + (commentCounts[`emails-${x.record.id}`] ?? 0), 0)}
-                      open={threadOpen(g.thread)} onToggle={() => toggleThread(g.thread)} cards={threadCards} />))
+                      onOpen={() => openEmail(g.rows[0]!)} onChanged={changed} />))
                 : items.map(renderItem)}
             </div>
           ) : byDay(items, (x) => x.at).map(({ day, rows }) => (
             <LedgerDay key={day} day={day}>
-              {rows.map(renderItem)}
+              {object === 'contacts' ? withConversations(rows, (x) => x.object === 'sms_messages' && openedKey !== `sms_messages-${x.record.id}`)
+                .map((x) => (Array.isArray(x) ? renderTexts(x) : renderItem(x))) : rows.map(renderItem)}
             </LedgerDay>
           ))}
           {/* the next page loads when this comes near the screen; the button is for keyboards and old browsers */}
@@ -2715,6 +2772,26 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   );
 }
 
+// The element that scrolls around el: the record page's middle column, or on phones the page.
+function scrollerOf(el: HTMLElement | null): Element {
+  for (let n = el?.parentElement ?? null; n; n = n.parentElement) {
+    if (/(auto|scroll)/.test(getComputedStyle(n).overflowY)) return n;
+  }
+  return document.scrollingElement ?? document.documentElement;
+}
+
+// Items in their order, with each run of the ones that belong together as a list
+function withConversations<T>(rows: T[], belongs: (row: T) => boolean): (T | T[])[] {
+  const out: (T | T[])[] = [];
+  for (const row of rows) {
+    const last = out[out.length - 1];
+    if (!belongs(row)) out.push(row);
+    else if (Array.isArray(last)) last.push(row);
+    else out.push([row]);
+  }
+  return out;
+}
+
 // The thread an email belongs to: its thread_id, or itself when it started one.
 function threadOf(r: CrmRecord): string {
   const t = r.properties.thread_id;
@@ -2722,13 +2799,6 @@ function threadOf(r: CrmRecord): string {
 }
 
 const stripReplyPrefix = (s: string) => s.replace(/^\s*((re|fw|fwd|aw|sv|tr)\s*:\s*)+/i, '').trim();
-// "Ana Li <ana@client.com>" -> "Ana Li"; an address alone stays as it is
-const senderName = (from: unknown) => {
-  const v = typeof from === 'string' ? from.trim() : '';
-  const m = v.match(/^\s*"?([^"<]*?)"?\s*<[^>]+>\s*$/);
-  return (m?.[1] || v).trim();
-};
-
 // Incoming (green, arrow in) or outgoing (blue, arrow out), so an email's
 // direction shows at a glance next to its subject.
 function EmailDirection({ value }: { value: unknown }) {
@@ -2806,7 +2876,15 @@ function EmailRow({ id, avatar, userId, from, count, subject, snippet, direction
   );
 }
 
-interface ThreadEmail { id: string; subject: string | null; from_address: string | null; sent_at: string | null; created_at: string; direction: string | null }
+interface ThreadEmail extends EmailExtras {
+  id: string; subject: string | null; from_address: string | null; to_addresses: string | null; cc_addresses: string | null; reply_to?: string | null;
+  sent_at: string | null; created_at: string; direction: string | null; status: string | null; logged_via: string | null; body: string | null;
+}
+type ThreadRow = { record: CrmRecord; at: string } & EmailExtras;
+const threadRow = ({ id, unread, from_user_id, attachments, ...p }: ThreadEmail): ThreadRow => ({
+  record: { id, object_type_id: 'pc_0031', record_status: 'active', properties: { ...p, thread_id: null } } as CrmRecord,
+  at: p.sent_at ?? p.created_at, unread, from_user_id, attachments
+});
 
 // "Stop logging this thread": new emails of the thread are no longer logged
 // automatically, from any mailbox (auth.email_thread_ignores). Emails
@@ -2850,12 +2928,7 @@ function ThreadIgnoreButton({ threadId, ignored: known, onChange }: { threadId: 
   );
 }
 
-// Several emails of one thread on the Emails tab, like Gmail: one entry with
-// the newest email's subject, direction and text and a count; opened, the
-// thread's emails as a stack of cards, oldest at the top, the newest (or the
-// one a link opened) expanded, the others one line each. More than four:
-// the first, an "N older messages" bar, the last two. Then the thread's
-// emails associated elsewhere only.
+// What the emails on an email's screen need from the stream.
 interface ThreadCardProps {
   page: { object: string; id: string };
   openedId: string | null;
@@ -2864,18 +2937,11 @@ interface ThreadCardProps {
   highlightComment: string | null;
   onCommentCount: (id: string, n: number) => void;
 }
-function EmailThread<T extends { record: CrmRecord; at: string } & EmailExtras>({ threadId, rows, myId, comments, open, onToggle, cards }: {
-  threadId: string; rows: T[]; myId: string | null; comments: number; open: boolean; onToggle: () => void; cards: ThreadCardProps;
+// Several emails of one thread, as one row of the Emails tab: who wrote, the
+// subject, the newest email's text and direction, and a count.
+function EmailThreadRow({ threadId, rows, myId, comments, onOpen, onChanged }: {
+  threadId: string; rows: ThreadRow[]; myId: string | null; comments: number; onOpen: () => void; onChanged: () => Promise<void>;
 }) {
-  const [all, setAll] = useState<{ ignored: boolean; results: ThreadEmail[] } | null>(null);
-  useEffect(() => {
-    if (!open) return;
-    let cancelled = false;
-    api<{ ignored: boolean; results: ThreadEmail[] }>('GET', `/v1/emails/threads/${threadId}`)
-      .then((r) => { if (!cancelled) setAll(r); })
-      .catch(() => undefined);
-    return () => { cancelled = true; };
-  }, [open, threadId]);
   const latest = rows[0]!;
   const oldest = rows[rows.length - 1]!;
   const subject = stripReplyPrefix(String(oldest.record.properties.subject ?? latest.record.properties.subject ?? '')) || 'Email thread';
@@ -2893,91 +2959,166 @@ function EmailThread<T extends { record: CrmRecord; at: string } & EmailExtras>(
   const named = writers.length > 3 ? [writers[0]!, null, ...writers.slice(-2)] : writers;
   // the face of the thread: the newest incoming email's sender, else the newest email's
   const face = rows.find((x) => firstOf(x.record.properties.direction) === 'inbound') ?? rows[0]!;
-  const here = new Set(rows.map((x) => x.record.id));
-  const elsewhere = (all?.results ?? []).filter((e) => !here.has(e.id));
-  const snippet = emailSnippet(latest.record.properties.body);
-
-  // which cards are expanded and which show their "to ... ⌄" box
-  const [expanded, setExpanded] = useState<Set<string>>(() => new Set([latest.record.id]));
-  const [details, setDetails] = useState<Set<string>>(new Set());
-  const [unfolded, setUnfolded] = useState(false);
-  // a new email in the thread opens, as Gmail shows the newest
-  useEffect(() => { setExpanded((s) => (s.has(latest.record.id) ? s : new Set(s).add(latest.record.id))); }, [latest.record.id]);
-  // an email a link opened is expanded and in view
-  const { openedId } = cards;
-  const openedHere = !!openedId && here.has(openedId);
-  useEffect(() => {
-    if (!openedHere || !openedId) return;
-    setExpanded((s) => (s.has(openedId) ? s : new Set(s).add(openedId)));
-    setUnfolded(true);
-  }, [openedHere, openedId]);
-  const flip = (set: React.Dispatch<React.SetStateAction<Set<string>>>, rid: string) =>
-    set((s) => { const n = new Set(s); if (n.has(rid)) n.delete(rid); else n.add(rid); return n; });
-
-  const ordered = [...rows].reverse();
-  const folded = !unfolded && ordered.length > 4;
-  const shown: (T | 'fold')[] = folded ? [ordered[0]!, 'fold', ...ordered.slice(-2)] : ordered;
-  if (!open) {
-    return (
-      <EmailRow id={`thread-${threadId}`} avatar={fromOf(face.record)} userId={face.from_user_id} count={rows.length} subject={subject} snippet={snippet}
-        from={writers.length === 1 ? writers[0]!.full : named.map((w, i) => (w === null ? ' .. ' : (
-          <Fragment key={i}>{i > 0 && named[i - 1] !== null && ', '}<span className={w.unread ? 'mail-row-new' : undefined}>{w.name}</span></Fragment>
-        )))}
-        direction={latest.record.properties.direction} at={latest.at} unread={rows.some((x) => x.unread)} comments={comments} onOpen={onToggle}
-        attachments={[...new Set(rows.flatMap((x) => x.attachments ?? []))]}>
-        {EMAIL_SEND_STATES.includes(String(latest.record.properties.status)) && <EmailSendState emailId={latest.record.id} status={String(latest.record.properties.status)}
-          scheduledAt={latest.record.properties.scheduled_at as string | null} onChanged={cards.onChanged} />}
-        <EmailTracking p={latest.record.properties} />
-      </EmailRow>
-    );
-  }
   return (
-    <div id={`thread-${threadId}`} className="activity-item email-thread open">
-      <span className="activity-icon"><Mails size={15} strokeWidth={1.75} /></span>
-      <div className="activity-body">
-        <div className="activity-head">
-          <button className="activity-toggle" aria-expanded onClick={(e) => { e.stopPropagation(); onToggle(); }}>
-            <ChevronRight size={14} className="activity-chevron" aria-hidden="true" />
-            <strong>{subject}</strong>
-            <span className="email-thread-count" title={`${rows.length} emails in this thread`}>{rows.length}</span>
-          </button>
-          {all ? (
-            <span className="activity-actions push-right"><ThreadIgnoreButton threadId={threadId} ignored={all.ignored} onChange={(ignored) => setAll((a) => (a ? { ...a, ignored } : a))} /></span>
-          ) : <span className="push-right" />}
-          <time className="ledger-time" dateTime={latest.at}>{timeOf(latest.at)}</time>
-        </div>
-        <div className="email-thread-items" onClick={(e) => e.stopPropagation()}>
-          {shown.map((x) => (x === 'fold' ? (
-            <button key="fold" type="button" className="email-thread-fold" onClick={() => setUnfolded(true)}>
-              <span>{ordered.length - 3} older messages</span>
-            </button>
-          ) : (
-            <EmailCard key={x.record.id} record={x.record} at={x.at} expanded={expanded.has(x.record.id)} detailsOpen={details.has(x.record.id)}
-              onToggle={() => flip(setExpanded, x.record.id)} onDetails={() => flip(setDetails, x.record.id)} {...cards} />
-          )))}
-          {elsewhere.length > 0 && (
-            <div className="email-thread-elsewhere">
-              <div className="small muted">Also in this thread, associated with other records:</div>
-              {elsewhere.map((e) => (
-                <Link key={e.id} to={`/objects/emails/${e.id}`} className="email-thread-extra">
-                  <span>{senderName(e.from_address) || 'Email'}</span>
-                  <span className="muted">{e.subject}</span>
-                  <time className="ledger-time" dateTime={e.sent_at ?? e.created_at}>{when(e.sent_at ?? e.created_at)}</time>
-                </Link>
-              ))}
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
+    <EmailRow id={`thread-${threadId}`} avatar={fromOf(face.record)} userId={face.from_user_id} count={rows.length} subject={subject} snippet={emailSnippet(latest.record.properties.body)}
+      from={writers.length === 1 ? writers[0]!.full : named.map((w, i) => (w === null ? ' .. ' : (
+        <Fragment key={i}>{i > 0 && named[i - 1] !== null && ', '}<span className={w.unread ? 'mail-row-new' : undefined}>{w.name}</span></Fragment>
+      )))}
+      direction={latest.record.properties.direction} at={latest.at} unread={rows.some((x) => x.unread)} comments={comments} onOpen={onOpen}
+      attachments={[...new Set(rows.flatMap((x) => x.attachments ?? []))]}>
+      {EMAIL_SEND_STATES.includes(String(latest.record.properties.status)) && <EmailSendState emailId={latest.record.id} status={String(latest.record.properties.status)}
+        scheduledAt={latest.record.properties.scheduled_at as string | null} onChanged={onChanged} />}
+      <EmailTracking p={latest.record.properties} />
+    </EmailRow>
   );
 }
 
-// A date on a thread's card: "Dec 4, 2:15 PM" (the year too when it is not this one)
-const cardDate = (iso: string) => {
-  const d = localDate(iso);
-  return d.toLocaleString(undefined, { month: 'short', day: 'numeric', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}), hour: 'numeric', minute: '2-digit' });
-};
+const addressesIn = (v: unknown) => parseAddresses(v).map((x) => x.email.toLowerCase()).filter((a) => a.includes('@'));
+// more than one person besides the sender: Reply all differs from Reply
+const manyOn = (x: ThreadRow) => new Set([...addressesIn(x.record.properties.to_addresses), ...addressesIn(x.record.properties.cc_addresses)]).size > 1;
+
+// Who a reply goes to, its subject and address, or a forward with the email's
+// files. Replying to an email of one's own writes to the people it went to.
+async function beginReply(x: ThreadRow, kind: 'reply' | 'all' | 'forward', threadId: string): Promise<{ to: string[]; start: ComposeStart; note?: string }> {
+  const p = x.record.properties;
+  const subject = String(p.subject ?? '').trim();
+  const sent = [...addressesIn(p.to_addresses), ...addressesIn(p.cc_addresses)];
+  const author = addressesIn(p.from_address);
+  const outbound = firstOf(p.direction) === 'outbound';
+  const { senders } = await loadSenders();
+  const mine = new Set(senders.filter((s) => s.kind === 'own').flatMap((s) => [s.mailbox, ...s.aliases.map((a) => a.address)]).map((a) => a.toLowerCase()));
+  const shared = new Set(senders.filter((s) => s.kind === 'shared').flatMap((s) => [s.mailbox, ...s.aliases.map((a) => a.address)]).map((a) => a.toLowerCase()));
+  // sent from the address the email came to (or was sent from)
+  const from = outbound ? author : [...sent.filter((a) => mine.has(a)), ...sent.filter((a) => shared.has(a))];
+  const base = { from, reply: { emailId: x.record.id, threadId, mode: kind === 'forward' ? 'forward' as const : 'reply' as const } };
+  if (kind === 'forward') {
+    const { files, note } = await filesOf(x.record.id);
+    return { to: [], start: { ...base, subject: /^\s*fwd?\s*:/i.test(subject) ? subject : `Fwd: ${subject}`, files }, note };
+  }
+  const answer = addressesIn(p.reply_to);
+  const main = outbound ? addressesIn(p.to_addresses) : answer.length ? answer : author;
+  const self = (a: string) => mine.has(a) || a === from[0];
+  let to = main;
+  let cc: string[] = [];
+  if (kind === 'all') {
+    to = [...new Set([...main, ...addressesIn(p.to_addresses)])];
+    cc = [...new Set(addressesIn(p.cc_addresses))].filter((a) => !self(a) && !to.includes(a));
+  }
+  const others = to.filter((a) => !self(a));
+  return { to: others.length ? others : main, start: { ...base, cc, subject: /^\s*re\s*:/i.test(subject) ? subject : `Re: ${subject}` } };
+}
+
+// A forward's files: the email's, fetched from the mailbox first when they were not yet.
+async function filesOf(emailId: string): Promise<{ files: NonNullable<ComposeStart['files']>; note?: string }> {
+  let note: string | undefined;
+  const { source } = await api<{ source: MailboxSource | null }>('GET', `/v1/emails/${emailId}/mailbox-source`).catch(() => ({ source: null }));
+  if (source?.attachments.length && !source.fetched_at) {
+    if (!source.can_fetch) note = 'This email\'s attachments are not in the CRM, so they are not attached.';
+    else await api('POST', `/v1/emails/${emailId}/fetch-attachments`).catch((err) => { note = `The attachments could not be fetched, so they are not attached: ${(err as Error).message}`; });
+  }
+  const r = await api<CrmRecord>('GET', `/v1/objects/emails/${emailId}?properties=name&associations=files&association_properties=files:name,files:size_bytes`);
+  const files = (r.associations?.files ?? []).map((f) => ({ id: f.id, name: typeof f.properties?.name === 'string' ? f.properties.name : 'File', size: f.properties?.size_bytes == null ? null : Number(f.properties.size_bytes) }));
+  return { files, note };
+}
+
+// An email's own screen, like the Gmail app: back, the subject, then the
+// thread's emails oldest at the top, the newest (or the one a link opened)
+// expanded, the others one line each. More than four: the first, an "N older
+// messages" bar, the last two. Every email of the thread the user may read
+// is here, also ones the list's search left out or that are associated with other records only.
+function EmailScreen({ threadId, opened, loaded, refresh, onBack, onRead, cards, onReply }: {
+  threadId: string; opened: ThreadRow; loaded: ThreadRow[]; refresh: string; onBack: () => void; onRead: (ids: string[]) => void; cards: ThreadCardProps;
+  onReply: ((to: string[], start: ComposeStart) => void) | null;
+}) {
+  const [thread, setThread] = useState<{ ignored: boolean; rows: ThreadRow[] } | null>(null);
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    let cancelled = false;
+    api<{ ignored: boolean; results: ThreadEmail[] }>('GET', `/v1/emails/threads/${threadId}`)
+      .then((r) => { if (!cancelled) setThread({ ignored: r.ignored, rows: r.results.map(threadRow) }); })
+      // an archived email has no thread to read: what the page has is shown
+      .catch(() => { if (!cancelled) setFailed(true); });
+    return () => { cancelled = true; };
+  }, [threadId, refresh]);
+  // until the thread is read, what the list had of it
+  const known = [...(loaded.length ? loaded : [opened])].sort((a, b) => a.at.localeCompare(b.at));
+  const rows = thread?.rows.length ? thread.rows : known;
+  const ready = !!thread || failed;
+  const unread = (thread?.rows ?? []).filter((x) => x.unread).map((x) => x.record.id).join(',');
+  useEffect(() => { if (unread) onRead(unread.split(',')); }, [unread, onRead]);
+
+  const last = rows[rows.length - 1]!.record.id;
+  const subject = stripReplyPrefix(String(rows[0]!.record.properties.subject || opened.record.properties.subject || '')) || 'No subject';
+  const { openedId } = cards;
+  // which emails are expanded and which show their "to ... ⌄" box
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set([opened.record.id]));
+  const [details, setDetails] = useState<Set<string>>(new Set());
+  const [unfolded, setUnfolded] = useState(false);
+  // a new email in the thread opens, as Gmail shows the newest
+  useEffect(() => { setExpanded((s) => (s.has(last) ? s : new Set(s).add(last))); }, [last]);
+  // an email a link opened further up the thread is unfolded and scrolled to, once
+  const scrolled = useRef(false);
+  useEffect(() => {
+    if (!ready || scrolled.current) return;
+    scrolled.current = true;
+    if (!openedId || openedId === last || !rows.some((x) => x.record.id === openedId)) return;
+    setUnfolded(true);
+    window.requestAnimationFrame(() => document.getElementById(`activity-emails-${openedId}`)?.scrollIntoView({ block: 'start' }));
+  }, [ready, openedId, last, rows]);
+  const flip = (set: React.Dispatch<React.SetStateAction<Set<string>>>, rid: string) =>
+    set((s) => { const n = new Set(s); if (n.has(rid)) n.delete(rid); else n.add(rid); return n; });
+
+  // Reply, Reply all and Forward start an email in the composer under the thread
+  const { toast } = useApp();
+  const [starting, setStarting] = useState(false);
+  const newest = rows[rows.length - 1]!;
+  const start = async (x: ThreadRow, kind: 'reply' | 'all' | 'forward') => {
+    if (!onReply || starting) return;
+    setStarting(true);
+    try {
+      const begun = await beginReply(x, kind, threadId);
+      onReply(begun.to, begun.start);
+      if (begun.note) toast(begun.note);
+    } catch (err) {
+      toast((err as Error).message);
+    } finally {
+      setStarting(false);
+    }
+  };
+  const folded = !unfolded && rows.length > 4;
+  const shown: (ThreadRow | 'fold')[] = folded ? [rows[0]!, 'fold', ...rows.slice(-2)] : rows;
+  return (
+    <div className="email-screen">
+      <div className="email-screen-bar">
+        <button type="button" className="email-screen-back" onClick={onBack} aria-label="Back to emails" title="Back to emails"><ChevronLeft size={20} /></button>
+        {thread && rows.some((x) => firstOf(x.record.properties.logged_via) === 'autolog') && (
+          <ThreadIgnoreButton threadId={threadId} ignored={thread.ignored} onChange={(ignored) => setThread((t) => (t ? { ...t, ignored } : t))} />
+        )}
+      </div>
+      <h2 className="email-screen-subject">{subject}</h2>
+      <div className="mail-list">
+        {shown.map((x) => (x === 'fold' ? (
+          <button key="fold" type="button" className="email-thread-fold" onClick={() => setUnfolded(true)}>
+            <span>{rows.length - 3} older messages</span>
+          </button>
+        ) : (
+          <EmailCard key={x.record.id} record={x.record} at={x.at} userId={x.from_user_id} expanded={expanded.has(x.record.id)} detailsOpen={details.has(x.record.id)}
+            onToggle={() => flip(setExpanded, x.record.id)} onDetails={() => flip(setDetails, x.record.id)} {...cards}
+            onReply={onReply && !starting && ready ? () => void start(x, manyOn(x) ? 'all' : 'reply') : null} />
+        )))}
+      </div>
+      {onReply && ready && (
+        <div className="email-screen-reply">
+          {manyOn(newest) && <button type="button" className="wide" disabled={starting} onClick={() => void start(newest, 'all')}><ReplyAll size={18} aria-hidden /> Reply all</button>}
+          <button type="button" className={manyOn(newest) ? 'round' : 'wide'} disabled={starting} onClick={() => void start(newest, 'reply')} aria-label="Reply" title="Reply">
+            <Reply size={18} aria-hidden />{!manyOn(newest) && ' Reply'}
+          </button>
+          <button type="button" className="wide" disabled={starting} onClick={() => void start(newest, 'forward')}><Forward size={18} aria-hidden /> Forward</button>
+        </div>
+      )}
+    </div>
+  );
+}
 
 // The sender's profile photo when they are a CRM user with one, else their letter.
 function EmailAvatar({ label, userId }: { label: string; userId?: string }) {
@@ -2990,8 +3131,8 @@ function EmailAvatar({ label, userId }: { label: string; userId?: string }) {
 
 // An opened email's sender line, like Gmail: avatar, sender (in a thread's
 // card a click collapses it) and "to Dave, Kim ⌄", which opens EmailPeopleBox.
-function EmailPeopleHead({ record: r, detailsOpen, onDetails, onCollapse, tools }: {
-  record: CrmRecord; detailsOpen: boolean; onDetails: () => void; onCollapse?: () => void; tools?: ReactNode;
+function EmailPeopleHead({ record: r, at, userId, detailsOpen, onDetails, onCollapse, tools }: {
+  record: CrmRecord; at?: string; userId?: string; detailsOpen: boolean; onDetails: () => void; onCollapse?: () => void; tools?: ReactNode;
 }) {
   const p = r.properties;
   const from = parseAddresses(p.from_address)[0] ?? null;
@@ -2999,10 +3140,11 @@ function EmailPeopleHead({ record: r, detailsOpen, onDetails, onCollapse, tools 
   const toLine = [...parseAddresses(p.to_addresses), ...parseAddresses(p.cc_addresses)].map(shortLabel);
   return (
     <div className={`email-card-head${tools ? '' : ' no-tools'}`}>
-      <EmailAvatar label={fromLabel} />
+      <EmailAvatar label={fromLabel} userId={userId} />
       {onCollapse ? (
         <button type="button" className="email-card-from" aria-expanded onClick={onCollapse} title="Collapse">
-          <strong>{fromLabel}</strong>
+          <span>{fromLabel}</span>
+          {at && <time dateTime={at} title={when(at)}>{mailTime(at)}</time>}
         </button>
       ) : <span className="email-card-from"><strong>{fromLabel}</strong></span>}
       {tools}
@@ -3036,27 +3178,26 @@ function EmailPeopleBox({ record: r, at }: { record: CrmRecord; at: string | nul
   );
 }
 
-// One email of an open thread. Collapsed: avatar, sender, date and a line of
-// its text. Expanded: the sender line (a click collapses it), "to ... ⌄"
+// One email on an email's screen, a tile like the list's rows. Collapsed: avatar,
+// sender, date and a line of its text. Expanded: the sender line (a click collapses it), "to ... ⌄"
 // (its From, To, Cc and Date box), the body with the quote behind "•••",
 // then the email's comments and associations as anywhere else.
-function EmailCard({ record: r, at, expanded, detailsOpen, onToggle, onDetails, page, openedId, onChanged, onCopyLink, highlightComment, onCommentCount }: {
-  record: CrmRecord; at: string; expanded: boolean; detailsOpen: boolean; onToggle: () => void; onDetails: () => void;
+function EmailCard({ record: r, at, userId, onReply, expanded, detailsOpen, onToggle, onDetails, page, openedId, onChanged, onCopyLink, highlightComment, onCommentCount }: {
+  record: CrmRecord; at: string; userId?: string; onReply: (() => void) | null; expanded: boolean; detailsOpen: boolean; onToggle: () => void; onDetails: () => void;
 } & ThreadCardProps) {
   const p = r.properties;
-  const from = parseAddresses(p.from_address)[0] ?? null;
-  const fromLabel = from ? personLabel(from) : 'Unknown sender';
+  const fromLabel = fromOf(r);
   const preview = emailSnippet(p.body);
   const key = `emails-${r.id}`;
   if (!expanded) {
     return (
       <div id={`activity-${key}`} className="email-card">
         <button type="button" className="email-card-row" aria-expanded={false} onClick={onToggle}>
-          <EmailAvatar label={fromLabel} />
+          <EmailAvatar label={fromLabel} userId={userId} />
           <span className="email-card-main">
             <span className="email-card-top">
-              <strong>{fromLabel}</strong>
-              {at && <time dateTime={at}>{cardDate(at)}</time>}
+              <span className="email-card-name">{fromLabel}</span>
+              {at && <time dateTime={at} title={when(at)}>{mailTime(at)}</time>}
             </span>
             <span className="email-card-preview">{preview || 'No body'}</span>
           </span>
@@ -3066,13 +3207,13 @@ function EmailCard({ record: r, at, expanded, detailsOpen, onToggle, onDetails, 
   }
   const box = detailsOpen ? <EmailPeopleBox record={r} at={at} /> : null;
   return (
-    <div id={`activity-${key}`} className={`email-card open${openedId === r.id ? ' linked' : ''}`}>
-      <EmailPeopleHead record={r} detailsOpen={detailsOpen} onDetails={onDetails} onCollapse={onToggle} tools={(
+    <div id={`activity-${key}`} className="email-card open">
+      <EmailPeopleHead record={r} at={at} userId={userId} detailsOpen={detailsOpen} onDetails={onDetails} onCollapse={onToggle} tools={(
         <span className="email-card-tools">
           <EmailDirection value={p.direction} />
-          {at && <time dateTime={at}>{cardDate(at)}</time>}
-          <button className="btn small icon-only email-card-copy" onClick={() => onCopyLink(r.id)} aria-label="Copy link" title="Copy link"><Link2 size={14} /></button>
-          <Link className="btn small icon-only" to={`/objects/emails/${r.id}`} aria-label="Open email" title="Open email"><ArrowRight size={14} /></Link>
+          {onReply && <button className="icon-btn email-card-reply" onClick={onReply} aria-label="Reply" title="Reply">{manyOn({ record: r, at }) ? <ReplyAll size={17} /> : <Reply size={17} />}</button>}
+          <button className="icon-btn email-card-copy" onClick={() => onCopyLink(r.id)} aria-label="Copy link" title="Copy link"><Link2 size={16} /></button>
+          <Link className="icon-btn" to={`/objects/emails/${r.id}`} aria-label="Open email" title="Open email"><ArrowRight size={16} /></Link>
         </span>
       )} />
       {EMAIL_SEND_STATES.includes(String(p.status)) && <EmailSendState emailId={r.id} status={String(p.status)} scheduledAt={p.scheduled_at as string | null} onChanged={onChanged} />}
@@ -3237,9 +3378,24 @@ function BookingPageLink({ id }: { id: string }) {
 // Email and note bodies are HTML from outside: render them in a sandboxed
 // frame with scripts, forms and plugins off. allow-same-origin (without
 // allow-scripts) only lets this page read the frame's height.
-function HtmlBody({ html, email = false }: { html: string; email?: boolean }) {
+// Whether the page is dark, as it changes (a phone turning dark in the evening).
+function useDarkMode(): boolean {
+  const [dark, setDark] = useState(() => document.documentElement.dataset.mode === 'dark');
+  useEffect(() => {
+    const root = document.documentElement;
+    const watch = new MutationObserver(() => setDark(root.dataset.mode === 'dark'));
+    watch.observe(root, { attributes: true, attributeFilter: ['data-mode'] });
+    return () => watch.disconnect();
+  }, []);
+  return dark;
+}
+
+// seamless: on an email's screen, no box and no height limit, on the page's own
+// colours. A whole document (a designed campaign) keeps the white it was made for.
+function HtmlBody({ html, email = false, seamless = false }: { html: string; email?: boolean; seamless?: boolean }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(80);
+  const dark = useDarkMode();
   // an email's quoted reply is hidden behind "•••", as in Gmail
   const read = useMemo(() => (email ? readEmailHtml(html) : null), [email, html]);
   const [showQuote, setShowQuote] = useState(false);
@@ -3253,7 +3409,7 @@ function HtmlBody({ html, email = false }: { html: string; email?: boolean }) {
     // longer body scrolls inside the frame
     const body = doc.body;
     const content = Math.ceil(body.getBoundingClientRect().bottom + (parseFloat(doc.defaultView?.getComputedStyle(body).marginBottom ?? '0') || 0));
-    setHeight(Math.min(500, Math.max(40, content)));
+    setHeight(Math.min(seamless ? 20000 : 500, Math.max(seamless ? 20 : 40, content)));
   };
   const loaded = () => {
     fit();
@@ -3263,10 +3419,15 @@ function HtmlBody({ html, email = false }: { html: string; email?: boolean }) {
   // a whole document (a campaign email as sent) is shown as it is, with links
   // still opening in a new tab; a fragment gets the reading styles
   const whole = /^\s*(<!doctype|<html)/i.test(shown);
+  const blend = seamless && !whole;
+  // dark mode: a message with colours of its own is turned dark, like Gmail does (hues and pictures keep theirs)
+  const flip = blend && dark && /color|background|<font|<img/i.test(shown);
+  const css = blend ? getComputedStyle(document.documentElement) : null;
   const doc = whole
     ? (/<head\b[^>]*>/i.test(shown) ? shown.replace(/<head\b[^>]*>/i, (m) => `${m}<base target="_blank">`) : `<base target="_blank">${shown}`)
     : `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"><style>
-    html, body { margin: 0; } body { padding: 14px 16px; font: 14px/1.55 Inter, system-ui, sans-serif; color: #1f2328; background: #fff; overflow-wrap: anywhere; }
+    html, body { margin: 0; } body { padding: 14px 16px; font: 14px/1.55 Inter, system-ui, sans-serif; color: #1f2328; background: #fff; overflow-wrap: anywhere; }${css ? `
+    html { color-scheme: ${dark ? 'dark' : 'light'}; } body { padding: 2px 0; font-size: 15px; color: ${flip ? '#1f2328' : css.getPropertyValue('--text')}; background: transparent; } ${flip ? 'body, img, video { filter: invert(1) hue-rotate(180deg); }' : `a { color: ${css.getPropertyValue('--primary')}; }`}` : ''}
     img { max-width: 100%; height: auto; } table { max-width: 100%; } pre { white-space: pre-wrap; }
   </style></head><body>${shown}</body></html>`;
   return (
@@ -3278,13 +3439,13 @@ function HtmlBody({ html, email = false }: { html: string; email?: boolean }) {
       )}
       {read?.cut ? (
         // "•••" sits inside the message's white box, under the text, as in Gmail
-        <div className="activity-html activity-html-box">
+        <div className={`activity-html activity-html-box${seamless ? ' seamless' : ''}${blend ? ' blend' : ''}`}>
           <iframe ref={frame} title="Message body" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
             srcDoc={doc} style={{ height }} onLoad={loaded} />
           <QuoteToggle open={showQuote} onToggle={() => setShowQuote((v) => !v)} />
         </div>
       ) : (
-        <iframe ref={frame} className="activity-html" title="Message body" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
+        <iframe ref={frame} className={`activity-html${seamless ? ' seamless' : ''}${blend ? ' blend' : ''}`} title="Message body" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
           srcDoc={doc} style={{ height }} onLoad={loaded} />
       )}
     </>
@@ -3409,7 +3570,7 @@ function ActivityExpanded({ object, id, initial, page, onPageAssociationChanged,
         <BodyEditor initial={body} mentions={object === 'notes'} placeholder={object === 'calls' ? 'Call notes…' : object === 'notes' ? 'Write a note…' : 'Notes…'}
           onSave={saveBody} onCancel={() => setEditing(false)} />
       ) : body ? (
-        isHtmlBody ? <HtmlBody email={object === 'emails'} html={showAttachments ? body.replace(ATTACHMENTS_LINE, '') : mentionsAsText(body)} />
+        isHtmlBody ? <HtmlBody email={object === 'emails'} seamless={!!card} html={showAttachments ? body.replace(ATTACHMENTS_LINE, '') : mentionsAsText(body)} />
           : object === 'emails' ? <PlainEmailText text={body} editable={bodyEditable} onEdit={() => setEditing(true)} />
           : bodyEditable ? (
             <div className="activity-plain editable" role="button" tabIndex={0} title="Click to edit"
