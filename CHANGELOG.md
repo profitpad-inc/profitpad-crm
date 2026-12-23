@@ -6,6 +6,9 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+- NPS surveys view: color legends beside the tabs instead of a sentence, a clearer note on the trend, and no lines between the numbers
+- The sample data puts the NPS surveys view in the sidebar, below Reporting
+
 ## v0.3.50 (2026-12-23)
 
 - Long email threads fold like Gmail: the middle of a thread of more than four emails sits behind a circle with the number hidden

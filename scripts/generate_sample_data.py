@@ -112,10 +112,12 @@ LANDING_PAGES = [
 ]
 
 # Custom views in scripts/sample-views/ (<file>.tsx and <file>.queries.json),
-# created and published. A view whose slug already exists is skipped.
+# created and published, and linked in the default sidebar right below the view
+# named in "below". A view whose slug already exists is skipped.
 VIEWS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sample-views")
 VIEWS = [
     {"file": "nps-surveys", "name": "NPS surveys", "slug": "nps-surveys", "icon": "gauge", "audience": "everyone",
+     "below": "reporting",
      "description": "The NPS score with its change, trend, places and survey sends, and the contacts surveyed with their "
                     "scores and comments, for every NPS survey form."},
 ]
@@ -811,6 +813,14 @@ class Generator:
         self.ids["form_submissions"] = subs_before + self.ids["form_submissions"]
         self.ids["emails"] = emails_before + self.ids["emails"]
 
+    def add_to_sidebar(self, slug, below):
+        menus = self.call("GET", "/v1/ui/nav/menus")["results"]
+        items = next((m["items"] for m in menus if m["scope"] == "default"), [])
+        at = [i for i, item in enumerate(items) if item.get("type") == "custom_view" and item.get("slug") == below]
+        if at and not any(item.get("slug") == slug for item in items):
+            items.insert(at[0] + 1, {"type": "custom_view", "slug": slug})
+            self.call("PUT", "/v1/ui/nav/default", {"items": items})
+
     def views(self):
         existing = {v["slug"] for v in self.call("GET", "/v1/views")["results"]}
         ids = []
@@ -819,7 +829,7 @@ class Generator:
                 print("  view %-27s skipped, slug already exists" % view["slug"])
                 continue
             path = os.path.join(VIEWS_DIR, view["file"])
-            body = {k: v for k, v in view.items() if k != "file"}
+            body = {k: v for k, v in view.items() if k not in ("file", "below")}
             with open(path + ".tsx", encoding="utf-8") as f:
                 body["source"] = f.read()
             with open(path + ".queries.json", encoding="utf-8") as f:
@@ -827,6 +837,7 @@ class Generator:
             try:
                 ids.append(self.call("POST", "/v1/views", body)["id"])
                 self.call("POST", "/v1/views/%s/publish" % view["slug"])
+                self.add_to_sidebar(view["slug"], view["below"])
             except ApiError as err:
                 print("  could not add the view %s: %s" % (view["slug"], err))
         self.ids["views"] = ids

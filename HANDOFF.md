@@ -77,7 +77,7 @@ Safe playground: `.claude/launch.json` has `api-local-copy` (:3001, on the local
 
 **Later**
 - Security: row-level security and tenant isolation (`docs/tenant-isolation.md`), security log retention, stopping public forms from overwriting existing contact data
-- A view host of its own, so views can draw Google Maps (`docs/plans/view-outside-code.md`; parts 2 and 3 are built)
+- Google Maps in custom views: does not draw today. Two routes, a view host of its own (recommended; not decided) or a map piece the CRM draws over the view: "Google Maps in views" in `docs/plans/view-outside-code.md`
 - MCP: archive/delete and schema tools, cleanup of abandoned registered apps and expired tokens
 - File storage on Cloudflare R2 (`docs/plans/file-storage.md`)
 - Daily AI agents that tune slow report and calculation SQL (need `pg_stat_statements`)

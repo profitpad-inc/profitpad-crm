@@ -43,6 +43,7 @@ function tally(rows) {
   return t
 }
 
+const PASSIVE = 'color-mix(in srgb, var(--muted-text) 35%, var(--surface))'
 const CSS = `
 .np { padding: 20px 24px 40px; max-width: 1500px; margin: 0 auto; }
 .np h1 { margin: 0; font-size: 24px; font-weight: 700; }
@@ -63,9 +64,17 @@ const CSS = `
 .np-gauge-b { position: relative; height: 8px; border-radius: 4px; background: linear-gradient(90deg, var(--danger), var(--warning) 50%, var(--money)); }
 .np-gauge-b i { position: absolute; top: -4px; width: 4px; height: 16px; margin-left: -2px; border-radius: 2px; background: var(--text); box-shadow: 0 0 0 2px var(--page-background); }
 .np-chart { min-width: 0; height: 250px; }
-.np-note { margin: 0; padding: 0 16px 12px; }
+.np-view { min-width: 0; }
+/* the chart's legend or note: beside the tabs, in line with the chart; where the chart is under the score, right above it */
+.np-top > .np-key { flex: 1; min-width: 0; }
+.np-top > h2 { width: 250px; margin-right: 16px; }
+.np-view > .np-key { display: none; padding-bottom: 12px; }
+.np-note { margin: 0; }
+.np-legend { display: flex; flex-wrap: wrap; gap: 4px 16px; font-size: 12px; color: var(--muted-text); }
+.np-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.np-legend i { width: 10px; height: 10px; border-radius: 3px; }
 .np-stats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); margin: 0; border-top: 1px solid var(--border); }
-.np-stats div { padding: 10px 16px; } .np-stats div + div { border-left: 1px solid var(--border); }
+.np-stats div { padding: 10px 16px; }
 .np-stats dt { font-size: 12px; color: var(--muted-text); } .np-stats dd { margin: 2px 0 0; font-size: 18px; font-weight: 600; font-variant-numeric: tabular-nums; }
 .np-pro { color: var(--money); } .np-det { color: var(--danger); }
 .np-chip { display: inline-grid; place-items: center; min-width: 28px; height: 22px; padding: 0 6px; border-radius: 11px; font-size: 12px; font-weight: 600; font-variant-numeric: tabular-nums; }
@@ -74,11 +83,11 @@ const CSS = `
 .np-chip.det { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
 .np-tip { padding: 8px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--raised); box-shadow: var(--shadow-pop); font-size: 12px; }
 .np-tip b { display: block; margin-bottom: 4px; } .np-tip div { display: flex; justify-content: space-between; gap: 18px; }
-.np-chart:has(.np-places) { height: auto; min-height: 210px; }
+.np-chart:has(.np-places) { height: auto; min-height: 250px; }
 .np-place { display: grid; grid-template-columns: 92px minmax(0, 1fr) 52px 84px; gap: 10px; align-items: center; min-height: 27px; font-size: 13px; }
 .np-place > span:nth-child(3) { text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; }
 .np-track { display: flex; height: 12px; border-radius: 3px; overflow: hidden; background: var(--surface); }
-.np-track i.pro { background: var(--money); } .np-track i.pas { background: color-mix(in srgb, var(--muted-text) 35%, var(--surface)); } .np-track i.det { background: var(--danger); }
+.np-track i.pro { background: var(--money); } .np-track i.pas { background: ${PASSIVE}; } .np-track i.det { background: var(--danger); }
 /* the search, the heading and the column headers stay on screen while the page scrolls */
 .np-freeze { position: sticky; top: 0; z-index: 6; margin-top: 16px; padding: 8px 0; background: var(--page-background); display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .np-freeze h2 { margin-right: auto; }
@@ -91,15 +100,16 @@ const CSS = `
 .np-panel .v-panel { flex: 1; min-width: 0; border-radius: 0; border-width: 0 0 0 1px; box-shadow: var(--shadow-pop); }
 .np-ans { padding: 12px 0; border-bottom: 1px solid var(--border); display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 10px; align-items: center; }
 .np-ans p { grid-column: 2; margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-@media (max-width: 900px) { .np-body { grid-template-columns: minmax(0, 1fr); gap: 14px; } }
+@media (max-width: 900px) { .np-top > .np-key { display: none; } .np-top > h2 { width: auto; margin: 0; } .np-view > .np-key { display: block; } .np-body { grid-template-columns: minmax(0, 1fr); gap: 14px; } }
 @media (max-width: 720px) {
   .np { padding: 16px 16px 32px; } .np h1 { font-size: 20px; }
   .np-seg button { height: 26px; padding: 0 8px; font-size: 12px; }
   .np-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); } .np-stats div { padding: 8px 12px; }
-  .np-stats div:nth-child(4) { border-left: 0; } .np-stats div:nth-child(n + 4) { border-top: 1px solid var(--border); }
-  .np-chart { height: 210px; } .np-place { grid-template-columns: 72px minmax(0, 1fr) 46px; } .np-place > span:nth-child(4) { display: none; }
+  .np-chart { height: 210px; } .np-chart:has(.np-places) { min-height: 210px; } .np-place { grid-template-columns: 72px minmax(0, 1fr) 46px; } .np-place > span:nth-child(4) { display: none; }
+  .np-top { flex-wrap: nowrap; }
   .np-freeze h2 { flex: 1 0 100%; } .np-freeze .v-search { flex: 1 1 0; min-width: 0; width: auto; }
 }
+@media (max-width: 380px) { .np-top > h2 { font-size: 15px; white-space: nowrap; } .np-top .np-seg button { padding: 0 6px; } }
 `
 
 function Seg({ label, options, value, onChange }) {
@@ -309,11 +319,19 @@ export default function NpsSurveys() {
     </ResponsiveContainer>
   ) : <Empty>No answers in this range.</Empty>
 
-  const note = view === 'places' ? 'By the contact\'s province or state, most answers first. Green is promoters, grey passives, red detractors.'
-    : view === 'sends' ? `Blue is surveys sent, green is answers, per ${!range.days ? 'month' : range.days > 31 ? 'week' : 'day'}.`
-    : !range.days ? 'Each point is the NPS for that month, by when customers answered.'
-    : 'Each point is the NPS over the 30 days up to that date.'
+  const legend = view === 'places' ? [['Promoters', 'var(--money)'], ['Passives', PASSIVE], ['Detractors', 'var(--danger)']]
+    : view === 'sends' ? [['Surveys sent', chartColors[0]], ['Answers', chartColors[1]]] : null
+  const note = !range.days ? 'Each point is the NPS for that month, by when customers answered.'
+    : 'Each point shows the rolling 30-day average NPS up to that date.'
 
+  // drawn in two places, one of them hidden by the screen's width (CSS)
+  const chartKey = (
+    <div className="np-key">
+      {legend
+        ? <div className="np-legend">{legend.map(([label, color]) => <span key={label}><i style={{ background: color }} />{label}</span>)}</div>
+        : <p className="np-note muted small">{note}</p>}
+    </div>
+  )
   return (
     <div className="np" style={{ '--np-freeze': `${freezeH}px` } as any}>
       <style>{CSS}</style>
@@ -331,6 +349,7 @@ export default function NpsSurveys() {
         <section className="np-card">
           <div className="np-top">
             <h2>{view === 'sends' ? 'Survey sends' : 'NPS score'}</h2>
+            {chartKey}
             <Seg label="View" value={view} onChange={(v) => setParams({ view: v === 'trend' ? '' : v })}
               options={[{ key: 'trend', label: 'Trend' }, { key: 'places', label: 'Places' }, { key: 'sends', label: 'Survey sends' }]} />
           </div>
@@ -351,9 +370,11 @@ export default function NpsSurveys() {
                 </div>
               )}
             </div>
-            <div className="np-chart">{chart}</div>
+            <div className="np-view">
+              {chartKey}
+              <div className="np-chart">{chart}</div>
+            </div>
           </div>
-          <p className="np-note muted small">{note}</p>
           <dl className="np-stats">
             <div><dt>Surveys sent</dt><dd>{formatNumber(sent)}</dd></div>
             <div><dt>Responses</dt><dd>{formatNumber(now.n)}</dd></div>

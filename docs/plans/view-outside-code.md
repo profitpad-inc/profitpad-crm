@@ -54,7 +54,7 @@ Views must not share `PAGES_URL`. An origin is the whole host, not a path, so an
 
 ### Referrer and API keys
 
-Browser keys such as Google's Maps key are restricted by referrer. The API sends `referrer-policy: no-referrer` on everything it serves (`api/src/server.ts:158`), so the frame page must send `strict-origin-when-cross-origin` instead, and the key must list the view host. Settings > Google Maps should say so next to the browser key once `VIEWS_URL` is set.
+Browser keys such as Google's Maps key are restricted by referrer. The API sends `referrer-policy: no-referrer` on everything it serves (`api/src/server.ts:168`), so the frame page must send `strict-origin-when-cross-origin` instead, and the key must list the view host. Settings > Google Maps should say so next to the browser key once `VIEWS_URL` is set.
 
 ## Part 2: allowed script domains
 
@@ -114,6 +114,24 @@ A package that imports `react` must get the frame's React, or hooks break with t
 ### Pinning and vendoring
 
 Dynamic `import()` cannot carry an integrity hash, so a pinned URL trusts the CDN to keep serving the same bytes. Phase 2 removes that: on publish, the API fetches each import once, stores the bytes with their hash, and serves them from the view host (or the CRM) instead of the CDN. That also keeps views working through a CDN outage and in Strict mode without allowing the CDN at view time.
+
+## Google Maps in views: two routes (not built, not decided; written 2026-12-23)
+
+Where it stands: Part 2 lets a view load Google's script and read the browser key, but the map never draws, because the view's frame has no origin (see "Test" below). It came up again with the NPS surveys view (`scripts/sample-views/nps-surveys.tsx`), whose Places tab is bars by province or state instead of the map on Fairbank Sales' NPS page.
+
+**Route A, a map piece in the kit, drawn by the CRM page.** `<RecordTabs>` and `<HtmlPreview>` already work this way: the frame keeps an empty box and reports where it is (`pcrm:preview`, `pcrm:preview-boxes` in `web/src/view-runtime/protocol.ts`), and the CRM page draws over it (`PreviewLayer` in `web/src/pages/CustomView.tsx`). The CRM page has a real origin, already runs Google Maps for the territory map, and its content security policy allows Google.
+- In a view: `<GoogleMap points={[{ id, lat, lng, color, label, size? }]} onPointClick={(id) => ...} height={360} />`. The view sends data, never code or HTML, so labels are drawn as text.
+- To build: a `map` kind of preview content, checked and size-limited like the others in `previewContent`; a component that draws it, with `loadGoogle` moved out of `web/src/pages/TerritoryMap.tsx` and shared; clicks sent back to the frame; nearby points grouped, as on the Fairbank page; the view guide (`ui_kit`, `outside_code`); a labelled box in `render_view` (`api/src/render.ts`), as for RecordTabs.
+- Good: no DNS, certificate or setup per install; the same key and website list as the territory map; every CRM with a browser key gets it with a release.
+- Limits: only what the piece offers (points and clicks at first). Menus of the view that open over the map hide it, as for RecordTabs. It uses paid map loads, so the sandbox's limits need a look.
+
+**Route B, the view host (Part 1).** A view then runs Google's own code and can do anything the SDK can: routes, drawing, custom layers, and other SDKs that need an origin. It costs a host name, DNS and certificate per install, and the security work in Part 1.
+
+**Recommended:** B, since the goal is letting views run outside code without the maintainer adding each service (see "Why"), and it covers the NPS map too. First test that Google accepts the browser key from the view host (see "Open questions"). A is the smaller job if only maps are ever needed.
+
+**Either route needs coordinates.** Contacts and companies hold an address but no latitude and longitude, and a view cannot read the zip table the territories use (`auth.zip_reference`). Decide first: read-only coordinates for views from the postal code, or the address looked up once and kept. The sample contacts have a city and province but no postal code, so the seed script needs one too.
+
+**Without Google:** province and state outlines built into the view as SVG, colored by score. It works today with no key, but has no streets or zooming. Natural Earth's outlines are public domain (`ne_50m_admin_1_states_provinces.geojson`, 2.3 MB before shrinking; a view's code is limited to 200,000 characters).
 
 ## How Sales Blitz would use this
 
