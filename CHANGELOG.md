@@ -6,6 +6,8 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+## v0.3.51 (2026-12-23)
+
 - NPS surveys view: color legends beside the tabs instead of a sentence, a clearer note on the trend, and no lines between the numbers
 - The sample data puts the NPS surveys view in the sidebar, below Reporting
 
