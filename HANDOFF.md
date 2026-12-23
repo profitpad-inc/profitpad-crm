@@ -35,19 +35,19 @@ ProfitPad CRM (working name): an object-based, AI-customizable CRM in the spirit
 
 ## Where we're at (2026-12-23)
 
-Newest release: v0.3.49. Highest migration in the repo: 0219.
+Newest release: v0.3.50. Highest migration in the repo: 0219.
 
 | CRM | Address | Runs |
 |---|---|---|
 | Live | crm.profitpad.com | b0824c8, from main |
-| Sandbox | sandbox.profitpad.com | 6425800, from main (`--main`; same code as b0824c8). Wiped every Sunday 00:00 UTC |
+| Sandbox | sandbox.profitpad.com | v0.3.50. Wiped every Sunday 00:00 UTC |
 | Defense | crm.defense.profitpad.com | v0.3.49 |
 | Health | crm.health.profitpad.com (Strict mode) | v0.3.7 of 2026-12-01 is the last deploy in the log; not checked on the server |
 
-On main, not deployed anywhere yet:
+In v0.3.50, on the sandbox only (not on live, defense or health):
 - Prospecting's icon (migration 0219)
 - Long email threads fold like Gmail (`RecordPage.tsx`, `record.css`; not tried in a browser)
-- NPS surveys in the sample data, and the NPS surveys view (`scripts/sample-views/`). Both were added to the sandbox by hand on 2026-12-23; the weekly wipe removes them until `./scripts/deploy.sh sandbox` has copied the new script and folder there
+- NPS surveys in the sample data, and the NPS surveys view (`scripts/sample-views/`), which the sample data script adds
 
 ## Running it locally
 
