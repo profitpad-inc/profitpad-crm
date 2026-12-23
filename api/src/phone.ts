@@ -36,7 +36,10 @@ const REASONS: Record<number, string> = {
 export function checkPhone(input: string, region: string = DEFAULT_REGION): PhoneCheck {
   const invalid = (reason: string): PhoneCheck => ({ input, valid: false, value: null, display: null, e164: null, extension: null, region: null, type: null, reason });
   // business cards print extensions as "× 703"; libphonenumber knows "x"
-  const raw = input.trim().replace(/\s*[×✕✖]\s*/g, ' x ');
+  const raw = input.trim().replace(/\s*[×✕✖]\s*/g, ' x ')
+    // "613-222-0328 e900": it knows "x" and "ext", not a lone "e". Only at the
+    // end and with no other letters, so 1-800-FLOWERS style numbers are left alone
+    .replace(/^([^a-z]*\d[^a-z]*?)\s*e[.:]?\s*(\d{1,7})$/i, '$1 x$2');
   if (!raw) return invalid('the number is empty');
   if (raw.length > 64) return invalid('the number is too long');
   let n: lib.PhoneNumber;

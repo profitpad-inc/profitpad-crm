@@ -11,7 +11,7 @@ import { MAX_LABEL, MULTI_LABELS, decodeEntries, encodeEntries, entriesOf, label
 // the primary.
 
 // +1 613-222-0321 ext9 and +16132220321ext9 are the same number
-const phoneKey = (v: string) => v.toLowerCase().replace(/ext|x/, 'x').replace(/[^0-9x+]/g, '');
+const phoneKey = (v: string) => v.toLowerCase().replace(/ext|x|e/, 'x').replace(/[^0-9x+]/g, '');
 const shownValue =(type: MultiType, value: string) => (type === 'phone' ? displayPhone(value) : value);
 
 // Read-only: one row per entry: the value, then its label.

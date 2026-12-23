@@ -121,7 +121,7 @@ const DEFAULT_CARDS = ['contacts', 'companies', 'deals', 'tickets'];
 const SIGNING_FROM = ['contacts', 'companies', 'deals'] as const;
 // objects whose pages show other cards by default
 const DEFAULT_CARDS_FOR: Record<string, string[]> = {
-  // its submissions are the Form submissions tab
+  // its submissions are the Submissions tab
   forms: [],
   booking_pages: ['calls'],
   // the lists it sends to, its email template, and the emails it sent (one per recipient)
@@ -697,7 +697,7 @@ export function RecordPage() {
   const lineCard = object !== 'products' && object !== 'lines' && associatesWith.includes('lines') ? ['lines'] : [];
   const cards = [...new Set([...(DEFAULT_CARDS_FOR[object] ?? DEFAULT_CARDS).filter((o) => o !== object && objectByName.has(o) && associatesWith.includes(o)), ...lineCard, ...associated.map((a) => a.object)])]
     // a booking page lists its meetings and a booking's submission its meeting as a card;
-    // elsewhere they are activities (a form's submissions are its Form submissions tab)
+    // elsewhere they are activities (a form's submissions are its Submissions tab)
     .filter((o) => !(ACTIVITY_OBJECTS as readonly string[]).includes(o)
       || ((object === 'booking_pages' || object === 'form_submissions') && o === 'calls') || object === 'comments'
       // a campaign has no stream: the emails it sent are a card
@@ -874,7 +874,7 @@ export function RecordPage() {
   // a page without an activity stream draws its tabs bare, without the preview tab: its preview (an
   // automation's flowchart and settings, ...) becomes the tab after Properties instead
   const previewPanel = !hasStream && preview && !editorPanel ? { label: object === 'automations' ? 'Automation' : 'Preview', content: preview } : null;
-  // a form: Form, then Form submissions (the stream's tab), then a survey's Results
+  // a form: Form, then Submissions (the stream's tab), then a survey's Results
   const resultsPanel: StreamPanel[] = object === 'forms' && surveyShown ? [{ key: 'results', label: 'Results', content: <SurveyResultsCard record={record} /> }] : [];
   const formPanels: StreamPanel[] = object === 'forms' && editorPanel ? [{ key: 'editor', ...editorPanel }, ...resultsPanel] : [];
   // forms page their submissions in the stream's tab, without the Activity tab
@@ -1950,7 +1950,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
     const all = w.length > 1 ? `${w.slice(0, -1).join(', ')} and ${w[w.length - 1]}` : w[0] ?? 'activities';
     return all[0]!.toUpperCase() + all.slice(1);
   })();
-  // a form: its panels with Form submissions right after the Form (editor) tab, no Activity tab
+  // a form: its panels with Submissions right after the Form (editor) tab, no Activity tab
   const formSubs: Tab[] = object === 'forms' && objectByName.has('form_submissions') && associatesWith.includes('form_submissions') ? ['form_submissions'] : [];
   const tabs: Tab[] = bare
     ? [...panels.map((p) => p.key), ...(showAutomations ? ['automations' as const] : []), 'changes']
@@ -2685,7 +2685,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
                 if (emailScreen && t === tab) closeEmail();
                 else if (t !== tab) navigate({ search: emailScreen ? searchFor(t, null) : searchFor(t, opened?.object ?? null, opened?.id) });
               }}>
-                {panels.find((p) => p.key === t)?.label ?? (t === 'preview' ? (object === 'automations' ? 'Automation' : object === 'signing_flows' ? 'Signing flow' : 'Preview') : t === 'activity' ? 'Activity' : t === 'page_views' ? 'Page views' : t === 'automations' ? 'Automations' : t === 'changes' ? 'Changes' : ACTIVITY_TAB_LABELS[t] ?? objectByName.get(t)?.label_plural)}
+                {panels.find((p) => p.key === t)?.label ?? (t === 'preview' ? (object === 'automations' ? 'Automation' : object === 'signing_flows' ? 'Signing flow' : 'Preview') : t === 'activity' ? 'Activity' : t === 'page_views' ? 'Page views' : t === 'automations' ? 'Automations' : t === 'changes' ? 'Changes' : object === 'forms' && t === 'form_submissions' ? 'Submissions' : ACTIVITY_TAB_LABELS[t] ?? objectByName.get(t)?.label_plural)}
                 {tabCount(t) > 0 && <span className="tab-count">{tabCount(t)}</span>}
               </button>
             </div>
