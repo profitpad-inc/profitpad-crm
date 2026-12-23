@@ -221,9 +221,10 @@
 .sms-pictures .voice-note { height: 44px; padding: 0 12px 0 6px; border: 1px solid var(--hairline); border-radius: 22px; }
 .sms-pictures li.voice > button { top: 11px; }
 .sms-voice { display: flex; align-items: center; gap: 8px; }
-.sms-voice > .sms-input { flex: 1; min-width: 0; align-items: center; gap: 10px; padding: 5px 5px 5px 8px; border-radius: 24px; }
+/* as tall as the message box, so nothing moves when a voice note starts */
+.sms-voice > .sms-input { flex: 1; min-width: 0; align-items: center; gap: 10px; padding-left: 8px; }
 .sms-voice .voice-note { flex: 1; }
-.sms-voice .voice-note .voice-play { background: var(--surface); color: var(--text); }
+.sms-voice .voice-note .voice-play { width: 28px; height: 28px; background: var(--surface); color: var(--text); }
 .sms-voice .voice-note .voice-bars { color: var(--muted-text); }
 .sms-discard {
   flex: none; display: grid; place-items: center; width: 34px; height: 34px; padding: 0;
@@ -266,8 +267,9 @@
    and the tabs stay put and only the conversation scrolls. The email and the
    Call, Email, Note and Task buttons are left out for room. */
 @media (max-width: 767px) {
-  .main:has(.sms-tab) { overflow: hidden; }
-  .app.mobile:has(.sms-tab) .bottom-bar { display: none; }
+  /* (.record-middle: on the record's page, not in a custom view's RecordTabs) */
+  .main:has(.record-middle .sms-tab) { overflow: hidden; }
+  .app.mobile:has(.record-middle .sms-tab) .bottom-bar { display: none; }
   .record-page:has(.sms-tab) { height: 100%; }
   .record-page:has(.sms-tab) .record-left { flex: none; padding: 12px 16px 0; border-bottom: 0; }
   .record-page:has(.sms-tab) .record-head { margin-bottom: 0; }

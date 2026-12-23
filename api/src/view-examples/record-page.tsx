@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react'
 import {
-  Row, Badge, Button, Tabs, Select, TextInput, TextArea, DateInput, MultiValueInput, Markdown, Loading, ErrorBox, Empty, RecordLink,
+  Row, Badge, Button, Tabs, Select, TextInput, TextArea, DateInput, MultiValueInput, Markdown, RecordTabs, Loading, ErrorBox, Empty, RecordLink,
   useQuery, useParams, setParams, useDirty, updateRecord, createRecord, openRecord, navigate,
   formatDateTime, formatDate, formatPhone
 } from '@pcrm/view'
@@ -8,7 +8,8 @@ import {
 // Record page (template): the CRM's own record page rebuilt as a view, for a
 // contact. Three columns like /objects/contacts/<id>:
 //   left:   back link, avatar and name, quick actions, "About this contact" (fields edit in place)
-//   middle: tabs Activity, Calls, Emails, Notes, Tasks, Changes
+//   middle: tabs Activity, Calls, Emails, SMS, Notes, Tasks, Changes. Emails and SMS are the
+//           record page's own tabs (RecordTabs): nothing to query or draw for them
 //   right:  association cards (Companies, Deals, Tickets) with counts
 // Open it as /view/#<slug>?id=<contact id>; tab=<key> picks the middle tab.
 //
@@ -47,6 +48,7 @@ const TABS = [
   { key: 'activity', label: 'Activity' },
   { key: 'calls', label: 'Calls' },
   { key: 'emails', label: 'Emails' },
+  { key: 'sms', label: 'SMS' },
   { key: 'notes', label: 'Notes' },
   { key: 'tasks', label: 'Tasks' },
   { key: 'changes', label: 'Changes' }
@@ -93,12 +95,13 @@ const CSS = `
 .rp-item { padding: 14px 16px; display: flex; flex-direction: column; gap: 6px; }
 .rp-item + .rp-item { border-top: 1px solid var(--border); }
 .rp-composer { padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; }
-.rp-tabs-phone { display: none; }
+.rp-tabs-own { flex: 1 1 0; min-height: 360px; height: auto; }
 @media (max-width: 1100px) {
   .rp-root { grid-template-columns: 300px minmax(0, 1fr); }
   .rp-right { grid-column: 1 / -1; border-left: 0; border-top: 1px solid var(--border); overflow: visible; }
   .rp-root { height: auto; min-height: 100vh; }
   .rp-col { overflow: visible; }
+  .rp-tabs-own { flex: none; height: 80vh; }
 }
 @media (max-width: 720px) {
   .rp-root { grid-template-columns: minmax(0, 1fr); }
@@ -333,6 +336,7 @@ export default function RecordPage() {
   const related = useQuery('related', { id }, { enabled: !!id })
   const [aboutOpen, setAboutOpen] = useState(true)
   const [composing, setComposing] = useState(null)
+  const [counts, setCounts] = useState({})
 
   const r = record.data[0]
   const byKind = useMemo(() => {
@@ -370,7 +374,7 @@ export default function RecordPage() {
           </div>
           <div className="rp-actions">
             <button className="rp-action" onClick={() => quick('calls')}><span><Icon d={ICONS.call} /></span>Call</button>
-            <button className="rp-action" onClick={() => openRecord(OBJECT, r.id)} title="Emails are written on the record page"><span><Icon d={ICONS.email} /></span>Email</button>
+            <button className="rp-action" onClick={() => { setComposing(null); setParams({ tab: 'emails' }) }}><span><Icon d={ICONS.email} /></span>Email</button>
             <button className="rp-action" onClick={() => quick('notes')}><span><Icon d={ICONS.note} /></span>Note</button>
             <button className="rp-action" onClick={() => quick('tasks')}><span><Icon d={ICONS.task} /></span>Task</button>
           </div>
@@ -391,8 +395,11 @@ export default function RecordPage() {
       </aside>
 
       <main className="rp-col rp-mid">
-        <Tabs tabs={TABS} value={tab} onChange={(k) => { setComposing(null); setParams({ tab: k }) }} />
-        <Middle tab={tab} recordId={r.id} activity={activity} changes={changes} composing={composing} setComposing={setComposing} />
+        <Tabs look="record" tabs={TABS.map((t) => ({ ...t, count: counts[t.key] }))} value={tab} onChange={(k) => { setComposing(null); setParams({ tab: k }) }} />
+        {/* always there, only hidden, so an email being written survives a look at another tab */}
+        <RecordTabs object={OBJECT} id={r.id} tabs="emails" hidden={tab !== 'emails'} onCounts={setCounts} className="rp-tabs-own" />
+        {tab === 'sms' && <RecordTabs object={OBJECT} id={r.id} tabs="sms" className="rp-tabs-own" />}
+        {tab !== 'emails' && tab !== 'sms' && <Middle tab={tab} recordId={r.id} activity={activity} changes={changes} composing={composing} setComposing={setComposing} />}
       </main>
 
       <aside className="rp-col rp-right">

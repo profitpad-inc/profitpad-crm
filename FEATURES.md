@@ -54,6 +54,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 ## Customization
 
 - Custom views: pages admins build through their AI, with no deploy (dashboards, tools, calculators, reports)
+- Custom views can hold the record page's own Emails and SMS tabs for any record (`<RecordTabs>`), for example in a contact's side panel: the same inbox and text conversation, with sending, replies, live updates and animations; the view's code never sees the messages
 - Custom views can use outside code from domains a Super Admin allows (Settings > Security > View script domains): hosted scripts with loadScript, npm packages imported by pinned URL sharing the view's React, and the CRM's browser keys (Google Maps); an AI building a view can ask for a domain but not add one
 - Customizable navigation: default menu, menus per group, personal menus, menu groups, More menu, mobile hotbar
 - Object and property settings, icons, aliases
@@ -112,6 +113,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 ## Phone calls
 
 - Call contacts and companies from their page, or any US or Canada number from the sidebar, through your own Twilio account
+- On computers, a call icon beside every phone number: tables, lists, records, calls and texts, form answers and search
 - Talk in the browser (mute, keypad, notes during the call) or on your own phone, each person's choice
 - Incoming calls ring the contact's owner, then a group, in the CRM and on their own phones
 - Phone menus (press 1 for sales), menus inside menus, business hours and an after-hours choice

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ChevronUp, SlidersHorizontal } from 'lucide-react';
 import { api, API_BASE, ApiError, getSchema, type ObjectDef } from '../lib/api';
@@ -8,7 +8,7 @@ import { Modal } from '../components/ui';
 import { Loading } from '../components/Loading';
 import { useAddToMenu } from '../lib/use-add-to-menu';
 import { fileInfo, fileLink, formatBytes, openFile, uploadFile } from '../lib/files';
-import type { BridgeMethod, FromFrame, Params, PreviewBox, PreviewContent, RuntimeError, ToFrame, ViewFile, ViewInit } from '../view-runtime/protocol';
+import type { BridgeMethod, FromFrame, Params, PreviewBox, PreviewContent, RecordTab, RecordTabsContent, RuntimeError, ToFrame, ViewFile, ViewInit } from '../view-runtime/protocol';
 import { checkExternalUrl } from '../view-runtime/external-url';
 import { fieldsFromSchema } from '../lib/filters';
 import { confirmDialog } from '../components/confirm';
@@ -16,6 +16,7 @@ import { loadSnippets, renderSnippet } from '../lib/snippets';
 import { LineItemsEditor } from '../components/LineItemsEditor';
 import { BulkDeleteModal, BulkEditModal } from './ObjectTable';
 import { ViewEmailComposer, type ViewEmailRequest } from '../components/ViewEmailComposer';
+import { keepRecordTabs, recordTabsKey, ViewRecordTabs } from '../components/ViewRecordTabs';
 import { printDocument, saveBlob } from '../lib/print-document';
 
 // A custom view (/view/#<slug>?param=value). The view's code runs in a
@@ -51,20 +52,40 @@ const CRM_URL = `${window.location.origin}${import.meta.env.BASE_URL}`.replace(/
 // page draws a sandboxed iframe over it, clipped to the part the view shows.
 // html is drawn without scripts (srcdoc inherits this page's CSP too); a
 // landing page is framed through its own shell, as on its record page.
+// <RecordTabs> works the same way, with the record page's own tabs in the box.
 const MAX_PREVIEWS = 10;
+// each keeps a live connection open
+const MAX_RECORD_TABS = 4;
 const MAX_PREVIEW_HTML = 2_000_000;
 const PREVIEW_SLUG = /^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$/;
 type Preview = { content: PreviewContent; box: PreviewBox | null };
 
 function previewContent(c: unknown): PreviewContent | null {
   if (!c || typeof c !== 'object') return null;
-  const o = c as { html?: unknown; page?: { slug?: unknown; draft?: unknown } };
+  const o = c as { html?: unknown; page?: { slug?: unknown; draft?: unknown }; record?: { object?: unknown; id?: unknown; tabs?: unknown } };
   if (typeof o.html === 'string') return o.html.length <= MAX_PREVIEW_HTML ? { html: o.html } : null;
   if (o.page && typeof o.page.slug === 'string' && PREVIEW_SLUG.test(o.page.slug)) return { page: { slug: o.page.slug, draft: o.page.draft === true } };
+  if (o.record && typeof o.record.object === 'string' && /^[a-z][a-z0-9_]{0,62}$/.test(o.record.object)
+    && typeof o.record.id === 'string' && /^[0-9a-f]{10}$/.test(o.record.id) && Array.isArray(o.record.tabs)) {
+    const asked: unknown[] = o.record.tabs;
+    const tabs = [...new Set(asked)].filter((t): t is RecordTab => t === 'emails' || t === 'sms');
+    return tabs.length ? { record: { object: o.record.object, id: o.record.id, tabs } } : null;
+  }
   return null;
 }
 
-function PreviewLayer({ previews }: { previews: Record<string, Preview> }) {
+// The box as reported now. One hidden with display: none has no size: its record
+// tabs keep the last one, so nothing in them moves while they are out of sight, and
+// ones hidden from the start still load, for their counts.
+function boxNow(box: PreviewBox | undefined, last: PreviewBox | null): PreviewBox | null {
+  if (box && box.rect.w > 0 && box.rect.h > 0) return box;
+  if (!box) return last;
+  return last ? { ...last, clip: null } : { id: box.id, rect: { x: 0, y: 0, w: 400, h: 560 }, clip: null };
+}
+// narrower than this, record tabs are laid out as on a phone
+const NARROW = 480;
+
+function PreviewLayer({ previews, onPush, onCounts }: { previews: Record<string, Preview>; onPush: () => void; onCounts: (id: string, counts: Record<RecordTab, number>) => void }) {
   return (
     <>
       {Object.entries(previews).map(([id, p]) => {
@@ -74,8 +95,18 @@ function PreviewLayer({ previews }: { previews: Record<string, Preview> }) {
         const style = {
           left: r.x, top: r.y, width: r.w, height: r.h,
           visibility: c ? 'visible' as const : 'hidden' as const,
-          clipPath: c ? `inset(${c.y - r.y}px ${r.x + r.w - (c.x + c.w)}px ${r.y + r.h - (c.y + c.h)}px ${c.x - r.x}px)` : undefined
+          // only when cut: a clip also cuts what sticks out of the box
+          clipPath: c && (c.x > r.x || c.y > r.y || c.x + c.w < r.x + r.w || c.y + c.h < r.y + r.h) ? `inset(${c.y - r.y}px ${r.x + r.w - (c.x + c.w)}px ${r.y + r.h - (c.y + c.h)}px ${c.x - r.x}px)` : undefined
         };
+        if ('record' in p.content) {
+          return (
+            <div key={`${id}-${recordTabsKey(p.content.record)}`} className={`record-page view-record-tabs${r.w < NARROW ? ' narrow' : ''}`}
+              // out of sight it is off the page, so its last place adds nothing to scroll to
+              style={{ ...style, ...(c ? {} : { position: 'fixed', left: 0, top: 0 }), '--box-h': `${r.h}px` } as CSSProperties}>
+              <RecordTabsBox id={id} content={p.content.record} onPush={onPush} onCounts={onCounts} />
+            </div>
+          );
+        }
         return 'html' in p.content
           ? <iframe key={id} className="custom-view-preview" style={style} title="Preview" sandbox="" srcDoc={p.content.html} />
           : <iframe key={id} className="custom-view-preview" style={style} title="Page preview"
@@ -84,6 +115,11 @@ function PreviewLayer({ previews }: { previews: Record<string, Preview> }) {
     </>
   );
 }
+// (memo: the box moves often, what is in it does not change with it)
+const RecordTabsBox = memo(function RecordTabsBox({ id, content, onPush, onCounts }: { id: string; content: RecordTabsContent; onPush: () => void; onCounts: (id: string, counts: Record<RecordTab, number>) => void }) {
+  const counted = useCallback((counts: Record<RecordTab, number>) => onCounts(id, counts), [id, onCounts]);
+  return <ViewRecordTabs {...content} onPush={onPush} onCounts={counted} />;
+});
 // the colours the frame gets, with the ones lib/theme.ts works out (derivedTokens)
 const THEME_VARS = ['--primary', '--primary-fill', '--page-background', '--surface', '--raised', '--text', '--muted-text', '--border', '--control-edge', '--money', '--danger', '--danger-fill'];
 // The frame stays hidden behind the spinner until the view's first queries
@@ -408,6 +444,11 @@ export function CustomView() {
 
   const send = useCallback((msg: ToFrame) => frameRef.current?.contentWindow?.postMessage(msg, '*'), []);
 
+  // an email opened in the view's record tabs is a history step of its own, so
+  // closing the view's panel can no longer be a step back (setParams below)
+  const tabsPushed = useCallback(() => { pushedOpen.current = null; }, []);
+  const tabsCounted = useCallback((id: string, counts: Record<RecordTab, number>) => send({ type: 'pcrm:record-counts', id, counts }), [send]);
+
   // light, dark or the palette changed: the open view repaints at once. Watches
   // <html> itself, since lib/theme.ts sets the colours there after React renders.
   useEffect(() => {
@@ -541,7 +582,8 @@ export function CustomView() {
         }
         if (push && hash !== was) pushedOpen.current = { slug: s ?? '', hash, backHash: was };
         else if (open && open.hash === was) pushedOpen.current = hash === was ? open : null;
-        navigate({ pathname: location.pathname, search: location.search, hash }, { replace: !push });
+        // an email open in the view's record tabs stays open
+        navigate({ pathname: location.pathname, search: location.search, hash }, { replace: !push, state: keepRecordTabs() });
         return null;
       }
       case 'editLineItems': {
@@ -756,6 +798,7 @@ export function CustomView() {
         setPreviews((cur) => {
           const next = { ...cur };
           if (!content) delete next[id];
+          else if ('record' in content && !(next[id] && 'record' in next[id].content) && Object.values(next).filter((p) => 'record' in p.content).length >= MAX_RECORD_TABS) return cur;
           else if (next[id] || Object.keys(next).length < MAX_PREVIEWS) next[id] = { content, box: next[id]?.box ?? null };
           return next;
         });
@@ -763,7 +806,10 @@ export function CustomView() {
         const boxes = Array.isArray(msg.boxes) ? msg.boxes : [];
         setPreviews((cur) => {
           const next: Record<string, Preview> = {};
-          for (const [id, p] of Object.entries(cur)) next[id] = { ...p, box: boxes.find((b) => b && b.id === id) ?? null };
+          for (const [id, p] of Object.entries(cur)) {
+            const box = boxes.find((b) => b && b.id === id);
+            next[id] = { ...p, box: 'record' in p.content ? boxNow(box, p.box) : box ?? null };
+          }
           return next;
         });
       } else if (msg.type === 'pcrm:height') {
@@ -861,7 +907,7 @@ export function CustomView() {
               if (frameLoads.current > 1) setError('This view tried to open another page, so it was stopped.');
             }}
           />
-          {!starting && settled && <PreviewLayer previews={previews} />}
+          {!starting && settled && <PreviewLayer previews={previews} onPush={tabsPushed} onCounts={tabsCounted} />}
           </div>
         )}
       </div>

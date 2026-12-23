@@ -996,6 +996,43 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
 .custom-view-stage { position: relative; }
 /* the frame lays out hidden at its real size until its first queries answer (CustomView.tsx) */
 .custom-view-stage.laying-out { height: 0; overflow: hidden; }
+/* the record page's Emails and SMS tabs over a view's <RecordTabs> (components/ViewRecordTabs.tsx).
+   It is a .record-page so the tabs look as they do there; what scrolls there is the column, here the box */
+.view-record-tabs.record-page { position: absolute; z-index: 1; display: block; overflow: hidden auto; overscroll-behavior: contain; box-sizing: border-box; color: var(--text); }
+.view-record-name { display: none; }
+.view-record-tabs .email-screen-reply { bottom: 0; }
+/* the composer's focus ring and the back button's edge are not cut off */
+.view-record-tabs:not(:has(> .sms-tab)) { padding: 3px; margin: -3px; box-sizing: content-box; }
+/* texts: the conversation is as tall as the box and only it scrolls */
+.view-record-tabs:has(> .sms-tab) { overflow: hidden; }
+.view-record-tabs > .sms-tab { height: 100%; display: flex; flex-direction: column; }
+.view-record-tabs > .sms-tab > :not(.sms-thread) { flex: none; }
+.view-record-tabs > .sms-tab > .sms-thread { flex: 1; min-height: 0; height: auto; }
+.view-record-tabs .sms-compose > .emoji-picker { max-height: calc(var(--box-h) - 90px); min-height: 0; }
+/* a narrow box (a side panel) is laid out as the phone's page is (record.css, email-composer.css) */
+.view-record-tabs.narrow .history-filters :is(.select-face, .activity-search) { flex: 1 1 100%; }
+.view-record-tabs.narrow .mail-row { gap: 12px; padding: 10px 12px 10px 10px; }
+.view-record-tabs.narrow .mail-row-side .email-direction { display: none; }
+.view-record-tabs.narrow .mail-row-tag { display: inline-flex; flex: none; }
+.view-record-tabs.narrow .email-screen-reply button.wide { flex: 1; padding-inline: 10px; }
+.view-record-tabs.narrow :is(.email-card-row, .email-card.open) { padding: 12px 12px 12px 10px; }
+.view-record-tabs.narrow .email-composer .ec-row { flex-wrap: wrap; }
+.view-record-tabs.narrow .ec-label { width: 52px; }
+.view-record-tabs.narrow .email-composer .select-face.ec-from { flex: 1 1 0; min-width: 0; width: auto; }
+.view-record-tabs.narrow .ec-toggles { width: 100%; justify-content: flex-end; margin-left: 0; }
+.view-record-tabs.narrow .ec-suggest { left: 14px; max-width: calc(100% - 28px); }
+.view-record-tabs.narrow .ec-chips input { flex-basis: 60px; min-width: 60px; }
+/* a phone with its keyboard open (SmsThread.tsx says when): the conversation takes the whole screen
+   above it, with only the name on top, as on the record page */
+@media (max-width: 767px) {
+  .sms-typing .view-record-tabs:has(> .sms-tab) {
+    position: fixed; z-index: 60; inset: 0 0 auto !important; width: 100% !important; height: var(--sms-room) !important;
+    display: flex; flex-direction: column; padding: env(safe-area-inset-top) 10px 6px; clip-path: none !important; visibility: visible !important;
+    background: var(--page-background);
+  }
+  .sms-typing .view-record-tabs:has(> .sms-tab) > .view-record-name { display: block; flex: none; overflow: hidden; text-align: center; font-size: 13px; font-weight: 700; line-height: 24px; text-overflow: ellipsis; white-space: nowrap; }
+  .sms-typing .view-record-tabs > .sms-tab { flex: 1; min-height: 0; height: auto; }
+}
 .custom-view-preview { position: absolute; z-index: 1; border: 0; border-radius: var(--radius); background: #fff; }
 .view-loading { justify-content: center; padding: 96px 20px; opacity: 0; animation: view-loading-in 200ms ease-out 150ms forwards; }
 @keyframes view-loading-in { to { opacity: 1; } }

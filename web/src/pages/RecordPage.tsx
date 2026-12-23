@@ -46,12 +46,13 @@ import type { Attachable, ComposeStart, Recipient } from '../components/EmailCom
 import { SendSignatureModal, SigningRequestPanel, SigningStatusPill, type EmailStarter } from '../components/SigningCards';
 import { SigningFlowCard } from '../components/SigningFlowCard';
 import { SmsConversation } from '../components/SmsConversation';
+import { CallIcon, isNumberText, MaybePhone } from '../components/CallIcon';
 import { CallRecording } from '../components/CallRecording';
 import { useCalling, type Dial } from '../lib/calling';
 import { SmsRecordTab, useSmsContacts } from '../components/SmsRecordTab';
 import { SmsThread } from '../components/SmsThread';
 
-type Compose = { object: ComposeObject; key: number; mode?: 'send'; to?: string[]; start?: ComposeStart };
+export type Compose = { object: ComposeObject; key: number; mode?: 'send'; to?: string[]; start?: ComposeStart };
 // the rich text editor is big: loaded when someone writes an email
 const EmailComposer = lazy(() => import('../components/EmailComposer').then((m) => ({ default: m.EmailComposer })));
 import { loadCanSend, loadSenders, type SendStatus } from '../lib/mailbox';
@@ -117,7 +118,7 @@ function activityCards(object: string): string[] {
   return [];
 }
 // objects that are not people or conversations: no Call or Email quick action
-const NO_CALL_OR_EMAIL = ['products', 'files', 'lines', 'document_templates', 'email_templates', 'landing_pages', 'lists', 'views'];
+export const NO_CALL_OR_EMAIL = ['products', 'files', 'lines', 'document_templates', 'email_templates', 'landing_pages', 'lists', 'views'];
 const DEFAULT_CARDS = ['contacts', 'companies', 'deals', 'tickets'];
 // the records a document can be sent for signature from (signing flows' save_to)
 const SIGNING_FROM = ['contacts', 'companies', 'deals'] as const;
@@ -354,6 +355,42 @@ export interface RecordBack {
   back: { to: string; label: string };
 }
 
+// The activity being written in a record's stream, for its page and for a custom
+// view's record tabs (components/ViewRecordTabs.tsx).
+export function useCompose() {
+  const { objectByName } = useApp();
+  const navigate = useNavigate();
+  const location = useLocation();
+  // the activity being written in the stream (the name card's buttons and each tab's own);
+  // key changes on every ask so the box takes focus again
+  // mode send: writing an email to send (EmailComposer) rather than logging one
+  // to and start: an email begun elsewhere on the page (a signing link), its recipients and wording
+  const [compose, setCompose] = useState<Compose | null>(null);
+  const [canSend, setCanSend] = useState(false);
+  useEffect(() => { void loadCanSend().then(setCanSend); }, []);
+  // whether the open composer has unsaved text
+  const composeDirty = useRef(false);
+  const onComposeDirty = useCallback((d: boolean) => { composeDirty.current = d; }, []);
+  // opens the box on that activity's tab; a draft of another kind is only thrown away once confirmed
+  async function startCompose(o: ComposeObject, mode?: 'send', begun?: { to: string[]; start: ComposeStart }) {
+    if (compose && (compose.object !== o || compose.mode !== mode || begun || compose.start) && composeDirty.current) {
+      const was = (objectByName.get(compose.object)?.label_singular ?? compose.object).toLowerCase();
+      if (!(await confirmDialog(`Your ${was} is not saved. Starting a ${(objectByName.get(o)?.label_singular ?? o).toLowerCase()} throws it away.`,
+        { title: `Discard this ${was}?`, confirmLabel: 'Discard', danger: true }))) return;
+    }
+    if (compose?.object !== o || compose.mode !== mode || begun || compose.start) composeDirty.current = false;
+    setCompose({ object: o, key: Date.now(), mode, ...begun });
+    const next = new URLSearchParams(location.search);
+    next.set('tab', tabInUrl(o));
+    // a new email is written over the list; a reply stays on its email's screen
+    const emailCode = objectByName.get('emails')?.object_type_id;
+    if (o === 'emails' && emailCode && !begun?.start.reply) next.delete(emailCode);
+    navigate({ search: `?${next.toString()}` }, { replace: true, state: location.state });
+  }
+  const closeCompose = () => { composeDirty.current = false; setCompose(null); };
+  return { compose, canSend, onComposeDirty, startCompose, closeCompose };
+}
+
 export function RecordPage() {
   const { object = '', id = '' } = useParams();
   const navigate = useNavigate();
@@ -387,16 +424,7 @@ export function RecordPage() {
   const [gone, setGone] = useState(false);
   const recordRef = useRef<CrmRecord | null>(null);
   recordRef.current = record;
-  // the activity being written in the stream (the name card's buttons and each tab's own);
-  // key changes on every ask so the box takes focus again
-  // mode send: writing an email to send (EmailComposer) rather than logging one
-  // to and start: an email begun elsewhere on the page (a signing link), its recipients and wording
-  const [compose, setCompose] = useState<Compose | null>(null);
-  const [canSend, setCanSend] = useState(false);
-  useEffect(() => { void loadCanSend().then(setCanSend); }, []);
-  // whether the open composer has unsaved text
-  const composeDirty = useRef(false);
-  const onComposeDirty = useCallback((d: boolean) => { composeDirty.current = d; }, []);
+  const { compose, canSend, onComposeDirty, startCompose, closeCompose } = useCompose();
 
   const labelOf = useCallback((o: string) => objectByName.get(o)?.label_singular ?? o, [objectByName]);
 
@@ -757,22 +785,6 @@ export function RecordPage() {
   const composable = hasStream && record.record_status !== 'archived'
     ? COMPOSE_OBJECTS.filter((o) => objectByName.has(o) && associatesWith.includes(o) && schema.activity_types.includes(o)
       && !(NO_CALL_OR_EMAIL.includes(object) && (o === 'calls' || o === 'emails'))) : [];
-  // opens the box on that activity's tab; a draft of another kind is only thrown away once confirmed
-  async function startCompose(o: ComposeObject, mode?: 'send', begun?: { to: string[]; start: ComposeStart }) {
-    if (compose && (compose.object !== o || compose.mode !== mode || begun || compose.start) && composeDirty.current) {
-      const was = (objectByName.get(compose.object)?.label_singular ?? compose.object).toLowerCase();
-      if (!(await confirmDialog(`Your ${was} is not saved. Starting a ${(objectByName.get(o)?.label_singular ?? o).toLowerCase()} throws it away.`,
-        { title: `Discard this ${was}?`, confirmLabel: 'Discard', danger: true }))) return;
-    }
-    if (compose?.object !== o || compose.mode !== mode || begun || compose.start) composeDirty.current = false;
-    setCompose({ object: o, key: Date.now(), mode, ...begun });
-    const next = new URLSearchParams(location.search);
-    next.set('tab', tabInUrl(o));
-    // a new email is written over the list; a reply stays on its email's screen
-    const emailCode = objectByName.get('emails')?.object_type_id;
-    if (o === 'emails' && emailCode && !begun?.start.reply) next.delete(emailCode);
-    navigate({ search: `?${next.toString()}` }, { replace: true, state: location.state });
-  }
   // a form submission's comment thread, under its answers (the other activities have a Comments tab)
   const commentThread = COMMENT_TARGETS.includes(object) && (
     <div className="card record-comments">
@@ -801,7 +813,7 @@ export function RecordPage() {
     : object === 'signing_flows' ? (record.record_status === 'archived'
       ? <div className="card muted">Archived signing flows cannot be sent. Restore this flow to use it.</div>
       : <SigningFlowCard record={record} />) : undefined;
-  const streamProps = { preview, object, id, record, associated, onChanged: loadAssociations, onLoaded: onStreamLoaded, onSmsContacts, schema, compose, onComposeDirty, canSend, onEmailSigning: emailSigning, onReply: canSend && composable.includes('emails') ? (to: string[], start: ComposeStart) => void startCompose('emails', 'send', { to, start }) : null, onCompose: (o: ComposeObject | null, mode?: 'send') => { if (o) void startCompose(o, mode); else { composeDirty.current = false; setCompose(null); } } };
+  const streamProps = { preview, object, id, record, associated, onChanged: loadAssociations, onLoaded: onStreamLoaded, onSmsContacts, schema, compose, onComposeDirty, canSend, onEmailSigning: emailSigning, onReply: canSend && composable.includes('emails') ? (to: string[], start: ComposeStart) => void startCompose('emails', 'send', { to, start }) : null, onCompose: (o: ComposeObject | null, mode?: 'send') => { if (o) void startCompose(o, mode); else closeCompose(); } };
   const propertyList = <PropertyList schema={schema} record={record} lock={recordLock(object, record, associated)} onSaved={saved} flash={flash} changedBy={changedBy} />;
   // deals and tickets (and any object whose stage follows a pipeline): the stage bar over the middle column
   const stageProp = schema.properties.find((p) => p.api_name === 'stage' && p.type === 'dropdown');
@@ -1015,7 +1027,12 @@ export function RecordPage() {
                 <div className="record-subtitle">
                   {subtitle && subtitle !== name && (headerEmail ? <a className="contact-link header-email" href={headerEmail} title={`Email ${subtitle}`}>{subtitle}</a> : subtitle)}
                   {subtitle && subtitle !== name && headerPhone?.href && <span aria-hidden> · </span>}
-                  {headerPhone?.href && <a className="contact-link" href={headerPhone.href} title={`Call ${headerPhone.text}`}>{headerPhone.text}</a>}
+                  {headerPhone?.href && (
+                    <span className="with-call">
+                      <a className="contact-link" href={headerPhone.href} title={`Call ${headerPhone.text}`}>{headerPhone.text}</a>
+                      <CallIcon value={headerPhoneValue} object={object} id={record.id} />
+                    </span>
+                  )}
                 </div>
               )}
             </div>
@@ -1224,7 +1241,8 @@ function StageBar({ schema, record, lock, onSaved }: { schema: ObjectDef; record
 // label), with each address a mailto: link and each number a tel: link, so a
 // tap on a phone writes or dials. The row's pencil, and a click anywhere else on
 // the row, still open the editor (the row's press handler skips links).
-function ContactValues({ type, value }: { type: 'email' | 'phone'; value: unknown }) {
+// at: the record they are on, for the call icon beside each number
+function ContactValues({ type, value, at }: { type: 'email' | 'phone'; value: unknown; at: { object: string; id: string } }) {
   const list = entriesOf(value);
   if (list.length === 0) return <MultiValueTable type={type} value={value} />;
   return (
@@ -1239,6 +1257,7 @@ function ContactValues({ type, value }: { type: 'email' | 'phone'; value: unknow
                 {href
                   ? <a className="contact-link" href={href} onClick={(ev) => ev.stopPropagation()} title={type === 'phone' ? `Call ${text}` : `Email ${text}`}>{text}</a>
                   : <span>{text}</span>}
+                {type === 'phone' && <CallIcon value={e.value} {...at} />}
                 {i === 0 && list.length > 1 && <span className="mv-primary">Primary</span>}
               </td>
               <td className="mv-label">{labelText(e.label)}</td>
@@ -1726,7 +1745,7 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
         </div>
       ) : isMultiType(p) ? (
         <div className="prop-value">
-          <ContactValues type={p.type} value={record.properties[p.api_name]} />
+          <ContactValues type={p.type} value={record.properties[p.api_name]} at={{ object: schema.api_name, id: record.id }} />
         </div>
       ) : richBody(p) && typeof record.properties[p.api_name] === 'string' && record.properties[p.api_name] ? (
         // a note's (call's, task's) body reads as in the activity stream: @mentions and simple Markdown
@@ -1735,7 +1754,9 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
         // a list's object is stored by its api name ("contacts"): show its label ("Contacts")
         <div className="prop-value">{objectByName.get(record.properties[p.api_name] as string)?.label_plural ?? (record.properties[p.api_name] as string)}</div>
       ) : (
-        <div className="prop-value">{propValue(p, record.properties[p.api_name], record.properties)}</div>
+        <div className="prop-value">{isNumberText(schema.api_name, p.api_name) && record.properties[p.api_name]
+          ? <MaybePhone value={record.properties[p.api_name]} object={schema.api_name} id={record.id} />
+          : propValue(p, record.properties[p.api_name], record.properties)}</div>
       )}
       {editing === p.api_name && JSON.stringify(record.properties[p.api_name] ?? null) !== startValue.current && (
         <div className="prop-conflict" role="status">
@@ -1778,6 +1799,7 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
 // the lists, calendars and dialogs it opens on <body>
 const HOLD_KEEP = '.prop-row.editing, .menu, .select-menu, .modal, [role="dialog"], .flatpickr-calendar';
 
+export type ActivityTab = (typeof ACTIVITY_OBJECTS)[number];
 type Tab = 'preview' | PanelTab | 'activity' | (typeof ACTIVITY_OBJECTS)[number] | 'page_views' | 'automations' | 'changes';
 // On phones the properties and the right column are tabs of the stream (RecordPage passes them in)
 type PanelTab = 'comments' | 'properties' | 'associations' | 'code' | 'editor' | 'results' | 'sign-ins';
@@ -1924,7 +1946,7 @@ function activitySearch(params: URLSearchParams, tab: Tab, open: { code: string;
   return q ? `?${q}` : '';
 }
 
-function ActivityStream({ preview, object, id, record, associated, onChanged, onLoaded, onSmsContacts, schema, compose, onCompose, onComposeDirty, canSend, onEmailSigning = null, onReply = null, panels = [], bare = false }: {
+export function ActivityStream({ preview, object, id, record, associated, onChanged, onLoaded, onSmsContacts, schema, compose, onCompose, onComposeDirty, canSend, onEmailSigning = null, onReply = null, panels = [], bare = false, only, onCounts }: {
   // the Preview tab's content (landing pages, quotes); files show the file
   preview?: ReactNode;
   object: string; id: string; record: CrmRecord; associated: Associated[]; onChanged: () => Promise<void>; schema: ObjectDef;
@@ -1940,12 +1962,18 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   onSmsContacts?: (ids: string[]) => void;
   // only the panels and Changes: no activity tabs (custom views)
   bare?: boolean;
+  // just these activity tabs, without a strip when there is one: the record tabs
+  // inside a custom view (components/ViewRecordTabs.tsx), whose address is not the record's
+  only?: ActivityTab[];
+  // told how many of each activity the record has
+  onCounts?: (counts: Record<string, number>) => void;
 }) {
   const { objectByName, toast, me } = useApp();
   const navigate = useNavigate();
   const location = useLocation();
   const [params] = useSearchParams();
   const liveStamp = useLiveStamp();
+  const embedded = !!only;
   const associatesWith = objectByName.get(object)?.associates_with ?? [];
   // file records lead with a Preview tab holding the file itself, landing pages
   // and quotes with theirs (preview)
@@ -1954,7 +1982,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   // opens, the preview (a quote as the customer sees it, a file) comes right after it
   const propsLead = panels.some((p) => p.key === 'properties');
   // which automations changed this record or have it enrolled (left of Changes)
-  const showAutomations = object !== 'automations';
+  const showAutomations = object !== 'automations' && !only;
   const [automationCount, setAutomationCount] = useState(0);
   // companies, deals and others show their contacts' texts (SmsRecordTab)
   const smsOfContacts = !bare && object !== 'contacts' && schema.activity_types.includes('sms_messages') && objectByName.has('sms_messages') && objectByName.has('contacts');
@@ -1967,22 +1995,25 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   })();
   // a form: its panels with Submissions right after the Form (editor) tab, no Activity tab
   const formSubs: Tab[] = object === 'forms' && objectByName.has('form_submissions') && associatesWith.includes('form_submissions') ? ['form_submissions'] : [];
-  const tabs: Tab[] = bare
+  const hasActivityTab = (o: ActivityTab) => (o === 'sms_messages' && smsOfContacts) || (objectByName.has(o) && associatesWith.includes(o) && schema.activity_types.includes(o));
+  const tabs: Tab[] = only
+    ? only.filter(hasActivityTab)
+    : bare
     ? [...panels.map((p) => p.key), ...(showAutomations ? ['automations' as const] : []), 'changes']
     : object === 'forms'
     ? [...panels.flatMap((p): Tab[] => (p.key === 'editor' ? [p.key, ...formSubs] : [p.key])), ...(showAutomations ? ['automations' as const] : []), 'changes']
     // automations have no activity (their runs are on the Automation tab); signing requests keep
     // the Activity tab but not one tab per activity kind
-    : [...(previewFirst && !propsLead ? ['preview' as const] : []), ...panels.flatMap((p) => (propsLead && previewFirst && p.key === 'properties' ? [p.key, 'preview' as const] : [p.key])), ...(object === 'automations' ? [] : ['activity' as const]), ...(object === 'signing_requests' ? [] : ACTIVITY_OBJECTS.filter((o) => (o === 'sms_messages' && smsOfContacts) || (objectByName.has(o) && associatesWith.includes(o) && schema.activity_types.includes(o)))), ...(object === 'contacts' ? ['page_views' as const] : []), ...(showAutomations ? ['automations' as const] : []), 'changes'];
+    : [...(previewFirst && !propsLead ? ['preview' as const] : []), ...panels.flatMap((p) => (propsLead && previewFirst && p.key === 'properties' ? [p.key, 'preview' as const] : [p.key])), ...(object === 'automations' ? [] : ['activity' as const]), ...(object === 'signing_requests' ? [] : ACTIVITY_OBJECTS.filter(hasActivityTab)), ...(object === 'contacts' ? ['page_views' as const] : []), ...(showAutomations ? ['automations' as const] : []), 'changes'];
   const codeOf = (o: string) => objectByName.get(o)?.object_type_id ?? '';
   const codes = ACTIVITY_OBJECTS.map(codeOf).filter(Boolean);
   const opened = ACTIVITY_OBJECTS.map((o) => ({ object: o, id: codeOf(o) ? params.get(codeOf(o)) : null })).find((x) => x.id) as { object: string; id: string } | undefined;
   const tabParam = tabFromUrl(params.get('tab'));
   // a bare stream has no preview tab (its preview is one of the panels): it opens on its first panel
-  const lead: Tab | null = previewFirst && !bare && !propsLead ? 'preview' : panels[0]?.key ?? null;
+  const lead: Tab | null = only ? tabs[0] ?? null : previewFirst && !bare && !propsLead ? 'preview' : panels[0]?.key ?? null;
   // a link to an automation run (?run=, from a record's Automations tab) opens on the Automation tab on phones
   const runLink: Tab | null = object === 'automations' && params.has('run') && tabs.includes('editor') ? 'editor' : null;
-  const tab: Tab = tabParam && tabs.includes(tabParam) ? tabParam : runLink ?? (lead && (!opened || bare) ? lead : object === 'forms' ? 'form_submissions' : 'activity');
+  const tab: Tab = tabParam && tabs.includes(tabParam) ? tabParam : runLink ?? (lead && (!opened || bare || only) ? lead : object === 'forms' ? 'form_submissions' : 'activity');
   const panel = panels.find((p) => p.key === tab);
   const searchFor = (t: Tab, o: string | null, rid?: string) => activitySearch(params, t, o ? { code: codeOf(o), id: rid ?? '' } : null, codes, lead);
   // opening/closing an activity replaces the history entry; tab clicks push one
@@ -2030,13 +2061,13 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   useEffect(() => {
     setVisits([]);
     setPageViewTotal(0);
-    if (object !== 'contacts') return;
+    if (object !== 'contacts' || embedded) return;
     let live = true;
     api<PageViews>('GET', `/v1/objects/contacts/${encodeURIComponent(id)}/page-views?limit=200`)
       .then((r) => { if (live) { setVisits(groupVisits(r.results)); setPageViewTotal(r.total); } })
       .catch(() => undefined);
     return () => { live = false; };
-  }, [object, id, liveStamp]);
+  }, [object, id, liveStamp, embedded]);
   const visitById = new Map(visits.map((v) => [v.id, v]));
   const visitEvents = tab !== 'activity' ? [] : visits.map((v) => ({
     object: 'page_views',
@@ -2052,14 +2083,14 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   const [creation, setCreation] = useState<{ key: string; row: HistoryRow | null } | null>(null);
   const idProperty = `${record.object_type_id}_id`;
   useEffect(() => {
-    if (!record.object_type_id) return;
+    if (!record.object_type_id || embedded) return;
     let live = true;
     const key = `${object}/${id}`;
     api<{ results: HistoryRow[] }>('GET', `/v1/objects/${object}/${encodeURIComponent(id)}/history?property=${idProperty}&limit=1`)
       .then((r) => { if (live) setCreation({ key, row: r.results[0] ?? null }); })
       .catch(() => { if (live) setCreation({ key, row: null }); });
     return () => { live = false; };
-  }, [object, id, idProperty, record.object_type_id]);
+  }, [object, id, idProperty, record.object_type_id, embedded]);
   const createdAt = typeof record.properties.created_at === 'string' ? record.properties.created_at : creation?.row?.changed_at ?? null;
   const creationNow = creation && creation.key === `${object}/${id}` ? creation : null;
   const createdEvents = tab !== 'activity' || !createdAt || !creationNow ? [] : [{
@@ -2330,13 +2361,16 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
     id: r.record.id, name: displayName(r.record.properties, r.record.id), size_bytes: typeof r.record.properties.size_bytes === 'number' ? r.record.properties.size_bytes : null
   }));
 
+  const smsCount = smsOfContacts ? sms.list?.results[0]?.texts ?? 0 : counts.sms_messages ?? 0;
+  const countsKey = feedLoading || feed.error ? '' : JSON.stringify({ ...counts, sms_messages: smsCount });
+  useEffect(() => { if (countsKey) onCounts?.(JSON.parse(countsKey) as Record<string, number>); }, [countsKey, onCounts]);
   const tabCount = (t: Tab) => {
     const p = panels.find((x) => x.key === t);
     if (p) return p.count ?? 0;
     if (t === 'page_views') return pageViewTotal;
     if (t === 'automations') return automationCount;
     // the last texted contact's, whoever the switcher shows
-    if (t === 'sms_messages' && smsOfContacts) return sms.list?.results[0]?.texts ?? 0;
+    if (t === 'sms_messages') return smsCount;
     return t === 'preview' || t === 'activity' || t === 'changes' ? 0 : counts[t] ?? 0;
   };
 
@@ -2451,7 +2485,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   // a text opens in the Activity tab: the SMS tab starts at the newest texts, which may not reach it
   async function copyLink(o: string, rid: string) {
     try {
-      await navigator.clipboard.writeText(`${window.location.origin}${window.location.pathname}${searchFor(o === 'sms_messages' ? 'activity' : o as Tab, o, rid)}`);
+      await navigator.clipboard.writeText(`${window.location.origin}${embedded ? `/objects/${object}/${id}` : window.location.pathname}${searchFor(o === 'sms_messages' ? 'activity' : o as Tab, o, rid)}`);
       toast('Link copied');
     } catch {
       toast('Could not copy the link');
@@ -2694,7 +2728,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
 
   return (
     <div ref={stream} className={`activity${smsTab ? ' sms-tab' : ''}${emailScreen ? ' email-open' : ''}`}>
-      <div className={`tabs-scroll${cut.left ? ' cut-left' : ''}${cut.right ? ' cut-right' : ''}`}>
+      {(!only || tabs.length > 1) && <div className={`tabs-scroll${cut.left ? ' cut-left' : ''}${cut.right ? ' cut-right' : ''}`}>
         <div className="tabs" ref={tabsRef}>
           {tabs.map((t) => (
             <div key={t} className={`tab${tab === t ? ' active' : ''}`}>
@@ -2712,7 +2746,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
         {/* mouse users' way to the hidden tabs; the keyboard reaches them with Tab, touch by swiping */}
         {cut.left && <button type="button" className="tabs-more left" tabIndex={-1} aria-hidden onClick={() => scrollTabs(-1)}><ChevronLeft size={16} /></button>}
         {cut.right && <button type="button" className="tabs-more right" tabIndex={-1} aria-hidden onClick={() => scrollTabs(1)}><ChevronRight size={16} /></button>}
-      </div>
+      </div>}
       {/* kept (hidden) on the other tabs, so a draft survives a look around */}
       {compose && record.record_status !== 'archived' && (compose.mode === 'send' ? (
         <Suspense fallback={<div className="composer email-composer muted small" hidden={!composing}>Opening the email…</div>}>
@@ -3710,7 +3744,7 @@ function ActivityExpanded({ object, id, initial, page, onPageAssociationChanged,
           <dt>{f.label}</dt>
           <dd>{empty(p[f.api_name]) ? <EmptyValue />
             : f.api_name === 'routed_booking_page_id' && typeof p[f.api_name] === 'string' ? <BookingPageLink id={p[f.api_name] as string} />
-            : object === 'calls' && (f.api_name === 'from_number' || f.api_name === 'to_number') ? displayPhone(String(p[f.api_name]))
+            : isNumberText(object, f.api_name) ? <MaybePhone value={p[f.api_name]} object={page.object} id={page.id} />
             : displayValue(f, p[f.api_name])}</dd>
         </div>
       ))}
@@ -5299,7 +5333,7 @@ function Answers({ record, limit }: { record: CrmRecord; limit?: number }) {
   return (
     <dl className="answers compact">
       {shown.map((a) => (
-        <div key={a.name}><dt>{a.label}</dt><dd>{a.value}</dd></div>
+        <div key={a.name}><dt>{a.label}</dt><dd><MaybePhone value={a.value} /></dd></div>
       ))}
       {limit && all.length > limit && <div className="muted small">and {all.length - limit} more</div>}
     </dl>
@@ -5326,7 +5360,7 @@ function SubmissionAnswers({ record }: { record: CrmRecord }) {
                 {a.property && <span className="fb-tag">{a.property.startsWith('contacts.') ? 'Contact' : 'Ticket'} property</span>}
                 {a.hidden && <span className="fb-tag">Set by the form</span>}
               </dt>
-              <dd>{a.value}</dd>
+              <dd><MaybePhone value={a.value} /></dd>
             </div>
           ))}
         </dl>

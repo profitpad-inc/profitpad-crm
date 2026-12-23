@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { logEvent } from '../audit.js';
 import { requirePermission, requireRecentSignIn, type Principal } from '../auth.js';
+import { pool } from '../db.js';
 import { ApiError, forbidden } from '../errors.js';
 import { getObject } from '../registry.js';
 import { SANDBOX_MODE } from '../sandbox-mode.js';
@@ -29,8 +30,11 @@ export async function callingRoutes(app: FastifyInstance) {
     const p = req.principal!;
     const user = person(p);
     const [s, prefs, calls] = await Promise.all([loadCallSettings(), loadPrefs(user), getObject('calls')]);
+    const { rows } = await pool.query('select number from auth.call_users where number is not null');
     const may = !p.permissions || p.permissions.objects.get(calls.object_type_id)?.create === true;
-    return { ready: callsReady(s) && (await vendorAllowed('twilio')), can_call: may && !SANDBOX_MODE, recording: s.recording, from: prefs.number ?? s.main_number, prefs };
+    return { ready: callsReady(s) && (await vendorAllowed('twilio')), can_call: may && !SANDBOX_MODE, recording: s.recording, from: prefs.number ?? s.main_number,
+      // the CRM's own numbers: the UI offers no call to them
+      own_numbers: [...(s.main_number ? [s.main_number] : []), ...rows.map((r) => r.number as string)], prefs };
   });
 
   app.put<{ Body: Record<string, unknown> }>('/v1/calls/me', async (req) => ({ prefs: await savePrefs(person(req.principal!), req.body ?? {}) }));

@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { api, API_BASE, getSchema, type Property } from '../lib/api';
@@ -14,6 +14,7 @@ import { AddressInput, addressValues, useAddressGroup } from './AddressInput';
 import { TextArea } from '../lib/snippets';
 import { useIsMobile } from '../lib/use-mobile';
 import { useLockPageScroll } from '../lib/pin-editor';
+import { DialogsOnBody } from '../lib/dialogs-on-body';
 import { isTopDialog, useFocusTrap } from '../lib/focus-trap';
 // confirm.tsx imports Modal from here; each only calls the other at run time,
 // so the circular import is safe
@@ -34,6 +35,7 @@ export function Modal({ title, onClose, children, footer, wide, locked, classNam
   // on a phone the page behind holds still
   useLockPageScroll(useIsMobile());
   const boxRef = useRef<HTMLDivElement>(null);
+  const onBody = useContext(DialogsOnBody);
   const titleId = useId();
   useFocusTrap(boxRef);
   const asking = useRef(false);
@@ -60,7 +62,7 @@ export function Modal({ title, onClose, children, footer, wide, locked, classNam
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [locked]);
-  return (
+  const dialog = (
     <div className="overlay" onMouseDown={locked ? undefined : () => void requestClose()}>
       <div
         ref={boxRef}
@@ -88,6 +90,7 @@ export function Modal({ title, onClose, children, footer, wide, locked, classNam
       </div>
     </div>
   );
+  return onBody ? createPortal(dialog, document.body) : dialog;
 }
 
 // Small menu anchored to a trigger; closes on outside click, Escape, scroll

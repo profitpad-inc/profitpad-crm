@@ -14,6 +14,8 @@ import { useAutomationChoicesLoading, useCampaignChoicesLoading, useListChoices 
 import { useApp } from '../lib/app-context';
 import { norm } from '../lib/use-dirty';
 import { SaveHint } from '../components/SaveHint';
+import { CallIcon, isNumberText, MaybePhone } from '../components/CallIcon';
+import { primaryValue } from '../lib/multi-values';
 import { defaultSortDirection, displayName, displayValue, formatValue, nameProperties, objectIcon, recordName, valueType } from '../lib/display';
 import { CreateUserModal, preloadCreateUser } from '../components/CreateUserModal';
 import { CreateRecordPanel } from '../components/CreateRecordPanel';
@@ -1602,7 +1604,9 @@ function ObjectTableFor({ object }: { object: string }) {
                     }
                     return (
                       <td key={i} {...cellProps(ri, i, c, extra)} {...(prop.options.phi === true ? PHI_HOVER : {})}>
-                        {(readableValue(prop, r.properties[prop.api_name]) ?? displayValue(prop, r.properties[prop.api_name])) || <EmptyValue />}
+                        {isNumberText(object, prop.api_name) && r.properties[prop.api_name] ? <MaybePhone value={r.properties[prop.api_name]} object={object} id={r.id} />
+                          : (readableValue(prop, r.properties[prop.api_name]) ?? displayValue(prop, r.properties[prop.api_name])) || <EmptyValue />}
+                        {prop.type === 'phone' && <CallIcon value={primaryValue(r.properties[prop.api_name])} object={object} id={r.id} hidden={prop.options.phi === true} />}
                         {editable && editButton(r, prop)}
                       </td>
                     );

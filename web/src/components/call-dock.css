@@ -33,3 +33,19 @@
 .call-recording { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
 .call-recording .voice-note { flex: 1; max-width: 420px; color: var(--text); }
 .call-recording .voice-play { background: var(--primary-fill); color: #fff; }
+
+/* the phone beside a number (CallIcon.tsx) */
+.call-icon {
+  display: inline-grid; place-items: center; flex: none; width: 22px; height: 22px; margin: -3px 0 -3px 4px; padding: 0; vertical-align: middle;
+  border: 0; border-radius: 50%; background: none; color: var(--primary); cursor: pointer;
+}
+.call-icon:hover:not(:disabled) { background: color-mix(in srgb, var(--primary) 14%, transparent); }
+.call-icon:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.call-icon:disabled { opacity: 0.5; cursor: default; }
+.with-call { white-space: nowrap; }
+.palette-record { position: relative; }
+.palette-record:has(> .call-icon) > .palette-row { padding-right: 48px; }
+.palette-record > .call-icon { position: absolute; right: 12px; top: 50%; translate: 0 -50%; width: 28px; height: 28px; margin: 0; }
+/* the record header, where links are lines of their own */
+.record-subtitle .with-call { display: flex; align-items: center; }
+.record-subtitle .with-call .contact-link { min-width: 0; }

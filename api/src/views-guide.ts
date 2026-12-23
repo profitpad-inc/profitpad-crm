@@ -216,6 +216,23 @@ Topic design, "Side panels for adding and editing", says when and how.
 ## Previews
 - <HtmlPreview html={text} height={560} /> or <HtmlPreview landingPage={slug} draft />: views cannot show other pages, so the CRM draws the preview over the box this keeps. html is drawn as it is without running scripts (an email body, a document, generated HTML; outside images load, web fonts may not; in Strict mode images load only from the CRM and the domains an admin allowed in Settings > Security). landingPage draws that landing page through its own page, scripts and all, as visitors see it (draft: the draft, which only admins can open). It is clipped to what is on screen and hidden while something of the view (a menu, a dialog, a side panel on a phone) covers it. render_view draws html previews and shows landing pages as a labelled box (check those with render_landing_page).
 
+## The record page's Emails and SMS tabs
+- <RecordTabs object="contacts" id={row.id} tabs="sms" />: the CRM's own Emails and SMS tabs for one record, exactly as on its record page: the Gmail-like inbox with threads, unread dots, search, reply, forward, writing and comments; the text conversation with sending, pictures, voice notes, emojis, delivery states, its animations and scrolling, and new messages as they come in. Use it whenever someone asks for emails, texts, SMS, messages or a conversation in a view, on a record or beside a list. Never rebuild them with queries, HtmlPreview or bubbles of your own. No query is needed.
+  - tabs: "emails", "sms" or a list. One draws only that tab's content, to go under the view's own Tabs; a list (default ["emails", "sms"]) also draws the record page's tab strip with its counts. object: contacts, or any object whose record page has the tab (companies, deals, tickets, ...: SMS then shows its contacts' texts, with a switcher). id: the record's id.
+  - Size: directly inside a SidePanel (not in a Stack or Card in it) it fills the panel under what is above it, and only its content scrolls: the best place for it, in a fill view. Anywhere else it is 560px tall; pass height, or style={{ flex: 1, minHeight: 360, height: 'auto' }} in a flex column of a fill view. Give it at least 320px of width and 360px of height. Never put it in a Card or a box with padding of its own: it draws its own frames.
+  - hidden={true} keeps it but out of sight. Show and hide the Emails one with hidden instead of removing it, so an email being written survives a look at another tab. (Unsent texts are kept either way.)
+  - onCounts={(c) => ...}: { emails, sms }, how many the record has, at first and whenever they change; for the count of the view's own Tabs. One RecordTabs on the page is enough for both, also while it is hidden.
+  - A contact's side panel with tabs of its own:
+    const [tab, setTab] = useState('about'); const [counts, setCounts] = useState({});
+    <SidePanel key={c.id} title={c.name} onClose={close} onOpenRecord={() => openRecord('contacts', c.id)}>
+      <Tabs look="record" value={tab} onChange={setTab} tabs={[{ key: 'about', label: 'Properties' }, { key: 'emails', label: 'Emails', count: counts.emails }, { key: 'sms', label: 'SMS', count: counts.sms }]} />
+      {tab === 'about' && <PropertyList>...</PropertyList>}
+      <RecordTabs object="contacts" id={c.id} tabs="emails" hidden={tab !== 'emails'} onCounts={setCounts} />
+      {tab === 'sms' && <RecordTabs object="contacts" id={c.id} tabs="sms" />}
+    </SidePanel>
+  - The CRM draws it over the box, with the viewer's own session and permissions: the view's code cannot read, style or send the messages, and the viewer is not asked to allow changes. It is hidden while something of the view (a menu, a dialog) covers it, so do not open menus over it. At most 4 on a page at once. A mailbox and texting are set up as for the record page (Settings > Mailboxes, Settings > Text messages); without them it says so.
+  - render_view shows a labelled box where it goes (previews: kind "record_tabs"): check its place and size there, and tell the user that the messages show when they open the view.
+
 ## Data display
 - <Stat label value hint tone="money"|"danger"|"muted" />: a KPI tile (a card of its own). tone colors the value: money is green (#1e7a4c), danger red (#b42318), muted grey; no tone is the normal text color. Use tone="money" for money amounts.
 - <Table columns rows loading error onRowClick selected empty maxHeight sortable sort defaultSort onSortChange stickyHeader picked onPickedChange freezeFirst cards cardFields />
@@ -229,7 +246,7 @@ Topic design, "Side panels for adding and editing", says when and how.
   - On its own the table sits in a bordered frame with rounded corners, like the CRM's tables; directly in a Card it runs to the card's edges. The first column stays put when the table scrolls sideways (freezeFirst={false} turns that off).
   - Row checkboxes: picked (an array of row ids) and onPickedChange={setPicked} add the CRM's checkbox column with a pick-all box in the header, frozen with the first column. Never draw your own checkbox column. Picking rows must do something: show "n selected" with Edit all and Delete all (bulkEdit, bulkDelete) and Clear, as the object_table example does; leave the checkboxes out when the view has nothing to do with a selection.
 - <Badge tone="primary"|"money"|"danger"|"warning"|"muted">text</Badge>: a pill tinted with that color (warning is orange, #b54708).
-- <Tabs tabs={[{ key, label }]} value onChange />
+- <Tabs tabs={[{ key, label, count? }]} value onChange look? />: count shows as a small number after the label (left out when 0); look="record" spaces them like the record page's tabs.
 - <Loading label? />, <Empty>text</Empty>, <ErrorBox error={errOrString} />
 - <RecordLink object id>text</RecordLink>: a link that opens a record.
 - <ExternalLink href="https://sam.gov/...">text</ExternalLink>: a link to a web page outside the CRM, opened in a new tab through openUrl (http and https only; the viewer confirms the domain). Without children it shows the address. Use it for directories of outside sites, solicitation links and record fields holding a URL. A plain <a href="https://..."> also works (the frame hands it to openUrl) but ExternalLink is styled like the CRM's links. Never use target or window.open: the frame cannot open windows itself.
@@ -358,6 +375,7 @@ When a view lists records as cards, a board, a list or a Table, clicking one ope
 - A form panel (New, or an edit form with a Save footer) passes onSubmit={save}, submitDisabled={the Save button's disabled} and, for New, submitWord="create", so it has the CRM create panel's keys (Enter and Shift+Enter between fields, Cmd/Ctrl+Enter saves). A panel of PropertyFields (each saved on its own) has no onSubmit.
 - New matches the CRM's own Create form for the object (get_object_create_form): title "Create <object>", its fields in that order, and when it gives required_one_of, Create stays disabled until one of those has a value (an email or phone list counts once it has an entry) with its hint as the subtitle (contacts: "Give a name, an email or a phone.").
 - The object_table example (view_guide topic examples) is a short, complete one.
+- Emails and texts in the panel: tabs with <RecordTabs> (topic ui_kit), the record page's own Emails and SMS tabs.
 - Fields the panel does not cover (owner, associations, files) stay on the record page, reached with "Open record".
 - Check it with render_view: click a card (click with a selector inside the card, or params edit=<id>), at every CHECK SIZE, plus New with params edit=new.
 

@@ -1,4 +1,5 @@
-import { useEffect, useId, useRef, useState } from 'react';
+import { useContext, useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { api, ApiError, getSchema, type CrmRecord, type ObjectDef, type SearchResult } from '../lib/api';
 import { useApp } from '../lib/app-context';
@@ -9,6 +10,7 @@ import { useFocusTrap } from '../lib/focus-trap';
 import { confirmDialog } from './confirm';
 import { useLockPageScroll } from '../lib/pin-editor';
 import { useIsMobile } from '../lib/use-mobile';
+import { DialogsOnBody } from '../lib/dialogs-on-body';
 import { enterToNext, shiftEnterUp, submitShortcut, SUBMIT_KEYS } from '../lib/field-keys';
 import { Select } from './Select';
 import { groupLabel, groupMembers, useAddressGroups, type AddressGroup } from './AddressInput';
@@ -220,7 +222,8 @@ export function CreateRecordPanel({ object, onClose, onCreated, associations, co
   // On a record page the panel covers the page under a light scrim rather
   // than pushing it over: the record's middle column is too narrow to share
   // (create-panel.css). Tables keep the push, so the table stays in view.
-  const [overlays] = useState(() => /^\/objects\/[^/]+\/[^/]+/.test(window.location.pathname));
+  const onBody = useContext(DialogsOnBody);
+  const [overlays] = useState(() => onBody || /^\/objects\/[^/]+\/[^/]+/.test(window.location.pathname));
   const titleId = useId();
   // people think of a call's length in minutes; the property stores seconds
   const isMinutes = (name: string) => object.api_name === 'calls' && name === 'duration_seconds';
@@ -302,7 +305,7 @@ export function CreateRecordPanel({ object, onClose, onCreated, associations, co
     for (const n of names) if (n !== first) otherParts.add(n);
   }
   const hasExtras = (copyLines && copyLines.count > 0) || (copyAssociations && copyAssociations.groups.length > 0);
-  return (
+  const panel = (
     <>
     {overlays && <div className="create-panel-scrim" aria-hidden onMouseDown={() => void close()} />}
     <aside className={`create-panel${overlays ? ' overlays' : ''}`} role="dialog" aria-modal="true" aria-labelledby={titleId} ref={panelRef}
@@ -411,6 +414,7 @@ export function CreateRecordPanel({ object, onClose, onCreated, associations, co
     </aside>
     </>
   );
+  return onBody ? createPortal(panel, document.body) : panel;
 }
 
 // What the two kinds of list are, under the Type menu: the picked one first.

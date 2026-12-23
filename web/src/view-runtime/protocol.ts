@@ -23,8 +23,13 @@ export interface ViewInit {
 
 // An <HtmlPreview> in the view. The frame cannot show other pages, so the CRM
 // page draws a sandboxed iframe over the box the view keeps for it. html: drawn
-// without scripts (srcdoc); page: a landing page by slug, as its shell shows it.
-export type PreviewContent = { html: string } | { page: { slug: string; draft: boolean } };
+// without scripts (srcdoc); page: a landing page by slug, as its shell shows it;
+// record: <RecordTabs>, the record page's own Emails and SMS tabs, drawn by the
+// page with the viewer's session (components/ViewRecordTabs.tsx). The view only
+// says which record and where: it never sees what is in them.
+export type RecordTab = 'emails' | 'sms';
+export interface RecordTabsContent { object: string; id: string; tabs: RecordTab[] }
+export type PreviewContent = { html: string } | { page: { slug: string; draft: boolean } } | { record: RecordTabsContent };
 
 // Where a preview sits, in the frame's viewport pixels. clip: the part that is
 // visible (inside the frame and every scrolling box around it); null when it
@@ -99,6 +104,8 @@ export type ToFrame =
   | { type: 'pcrm:params'; params: Params }
   // the viewer switched light or dark (or an admin changed the palette): the new colours
   | { type: 'pcrm:theme'; theme: Record<string, string>; mode: 'light' | 'dark' }
+  // how many emails and texts the record of a <RecordTabs> (id) has, whenever that changes
+  | { type: 'pcrm:record-counts'; id: string; counts: Record<RecordTab, number> }
   // how far an uploadFile call (id) has got, 0 to 1
   | { type: 'pcrm:progress'; id: number; fraction: number }
   | { type: 'pcrm:reply'; id: number; ok: true; value: unknown }

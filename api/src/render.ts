@@ -85,7 +85,7 @@ const st = { ready: false, pending: 0, last: Date.now(), fill: false, params: IN
 const send = (m) => f.contentWindow.postMessage(m, '*');
 // HtmlPreview boxes, drawn over the frame as the CRM page does (CustomView.tsx).
 // Nothing loads from the network here, so html is drawn (images stay blank)
-// and a landing page shows as a labelled box.
+// and a landing page or a record's tabs (RecordTabs) show as a labelled box.
 const previews = new Map();
 function drawPreview(id) {
   const p = previews.get(id);
@@ -98,7 +98,8 @@ function drawPreview(id) {
     } else {
       p.el = document.createElement('div');
       p.el.className = 'pv-page';
-      p.el.textContent = 'Landing page preview: ' + p.content.page.slug + (p.content.page.draft ? ' (draft)' : '') + '. render_view does not draw landing pages; check the page with render_landing_page.';
+      if (p.content.record) p.el.textContent = 'Record tabs: ' + p.content.record.tabs.join(', ') + ' of ' + p.content.record.object + ' ' + p.content.record.id + '. The CRM draws its own tabs here for the viewer; render_view shows only where they go.';
+      else p.el.textContent = 'Landing page preview: ' + p.content.page.slug + (p.content.page.draft ? ' (draft)' : '') + '. render_view does not draw landing pages; check the page with render_landing_page.';
     }
     p.el.classList.add('pv');
     document.body.appendChild(p.el);
@@ -118,7 +119,7 @@ function viewport() {
 window.__pcrm = {
   settled: () => st.ready && st.pending === 0 && Date.now() - st.last > ${SETTLE_MS},
   fill: () => st.fill,
-  previews: () => [...previews.values()].map((p) => ({ kind: p.content.html !== undefined ? 'html' : 'landing_page', ...(p.content.page ? { slug: p.content.page.slug, draft: p.content.page.draft } : {}), shown: !!(p.box && p.box.clip) }))
+  previews: () => [...previews.values()].map((p) => ({ kind: p.content.html !== undefined ? 'html' : p.content.record ? 'record_tabs' : 'landing_page', ...(p.content.record || {}), ...(p.content.page ? { slug: p.content.page.slug, draft: p.content.page.draft } : {}), shown: !!(p.box && p.box.clip) }))
 };
 window.addEventListener('scroll', () => { st.last = Date.now(); viewport(); }, { passive: true });
 window.addEventListener('message', async (e) => {
@@ -133,7 +134,7 @@ window.addEventListener('message', async (e) => {
     const old = previews.get(m.id);
     if (old && old.el) old.el.remove();
     const c = m.content;
-    const ok = c && (typeof c.html === 'string' || (c.page && typeof c.page.slug === 'string'));
+    const ok = c && (typeof c.html === 'string' || (c.page && typeof c.page.slug === 'string') || (c.record && typeof c.record.id === 'string' && Array.isArray(c.record.tabs)));
     if (!ok) previews.delete(m.id);
     else if (old || previews.size < 10) { previews.set(m.id, { content: c, box: old ? old.box : null, el: null }); drawPreview(m.id); }
   } else if (m.type === 'pcrm:preview-boxes') {
@@ -519,7 +520,7 @@ export async function renderView(p: Principal, slug: string, o: RenderOptions = 
         await page.waitForTimeout(150);
         settled = (await settle()) && settled;
       }
-      const previewsShown = await page.evaluate('window.__pcrm.previews()') as { kind: string; slug?: string; draft?: boolean; shown: boolean }[];
+      const previewsShown = await page.evaluate('window.__pcrm.previews()') as { kind: string; slug?: string; draft?: boolean; object?: string; id?: string; tabs?: string[]; shown: boolean }[];
       const iframe = await page.evaluate(`(() => {
         const r = document.getElementById('f').getBoundingClientRect();
         return { x: r.left, y: r.top, scrollY: window.scrollY, docHeight: document.documentElement.scrollHeight };

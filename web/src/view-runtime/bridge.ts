@@ -1,4 +1,4 @@
-import type { BridgeMethod, FromFrame, Params, RuntimeError, ToFrame, Viewport, ViewInit } from './protocol';
+import type { BridgeMethod, FromFrame, Params, RecordTab, RuntimeError, ToFrame, Viewport, ViewInit } from './protocol';
 
 // The frame's side of the bridge: calls go to the CRM page, which runs them
 // with the viewer's session (queries through the views API, record actions
@@ -59,6 +59,8 @@ export function report(kind: RuntimeError['kind'], message: string, detail?: str
     flushTimer = null;
   }, 500);
 }
+// <RecordTabs onCounts>, by the id of its box
+export const countListeners = new Map<string, (counts: Record<RecordTab, number>) => void>();
 export const getParams = () => params;
 export function subscribeParams(fn: () => void): () => void {
   listeners.add(fn);
@@ -96,6 +98,8 @@ export function listen(onInit: (msg: ViewInit) => void): void {
     } else if (msg.type === 'pcrm:params') {
       params = msg.params ?? {};
       listeners.forEach((fn) => fn());
+    } else if (msg.type === 'pcrm:record-counts') {
+      countListeners.get(msg.id)?.(msg.counts);
     } else if (msg.type === 'pcrm:progress') {
       const f = Number(msg.fraction);
       if (Number.isFinite(f)) pending.get(msg.id)?.progress?.(Math.max(0, Math.min(1, f)));

@@ -109,8 +109,8 @@ export function Login({ onSignedIn, reauth, onCancel }: { onSignedIn: (me?: Me) 
   return (
     <div className={`login${reauth ? ' reauth' : ''}`}>
       <div className="login-card">
-        <div className="wordmark"><BrandMark src={config.logo} size={22} /><b>ProfitPad</b></div>
-        <h1>{reauth ? 'Confirm it\u2019s you' : 'Log in to ProfitPad CRM'}</h1>
+        <div className="wordmark"><BrandMark src={config.logo} size={22} /><b>{config.sandbox ? 'ProfitPad CRM Sandbox' : 'ProfitPad'}</b></div>
+        <h1>{reauth ? 'Confirm it\u2019s you' : config.sandbox ? 'Log in to try it out' : 'Log in to ProfitPad CRM'}</h1>
         {reauth && !waiting && (
           <p className="muted">
             Admin changes (roles, API keys, sharing rules, webhooks, integrations, other people{'\u2019'}s sessions) need a sign-in within the

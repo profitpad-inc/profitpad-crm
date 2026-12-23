@@ -10,7 +10,7 @@ import { useApp } from './app-context';
 // the API how they are doing.
 
 export interface CallPrefs { ring_browser: boolean; ring_phone: boolean; own_phone: string | null; call_with: 'browser' | 'phone'; number: string | null }
-export interface CallsMe { ready: boolean; can_call: boolean; recording: boolean; from: string | null; prefs: CallPrefs }
+export interface CallsMe { ready: boolean; can_call: boolean; recording: boolean; from: string | null; own_numbers: string[]; prefs: CallPrefs }
 export interface Dial { to: string; name?: string | null; contact_id?: string; object?: string; id?: string }
 
 export interface ActiveCall {

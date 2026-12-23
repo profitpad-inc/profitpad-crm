@@ -4,6 +4,8 @@ import { Archive, ChevronLeft, Columns3, EllipsisVertical, Plus, RefreshCw, Rota
 import { api, getSchema, type AssociationLabel, type Column as AnyColumn, type CrmRecord, type ObjectDef, type SearchResult, type View } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { useIsMobile } from '../lib/use-mobile';
+import { CallIcon, isNumberText, MaybePhone } from '../components/CallIcon';
+import { primaryValue } from '../lib/multi-values';
 import { displayName, displayValue, initials, objectIcon } from '../lib/display';
 import {
   MAX_LIST_CONDITIONS, MAX_LIST_GROUPS, campaignActivityFields, compareKey, definitionGroups, describeFilter, fieldsFromSchema, filterKey, fromSearchDefinition,
@@ -540,7 +542,9 @@ function MembersTab({ record, schema, dynamic, archived, waiting, onChanged }: {
   const cell = (r: Member, c: Column) => {
     if (c.type === 'property') {
       const pr = byName.get(c.property)!;
-      return displayValue(pr, r.properties[c.property]) || <EmptyValue />;
+      if (isNumberText(schema.api_name, pr.api_name) && r.properties[c.property]) return <MaybePhone value={r.properties[c.property]} object={schema.api_name} id={r.id} />;
+      const shown = displayValue(pr, r.properties[c.property]) || <EmptyValue />;
+      return pr.type === 'phone' ? <>{shown}<CallIcon value={primaryValue(r.properties[c.property])} object={schema.api_name} id={r.id} hidden={pr.options.phi === true} /></> : shown;
     }
     const items = (r.associations?.[c.object] ?? []).filter((a) => !c.label_id || a.labels.some((l) => l.label_id === c.label_id));
     if (!items.length) return <EmptyValue />;

@@ -3,8 +3,8 @@ import {
 } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
-import { call, getInit, getParams, getViewport, post, report, subscribeParams, subscribeViewport } from './bridge';
-import type { Params, ViewFile, Viewport } from './protocol';
+import { call, countListeners, getInit, getParams, getViewport, post, report, subscribeParams, subscribeViewport } from './bridge';
+import type { Params, RecordTab, ViewFile, Viewport } from './protocol';
 import { Select as Dropdown } from '../components/Select';
 import { DatePicker } from '../components/DatePicker';
 import { Markdown as BaseMarkdown } from '../components/Markdown';
@@ -620,6 +620,50 @@ export function HtmlPreview({ html, landingPage, draft = false, height = 560, ti
       <span className="muted small">{html || landingPage ? title : 'Nothing to preview'}</span>
     </div>
   );
+}
+
+// The record page's own Emails and SMS tabs for one record, exactly as they are
+// there: the CRM page draws them over this box with the viewer's session
+// (components/ViewRecordTabs.tsx), so the view never sees the messages. One tab
+// shows without a strip (put it under the view's own Tabs); several bring the
+// record page's strip. In a SidePanel's body it fills the rest of the panel.
+// hidden keeps it (and an unsent email in it) while another tab of the view shows.
+export type { RecordTab };
+export function RecordTabs({ object, id, tabs = ['emails', 'sms'], height, hidden = false, onCounts, style, className }: {
+  object: string; id: string; tabs?: RecordTab | RecordTab[]; height?: number | string; hidden?: boolean; onCounts?: (counts: Record<RecordTab, number>) => void;
+} & Styled) {
+  const ref = useRef<HTMLDivElement>(null);
+  const box = useRef(`p${++previewIds}`).current;
+  const names = (Array.isArray(tabs) ? tabs : [tabs]).join(',');
+  const counted = useRef(onCounts);
+  counted.current = onCounts;
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    previewEls.set(box, el);
+    countListeners.set(box, (c) => counted.current?.(c));
+    trackPreviews(true);
+    // follows the panel as it opens, at every frame rather than the timer's
+    const ro = new ResizeObserver(schedulePreviews);
+    ro.observe(el);
+    return () => {
+      ro.disconnect();
+      previewEls.delete(box);
+      countListeners.delete(box);
+      post({ type: 'pcrm:preview', id: box, content: null });
+      lastBoxes = '';
+      if (!previewEls.size) trackPreviews(false);
+      schedulePreviews();
+    };
+  }, [box]);
+  useEffect(() => {
+    post({ type: 'pcrm:preview', id: box, content: id ? { record: { object, id: String(id), tabs: names.split(',') as RecordTab[] } } : null });
+    lastBoxes = '';
+    schedulePreviews();
+  }, [box, object, id, names]);
+  // before the browser paints, so switching tabs does not flash the last one
+  useLayoutEffect(() => { measurePreviews(); }, [hidden]);
+  return <div ref={ref} hidden={hidden} className={cx('v-record-tabs', className)} style={{ ...(height !== undefined ? { height, flex: 'none' } : {}), ...style }} />;
 }
 
 export const chartColors = ['var(--primary)', '#0e9f6e', '#d97706', '#7c3aed', '#db2777', '#0891b2', '#65a30d', '#64748b'];
@@ -1379,11 +1423,13 @@ export function Table<Row extends Record<string, any>>({
   );
 }
 
-export function Tabs({ tabs, value, onChange, style, className }: { tabs: { key: string; label: ReactNode }[]; value: string; onChange: (key: string) => void } & Styled) {
+// count: a small number after the label, left out when 0. look="record": spaced
+// like the record page's tabs, to go above RecordTabs.
+export function Tabs({ tabs, value, onChange, look, style, className }: { tabs: { key: string; label: ReactNode; count?: number }[]; value: string; onChange: (key: string) => void; look?: 'record' } & Styled) {
   return (
-    <div className={cx('v-tabs', className)} style={style} role="tablist">
+    <div className={cx('v-tabs', look === 'record' && 'record', className)} style={style} role="tablist">
       {tabs.map((t) => (
-        <button key={t.key} role="tab" aria-selected={t.key === value} className={t.key === value ? 'active' : ''} onClick={() => onChange(t.key)}>{t.label}</button>
+        <button key={t.key} role="tab" aria-selected={t.key === value} className={t.key === value ? 'active' : ''} onClick={() => onChange(t.key)}>{t.label}{!!t.count && <span className="v-tab-count">{t.count}</span>}</button>
       ))}
     </div>
   );

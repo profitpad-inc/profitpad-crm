@@ -39,7 +39,7 @@ export const VIEW_EXAMPLES: ViewExample[] = [
   },
   {
     key: 'record_page', name: 'Record page (contact)', dir: 'templates', file: 'record-page',
-    shows: 'The CRM\'s own record page as a view: left column with avatar, quick actions (call, email, note, task) and an "About" card whose fields edit in place; middle tabs Activity, Calls, Emails, Notes, Tasks, Changes; right column association cards with counts. Start here for "the contact page but with another tab" requests.',
+    shows: 'The CRM\'s own record page as a view: left column with avatar, quick actions (call, email, note, task) and an "About" card whose fields edit in place; middle tabs Activity, Calls, Emails, SMS, Notes, Tasks, Changes (Emails and SMS are the CRM\'s own tabs, with RecordTabs); right column association cards with counts. Start here for "the contact page but with another tab" requests.',
     adapt: 'Built for contacts; open with ?id=<record id>. TABS, FIELDS and RELATED at the top control the middle tabs, the About fields and the right-hand cards. The comment at the top lists what to change for another object.'
   },
   {
