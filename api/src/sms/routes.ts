@@ -7,7 +7,7 @@ import { toMp3 } from '../audio-convert.js';
 import { gifInfo, loopGif, shrinkGif, toJpeg } from '../image-convert.js';
 import { getObject } from '../registry.js';
 import { requireVendor } from '../strict-mode.js';
-import { contactsToText, contactThread, convertedType, handleInbound, handleStatus, MAX_MEDIA_BYTES, messageMedia, sendText } from './send.js';
+import { contactsToText, contactThread, convertedType, handleInbound, handleStatus, MAX_MEDIA_BYTES, messageMedia, saveHistory, sendText } from './send.js';
 import { accountOf, connectNumber, INBOUND_PATH, loadSmsSettings, saveSmsSettings, settingsOutWithStatus, smsBaseUrl, STATUS_PATH } from './settings.js';
 import { fetchMedia, signatureOk } from './twilio.js';
 
@@ -15,6 +15,7 @@ import { fetchMedia, signatureOk } from './twilio.js';
 //   a GIF made to fit    POST /v1/sms/gif
 //   the SMS tab          GET/POST /v1/contacts/:id/sms, GET /v1/sms/messages/:id/media/:index
 //   on other records     GET /v1/objects/:object/:id/sms-contacts (whose texts to show)
+//   past texts           POST /v1/sms/history (admin keys; saved, never sent)
 //   Settings             GET/PUT /v1/sms/settings, POST /v1/sms/settings/webhook
 //   Twilio's calls       POST /v1/twilio/inbound, /v1/twilio/status (signed, no session)
 
@@ -81,6 +82,8 @@ export async function smsRoutes(app: FastifyInstance) {
 
   app.post<{ Params: { id: string }; Body: { body?: string; to?: string; files?: string[] } }>('/v1/contacts/:id/sms', { bodyLimit: 32 * 1024 }, async (req) =>
     sendText({ principal: req.principal!, contactId: req.params.id, body: req.body?.body ?? '', to: req.body?.to, files: req.body?.files, source: 'sms' }));
+
+  app.post<{ Body: { messages?: unknown } }>('/v1/sms/history', async (req) => saveHistory(req.principal!, req.body?.messages));
 
   app.get<{ Params: { id: string; index: string } }>('/v1/sms/messages/:id/media/:index', async (req, reply) => {
     const media = await messageMedia(req.principal!, req.params.id, Number(req.params.index));

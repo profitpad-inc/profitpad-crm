@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { contactNumbers, convertedType, inboundMedia, mediaOf, movesOn, optOutWord, statusFor } from './send.js';
+import { contactNumbers, convertedType, inboundMedia, mediaOf, movesOn, optOutWord, pastText, statusFor } from './send.js';
 import { textMediaType } from '../files.js';
 import { byteRange } from './routes.js';
 import { northAmerican } from './settings.js';
@@ -158,4 +158,16 @@ test('kinds browsers do not show or play are converted', () => {
   assert.equal(convertedType('audio/3gpp'), 'audio/mpeg');
   assert.equal(convertedType('image/heic'), 'image/jpeg');
   for (const t of ['audio/mpeg', 'audio/mp4', 'image/gif', 'video/3gpp', 'text/vcard']) assert.equal(convertedType(t), null, t);
+});
+
+test('a past text needs an end, a time that has passed and something said', () => {
+  const now = new Date('2026-12-23T12:00:00Z');
+  const ok = { contact_id: 'a', direction: 'outbound', body: ' Hi ', sent_at: '2026-12-22T12:00:00Z' };
+  assert.equal(pastText(ok, now).status, 'delivered');
+  assert.equal(pastText(ok, now).body, 'Hi');
+  assert.equal(pastText({ ...ok, direction: 'inbound' }, now).status, 'received');
+  assert.throws(() => pastText({ ...ok, status: 'queued' }, now), /status/);
+  assert.throws(() => pastText({ ...ok, direction: 'inbound', status: 'delivered' }, now), /status/);
+  assert.throws(() => pastText({ ...ok, sent_at: '2026-12-24T12:00:00Z' }, now), /past/);
+  assert.throws(() => pastText({ ...ok, body: ' ' }, now), /body/);
 });

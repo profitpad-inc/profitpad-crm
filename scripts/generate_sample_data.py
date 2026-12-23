@@ -5,6 +5,9 @@ plus associations between them, using only the public API.
 Also adds and publishes the landing pages in scripts/landing-pages/ (see
 LANDING_PAGES), which needs the "schema" scope.
 
+Text messages are saved as past conversations and never sent. That needs an
+admin key; with another key they are skipped.
+
 Run it, paste an API key (scopes "read", "write" and "schema", or "admin"), done:
   /usr/bin/python3 scripts/generate_sample_data.py
 Or give the key in PCRM_API_KEY to skip the question (the sandbox reset,
@@ -55,8 +58,41 @@ COUNTS = {
     "products": 15, "quotes": 15, "invoices": 20, "payments": 20, "carts": 10, "orders": 15,
     "calls": 60, "emails": 80, "notes": 50, "tasks": 50, "files": 10, "forms": 4,
     "form_submissions": 30, "marketing_events": 6, "marketing_event_participations": 50, "object_events": 5,
-    "object_event_occurrences": 40,
+    "object_event_occurrences": 40, "text_conversations": 25,
 }
+
+# Text message conversations: (who, what), "us" being the contact's owner.
+# {first} is the contact's first name, {me} the owner's.
+CONVERSATIONS = [
+    [("us", "Hi {first}, it's {me}. Are we still on for our call tomorrow at 10?"),
+     ("them", "Yes, 10 works. Talk then!"),
+     ("us", "Great, I'll call this number.")],
+    [("us", "Hi {first}, I just emailed the updated quote. Let me know if anything looks off."),
+     ("them", "Got it, thanks. Can you add 5 more units?"),
+     ("us", "Sure, the new version is in your inbox."),
+     ("them", "Perfect 👍")],
+    [("them", "Hi {me}, any update on our order?"),
+     ("us", "Hi {first}! It ships this afternoon and should arrive Thursday."),
+     ("them", "Thank you!"),
+     ("us", "🚚")],
+    [("them", "Running about 10 minutes late, sorry"),
+     ("us", "No problem {first}, see you soon.")],
+    [("us", "Hi {first}, thanks for meeting with us today. I'll send the summary by end of day."),
+     ("them", "Sounds good. Could you include the pricing for the annual plan too?"),
+     ("us", "Will do.")],
+    [("us", "Hi {first}, your technician will be there between 1 and 3 pm today."),
+     ("them", "Ok. Please use the side entrance, the front door is being repaired."),
+     ("us", "Thanks for letting us know, I'll pass that on."),
+     ("them", "All done, they were great"),
+     ("us", "Happy to hear it! Call me if anything comes up.")],
+    [("them", "Is this still the best number for {me}?"),
+     ("us", "Yes, it's me. What can I do for you, {first}?"),
+     ("them", "We'd like to move the kickoff to next week. Is Tuesday free?"),
+     ("us", "Tuesday at 2 pm is open. I'll send an invite."),
+     ("them", "Booked, thanks")],
+    [("us", "Hi {first}, it's {me}. I tried calling earlier about your renewal. When is a good time to talk?")],
+]
+TEXT_FAILED = "The phone is off or out of reach."  # as api/src/sms/twilio.ts words it
 
 # Landing pages made from HTML files in scripts/landing-pages/, created and
 # published. Slugs are unique, so a page whose slug already exists is skipped.
@@ -514,6 +550,8 @@ class Generator:
                 self.associate("emails", eid, "contacts", c)
             self.associate("emails", eid, "companies", company_of[cid])
 
+        self.text_messages(contact_row, dict(zip(self.ids["users"], users)))
+
         def about_contacts(obj, rows_for):
             """creates obj rows, each about one contact (and maybe one of their deals)"""
             about = [random.choice(contact_ids) for _ in range(COUNTS[obj])]
@@ -656,6 +694,40 @@ class Generator:
         self.landing_pages()
         self.associate_all()
         self.accept_quotes()
+
+    def text_messages(self, contact_row, user_row):
+        """Conversations with contacts who have a phone number. They are saved as
+        past texts (POST /v1/sms/history, which needs an admin key): nothing is
+        sent to anyone. One contact in them has opted out."""
+        with_phone = [cid for cid, row in contact_row.items() if "phone" in row]
+        chosen = random.sample(with_phone, min(len(with_phone), COUNTS["text_conversations"]))
+        messages = []
+        for n, cid in enumerate(chosen):
+            row = contact_row[cid]
+            names = {"first": row["first_name"], "me": user_row[row["owner"][0]]["first_name"]}
+            talk = list(CONVERSATIONS[n % len(CONVERSATIONS)])
+            if n == 0:
+                talk.append(("them", "STOP"))
+            # ends at least a few hours ago: each reply comes 1 to 40 minutes later
+            at = past(60)
+            for who, words in talk:
+                text = {"contact_id": cid, "contact_number": row["phone"][0]["value"], "body": words.format(**names),
+                        "direction": "outbound" if who == "us" else "inbound", "sent_at": iso(at)}
+                # a text nobody answered did not always arrive
+                if len(talk) == 1 and random.random() < 0.5:
+                    text.update(status="failed", error=TEXT_FAILED)
+                messages.append(text)
+                at += timedelta(minutes=random.uniform(1, 40))
+        ids = []
+        try:
+            for i in range(0, len(messages), 100):
+                ids.extend(r["id"] for r in self.call("POST", "/v1/sms/history", {"messages": messages[i:i + 100]})["results"])
+            if chosen:
+                self.call("PATCH", "/v1/objects/contacts/%s" % chosen[0], {"properties": {"sms_opt_out": "true"}})
+        except ApiError as err:
+            print("  could not add the text messages (they need an admin key): %s" % err)
+        self.ids["sms_messages"] = ids
+        print("  %-32s %4d records" % ("sms_messages", len(ids)))
 
     def email_marketing(self, contact_ids, contact_row, contact_email):
         """Email templates, two contact lists and draft campaigns that use them

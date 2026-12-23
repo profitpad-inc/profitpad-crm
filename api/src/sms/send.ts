@@ -377,6 +377,72 @@ export async function sendText(input: { principal: Principal; contactId: string;
   return readMessage(pool, id);
 }
 
+// ---- texts from before ------------------------------------------------------------------
+
+export const MAX_HISTORY = 200;
+export interface PastText { contact_id: string; direction: 'inbound' | 'outbound'; body: string; status: 'delivered' | 'failed' | 'received'; sent_at: Date; to: string | null; error: string | null }
+
+// Checks one text of POST /v1/sms/history. Only ended statuses: one left
+// queued or sent would be asked about at Twilio (status-check.ts).
+export function pastText(raw: unknown, now = new Date()): PastText {
+  const m = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  if (typeof m.contact_id !== 'string' || !m.contact_id) throw badRequest('contact_id is required');
+  if (m.direction !== 'inbound' && m.direction !== 'outbound') throw badRequest('direction must be inbound or outbound');
+  const body = typeof m.body === 'string' ? m.body.trim() : '';
+  if (!body) throw badRequest('body is required');
+  if (body.length > MAX_BODY) throw badRequest(`body can have at most ${MAX_BODY} characters`);
+  const sentAt = typeof m.sent_at === 'string' ? new Date(m.sent_at) : null;
+  if (!sentAt || Number.isNaN(sentAt.getTime())) throw badRequest('sent_at must be a date and time');
+  if (sentAt > now) throw badRequest('sent_at must be in the past');
+  const status = m.status ?? (m.direction === 'inbound' ? 'received' : 'delivered');
+  if (m.direction === 'inbound' ? status !== 'received' : status !== 'delivered' && status !== 'failed') {
+    throw badRequest('status must be received for an inbound text, delivered or failed for an outbound one');
+  }
+  return {
+    contact_id: m.contact_id, direction: m.direction, body, status: status as PastText['status'], sent_at: sentAt,
+    to: typeof m.contact_number === 'string' && m.contact_number ? m.contact_number : null,
+    error: status === 'failed' && typeof m.error === 'string' ? m.error.trim().slice(0, 500) || null : null
+  };
+}
+
+// Saves texts that were already sent or received elsewhere (the sample data
+// script uses it). Nothing goes to Twilio and nobody is texted. All or none
+// are saved. Admin keys only: what a text says is otherwise never written by hand.
+export async function saveHistory(p: Principal, messages: unknown): Promise<{ results: { id: string }[] }> {
+  requireScope(p, 'admin');
+  requireNotSandboxAutomation(p, 'automation_texts');
+  if (!Array.isArray(messages) || !messages.length || messages.length > MAX_HISTORY) throw badRequest(`messages must be a list of 1 to ${MAX_HISTORY} texts`);
+  const now = new Date();
+  const texts = messages.map((m) => pastText(m, now));
+  const ours = (await loadSmsSettings()).from_number;
+  return withTx({ principal: p, source: 'sms_history' }, async (c) => {
+    const { rows: people } = await c.query(
+      "select pc_0010_id as id, phone, owner from crm.pc_0010 where record_status = 'active' and pc_0010_id = any ($1)",
+      [[...new Set(texts.map((t) => t.contact_id))]]
+    );
+    const byId = new Map(people.map((r) => [String(r.id), r]));
+    const results: { id: string }[] = [];
+    for (const t of texts) {
+      const contact = byId.get(t.contact_id);
+      if (!contact) throw badRequest(`contact ${t.contact_id} was not found`);
+      const wanted = t.to ? northAmerican(t.to) : null;
+      if (wanted && !wanted.ok) throw badRequest(wanted.reason);
+      const theirs = contactNumbers(contact.phone).find((n) => n.ok && (!wanted?.ok || n.value === wanted.e164))?.value;
+      if (!theirs) throw badRequest(`contact ${t.contact_id} has no such phone number that can be texted`);
+      const inbound = t.direction === 'inbound';
+      const { rows } = await c.query(
+        `insert into crm.pc_0069 (name, body, direction, status, from_number, to_number, sent_at, delivered_at, error, owner)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning pc_0069_id as id`,
+        [shortName(t.body), t.body, [t.direction], [t.status], inbound ? theirs : ours, inbound ? ours : theirs, t.sent_at,
+          t.status === 'delivered' ? t.sent_at : null, t.error, contact.owner]
+      );
+      await c.query('select meta.associate($1, $2, $3, $4)', [TEXTS, rows[0].id, CONTACTS, t.contact_id]);
+      results.push({ id: String(rows[0].id) });
+    }
+    return { results };
+  });
+}
+
 // ---- what Twilio tells us ----------------------------------------------------------------
 
 export function statusFor(twilio: unknown): 'queued' | 'sent' | 'delivered' | 'failed' | null {
