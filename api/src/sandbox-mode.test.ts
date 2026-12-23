@@ -167,11 +167,20 @@ test('sandbox: the sender and stream IDs copied from the live CRM are written at
 test('sandbox: text messages cannot be set up', async () => {
   await assertLocked('PUT', '/v1/sms/settings', { account_sid: `AC${'a'.repeat(32)}`, auth_token: 'b'.repeat(32) }, 'sms');
   await assertLocked('POST', '/v1/sms/settings/webhook', {}, 'sms');
-  // everyone is an admin here, so whose account it is does not show
-  const r = await call('GET', '/v1/sms/settings');
-  assert.equal(r.statusCode, 200, r.body);
-  assert.equal(r.json().account_sid, null);
-  assert.equal(r.json().token_hint, null);
+  // everyone is an admin here, so whose account it is only shows shortened
+  const before = stub.query;
+  const saved = { enabled: true, account_sid: `AC${'a'.repeat(28)}1234`, auth_token: null, token_hint: '9999', from_number: '+16135550100', messaging_service_sid: `MG${'b'.repeat(28)}5678` };
+  stub.query = async (sql: unknown, p?: unknown[]) => (/from auth\.sms_settings s cross join/.test(String(sql)) ? { rows: [saved], rowCount: 1 } as never : answer(sql, p));
+  try {
+    const r = await call('GET', '/v1/sms/settings');
+    assert.equal(r.statusCode, 200, r.body);
+    assert.equal(r.json().enabled, true);
+    assert.equal(r.json().account_sid, 'AC...1234');
+    assert.equal(r.json().messaging_service_sid, 'MG...5678');
+    assert.equal(r.json().token_hint, null);
+  } finally {
+    stub.query = before;
+  }
 });
 
 test('sandbox: a text says what it is, and links, attachments and automations are refused', () => {

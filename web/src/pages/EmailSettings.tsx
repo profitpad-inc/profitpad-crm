@@ -169,7 +169,8 @@ export function EmailSettings() {
         ? <><StatusPill tone="on">Ready</StatusPill> <button className="btn" disabled={busy} onClick={sendTest}>Send test email to me</button></>
         : <StatusPill tone={state.has_token ? 'pending' : 'off'}>{state.has_token ? 'Almost ready' : 'Not set up'}</StatusPill>}
     >
-      {(state.missing.length > 0 || !state.mailing_address || (state.webhooks && !state.webhooks.done) || !state.last_webhook_at) && <EmailSetup state={state} />}
+      {locked ? <div className="callout">{SANDBOX_LOCKED}</div>
+        : (state.missing.length > 0 || !state.mailing_address || (state.webhooks && !state.webhooks.done) || !state.last_webhook_at) && <EmailSetup state={state} />}
 
       <SettingsSection title="Postmark" description="Make a server in Postmark with a transactional stream and a broadcast stream, confirm your sending domain (DKIM and Return-Path), then paste the server's API token here.">
         <SettingRow

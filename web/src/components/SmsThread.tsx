@@ -694,6 +694,8 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
     const start = (e: TouchEvent) => {
       cancelAnimationFrame(glide);
       if (e.touches.length > 1) return end();
+      // on a voice note the finger picks where to play from, so the times stay put
+      if (e.target instanceof Element && e.target.closest('.voice-note')) return;
       const t = e.changedTouches[0]!;
       byBrowser = false;
       finger = { id: t.identifier, x0: t.clientX, y0: t.clientY, zero: null, y: t.clientY, at: e.timeStamp, speed: 0 };

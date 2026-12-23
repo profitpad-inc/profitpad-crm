@@ -57,11 +57,14 @@ export const INBOUND_PATH = '/v1/twilio/inbound';
 export const STATUS_PATH = '/v1/twilio/status';
 export const smsBaseUrl = (req?: FastifyRequest): string => publicApiUrl || (req ? apiBaseUrl(req) : '');
 
+// in the sandbox everyone is an admin: whose account it is stays with ProfitPad,
+// so its SIDs only show as AC...1234
+const sidOut = (sid: string | null) => (SANDBOX_MODE && sid ? `${sid.slice(0, 2)}...${sid.slice(-4)}` : sid);
+
 export function settingsOut(req: FastifyRequest, s: SmsSettings) {
   return {
-    // in the sandbox everyone is an admin: whose account it is stays with ProfitPad
-    enabled: s.enabled, account_sid: SANDBOX_MODE ? null : s.account_sid, has_token: s.has_token, token_hint: SANDBOX_MODE ? null : s.token_hint, token_unreadable: s.has_token && !s.token,
-    from_number: s.from_number, messaging_service_sid: s.messaging_service_sid, can_store_secrets: secretBoxReady(),
+    enabled: s.enabled, account_sid: sidOut(s.account_sid), has_token: s.has_token, token_hint: SANDBOX_MODE ? null : s.token_hint, token_unreadable: s.has_token && !s.token,
+    from_number: s.from_number, messaging_service_sid: sidOut(s.messaging_service_sid), can_store_secrets: secretBoxReady(),
     inbound_url: `${smsBaseUrl(req)}${INBOUND_PATH}`, ready: smsReady(s), missing: missingSettings(s)
   };
 }
