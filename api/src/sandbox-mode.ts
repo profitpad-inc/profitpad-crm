@@ -190,7 +190,7 @@ export const usageKey = (req: { principal?: { userId: string | null; keyId: numb
 // Called in sms/send.ts right before a text is saved and sent. Returns the
 // words to send. Replies go wherever the number's webhook points (the live
 // CRM), never to the sandbox.
-export const SANDBOX_TEXT_INTRO = 'From someone trying the ProfitPad CRM demo: ';
+export const SANDBOX_TEXT_INTRO = 'From someone trying the ProfitPad CRM demo:\n';
 const TEXTS_PER_NUMBER_DAY = 3;
 const SANDBOX_TEXT_MAX = 300;
 const LINK = /https?:|www\.|[a-z0-9-]\.[a-z]{2,}(?![a-z])/i;
