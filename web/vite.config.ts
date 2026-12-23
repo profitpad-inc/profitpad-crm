@@ -45,9 +45,11 @@ function csp(apiUrl: string): Plugin {
     .replace("style-src 'self' 'unsafe-inline'", "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com")
     .replace("font-src 'self' data:", "font-src 'self' data: https://fonts.gstatic.com")
     .replace("connect-src 'self'", `connect-src 'self' ${google} data: blob:`)
+    // calls (lib/calling.tsx): Twilio's signaling, and its ring and key sounds
+    .replace("connect-src 'self'", "connect-src 'self' https://*.twilio.com wss://*.twilio.com")
     .replace("frame-src 'self'", "frame-src 'self' https://*.google.com")
     // blob: a voice note played before it is sent
-    + `; worker-src 'self' blob:; media-src 'self' blob:${api ? ` ${api}` : ''}`;
+    + `; worker-src 'self' blob:; media-src 'self' blob: https://sdk.twilio.com${api ? ` ${api}` : ''}`;
   const policyFor = (path: string) => {
     const p = path.replace(/\\/g, '/');
     if (/(^|\/)p\/page\/index\.html$/.test(p)) return pagePolicy;

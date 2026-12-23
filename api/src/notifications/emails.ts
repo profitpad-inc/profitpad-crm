@@ -35,7 +35,7 @@ const RETRY_AFTER_MS = [60_000, 5 * 60_000];
 const KEEP_DAYS = 90;
 const EXCERPT = 300;
 
-export type Kind = 'mention' | 'task_assigned' | 'invite' | 'api' | 'test' | 'sign_in_as' | 'signing';
+export type Kind = 'mention' | 'task_assigned' | 'invite' | 'api' | 'test' | 'sign_in_as' | 'signing' | 'call';
 export type Status = 'queued' | 'sending' | 'sent' | 'failed' | 'skipped';
 
 // How notifications go out: a Mailboxes service account, or Postmark.
@@ -475,6 +475,27 @@ export async function queueSigningNotice(userId: string | null, o: { requestId: 
     wake();
   } catch (err) {
     console.error(`signing notice for ${o.requestId} was not queued: ${(err as Error).message}`);
+  }
+}
+
+// A missed call or a voicemail (calling/calls.ts), to the people it rang. Never
+// throws: the call is already saved.
+export async function queueCallNotice(userIds: string[], o: { callId: string; subject: string; text: string }): Promise<void> {
+  try {
+    if (!userIds.length || !(await loadSender())?.enabled) return;
+    const subject = o.subject.replace(/[\r\n]+/g, ' ').slice(0, 300);
+    const link = `/objects/calls/${o.callId}`;
+    const html = layout({ heading: subject, bodyHtml: textToHtml(o.text), link, linkLabel: 'Open the call' });
+    await pool.query(
+      `insert into auth.notification_emails (kind, source_object, source_id, user_id, to_address, subject, html, link, created_by)
+       select 'call', 'pc_0030', $1, u.pc_0000_id, u.email -> 0 ->> 'value', $3, $4, $5, 'system:calling' from crm.pc_0000 u
+       where u.pc_0000_id = any ($2) and u.record_status = 'active' and not coalesce(u.status, '{}') @> '{deactivated}'
+         and (u.email -> 0 ->> 'value') ~ '^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$'`,
+      [o.callId, userIds, subject, html, link]
+    );
+    wake();
+  } catch (err) {
+    console.error(`notice of call ${o.callId} was not queued: ${(err as Error).message}`);
   }
 }
 

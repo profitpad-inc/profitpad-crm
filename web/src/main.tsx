@@ -12,6 +12,7 @@ import './kit.css';
 import { api, type Me } from './lib/api';
 import { finishReauth, onReauthChange, reauthPending } from './lib/reauth';
 import { AppProvider, useApp } from './lib/app-context';
+import { CallingProvider } from './lib/calling';
 import { navLink } from './lib/nav';
 import { installTooltips } from './lib/tooltips';
 import { installNoAutofill } from './lib/no-autofill';
@@ -44,6 +45,11 @@ import { EmptyState } from './components/settings';
 // A Super Admin signed in as another user sees a banner above the page
 // (beside the sidebar) that cannot be closed.
 function Layout() {
+  // calls ring on every page (lib/calling.tsx)
+  return <CallingProvider><Pages /></CallingProvider>;
+}
+
+function Pages() {
   const mobile = useIsMobile();
   // every page scrolls in this one element, so another page would open as far down as the last one was;
   // tabs and filters only change the search (?tab=), and keep their place

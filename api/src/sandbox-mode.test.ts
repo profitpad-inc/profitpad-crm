@@ -51,6 +51,7 @@ const { automationRoutes } = await import('./automations/routes.js');
 const { ssoRoutes } = await import('./sso.js');
 const { userRoutes } = await import('./routes/users.js');
 const { smsRoutes } = await import('./sms/routes.js');
+const { callingRoutes } = await import('./calling/routes.js');
 const postmark = await import('./email/postmark.js');
 type Principal = import('./auth.js').Principal;
 
@@ -79,7 +80,7 @@ async function build(): Promise<FastifyInstance> {
     }
   });
   for (const r of [addressRoutes, cardScanRoutes, emailRoutes, paymentRoutes, mailboxRoutes, userConnectionRoutes,
-    calendarRoutes, meetingAdminRoutes, automationRoutes, ssoRoutes, userRoutes, smsRoutes]) await a.register(r);
+    calendarRoutes, meetingAdminRoutes, automationRoutes, ssoRoutes, userRoutes, smsRoutes, callingRoutes]) await a.register(r);
   await a.ready();
   return a;
 }
@@ -162,6 +163,12 @@ test('sandbox: the sender and stream IDs copied from the live CRM are written at
     for (const k of Object.keys(given)) delete process.env[k];
   }
   assert.deepEqual(wrote?.slice(5), ['news@example.com', 'Example News', '1 Main St #2\nMontréal', 'news', 'outbound']);
+});
+
+test('sandbox: calling cannot be set up or used', async () => {
+  await assertLocked('PUT', '/v1/calls/settings', { enabled: true }, 'calling');
+  await assertLocked('POST', '/v1/calls/settings/connect', {}, 'calling');
+  await assertLocked('POST', '/v1/calls/dial', { to: '+16135550100' }, 'calling');
 });
 
 test('sandbox: text messages cannot be set up', async () => {

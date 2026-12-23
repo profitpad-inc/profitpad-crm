@@ -1,8 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ComponentType, type MouseEvent as ReactMouseEvent, type RefObject } from 'react';
 import type { LucideProps } from 'lucide-react';
 import { createPortal } from 'react-dom';
+import { useCalling } from '../lib/calling';
 import { Link, useLocation } from 'react-router-dom';
-import { CalendarPlus, ChevronDown, ChevronRight, Ellipsis, Eye, Folder, Keyboard, LogOut, Moon, PanelLeftClose, PanelLeftOpen, Search, Settings as SettingsIcon, Sparkles, Sun } from 'lucide-react';
+import { CalendarPlus, ChevronDown, ChevronRight, Ellipsis, Eye, Folder, Keyboard, LogOut, Moon, PanelLeftClose, PanelLeftOpen, Phone, Search, Settings as SettingsIcon, Sparkles, Sun } from 'lucide-react';
 import { useApp } from '../lib/app-context';
 import type { NavItem } from '../lib/api';
 import { MORE_OFF, moreGroups, objectIcon } from '../lib/display';
@@ -37,6 +38,7 @@ function readExpanded(): boolean {
 type Flyout = { key: string; top: number };
 export function Sidebar({ variant = 'rail' }: { variant?: 'rail' | 'drawer' }) {
   const { me, nav, navPreview, objectByName, objects, customViews, logo, moreHidden, landing, mode, setColorMode } = useApp();
+  const calling = useCalling();
   const sandbox = useSandbox();
   const otherMode = mode === 'dark' ? { value: 'light' as const, label: 'Light mode', Icon: Sun } : { value: 'dark' as const, label: 'Dark mode', Icon: Moon };
   // the logo opens the menu's start page (Home when there is none this user can open)
@@ -169,6 +171,12 @@ export function Sidebar({ variant = 'rail' }: { variant?: 'rail' | 'drawer' }) {
           {!moreOff && drawer && moreOpen && <InlineMore objects={moreObjects} pinned={flatNavLinks(nav, objectByName, customViews).map((l) => l.to)} />}
         </div>
         <div className="sidebar-bottom">
+          {calling?.on && (
+            <button className="nav-item" onClick={() => calling.setDialer(true)} title={expanded ? undefined : 'Call a number'} aria-label="Call a number">
+              <Phone size={18} strokeWidth={1.75} />
+              {expanded && <span>Call</span>}
+            </button>
+          )}
           {me.user && <MentionsButton expanded={expanded} sheet={drawer} />}
           {/* the sandbox: one click between light and dark; elsewhere it is in the account menu */}
           {sandbox && (

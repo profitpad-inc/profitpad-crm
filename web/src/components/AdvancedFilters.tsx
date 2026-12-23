@@ -534,7 +534,7 @@ function PropertyPicker({ anchor, button, fields: allFields, placeholder: basePl
   } else if (tab === 'own' || !hasAssociated) {
     for (const f of scope) if (matches(f)) rows.push({ kind: 'field', field: f });
   } else {
-    const objects = objectGroups.filter((g) => !q || plural(g).toLowerCase().includes(q) || g.toLowerCase().includes(q));
+    const objects = objectGroups.filter((g) => !q || plural(g).toLowerCase().includes(q) || g.toLowerCase().includes(q) || (groupObject.get(g) ?? '').includes(q));
     for (const g of objects) rows.push({ kind: 'object', group: g });
     if (loading && !q) rows.push({ kind: 'loading' });
   }

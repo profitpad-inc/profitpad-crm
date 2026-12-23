@@ -20,6 +20,8 @@ import { allowedOrigins, publicRoutes } from './routes/public.js';
 import { phoneRoutes } from './routes/phone.js';
 import { startSmsStatusCheck } from './sms/status-check.js';
 import { smsRoutes } from './sms/routes.js';
+import { startCallCheck } from './calling/check.js';
+import { callingRoutes } from './calling/routes.js';
 import { bookingRoutes } from './routes/booking.js';
 import { rotationRoutes } from './rotations/routes.js';
 import { territoryRoutes } from './territories/routes.js';
@@ -199,6 +201,8 @@ export async function buildApp() {
     if (path === '/v1/postmark/webhook' || path === '/v1/postmark/inbound') return;
     // Twilio signs its calls, checked by the routes (sms/routes.ts)
     if (path === '/v1/twilio/inbound' || path === '/v1/twilio/status') return;
+    // and calls (calling/routes.ts)
+    if (path.startsWith('/v1/twilio/voice/')) return;
     // customer-facing quote and form pages find records by their public key or page address
     if (path.startsWith('/v1/public/')) return;
     // inbound webhook sources check their own secret (automations/webhook-sources.ts)
@@ -290,6 +294,7 @@ export async function buildApp() {
   await app.register(signingRoutes);
   await app.register(phoneRoutes);
   await app.register(smsRoutes);
+  await app.register(callingRoutes);
   await app.register(bookingRoutes);
   await app.register(rotationRoutes);
   await app.register(territoryRoutes);
@@ -380,6 +385,7 @@ const stopNotificationEmails = startNotificationEmailWorker(app.log);
 const stopSigningSweep = startSigningSweep(app.log);
 const stopEmail = startEmailWorker(app.log);
 const stopSmsStatusCheck = startSmsStatusCheck(app.log);
+const stopCallCheck = startCallCheck(app.log);
 const stopBulkJobs = startBulkJobWorker(app.log);
 const stopLists = startListWorker(app.log);
 const stopAccessLogPurge = startAccessLogPurge(app.log);
@@ -407,6 +413,7 @@ const shutdown = async () => {
   stopSigningSweep();
   stopEmail();
   stopSmsStatusCheck();
+  stopCallCheck();
   stopBulkJobs();
   stopLists();
   stopAccessLogPurge();

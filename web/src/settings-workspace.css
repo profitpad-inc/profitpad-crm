@@ -21,7 +21,7 @@
   border-radius: 999px; font-size: 13px; font-weight: 500; color: var(--text); text-decoration: none;
 }
 .account-jumps a:hover { background: var(--surface); text-decoration: none; }
-.account-profile, .account-appearance, .account-notifications, .account-email-logging, .account-email-signature { scroll-margin-top: 16px; }
+.account-profile, .account-appearance, .account-calls, .account-notifications, .account-email-logging, .account-email-signature { scroll-margin-top: 16px; }
 
 /* Tablets (768 to 1100px): the full settings rail beside the app's own icon rail left the page about 390px, so text
    wrapped two or three words a line. Here the settings menu becomes the phone's strip instead: a row of page names

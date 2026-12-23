@@ -25,7 +25,7 @@ export const VENDORS = {
   anthropic: { name: 'Anthropic', usedFor: 'Card scanner with Claude, ai() in automations' },
   google_maps: { name: 'Google Maps Platform', usedFor: 'Address autocomplete' },
   stripe: { name: 'Stripe', usedFor: 'Payments on quotes and forms' },
-  twilio: { name: 'Twilio', usedFor: 'Text messages with contacts' }
+  twilio: { name: 'Twilio', usedFor: 'Text messages and phone calls with contacts' }
 } as const;
 export type Vendor = keyof typeof VENDORS;
 export const isVendor = (v: unknown): v is Vendor => typeof v === 'string' && Object.hasOwn(VENDORS, v);
@@ -222,7 +222,7 @@ export async function vendorsInUse(): Promise<Set<Vendor>> {
     one(`select 1 from auth.card_scan_settings where reader = 'claude'
          union all select 1 from auth.automation_connections where type = 'anthropic'`),
     one('select 1 from auth.address_settings where enabled and google_key is not null'),
-    one('select 1 from auth.sms_settings where enabled')
+    one('select 1 from auth.sms_settings where enabled union all select 1 from auth.call_settings where enabled')
   ]);
   if (postmark) used.add('postmark');
   if (google) used.add('google_workspace');

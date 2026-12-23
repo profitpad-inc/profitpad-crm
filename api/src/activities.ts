@@ -21,7 +21,7 @@ const TIME_OF: Record<string, string | null> = { calls: 'started_at', emails: 's
 // What the stream shows of each type (the web's ACTIVITY_PROPS); missing or
 // hidden ones are left out.
 const STREAM_PROPS: Record<string, string[]> = {
-  calls: ['name', 'call_type', 'direction', 'status', 'started_at', 'duration_seconds', 'body', 'created_at', 'logged_via'],
+  calls: ['name', 'call_type', 'direction', 'status', 'call_outcome', 'started_at', 'duration_seconds', 'from_number', 'to_number', 'body', 'created_at', 'logged_via', 'recording_sid'],
   emails: ['name', 'subject', 'body', 'direction', 'status', 'from_address', 'to_addresses', 'cc_addresses', 'sent_at', 'scheduled_at', 'created_at',
     'stream', 'delivered_at', 'first_opened_at', 'open_count', 'first_clicked_at', 'click_count', 'replied_at', 'thread_id', 'logged_via'],
   sms_messages: ['name', 'body', 'direction', 'status', 'error', 'from_number', 'to_number', 'sent_at', 'media', 'owner', 'created_at'],

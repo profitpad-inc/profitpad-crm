@@ -3,7 +3,7 @@ import { useTabTitle } from '../lib/trail';
 import { NavLink, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Menu as MenuIcon, List, X, Search, Copy, ArrowDown, ArrowUp, Boxes, CalendarDays, Coins, CreditCard, Globe, GripVertical, IdCard, KeyRound, Palette, PanelLeft, Plug, Plus, ScrollText,
-  AlertTriangle, BellRing, Info, Folder, Hash, Mail, MapPin, ShieldCheck, SlidersHorizontal, Trash2, Upload, User, Users, Webhook
+  AlertTriangle, BellRing, Info, Folder, Hash, Mail, MapPin, Phone, ShieldCheck, SlidersHorizontal, Trash2, Upload, User, Users, Webhook
 } from 'lucide-react';
 import { BrandMark } from '../components/Logo';
 import { api, can, type CrmRecord, type NavItem, type RolePermission, type SearchResult, type View } from '../lib/api';
@@ -40,6 +40,9 @@ import { AssociationLabelSettings } from './AssociationLabelSettings';
 import { AddressSettings } from './AddressSettings';
 import { EmailSettings } from './EmailSettings';
 import { TextMessageSettings } from './TextMessageSettings';
+import { CallingSettings } from './CallingSettings';
+import { CallPreferences } from '../components/CallPreferences';
+import { useCalling } from '../lib/calling';
 import { BookOpen, Calculator, History, Inbox, Keyboard, ListChecks, Lock, MapPinned, MessageCircle, PlugZap, Repeat, Send, Signature, Tags, Video, Workflow } from 'lucide-react';
 import { SigningFlowSettings } from './SigningFlowSettings';
 import { AutomationSettings } from './AutomationSettings';
@@ -99,6 +102,7 @@ const GROUPS: { label: string; links: SettingsLink[] }[] = [
     { path: 'connections', label: 'Connections', icon: <PlugZap size={16} />, gate: ['integrations'], element: <ConnectionSettings /> },
     { path: 'email', label: 'Sending email', icon: <Send size={16} />, gate: ['integrations'], element: <EmailSettings /> },
     { path: 'text-messages', label: 'Text messages', icon: <MessageCircle size={16} />, gate: ['integrations'], element: <TextMessageSettings /> },
+    { path: 'calling', label: 'Calling', icon: <Phone size={16} />, gate: ['integrations'], element: <CallingSettings /> },
     { path: 'notification-emails', label: 'Notification emails', icon: <BellRing size={16} />, gate: ['integrations'], element: <NotificationEmailSettings /> },
     { path: 'mailboxes', label: 'Mailboxes', icon: <Mail size={16} />, gate: ['integrations'], element: <MailboxSettings /> },
     { path: 'meetings', label: 'Meetings', icon: <Video size={16} />, gate: ['integrations'], element: <MeetingSettings /> },
@@ -266,12 +270,14 @@ function Account() {
     if (file) void savePhoto(async () => api<PhotoState>('PUT', '/v1/me/photo', { image: await photoFromFile(file) }), 'Photo saved');
   };
   const removePhoto = () => void savePhoto(() => api<PhotoState>('DELETE', '/v1/me/photo'), 'Photo removed');
+  const calling = !!useCalling()?.on;
   // Email logging shows only when your address is on a connected mailbox provider
   const [hasLogging, setHasLogging] = useState(false);
   // in-page links to the sections of this long page; each section is found by its class
   const jumps: { key: string; label: string }[] = [
     { key: 'profile', label: 'Profile' },
     { key: 'appearance', label: 'Appearance' },
+    ...(calling ? [{ key: 'calls', label: 'Calls' }] : []),
     ...(me.user ? [{ key: 'notifications', label: 'Notifications' }] : []),
     ...(me.user && hasLogging ? [{ key: 'email-logging', label: 'Email logging' }] : []),
     ...(me.user ? [{ key: 'email-signature', label: 'Email signature' }] : [])
@@ -320,6 +326,7 @@ function Account() {
           <button className="btn" onClick={signOut}>Sign out</button>
         </SettingRow>
       </div>
+      {calling && <CallPreferences />}
       {me.user && <NotificationPrefs />}
       {me.user && <EmailLoggingPrefs onShown={setHasLogging} />}
       {me.user && <EmailSignature userId={me.user.id} initial={me.user.email_signature ?? null} canWrite={me.is_admin || me.scopes.includes('write') || me.scopes.includes('admin')} />}

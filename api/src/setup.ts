@@ -4,6 +4,7 @@ import { forbidden } from './errors.js';
 import { apiBaseUrl, type Principal } from './auth.js';
 import { isAdmin, loadFormsSettings } from './routes/ui.js';
 import { loadEmailSettings, missing as emailMissing, settingsOutWithLinks } from './email/settings.js';
+import { callsReady, loadCallSettings, missingForCalls } from './calling/settings.js';
 import { loadSmsSettings, missingSettings as smsMissing, settingsOutWithStatus as smsStatus } from './sms/settings.js';
 import { loadSettings as loadAddressSettings } from './address.js';
 import { scanSettings } from './card-scan.js';
@@ -199,6 +200,20 @@ export async function setupStatus(p: Principal, req: FastifyRequest | undefined)
       : smsGaps.length ? `Add ${smsGaps.join(', ')} in Settings > Text messages.`
       : smsInboundOff ? 'Follow the Incoming texts step in Settings > Text messages.' : null,
     settings_url: page('text-messages'),
+    ...(await locked('twilio') ? { locked_by_strict_mode: true } : {})
+  });
+
+  // ---- phone calls
+  const calls = await loadCallSettings();
+  const callGaps = missingForCalls(calls);
+  items.push({
+    key: 'phone_calls',
+    title: 'Phone calls through Twilio',
+    need: 'optional',
+    state: callsReady(calls) ? 'done' : calls.main_number ? 'to_do' : 'not_set_up',
+    detail: callsReady(calls) ? `On, from ${calls.main_number}. Recording is ${calls.recording ? 'on' : 'off'}.` : `Still needs ${callGaps.join(', ')}.`,
+    next_step: callsReady(calls) ? null : 'Only if you call contacts: follow the setup steps in Settings > Calling (docs/calling.md).',
+    settings_url: page('calling'),
     ...(await locked('twilio') ? { locked_by_strict_mode: true } : {})
   });
 

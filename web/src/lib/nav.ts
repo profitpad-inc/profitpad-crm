@@ -92,6 +92,7 @@ export const SETTINGS_PAGES: SettingsPageLink[] = [
   { path: 'connections', label: 'Connections', gate: ['integrations'], keywords: 'integrations' },
   { path: 'email', label: 'Sending email', gate: ['integrations'], keywords: 'postmark smtp' },
   { path: 'text-messages', label: 'Text messages', gate: ['integrations'], keywords: 'sms twilio texting' },
+  { path: 'calling', label: 'Calling', gate: ['integrations'], keywords: 'phone calls twilio voicemail ivr menu recording ring group' },
   { path: 'notification-emails', label: 'Notification emails', gate: ['integrations'] },
   { path: 'mailboxes', label: 'Mailboxes', gate: ['integrations'], keywords: 'inbox email logging' },
   { path: 'meetings', label: 'Meetings', gate: ['integrations'], keywords: 'zoom video' },
@@ -123,6 +124,7 @@ export function settingsAllowed(gate: SettingsGate, me: Me, navCanEdit: boolean,
 export const ACCOUNT_SECTIONS = [
   { id: 'appearance', label: 'Appearance', heading: 'Appearance', keywords: 'dark mode light mode theme' },
   { id: 'email-signature', label: 'Email signature', heading: 'Email signature', keywords: 'signature sign-off' },
+  { id: 'calls', label: 'Calls', heading: 'Calls', keywords: 'phone ring calling my number' },
   { id: 'notifications', label: 'Notifications', heading: 'Notifications', keywords: 'alerts' }
 ] as const;
 

@@ -15,7 +15,7 @@ import { secretBoxReady, seal } from './secret-box.js';
 //   - a few things stay locked, refused by the API whoever asks
 //     (requireNotSandbox): turning on Strict mode, changing the Google Maps or
 //     Anthropic keys (or turning address suggestions off), the Postmark
-//     token and stream IDs, turning Send email on or off, setting up text messages (Twilio), connecting payments, connecting mailboxes and calendars, and
+//     token and stream IDs, turning Send email on or off, setting up text messages (Twilio), calling, connecting payments, connecting mailboxes and calendars, and
 //     adding connections (Settings > Connections, Meetings > Zoom), and "Sign
 //     in as" (editing other users stays allowed)
 //   - email only goes to people who signed in (sandboxEmailRefusal), texts say
@@ -33,7 +33,7 @@ export const SANDBOX_MODE = /^(1|true|yes|on)$/i.test((process.env.PCRM_SANDBOX_
 
 export type SandboxLock =
   | 'strict_mode' | 'google_maps_key' | 'address_suggestions' | 'anthropic_key' | 'postmark_token' | 'email_sending' | 'postmark_streams'
-  | 'payments' | 'mailbox' | 'calendar' | 'connections' | 'zoom' | 'sms' | 'sign_in_as'
+  | 'payments' | 'mailbox' | 'calendar' | 'connections' | 'zoom' | 'sms' | 'calling' | 'sign_in_as'
   | 'automation_texts' | 'automation_emails';
 
 const LOCK_MESSAGES: Record<SandboxLock, string> = {
@@ -50,6 +50,7 @@ const LOCK_MESSAGES: Record<SandboxLock, string> = {
   connections: 'New connections cannot be added in the sandbox.',
   zoom: 'Zoom cannot be connected in the sandbox.',
   sms: 'Text messages cannot be set up in the sandbox.',
+  calling: 'Calling is off in the sandbox.',
   sign_in_as: '"Sign in as" is off in the sandbox: everyone here is someone else signed in from the internet.',
   automation_texts: 'Automations cannot send text messages in the sandbox. Texts can only be sent by hand from the SMS tab.',
   automation_emails: 'In the sandbox, automations can only email CRM users: use notify(), not sendEmail() or signature requests.'

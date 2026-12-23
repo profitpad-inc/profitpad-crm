@@ -24,6 +24,12 @@ Most integrations are optional and only matter for an install that turned them o
 - **Why:** the only way people sign in. There are no passwords in the CRM.
 - **If down:** no one can start a new session, and the sign-in page shows an error. People who are already signed in keep working. A Super Admin can still get in with the break-glass link, which someone with shell access to the server generates (`api/src/break-glass.ts`).
 
+## Texts and calls
+
+### Twilio (optional, Strict mode vendor)
+- **Why:** sends and receives text messages, connects phone calls, and keeps call recordings and voicemails.
+- **If down:** texts are marked failed, calls cannot be made or taken, and recordings do not play. The rest of the CRM keeps working.
+
 ## Email
 
 ### Postmark (recommended, Strict mode vendor)

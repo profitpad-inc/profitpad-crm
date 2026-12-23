@@ -9,6 +9,7 @@ import { bigEmoji, EMOJI_RUN } from '../lib/big-emoji';
 import { displayPhone } from '../lib/phone-display';
 import { labelText } from '../lib/multi-values';
 import { useSandbox } from '../lib/sandbox';
+import { alertDialog } from './confirm';
 import { TextArea } from '../lib/snippets';
 import { dropPicture, MAX_PICTURE_BYTES, MAX_PICTURES, preparePicture, sizeOf, uploadPictures, type TextPicture, voiceNote } from '../lib/text-pictures';
 import { canRecord, MAX_SECONDS, startRecording, type Recording } from '../lib/voice-note';
@@ -1038,6 +1039,13 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
                 </button>
               </>
             )}
+            {/* the sandbox sends words only: its buttons say what the regular CRM does */}
+            {sandbox && !page.can_send_pictures && (
+              <button type="button" className="sms-attach" aria-haspopup="dialog" aria-label="Add pictures or GIFs" title="Add pictures or GIFs"
+                onClick={() => void alertDialog('You can text pictures and GIFs in the regular CRM, just not in the sandbox.', { title: 'Pictures are off in the sandbox' })}>
+                <ImagePlus size={18} aria-hidden />
+              </button>
+            )}
             {/* a phone's keyboard has its own */}
             {!touch && (
               <button type="button" className="sms-attach" data-emoji-button onClick={() => (emojis ? closeEmojis() : setEmojis(true))} aria-label="Add an emoji" aria-haspopup="dialog" aria-expanded={emojis} title="Add an emoji">
@@ -1049,6 +1057,11 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
             {canPicture && !text && !pictures.length && !preparing && canRecord() ? (
               // as in Messages: the microphone until there is something to send
               <button type="button" className="sms-attach" onClick={() => void record()} aria-label="Record a voice note" title="Record a voice note"><Mic size={18} aria-hidden /></button>
+            ) : sandbox && !page.can_send_pictures && !text ? (
+              <button type="button" className="sms-attach" aria-haspopup="dialog" aria-label="Record a voice note" title="Record a voice note"
+                onClick={() => void alertDialog('You can record and text voice notes in the regular CRM, just not in the sandbox.', { title: 'Voice notes are off in the sandbox' })}>
+                <Mic size={18} aria-hidden />
+              </button>
             ) : (
               <button type="button" className="sms-send" onClick={() => void submit()} disabled={!ready} aria-label="Send text message" title="Send">
                 <ArrowUp size={17} strokeWidth={2.75} aria-hidden />

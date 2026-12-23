@@ -1,7 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { ApiError } from '../errors.js';
 
-// The few Twilio calls texting needs, over plain HTTP (no SDK). The account's
+// The few Twilio calls texting and calling (../calling) need, over plain HTTP (no SDK). The account's
 // Auth Token signs in and is also what Twilio signs its webhook calls with.
 
 export interface TwilioAccount { accountSid: string; authToken: string }
@@ -44,10 +44,11 @@ export class TwilioError extends Error {
 }
 
 type Form = Record<string, string | string[]>; // a list repeats the field
-const call = (a: TwilioAccount, method: 'GET' | 'POST', path: string, form?: Form, timeout?: number) =>
+type Method = 'GET' | 'POST' | 'DELETE';
+export const call = (a: TwilioAccount, method: Method, path: string, form?: Form, timeout?: number) =>
   request(a, method, `${apiBase()}/2010-04-01/Accounts/${encodeURIComponent(a.accountSid)}${path}`, form, timeout);
 
-async function request(a: TwilioAccount, method: 'GET' | 'POST', url: string, form?: Form, timeout = TIMEOUT_MS): Promise<Record<string, unknown>> {
+async function request(a: TwilioAccount, method: Method, url: string, form?: Form, timeout = TIMEOUT_MS): Promise<Record<string, unknown>> {
   let res: Response;
   let data: Record<string, unknown> | null;
   try {
@@ -155,6 +156,26 @@ export async function setNumberWebhook(a: TwilioAccount, number: string, url: st
     .find((n) => n.phone_number === number);
   if (!found?.sid) throw new ApiError(400, `${number} is not a number on this Twilio account.`, 'twilio_number_missing');
   await call(a, 'POST', `/IncomingPhoneNumbers/${encodeURIComponent(found.sid)}.json`, { SmsUrl: url, SmsMethod: 'POST' });
+}
+
+// ---- calling ----------------------------------------------------------------------------
+
+export interface TwilioNumber { sid: string; phone_number: string; voice: boolean; voice_url: string | null; app: string | null; trunk: string | null }
+export async function findNumber(a: TwilioAccount, number: string): Promise<TwilioNumber | null> {
+  const list = await call(a, 'GET', `/IncomingPhoneNumbers.json?PhoneNumber=${encodeURIComponent(number)}`, undefined, STATUS_TIMEOUT_MS);
+  const n = (Array.isArray(list.incoming_phone_numbers) ? list.incoming_phone_numbers as Record<string, unknown>[] : []).find((x) => x.phone_number === number);
+  if (!n) return null;
+  return {
+    sid: String(n.sid), phone_number: number, voice: (n.capabilities as { voice?: boolean } | undefined)?.voice !== false,
+    voice_url: (n.voice_url as string | null) || null, app: (n.voice_application_sid as string | null) || null, trunk: (n.trunk_sid as string | null) || null
+  };
+}
+
+// Points a number's incoming calls at the CRM. An application or a trunk on
+// the number would be used instead of the address, so both are taken off.
+export async function setNumberVoice(a: TwilioAccount, sid: string, url: string, statusUrl: string): Promise<void> {
+  await call(a, 'POST', `/IncomingPhoneNumbers/${encodeURIComponent(sid)}.json`,
+    { VoiceApplicationSid: '', TrunkSid: '', VoiceUrl: url, VoiceMethod: 'POST', StatusCallback: statusUrl, StatusCallbackMethod: 'POST' });
 }
 
 // Media sits behind the account's sign-in. Only ever fetched from Twilio: the

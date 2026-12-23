@@ -1,0 +1,26 @@
+/* Settings > Calling */
+.calling-line { display: flex; align-items: center; gap: 8px; width: 100%; max-width: 560px; flex-wrap: wrap; }
+.calling-line > input, .calling-line > .select-face { flex: 1 1 180px; width: auto; min-width: 0; }
+.calling-action { display: flex; flex-direction: column; gap: 8px; width: 100%; max-width: 420px; min-width: 0; }
+.calling-action > * { width: 100%; }
+.calling-card { display: flex; flex-direction: column; align-items: flex-start; gap: 12px; max-width: 920px; margin-top: 12px; padding: 14px; border: 1px solid var(--border); border-radius: var(--radius-lg); }
+.calling-card > label { display: flex; flex-direction: column; gap: 6px; width: 100%; max-width: 560px; font-weight: 500; }
+.calling-people { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.calling-people .select-face { width: auto; }
+.calling-chip { display: inline-flex; align-items: center; gap: 4px; padding: 3px 4px 3px 10px; border: 1px solid var(--border); border-radius: 999px; background: var(--surface); font-size: 13px; }
+.calling-chip button { display: grid; place-items: center; width: 20px; height: 20px; border: 0; border-radius: 50%; background: none; color: var(--muted-text); }
+.calling-key { display: grid; grid-template-columns: 110px minmax(0, 420px) auto; gap: 8px; align-items: start; justify-content: start; width: 100%; }
+.calling-key > .btn { justify-self: start; margin-top: 4px; }
+.calling-key.none { padding-top: 12px; border-top: 1px solid var(--hairline); }
+.calling-key.none > span { padding-top: 6px; font-weight: 500; }
+.calling-hours { display: flex; flex-direction: column; gap: 8px; }
+.calling-hours > div { display: grid; grid-template-columns: 140px auto; gap: 12px; align-items: center; min-height: 32px; }
+.calling-hours input[type='time'] { width: auto; }
+@media (max-width: 600px) {
+  .calling-key { grid-template-columns: 64px minmax(0, 1fr) auto; }
+  /* the day, its times under it on one line */
+  .calling-hours, .calling-hours > div { width: 100%; }
+  .calling-hours > div { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .calling-hours > div > span { display: flex; align-items: center; gap: 8px; }
+  .calling-hours input[type='time'] { flex: 1; min-width: 0; }
+}

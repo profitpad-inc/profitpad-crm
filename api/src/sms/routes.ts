@@ -44,7 +44,7 @@ function keepVoice(key: string, mp3: Buffer) {
 }
 
 // The form fields of a call Twilio signed, or a 403.
-async function signedParams(req: FastifyRequest): Promise<Record<string, string>> {
+export async function signedParams(req: FastifyRequest): Promise<Record<string, string>> {
   const body = req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : {};
   const params = Object.fromEntries(Object.entries(body).map(([k, v]) => [k, String(v)]));
   const s = await loadSmsSettings();

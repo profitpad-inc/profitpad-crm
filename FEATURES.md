@@ -109,6 +109,17 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Automations can send transactional texts
 - Setup checklist in Settings > Text messages that checks each step, with Twilio too
 
+## Phone calls
+
+- Call contacts and companies from their page, or any US or Canada number from the sidebar, through your own Twilio account
+- Talk in the browser (mute, keypad, notes during the call) or on your own phone, each person's choice
+- Incoming calls ring the contact's owner, then a group, in the CRM and on their own phones
+- Phone menus (press 1 for sales), menus inside menus, business hours and an after-hours choice
+- One main number, and optionally a number of their own for some people
+- Voicemail that plays on the call, with an email to the people who missed it
+- Optional call recording, off to begin with, announced to both sides
+- Every call is logged on the contact with its outcome, length and notes
+
 ## Meetings and calendars
 
 - Meetings booker: public booking pages with several meeting lengths, buffers, notice and daily limits, before and after questions

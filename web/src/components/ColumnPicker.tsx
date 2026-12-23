@@ -80,7 +80,10 @@ export function ColumnPicker({ schema, labels, columns, onClose, onSave, propert
   const labelOf = (c: Column) => available.find((a) => key(a.column) === key(c))?.label ?? key(c);
   // the first column phones leave out (undefined when they all fit)
   const phoneCut = phoneCards && selected.filter(phoneCards.counts)[phoneCards.limit];
-  const shown = available.filter((a) => a.label.toLowerCase().includes(filter.toLowerCase()));
+  // api names count too, so "sms" finds Text messages (sms_messages)
+  const q = filter.trim().toLowerCase();
+  const apiName = (c: Column) => (c.type === 'property' ? c.property : c.type === 'association' ? c.object : '');
+  const shown = available.filter((a) => a.label.toLowerCase().includes(q) || apiName(a.column).toLowerCase().includes(q));
 
   function toggle(c: Column) {
     setSelected((s) => (chosen.has(key(c)) ? s.filter((x) => key(x) !== key(c)) : [...s, c]));

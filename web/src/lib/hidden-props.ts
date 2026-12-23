@@ -14,6 +14,8 @@ export const HIDDEN_PROPS: Record<string, string[]> = {
   lists: ['member_columns'],
   // the Preview tab (EmailTemplateCard)
   email_templates: ['body'],
+  // played from CallRecording
+  calls: ['twilio_sid', 'recording_sid'],
   emails: ['reply_token'],
   sms_messages: ['media'],
   // the editor cards (DocumentTemplateEditor, AutomationCard, LandingPageCard)

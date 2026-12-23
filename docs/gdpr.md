@@ -32,7 +32,7 @@ A SHA-256 hash of each of their email addresses is kept, never the address itsel
 Not covered by the erase:
 
 - **Backups.** Database dumps and the backup bucket keep the person until those backups expire. Set and write down how long backups are kept, and tell the person when asked.
-- **Other systems.** Postmark (its own suppression list and message history), Twilio (its own copy of text messages), Google or Microsoft mailboxes, calendars, n8n, and any webhook receiver keep their own copies. Remove the person there too where needed.
+- **Other systems.** Postmark (its own suppression list and message history), Twilio (its own copy of text messages, call logs, call recordings and voicemails; delete recordings from the call before erasing the contact), Google or Microsoft mailboxes, calendars, n8n, and any webhook receiver keep their own copies. Remove the person there too where needed.
 - **Shared records** that the erase kept (see above): read them, and edit out what is only about the erased person if the request calls for it.
 
 ## 3. Tracking consent settings

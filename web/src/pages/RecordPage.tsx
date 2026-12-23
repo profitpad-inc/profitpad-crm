@@ -46,6 +46,8 @@ import type { Attachable, ComposeStart, Recipient } from '../components/EmailCom
 import { SendSignatureModal, SigningRequestPanel, SigningStatusPill, type EmailStarter } from '../components/SigningCards';
 import { SigningFlowCard } from '../components/SigningFlowCard';
 import { SmsConversation } from '../components/SmsConversation';
+import { CallRecording } from '../components/CallRecording';
+import { useCalling, type Dial } from '../lib/calling';
 import { SmsRecordTab, useSmsContacts } from '../components/SmsRecordTab';
 import { SmsThread } from '../components/SmsThread';
 
@@ -137,7 +139,7 @@ const DEFAULT_CARDS_FOR: Record<string, string[]> = {
   orders: [...DEFAULT_CARDS, 'lines']
 };
 const ACTIVITY_PROPS: Record<string, string[]> = {
-  calls: ['name', 'call_type', 'direction', 'status', 'started_at', 'duration_seconds', 'body', 'created_at', 'logged_via'],
+  calls: ['name', 'call_type', 'direction', 'status', 'call_outcome', 'started_at', 'duration_seconds', 'from_number', 'to_number', 'body', 'created_at', 'logged_via', 'recording_sid'],
   emails: ['name', 'subject', 'body', 'direction', 'status', 'from_address', 'to_addresses', 'cc_addresses', 'sent_at', 'scheduled_at', 'created_at',
     'stream', 'delivered_at', 'first_opened_at', 'open_count', 'first_clicked_at', 'click_count', 'replied_at', 'thread_id', 'logged_via'],
   // to suggest as recipients and attachments when writing an email
@@ -328,6 +330,10 @@ function CloneAssociationPicker({ groups, kept }: { groups: CloneAssociationGrou
   );
 }
 
+// The numbers of a phone property, without extensions
+const phoneValues = (v: unknown): string[] =>
+  (Array.isArray(v) ? [...new Set(v.map((x: { value?: unknown }) => String(x?.value ?? '').replace(/ext.*$/, '')).filter(Boolean))] : []);
+
 // A record page's title: its name (display.tsx), except that a call with no
 // name of its own says who it was with, "Call with Rita Tester, Dec 2" (its
 // first associated contact, else company).
@@ -354,6 +360,7 @@ export function RecordPage() {
   const location = useLocation();
   const back = useTrailBack();
   const { objectByName, toast, me } = useApp();
+  const calling = useCalling();
   const [schema, setSchema] = useState<ObjectDef | null>(null);
   const [record, setRecord] = useState<CrmRecord | null>(null);
   const [associated, setAssociated] = useState<Associated[]>([]);
@@ -692,6 +699,10 @@ export function RecordPage() {
   const headerEmail = subtitle && subtitle === primaryValue(record.properties.email) ? mailtoHref(subtitle) : null;
   const headerPhoneValue = schema.properties.some((p) => p.api_name === 'phone' && p.type === 'phone') ? primaryValue(record.properties.phone) : null;
   const headerPhone = headerPhoneValue ? { text: displayPhone(headerPhoneValue), href: telHref(headerPhoneValue) } : null;
+  const callSound = object === 'calls' && <CallRecording key={record.id} id={record.id} recordingSid={record.properties.recording_sid} voicemail={firstOf(record.properties.call_outcome) === 'voicemail'} canDelete={schema.permissions.delete} />;
+  // with calling set up (lib/calling.tsx), its numbers are called from the CRM
+  const callable = calling?.on && headerPhone ? phoneValues(record.properties.phone) : [];
+  const callNumber = (to: string) => void calling?.start({ to, name, ...(object === 'contacts' ? { contact_id: record.id } : { object, id: record.id }) } satisfies Dial);
   const associatesWith = objectByName.get(object)?.associates_with ?? [];
   // every object that can hold line items (custom ones too) shows the card
   const lineCard = object !== 'products' && object !== 'lines' && associatesWith.includes('lines') ? ['lines'] : [];
@@ -1018,7 +1029,7 @@ export function RecordPage() {
                 const send = o === 'emails' && canSend;
                 const verb = send ? 'Write' : COMPOSE_VERB[o];
                 // phones, a record with a number: Call offers to dial it as well as to log a call
-                if (o === 'calls' && mobile && headerPhone?.href) {
+                if (o === 'calls' && (callable.length > 0 || (mobile && headerPhone?.href))) {
                   return (
                     <Menu key={o} trigger={(toggle) => (
                       <button onClick={toggle} aria-label={`Call or log a ${label.toLowerCase()}`} title={`Call or log a ${label.toLowerCase()}`}>
@@ -1028,7 +1039,9 @@ export function RecordPage() {
                     )}>
                       {(close) => (
                         <>
-                          <a className="menu-link" href={headerPhone.href!} onClick={() => close()}>Call {headerPhone.text}</a>
+                          {callable.length > 0
+                            ? callable.map((n) => <button key={n} onClick={() => { close(); callNumber(n); }}>Call {displayPhone(n)}</button>)
+                            : <a className="menu-link" href={headerPhone!.href!} onClick={() => close()}>Call {headerPhone!.text}</a>}
                           <button onClick={() => { close(); void startCompose(o); }}>{verb} {label.toLowerCase()}</button>
                         </>
                       )}
@@ -1052,6 +1065,7 @@ export function RecordPage() {
 
       {phoneTabbed || editorTabbed ? (
         <section className="record-middle">
+          {callSound}
           {stageBar}
           <ActivityStream {...streamProps} panels={phoneTabbed ? phonePanels : editorPanels} bare={streamBare} />
         </section>
@@ -1062,6 +1076,7 @@ export function RecordPage() {
       ) : (
         <>
           <section className="record-middle">
+            {callSound}
             {object === 'forms' ? (
               <ActivityStream {...streamProps} panels={formPanels} />
             ) : object === 'booking_pages' ? (
@@ -2661,6 +2676,9 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
             <>
               {o === 'tasks' && p.status ? <div className="activity-status"><StatusPill tone={TASK_TONES[String(p.status)] ?? 'off'}>{String(p.status).replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase())}</StatusPill></div> : null}
               {o === 'emails' && EMAIL_SEND_STATES.includes(String(p.status)) && <EmailSendState emailId={r.id} status={String(p.status)} scheduledAt={p.scheduled_at as string | null} onChanged={changed} />}
+              {o === 'calls' && CALL_TONES[String(firstOf(p.call_outcome))] && (
+                <div className="activity-status"><StatusPill tone={CALL_TONES[String(firstOf(p.call_outcome))]!}>{CALL_WORDS[String(firstOf(p.call_outcome))]}</StatusPill></div>
+              )}
               {body && <div className="activity-text"><MentionText text={body.length > 400 ? `${body.slice(0, 400)}…` : body} /></div>}
               {o === 'sms_messages' && firstOf(p.status) === 'failed' && (
                 <div className="activity-status"><StatusPill tone="failed">Not delivered</StatusPill>{p.error ? <span className="small muted"> {String(p.error)}</span> : null}</div>
@@ -3470,11 +3488,11 @@ function EmailSendState({ emailId, status, scheduledAt, onChanged }: { emailId: 
   );
 }
 
-const DETAIL_SKIP = new Set(['name', 'subject', 'body', 'summary', 'submission_values', 'created_at']);
+const DETAIL_SKIP = new Set(['name', 'subject', 'body', 'summary', 'submission_values', 'created_at', 'recording_sid']);
 // an email card's header already shows these (EmailCard)
 const CARD_HEAD = new Set(['from_address', 'to_addresses', 'cc_addresses', 'sent_at', 'direction', 'thread_id']);
 // fields an activity card leaves out when they are empty (a form without routing)
-const HIDE_WHEN_EMPTY = new Set(['routed_territory', 'routed_owner', 'routed_booking_page_id', 'delivered_at', 'error']);
+const HIDE_WHEN_EMPTY = new Set(['routed_territory', 'routed_owner', 'routed_booking_page_id', 'delivered_at', 'error', 'call_outcome', 'from_number', 'to_number']);
 
 // A booking page by its ID, as a link with its name (a submission's routed
 // booking page); the ID alone when the page cannot be read.
@@ -3613,6 +3631,10 @@ function PlainEmailText({ text, editable, onEdit }: { text: string; editable: bo
   );
 }
 
+// How a phone call ended, on its row (answered ones say nothing)
+const CALL_TONES: Record<string, Tone> = { in_progress: 'info', missed: 'failed', voicemail: 'info', no_answer: 'off', busy: 'off', failed: 'failed' };
+const CALL_WORDS: Record<string, string> = { in_progress: 'In progress', missed: 'Missed', voicemail: 'Voicemail', no_answer: 'No answer', busy: 'Busy', failed: 'Failed' };
+
 // An activity opened in place in the stream: the whole body, its fields and
 // what it is associated with.
 function ActivityExpanded({ object, id, initial, page, onPageAssociationChanged, onCommentCount, highlightComment, restricted = false, card }: {
@@ -3627,6 +3649,7 @@ function ActivityExpanded({ object, id, initial, page, onPageAssociationChanged,
   const [record, setRecord] = useState<CrmRecord>(initial);
   const [props, setProps] = useState<Property[]>([]);
   const [canEdit, setCanEdit] = useState(false);
+  const [canDelete, setCanDelete] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const version = useLiveVersion(object, id);
@@ -3637,6 +3660,7 @@ function ActivityExpanded({ object, id, initial, page, onPageAssociationChanged,
         if (cancelled) return;
         setProps(s.properties);
         setCanEdit(s.permissions.edit && r.can_edit !== false && r.record_status !== 'archived');
+        setCanDelete(s.permissions.delete);
         setRecord(r);
       })
       .catch((err) => !cancelled && setError((err as Error).message));
@@ -3686,6 +3710,7 @@ function ActivityExpanded({ object, id, initial, page, onPageAssociationChanged,
           <dt>{f.label}</dt>
           <dd>{empty(p[f.api_name]) ? <EmptyValue />
             : f.api_name === 'routed_booking_page_id' && typeof p[f.api_name] === 'string' ? <BookingPageLink id={p[f.api_name] as string} />
+            : object === 'calls' && (f.api_name === 'from_number' || f.api_name === 'to_number') ? displayPhone(String(p[f.api_name]))
             : displayValue(f, p[f.api_name])}</dd>
         </div>
       ))}
@@ -3696,6 +3721,7 @@ function ActivityExpanded({ object, id, initial, page, onPageAssociationChanged,
       {ownHead && <EmailPeopleHead record={record} detailsOpen={peopleOpen} onDetails={() => setPeopleOpen((v) => !v)} />}
       {details && <div className="email-card-details" onClick={(e) => e.stopPropagation()}>{details}{fieldList}</div>}
       {error && <div className="error">{error}</div>}
+      {object === 'calls' && <CallRecording id={id} recordingSid={p.recording_sid} voicemail={firstOf(p.call_outcome) === 'voicemail'} canDelete={canDelete} />}
       {object === 'form_submissions' ? (
         <Answers record={record} />
       ) : editing ? (

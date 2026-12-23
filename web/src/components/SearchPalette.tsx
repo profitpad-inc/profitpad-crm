@@ -1,8 +1,9 @@
 import { FRESH_TRAIL } from '../lib/trail';
+import { useCalling } from '../lib/calling';
 import { useEffect, useMemo, useRef, useState, type ComponentType } from 'react';
 import { useNavigate } from 'react-router-dom';
 import type { LucideProps } from 'lucide-react';
-import { ArrowRight, Clock, IdCard, Keyboard, Moon, MonitorSmartphone, Plus, Search, Settings as SettingsIcon, Sun, Upload } from 'lucide-react';
+import { ArrowRight, Clock, IdCard, Keyboard, Moon, MonitorSmartphone, Phone, Plus, Search, Settings as SettingsIcon, Sun, Upload } from 'lucide-react';
 import { useIsMobile } from '../lib/use-mobile';
 import { useLockPageScroll } from '../lib/pin-editor';
 import { useApp } from '../lib/app-context';
@@ -112,6 +113,7 @@ export function SearchPalette({ onClose }: { onClose: () => void }) {
   const mobile = useIsMobile();
   useLockPageScroll(mobile);
   const { me, nav, navCanEdit, objects, objectByName, customViews, colorMode, setColorMode } = useApp();
+  const calling = useCalling();
   const navigate = useNavigate();
   const [q, setQ] = useState('');
   const [results, setResults] = useState<Found[]>([]);
@@ -238,12 +240,13 @@ export function SearchPalette({ onClose }: { onClose: () => void }) {
       out.push({ key: 'import:contacts', label: 'Import contacts', keywords: 'upload csv spreadsheet', Icon: Upload, run: () => go('/objects/contacts?import=1') });
     }
     if (objectByName.has('contacts')) out.push({ key: 'scan', label: 'Scan a business card', keywords: 'card scanner photo', Icon: IdCard, run: () => go('/scan') });
+    if (calling?.on) out.push({ key: 'call', label: 'Call a number', keywords: 'phone dial keypad', Icon: Phone, run: () => { onClose(); calling.setDialer(true); } });
     if (colorMode !== 'dark') out.push({ key: 'mode:dark', label: 'Use dark mode', keywords: 'appearance theme night', Icon: Moon, run: () => { setColorMode('dark'); onClose(); } });
     if (colorMode !== 'light') out.push({ key: 'mode:light', label: 'Use light mode', keywords: 'appearance theme day', Icon: Sun, run: () => { setColorMode('light'); onClose(); } });
     if (colorMode !== 'system') out.push({ key: 'mode:system', label: 'Match device appearance', keywords: 'dark light mode theme system', Icon: MonitorSmartphone, run: () => { setColorMode('system'); onClose(); } });
     if (!mobile) out.push({ key: 'shortcuts', label: 'Keyboard shortcuts', keywords: 'keys help hotkeys', Icon: Keyboard, run: () => { onClose(); openShortcuts(); } });
     return out;
-  }, [creatable, objectByName, me, mobile, colorMode, setColorMode, onClose]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [creatable, objectByName, me, mobile, colorMode, setColorMode, onClose, calling?.on]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const recentEntries: Entry[] = query.length === 0
     ? recent.filter((v) => objectByName.has(v.object) || v.object === 'lists').slice(0, RECENT_LIMIT).map((v) => ({
