@@ -1,0 +1,35 @@
+{
+  "surveys": "select pc_0052_id as id, name, slug from forms where form_type = 'nps' order by name",
+  "sends": {
+    "sql": "with f as materialized (select pc_0052_id as id, name, slug from forms where form_type = 'nps') select (e.sent_at at time zone :tz)::date as day, f.id as form_id, count(*) as n from emails e join f on strpos(e.body, '/p/form/#' || f.slug || '?') > 0 where e.direction = 'outbound' and e.sent_at is not null and coalesce(e.status, 'sent') in ('sent', 'delivered', 'bounced', 'complained') group by 1, 2 order by 1",
+    "params": {
+      "tz": "text"
+    }
+  },
+  "answers": {
+    "sql": "with s as materialized (select pc_0053_id as id, form_id, score, submitted_at from form_submissions where survey_type = 'nps' and score is not null and submitted_at is not null order by submitted_at desc limit 5000), a as materialized (select record_id, min(other_record_id) as contact_id from associations where object = 'form_submissions' and other_object = 'contacts' group by 1), c as materialized (select pc_0010_id as id, nullif(concat_ws(', ', nullif(address_province, ''), nullif(address_country, '')), '') as place from contacts) select s.id, (s.submitted_at at time zone :tz)::date as day, s.form_id, s.score, c.place from s left join a on a.record_id = s.id left join c on c.id = a.contact_id order by s.submitted_at desc",
+    "params": {
+      "tz": "text"
+    }
+  },
+  "people": {
+    "sql": "with f as materialized (select pc_0052_id as id, name, slug from forms where form_type = 'nps'), e as materialized (select e.pc_0031_id as id, f.id as form_id, e.sent_at, (e.sent_at at time zone :tz)::date as day from emails e join f on strpos(e.body, '/p/form/#' || f.slug || '?') > 0 where e.direction = 'outbound' and e.sent_at is not null and coalesce(e.status, 'sent') in ('sent', 'delivered', 'bounced', 'complained') and (:form is null or f.id = :form)), ea as materialized (select record_id, other_record_id from associations where object = 'emails' and other_object = 'contacts'), sent as materialized (select distinct ea.other_record_id as contact_id, e.id, e.form_id, e.sent_at, e.day from e join ea on ea.record_id = e.id), s as materialized (select pc_0053_id as id, form_id, score, comment, submitted_at, (submitted_at at time zone :tz)::date as day from form_submissions where survey_type = 'nps' and score is not null and submitted_at is not null and (:form is null or form_id = :form)), sa as materialized (select record_id, other_record_id from associations where object = 'form_submissions' and other_object = 'contacts'), answered as materialized (select sa.other_record_id as contact_id, s.form_id, s.score, s.comment, s.submitted_at, s.day from s join sa on sa.record_id = s.id), ids as materialized (select contact_id from sent where day >= :since union select contact_id from answered where day >= :since), ls as materialized (select distinct on (contact_id) contact_id, form_id, sent_at from sent order by contact_id, sent_at desc), la as materialized (select distinct on (contact_id) contact_id, form_id, score, comment, submitted_at from answered order by contact_id, submitted_at desc), n as materialized (select contact_id, count(*) as n from sent where day >= :since group by 1), c as materialized (select pc_0010_id as id, name, email, email__all, phone, owner__label as owner_name from contacts), ca as materialized (select record_id, other_record_id from associations where object = 'contacts' and other_object = 'companies'), x as materialized (select pc_0011_id as id, name from companies), co as materialized (select ca.record_id as contact_id, min(x.name) as company from ca join x on x.id = ca.other_record_id group by 1) select c.id, c.name, c.email, c.email__all, c.phone, c.owner_name, co.company, la.score, la.comment, la.submitted_at as answered_at, ls.sent_at, coalesce(n.n, 0) as sends, f.name as survey from ids join c on c.id = ids.contact_id left join ls on ls.contact_id = c.id left join la on la.contact_id = c.id left join n on n.contact_id = c.id left join f on f.id = coalesce(ls.form_id, la.form_id) left join co on co.contact_id = c.id order by ls.sent_at desc nulls last limit 2000",
+    "params": {
+      "tz": "text",
+      "since": "date",
+      "form": "text"
+    }
+  },
+  "person": {
+    "sql": "select c.pc_0010_id as id, c.name, c.job_title, c.email, c.phone from contacts c where c.pc_0010_id = :id",
+    "params": {
+      "id": "text"
+    }
+  },
+  "history": {
+    "sql": "select s.pc_0053_id as id, s.score, s.comment, s.submitted_at, f.name as survey from associations a join form_submissions s on s.pc_0053_id = a.other_record_id left join forms f on f.pc_0052_id = s.form_id where a.object = 'contacts' and a.other_object = 'form_submissions' and a.record_id = :id and s.survey_type = 'nps' and s.score is not null order by s.submitted_at desc limit 50",
+    "params": {
+      "id": "text"
+    }
+  }
+}

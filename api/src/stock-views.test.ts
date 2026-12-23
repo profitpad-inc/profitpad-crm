@@ -19,3 +19,16 @@ for (const { slug, file } of STOCK) {
     assert.deepEqual([...used].sort(), Object.keys(queries).sort());
   });
 }
+
+// Views the sample data script adds (scripts/generate_sample_data.py, VIEWS).
+for (const name of ['nps-surveys']) {
+  test(`sample view ${name}: compiles and its queries parse`, () => {
+    const read = (ext: string) => readFileSync(new URL(`../../scripts/sample-views/${name}.${ext}`, import.meta.url), 'utf8');
+    const source = read('tsx');
+    const queries = parseQueries(JSON.parse(read('queries.json')));
+    checkInputs(source);
+    assert.match(compileSource(source), /exports\.default/);
+    const used = new Set([...source.matchAll(/useQuery\('([a-z_]+)'/g)].map((m) => m[1]));
+    assert.deepEqual([...used].sort(), Object.keys(queries).sort());
+  });
+}

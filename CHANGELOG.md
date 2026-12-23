@@ -8,6 +8,7 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 - Long email threads fold like Gmail: the middle of a thread of more than four emails sits behind a circle with the number hidden
 - The Prospecting view has its own icon, a person with a magnifying glass
+- Sample data now includes NPS surveys, and an NPS surveys view: the score with its trend, places and survey sends, and who answered what
 
 ## v0.3.49 (2026-12-23)
 

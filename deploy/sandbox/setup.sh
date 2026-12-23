@@ -5,8 +5,8 @@
 # database. See docs/sandbox.md; the server's values are in LOCAL.md.
 #
 # Run on the server as root from a folder holding this file and the rest of
-# deploy/sandbox/, plus scripts/generate_sample_data.py and
-# scripts/landing-pages/ (scripts/deploy.sh sandbox --setup copies them):
+# deploy/sandbox/, plus scripts/generate_sample_data.py, scripts/landing-pages/
+# and scripts/sample-views/ (scripts/deploy.sh sandbox --setup copies them):
 #   sudo bash setup.sh          set up the install, the weekly wipe and nginx
 #   sudo bash setup.sh keys     copy the keys from the live CRM again (after
 #                               they change there), then restart the API
@@ -121,7 +121,7 @@ fi
 for f in reset.sh docker-compose.override.yml profitpad-sandbox-reset.service profitpad-sandbox-reset.timer nginx-sandbox.conf generate_sample_data.py; do
   [[ -f "$src/$f" ]] || die "$f is missing next to setup.sh"
 done
-[[ -d "$src/landing-pages" ]] || die "landing-pages/ is missing next to setup.sh"
+for d in landing-pages sample-views; do [[ -d "$src/$d" ]] || die "$d/ is missing next to setup.sh"; done
 if ss -ltn | awk '{print $4}' | grep -qE "(^|:)$port\$"; then die "port $port is in use on this server"; fi
 command -v python3 >/dev/null || die "python3 is needed for the sample data"
 
@@ -129,7 +129,7 @@ command -v python3 >/dev/null || die "python3 is needed for the sample data"
 say "setting up $dir"
 mkdir -p "$dir" /var/lib/profitpad-crm/pg-installs-sandbox
 cp "$src/reset.sh" "$src/generate_sample_data.py" "$src/docker-compose.override.yml" "$dir/"
-rm -rf "$dir/landing-pages" && cp -r "$src/landing-pages" "$dir/"
+rm -rf "$dir/landing-pages" "$dir/sample-views" && cp -r "$src/landing-pages" "$src/sample-views" "$dir/"
 chmod 700 "$dir/reset.sh"
 
 rand_hex() { openssl rand -hex 24; }

@@ -3,7 +3,8 @@
 plus associations between them, using only the public API.
 
 Also adds and publishes the landing pages in scripts/landing-pages/ (see
-LANDING_PAGES), which needs the "schema" scope.
+LANDING_PAGES) and the custom views in scripts/sample-views/ (see VIEWS),
+which needs the "schema" scope.
 
 Text messages are saved as past conversations and never sent. That needs an
 admin key; with another key they are skipped.
@@ -12,6 +13,10 @@ Run it, paste an API key (scopes "read", "write" and "schema", or "admin"), done
   /usr/bin/python3 scripts/generate_sample_data.py
 Or give the key in PCRM_API_KEY to skip the question (the sandbox reset,
 deploy/sandbox/reset.sh, does that).
+
+To add only the NPS surveys and the custom views to a CRM that already has
+contacts (nothing else is created; do not run it twice, it adds more each time):
+  /usr/bin/python3 scripts/generate_sample_data.py nps
 
 The API must be running (cd api && npm run dev). Set PCRM_API_URL to point
 somewhere other than http://127.0.0.1:3000. Every run adds a fresh set of
@@ -105,6 +110,30 @@ LANDING_PAGES = [
      "meta_description": "ProfitPad CRM is free and open source. No licence or per-seat fees, just your server. "
                          "Ask AI for the exact views your team needs. We only make money if you hire us to set it up."},
 ]
+
+# Custom views in scripts/sample-views/ (<file>.tsx and <file>.queries.json),
+# created and published. A view whose slug already exists is skipped.
+VIEWS_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sample-views")
+VIEWS = [
+    {"file": "nps-surveys", "name": "NPS surveys", "slug": "nps-surveys", "icon": "gauge", "audience": "everyone",
+     "description": "The NPS score with its change, trend, places and survey sends, and the contacts surveyed with their "
+                    "scores and comments, for every NPS survey form."},
+]
+
+# NPS surveys: (form name, page address, share of the contacts it is sent to)
+NPS_FORMS = [("Branch customer NPS", "nps-branch", 0.6), ("Online store NPS", "nps-online", 0.4)]
+NPS_DAYS = 210            # how far back the survey emails go
+NPS_ANSWER_RATE = 0.4
+NPS_SUBJECT = "How likely are you to recommend us?"
+NPS_COMMENTS = {
+    "promoter": ["Always quick to answer and the order arrived a day early.", "Great people to deal with. They know their products.",
+                 "Easy to order, fair prices, no surprises.", "Our rep goes out of the way to help us.",
+                 "Had a problem with one part and it was replaced the next day.", "Best supplier we work with."],
+    "passive": ["Good service, but shipping could be faster.", "Happy overall. Prices have gone up a bit.",
+                "Fine experience, the website is a little hard to search.", "Good products. Would like better tracking updates."],
+    "detractor": ["Waited two weeks for a part that was listed as in stock.", "Nobody called me back about my quote.",
+                  "The invoice was wrong twice.", "Hard to reach anyone by phone.", "Order arrived incomplete."],
+}
 
 
 # a number the CRM accepts (it checks phone numbers; 555 numbers are refused)
@@ -691,9 +720,117 @@ class Generator:
             self.associate("object_event_occurrences", oid, "contacts", random.choice(self.ids["contacts"]))
             self.associate("object_event_occurrences", oid, "object_events", random.choice(self.ids["object_events"]))
 
+        self.nps_surveys([{"id": cid, "first_name": contact_row[cid]["first_name"], "email": contact_email[cid],
+                           "owner": contact_row[cid]["owner"], "from": user_email[contact_row[cid]["owner"][0]],
+                           "created_at": contact_row[cid]["created_at"]} for cid in with_email])
         self.landing_pages()
+        self.views()
         self.associate_all()
         self.accept_quotes()
+
+    def run_nps(self):
+        """Only the NPS surveys and the custom views, for the contacts already there."""
+        print("Adding NPS surveys and views")
+        people, after = [], None
+        while True:
+            body = {"limit": 100, "properties": ["first_name", "email", "owner", "created_at"]}
+            if after:
+                body["after"] = after
+            res = self.call("POST", "/v1/objects/contacts/search", body)
+            for r in res["results"]:
+                row = r["properties"]
+                email = row.get("email")
+                if isinstance(email, list):
+                    email = email[0]["value"] if email else None
+                if email:
+                    people.append({"id": r["id"], "first_name": row.get("first_name") or "there", "email": email,
+                                   "owner": row.get("owner"), "from": "surveys@example.com", "created_at": row["created_at"]})
+            after = ((res.get("paging") or {}).get("next") or {}).get("after")
+            if not after:
+                break
+        self.nps_surveys(people)
+        self.views()
+        self.associate_all()
+
+    def nps_surveys(self, people):
+        """Two published NPS survey forms, the emails that asked contacts for a
+        score over the last months, and the answers. Emails and answers are
+        saved as past records: nothing is sent. An email carries the survey's
+        link, as one a campaign sent does, which is how a send is told apart."""
+        forms_before, subs_before = self.ids.get("forms", []), self.ids.get("form_submissions", [])
+        emails_before = self.ids.get("emails", [])
+        forms = [{"name": name, "slug": self.free_form_slug(slug), "form_type": "nps", "status": "published",
+                  "description": "Asks customers how likely they are to recommend us",
+                  "definition": json.dumps({
+                      "survey": {"type": "nps", "resurvey_days": 90},
+                      "fields": [{"name": "score", "type": "rating", "label": "How likely are you to recommend us to a friend or colleague?"},
+                                 {"name": "comment", "type": "textarea", "label": "What is the main reason for your score?"},
+                                 {"property": {"object": "contacts", "name": "email"}, "label": "Email", "required": True}],
+                      "submit_label": "Send", "success_message": "Thank you for your feedback!"})}
+                 for name, slug, _ in NPS_FORMS]
+        form_ids = self.create("forms", forms)
+
+        emails, email_to, subs, sub_by = [], [], [], []
+        for who in people:
+            n = random.choices(range(len(NPS_FORMS)), [share for _, _, share in NPS_FORMS])[0]
+            slug = forms[n]["slug"]
+            created = datetime.fromisoformat(who["created_at"].replace("Z", "+00:00"))
+            # a contact added on the day (example records, a fresh import) still gets a history
+            start = max(created, NOW - timedelta(days=NPS_DAYS)) if created < NOW - timedelta(days=2) else NOW - timedelta(days=NPS_DAYS)
+            at = start + timedelta(days=random.uniform(0, 60))
+            mood = random.choices([9.4, 7.6, 4.5], [62, 23, 15])[0]
+            while at < NOW - timedelta(hours=1):
+                link = "https://example.com/p/form/#%s?t=sample" % slug
+                emails.append({"name": NPS_SUBJECT, "subject": NPS_SUBJECT, "direction": "outbound", "status": "sent",
+                               "body": '<p>Hi %s,</p><p>Thanks for your recent order. How likely are you to recommend us?</p>'
+                                       '<p><a href="%s">Give a score from 0 to 10</a></p>' % (who["first_name"], link),
+                               "from_address": who["from"], "to_addresses": who["email"], "sent_at": iso(at), "created_at": iso(at),
+                               "owner": who["owner"]})
+                email_to.append(who["id"])
+                answered = at + timedelta(days=random.uniform(0.02, 4))
+                if random.random() < NPS_ANSWER_RATE and answered < NOW:
+                    score = max(0, min(10, round(random.gauss(mood, 1.0))))
+                    group = "promoter" if score >= 9 else "passive" if score >= 7 else "detractor"
+                    comment = random.choice(NPS_COMMENTS[group]) if random.random() < 0.6 else None
+                    values = {"score": score}
+                    if comment:
+                        values["comment"] = comment
+                    subs.append({"name": "NPS answer: %d" % score, "form_id": form_ids[n], "submitted_at": iso(answered),
+                                 "created_at": iso(answered), "survey_type": "nps", "score": score, "score_group": group,
+                                 "comment": comment, "submission_values": json.dumps(values)})
+                    sub_by.append(who["id"])
+                    at = answered + timedelta(days=random.uniform(90, 110))  # not asked again within 90 days of an answer
+                else:
+                    at += timedelta(days=random.uniform(40, 70))
+        for eid, cid in zip(self.create("emails", emails), email_to):
+            self.associate("emails", eid, "contacts", cid)
+        for sid, cid in zip(self.create("form_submissions", subs), sub_by):
+            self.associate("form_submissions", sid, "contacts", cid)
+        # create() keeps only its last batch per object: put the earlier ones back for the total
+        self.ids["forms"] = forms_before + self.ids["forms"]
+        self.ids["form_submissions"] = subs_before + self.ids["form_submissions"]
+        self.ids["emails"] = emails_before + self.ids["emails"]
+
+    def views(self):
+        existing = {v["slug"] for v in self.call("GET", "/v1/views")["results"]}
+        ids = []
+        for view in VIEWS:
+            if view["slug"] in existing:
+                print("  view %-27s skipped, slug already exists" % view["slug"])
+                continue
+            path = os.path.join(VIEWS_DIR, view["file"])
+            body = {k: v for k, v in view.items() if k != "file"}
+            with open(path + ".tsx", encoding="utf-8") as f:
+                body["source"] = f.read()
+            with open(path + ".queries.json", encoding="utf-8") as f:
+                body["queries"] = json.load(f)
+            try:
+                ids.append(self.call("POST", "/v1/views", body)["id"])
+                self.call("POST", "/v1/views/%s/publish" % view["slug"])
+            except ApiError as err:
+                print("  could not add the view %s: %s" % (view["slug"], err))
+        self.ids["views"] = ids
+        print("  %-32s %4d records (published)" % ("views", len(ids)))
 
     def text_messages(self, contact_row, user_row):
         """Conversations with contacts who have a phone number. They are saved as
@@ -886,6 +1023,8 @@ def ask_to_continue(problem):
 
 
 def main():
+    if sys.argv[1:] not in ([], ["nps"]):
+        sys.exit("usage: generate_sample_data.py [nps]")
     print("ProfitPad CRM sample data -> %s" % BASE_URL)
     api_key = os.environ.get("PCRM_API_KEY", "").strip() or getpass.getpass("API key (input hidden): ").strip()
     if not api_key:
@@ -899,7 +1038,10 @@ def main():
     paused = pause_notifications(api_key)
     try:
         gen = Generator(api_key)
-        gen.run()
+        if sys.argv[1:] == ["nps"]:
+            gen.run_nps()
+        else:
+            gen.run()
     except ApiError as err:
         print("\nStopped: %s" % err)
         sys.exit(1)

@@ -19,7 +19,7 @@ ProfitPad CRM (working name): an object-based, AI-customizable CRM in the spirit
 - `db/tests/`: SQL assertions, run with `./db/test-local.sh` (throwaway local cluster, never a real database)
 - `db/bootstrap/`: one-time superuser grants
 - `deploy/install/` + `.github/workflows/images.yml`: the install from published images (`install.sh`; services `web`, `api`, `migrate`, `db`, `renderer`). `deploy/sandbox/`: the public sandbox
-- `scripts/deploy.sh`: deploys to live, defense, health or the sandbox. `scripts/generate_sample_data.py` and `scripts/seed_defense_data.py`: demo data, never against a real CRM unless asked
+- `scripts/deploy.sh`: deploys to live, defense, health or the sandbox. `scripts/generate_sample_data.py` (its argument `nps` adds only the NPS surveys and the views in `scripts/sample-views/`) and `scripts/seed_defense_data.py`: demo data, never against a real CRM unless asked
 
 ## Which doc to read
 
@@ -47,6 +47,7 @@ Newest release: v0.3.49. Highest migration in the repo: 0219.
 On main, not deployed anywhere yet:
 - Prospecting's icon (migration 0219)
 - Long email threads fold like Gmail (`RecordPage.tsx`, `record.css`; not tried in a browser)
+- NPS surveys in the sample data, and the NPS surveys view (`scripts/sample-views/`). Both were added to the sandbox by hand on 2026-12-23; the weekly wipe removes them until `./scripts/deploy.sh sandbox` has copied the new script and folder there
 
 ## Running it locally
 

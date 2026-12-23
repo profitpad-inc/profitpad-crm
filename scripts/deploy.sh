@@ -118,9 +118,9 @@ if [[ "$target" == sandbox ]]; then
   # the sandbox's own files, from the commit being deployed, into a folder
   # on the server next to deploy/sandbox/setup.sh
   say "copying the sandbox files of $short to the server"
-  git archive --format=tar "$sha" deploy/sandbox scripts/generate_sample_data.py scripts/landing-pages \
+  git archive --format=tar "$sha" deploy/sandbox scripts/generate_sample_data.py scripts/landing-pages scripts/sample-views \
     | ssh -o ClearAllForwardings=yes "$host" 'set -e; rm -rf /tmp/pcrm-sandbox; mkdir -p /tmp/pcrm-sandbox; tar -x -C /tmp/pcrm-sandbox
-      cd /tmp/pcrm-sandbox && cp scripts/generate_sample_data.py deploy/sandbox/ && cp -r scripts/landing-pages deploy/sandbox/'
+      cd /tmp/pcrm-sandbox && cp scripts/generate_sample_data.py deploy/sandbox/ && cp -r scripts/landing-pages scripts/sample-views deploy/sandbox/'
   if [[ -n "$setup" ]]; then
     say "setting up the sandbox (deploy/sandbox/setup.sh)"
     ssh -o ClearAllForwardings=yes "$host" "sudo bash /tmp/pcrm-sandbox/deploy/sandbox/setup.sh" </dev/null
@@ -129,7 +129,7 @@ if [[ "$target" == sandbox ]]; then
       sudo test -f $dir/.env || { echo 'no sandbox install yet: ./scripts/deploy.sh sandbox --setup' >&2; exit 1; }
       sudo install -m 700 \$s/reset.sh $dir/reset.sh
       sudo install -m 644 \$s/generate_sample_data.py $dir/generate_sample_data.py
-      sudo rm -rf $dir/landing-pages && sudo cp -r \$s/landing-pages $dir/
+      sudo rm -rf $dir/landing-pages $dir/sample-views && sudo cp -r \$s/landing-pages \$s/sample-views $dir/
       sudo install -m 644 \$s/profitpad-sandbox-reset.service \$s/profitpad-sandbox-reset.timer /etc/systemd/system/
       sudo systemctl daemon-reload" </dev/null
     if [[ -n "$keys" ]]; then
