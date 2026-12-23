@@ -4,6 +4,7 @@ import { pool, quoteIdent, withTx } from './db.js';
 import { ApiError, badRequest, forbidden, notFound } from './errors.js';
 import { recordFilter, requireObjectPermission, requireScope, type Principal } from './auth.js';
 import { getObject, type ObjectDef } from './registry.js';
+import { agreedToTexts, recordSmsConsent } from './sms/consent.js';
 import { cleanAnswers, publicDefinition, readDefinition, summarize, type FormDefinition } from './forms.js';
 import { loadTemplate, renderPdf, renderTemplate, type TemplateRow } from './templates.js';
 import { saveFileBytes } from './files.js';
@@ -682,6 +683,8 @@ async function recordSubmission(
   c: pg.PoolClient, formId: string, def: FormDefinition, answers: Record<string, unknown>,
   contactId: string | null, ev?: Evidence & { origin?: string | null }
 ): Promise<void> {
+  // agreeing to texts counts at once, unlike the mapped properties
+  if (contactId && agreedToTexts(def.fields, answers)) await recordSmsConsent(c, contactId);
   const submissions = await getObject('form_submissions').catch(() => null);
   if (!submissions) return;
   const { rows } = await c.query('select name from crm.pc_0052 where pc_0052_id = $1', [formId]);

@@ -268,8 +268,6 @@ export function EmailComposer({ page, pageLabel, recipients, prefill, attachable
   const [bcc, setBcc] = useState<string[]>([]);
   const [replyTo, setReplyTo] = useState<string[]>([]);
   const [show, setShow] = useState({ cc: !!start?.cc?.length, bcc: false, replyTo: false });
-  // the earlier email under a reply (the API adds it); a forward always carries it
-  const [quote, setQuote] = useState(true);
   const [subject, setSubject] = useState(start?.subject ?? '');
   const [body, setBody] = useState({ html: start?.html ?? '', empty: !start?.html });
   const [files, setFiles] = useState<Attached[]>(start?.files ?? []);
@@ -435,7 +433,8 @@ export function EmailComposer({ page, pageLabel, recipients, prefill, attachable
         file_ids: files.map((f) => f.id),
         add_signature: signature,
         track: canTrack && track,
-        ...(start?.reply ? { reply_to_email_id: start.reply.emailId, reply_mode: start.reply.mode, quote, time_zone: zoneName || null } : {}),
+        // the API puts the earlier email under every reply and forward
+        ...(start?.reply ? { reply_to_email_id: start.reply.emailId, reply_mode: start.reply.mode, time_zone: zoneName || null } : {}),
         scheduled_at: laterDate ? laterDate.toISOString() : null
       });
       // a failed email is saved on the record with its own Send again, so the
@@ -564,9 +563,6 @@ export function EmailComposer({ page, pageLabel, recipients, prefill, attachable
           )}
           {me.user?.email_signature && (
             <label className="ec-switch small"><input type="checkbox" role="switch" checked={signature} onChange={(e) => setSignature(e.target.checked)} /> Signature</label>
-          )}
-          {start?.reply?.mode === 'reply' && (
-            <label className="ec-switch small" title="Put the earlier email under your reply, as mail apps do"><input type="checkbox" role="switch" checked={quote} onChange={(e) => setQuote(e.target.checked)} /> Include earlier email</label>
           )}
           {canTrack && (
             <label className="ec-switch small" title="Count when the email is opened and its links are clicked (shown on the email in the CRM)">

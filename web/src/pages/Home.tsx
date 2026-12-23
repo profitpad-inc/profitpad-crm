@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
-import { AtSign, Briefcase, Check, CheckSquare, Clock, X } from 'lucide-react';
+import { AtSign, Briefcase, Check, CheckSquare, Clock, Sparkles, X } from 'lucide-react';
 import { api, can, getSchema, type CrmRecord, type ObjectDef, type Property, type SearchResult } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { formatValue, objectIcon, recordName } from '../lib/display';
@@ -139,7 +139,7 @@ function SandboxTryCard() {
           <p className="muted">Look up and update records by chatting with it.</p>
           <div className="home-try-ai">
             {AI_PROVIDERS.map((p) => (
-              <button key={p.id} type="button" className="btn small" onClick={() => setConnecting(p.id)} aria-label={`Connect ${p.name}`}>{AI_PROVIDERS.length > 1 ? p.name : `Connect ${p.name}`}</button>
+              <button key={p.id} type="button" className="btn small" onClick={() => setConnecting(p.id)} aria-label={`Connect ${p.name}`}><Sparkles size={14} aria-hidden /> {AI_PROVIDERS.length > 1 ? p.name : `Connect ${p.name}`}</button>
             ))}
           </div>
         </li>

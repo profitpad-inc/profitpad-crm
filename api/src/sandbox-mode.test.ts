@@ -129,6 +129,41 @@ test('sandbox: the Postmark server token cannot be changed or removed', async ()
   await assertLocked('PUT', '/v1/email/settings', { server_token: null }, 'postmark_token');
 });
 
+test('sandbox: Send email cannot be switched; other email settings still save', async () => {
+  const now = (await call('GET', '/v1/email/settings')).json().enabled as boolean;
+  await assertLocked('PUT', '/v1/email/settings', { enabled: !now }, 'email_sending');
+  const res = await call('PUT', '/v1/email/settings', { enabled: now, mailing_address: '1 Main St' });
+  assert.equal(res.statusCode, 200, res.body);
+});
+
+test('sandbox: the Postmark stream IDs cannot be changed', async () => {
+  await assertLocked('PUT', '/v1/email/settings', { broadcast_stream: 'other-stream' }, 'postmark_streams');
+  await assertLocked('PUT', '/v1/email/settings', { transactional_stream: 'other-stream' }, 'postmark_streams');
+});
+
+test('sandbox: the sender and stream IDs copied from the live CRM are written at startup', async () => {
+  const given: Record<string, string> = {
+    PCRM_SANDBOX_POSTMARK_TOKEN: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+    PCRM_SANDBOX_EMAIL_MARKETING_FROM: 'News@Example.com',
+    PCRM_SANDBOX_EMAIL_MARKETING_FROM_NAME: 'Example News',
+    PCRM_SANDBOX_EMAIL_MAILING_ADDRESS_B64: Buffer.from('1 Main St #2\nMontréal').toString('base64'),
+    PCRM_SANDBOX_EMAIL_BROADCAST_STREAM: 'news',
+    PCRM_SANDBOX_EMAIL_TRANSACTIONAL_STREAM: 'outbound'
+  };
+  Object.assign(process.env, given);
+  const log = { info: () => {}, error: () => {} } as unknown as import('fastify').FastifyBaseLogger;
+  const before = stub.query;
+  let wrote: unknown[] | undefined;
+  stub.query = async (sql: unknown, p?: unknown[]) => { if (/update auth\.email_settings/.test(String(sql))) wrote = p; return answer(sql); };
+  try {
+    await sandbox.applySandboxSettings(log);
+  } finally {
+    stub.query = before;
+    for (const k of Object.keys(given)) delete process.env[k];
+  }
+  assert.deepEqual(wrote?.slice(5), ['news@example.com', 'Example News', '1 Main St #2\nMontréal', 'news', 'outbound']);
+});
+
 test('sandbox: text messages cannot be set up', async () => {
   await assertLocked('PUT', '/v1/sms/settings', { account_sid: `AC${'a'.repeat(32)}`, auth_token: 'b'.repeat(32) }, 'sms');
   await assertLocked('POST', '/v1/sms/settings/webhook', {}, 'sms');
@@ -176,8 +211,14 @@ test('sandbox: the Twilio account is written at startup only when all of it is g
     assert.equal(await wrote(), false);
     process.env.PCRM_SANDBOX_TWILIO_FROM = '+16135550199';
     assert.equal(await wrote(), true);
+    process.env.PCRM_SANDBOX_TWILIO_SERVICE = `MG${'c'.repeat(32)}`;
+    const before = stub.query;
+    let params: unknown[] | undefined;
+    stub.query = async (sql: unknown, p?: unknown[]) => { if (/update auth\.twilio_account/.test(String(sql))) params = p; return answer(sql); };
+    try { await sandbox.applySandboxSettings(log); } finally { stub.query = before; }
+    assert.deepEqual(params?.slice(3), ['+16135550199', `MG${'c'.repeat(32)}`], 'the number and its Messaging Service');
   } finally {
-    for (const k of ['SID', 'TOKEN', 'FROM']) delete process.env[`PCRM_SANDBOX_TWILIO_${k}`];
+    for (const k of ['SID', 'TOKEN', 'FROM', 'SERVICE']) delete process.env[`PCRM_SANDBOX_TWILIO_${k}`];
   }
 });
 

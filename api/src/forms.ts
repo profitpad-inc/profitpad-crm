@@ -13,6 +13,7 @@ import { isGmailTypo } from './email-typo.js';
 import { MULTI_LABELS, MultiValueError, isMultiType, normalizeLabel } from './multi-values.js';
 import { pool } from './db.js';
 import { bookingKey, loadMap, routeRecord, withoutAutoRouting, type RouteResult } from './territories/service.js';
+import { agreedToTexts, asksForPhone, CONSENT_KINDS, loadSmsConsentSettings, recordSmsConsent, SMS_CONSENT, TERMS_CONSENT, withConsent, type ConsentKind } from './sms/consent.js';
 import { activeAddressGroups, addressGroups, type AddressGroup } from './address.js';
 
 // Forms (crm.pc_0052): the `definition` property holds the form as JSON.
@@ -76,6 +77,10 @@ export interface FormField {
   style?: RatingStyle;
   low_label?: string;
   high_label?: string;
+  // a consent box, added to every form that asks for a phone number
+  // (sms/consent.ts); links are named in its words
+  consent?: ConsentKind;
+  links?: { label: string; url: string }[];
 }
 
 // The answer key that carries a labelable field's label.
@@ -110,6 +115,9 @@ export interface FormDefinition {
   // the street box of an address suggests addresses from Google Maps, and a
   // picked one fills the address's other questions (Settings > Google Maps)
   address_lookup?: boolean;
+  // the consent boxes a visitor must tick to send the form (sms/consent.ts);
+  // left out: neither
+  require_consent?: ConsentKind[];
 }
 
 export const FORM_OBJECTS: FormObject[] = ['contacts', 'tickets'];
@@ -224,6 +232,7 @@ export async function readDefinition(raw: unknown, strict: boolean): Promise<For
     }
     const name = property ? `${property.object === 'contacts' ? 'contact' : 'ticket'}_${property.name}` : String(f.name ?? '');
     if (!NAME_RE.test(name)) throw fail(`${where} needs a key like "favorite_color" (lowercase letters, digits, underscores)`);
+    if (strict && (name === SMS_CONSENT || name === TERMS_CONSENT)) throw fail(`${where}: the key "${name}" is kept for the consent boxes, which forms with a phone number get by themselves (require_consent makes them required)`);
     if (names.has(name)) throw fail(`${where}: key "${name}" is used twice`);
     if (!prop && /^(contact|ticket)_/.test(name) && strict) throw fail(`${where}: keys starting with contact_ or ticket_ are kept for property fields`);
 
@@ -368,12 +377,21 @@ export async function readDefinition(raw: unknown, strict: boolean): Promise<For
     throw fail('a survey needs the contact Email field, for people who open it without a personal link (it is skipped when they use one)');
   }
   const routing = await readRouting(def.routing, fields, strict, fail);
+  let require: ConsentKind[] = [];
+  if (def.require_consent !== undefined && def.require_consent !== null) {
+    const given = Array.isArray(def.require_consent) ? def.require_consent : [def.require_consent];
+    if (strict && given.some((x) => !CONSENT_KINDS.includes(x as ConsentKind))) throw fail('require_consent is a list of "sms" and "terms"');
+    require = CONSENT_KINDS.filter((k) => given.includes(k));
+    if (strict && require.length && !asksForPhone(fields)) throw fail('require_consent needs a phone number question: only forms with one get the consent boxes');
+  }
   return {
-    fields,
+    // shown and sent forms get the consent boxes; they are never saved
+    fields: !strict && asksForPhone(fields) ? withConsent(fields, await loadSmsConsentSettings(), require) : fields,
     submit_label: str(def.submit_label, 100) ?? 'Submit',
     success_message: str(def.success_message, 1000) ?? 'Thanks, your answers were sent.',
     ...(survey ? { survey } : {}),
     ...(def.address_lookup === true ? { address_lookup: true } : {}),
+    ...(require.length ? { require_consent: require } : {}),
     ...(routing ? { routing } : {})
   };
 }
@@ -521,7 +539,7 @@ export async function addressBlocks(def: FormDefinition): Promise<{ label: strin
   return addressBlocksOf(def, await addressGroups());
 }
 
-export function publicDefinition({ routing: _routing, address_lookup: _lookup, ...def }: FormDefinition) {
+export function publicDefinition({ routing: _routing, address_lookup: _lookup, require_consent: _require, ...def }: FormDefinition) {
   return {
     ...def,
     fields: def.fields.filter((f) => !f.hidden).map(({ property: _p, hidden: _h, value: _v, ...f }) => f)
@@ -659,7 +677,7 @@ export function cleanAnswers(def: FormDefinition, input: unknown, skip: Readonly
       throw badRequest(e.whole ? e.message : `${f.label} ${e.message}`, { field: f.name });
     }
     if (v === undefined) {
-      if (f.required) throw badRequest(`${f.label} is required`, { field: f.name });
+      if (f.required) throw badRequest(f.consent ? 'Tick the required consent box to send this form.' : `${f.label} is required`, { field: f.name });
       continue;
     }
     out[f.name] = v;
@@ -760,6 +778,8 @@ export async function applySubmission(
     }
   }
   });
+
+  if (contact && agreedToTexts(def.fields, values)) await recordSmsConsent(client, contact);
 
   let routed: RouteResult | null = null;
   let booking: string | null = null;
@@ -885,7 +905,8 @@ export function checkFormHtml(raw: string, def: FormDefinition): { html: string;
 
   const missing: string[] = [];
   for (const f of def.fields) {
-    if (f.hidden || f.from_url) continue;
+    // the form page adds the consent boxes itself when the HTML has none
+    if (f.hidden || f.from_url || f.consent) continue;
     const found = byName.get(f.name) ?? [];
     if (found.length === 0) {
       missing.push(f.name);

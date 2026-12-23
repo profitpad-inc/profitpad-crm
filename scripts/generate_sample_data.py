@@ -207,6 +207,10 @@ class Generator:
     def call(self, method, path, body=None):
         return request(self.key, method, path, body)
 
+    def free_form_slug(self, slug):
+        found = self.call("POST", "/v1/objects/forms/search", {"filter_groups": [{"filters": [{"property": "slug", "operator": "eq", "value": slug}]}], "limit": 1})
+        return "%s-%s" % (slug, RUN) if found["results"] else slug
+
     def create(self, obj, rows):
         ids = []
         for i in range(0, len(rows), 100):
@@ -595,8 +599,9 @@ class Generator:
         form_keys = []
         for name, slug, description, submit_label, success, fields in form_specs[:COUNTS["forms"]]:
             # the slug is the form's embed key (<div data-pcrm-form="...">) and is
-            # unique, so each run adds its own ending
-            forms.append({"name": name, "description": description, "slug": "%s-%s" % (slug, RUN),
+            # unique: the plain one on an empty CRM, so the sandbox's form pages keep
+            # their address after every wipe, else with this run's ending
+            forms.append({"name": name, "description": description, "slug": self.free_form_slug(slug),
                           "status": "published" if form_complete(fields) else "draft",
                           "definition": json.dumps({"fields": fields, "submit_label": submit_label, "success_message": success})})
             form_keys.append([f["name"] for f in fields])

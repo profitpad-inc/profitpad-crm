@@ -76,7 +76,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Write and send email from record pages as yourself or from shared mailboxes, with aliases, scheduling, attachments and templates
 - Automatic logging of email exchanged with contacts, grouped into threads
 - The Emails tab looks like the Gmail app's inbox: sender avatar (a CRM user's profile photo), sender, subject and one line of text, the time or day, attachment names, the Incoming or Outgoing tag, and a blue dot and bold text until you open an incoming email (each user has their own)
-- Reply, Reply all and Forward from an email's screen: the reply goes out from the address the email came to, stays in the same conversation in Gmail and other mail apps, and carries the earlier email under it (can be turned off); a forward brings the attachments
+- Reply, Reply all and Forward from an email's screen: the reply goes out from the address the email came to, stays in the same conversation in Gmail and other mail apps, and always carries the earlier email under it; a forward brings the attachments
 - Comments on an email are shared by its whole thread, in one place under it
 - Clicking an email opens it on its own screen, like the Gmail app: a back button, the subject, and the whole thread oldest to newest with the newest open, older messages folded, a "to ... ⌄" box with From, To, Cc and Date, and quoted replies hidden behind "•••"
 - Email signatures
@@ -132,6 +132,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 
 - Website and landing pages: drafts, versions, preview links, publishing, assets
 - Draft forms show inside a landing page's draft and preview links with a "Draft form" notice, to check their look; they take answers only once published
+- Forms that ask for a phone number also ask for consent to text it: an optional box, off to begin with, with the rates, HELP and STOP wording and links to your terms and privacy policy; the answer is saved on the contact and in the submission. A separate box covers the terms and privacy policy, and each form can require one box, both or neither
 - Forms: form builder, conditions, custom HTML, hosted page or embedded on any website, spam protection
 - NPS and CSAT surveys built on forms: pick Standard form, CSAT or NPS when creating a form, any number of each; NPS 0 to 10, CSAT 1 to 5 drawn as numbers, stars or faces
 - Personal survey links per contact (and the ticket, deal or other record the survey is about) with one-click score buttons in emails; the comment can follow on the same answer
@@ -171,4 +172,4 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - GDPR tools: erase a contact, export one person's data
 - Browser autofill blocked
 - Self-hosting from published Docker images with an install script
-- Sandbox mode for a public demo install (PCRM_SANDBOX_MODE): anyone who signs in with Google or Microsoft becomes an admin, the provider keys, payments, mailbox, calendar and connection settings are locked by the API, email goes only to the signed-in person's own address, Claude and Google Maps have daily limits per person and in all, nothing is indexed by search engines, "Sign in as" is off, a banner on every page shows that the data (sign-in names and emails included) is public and that it is wiped every Sunday, and the install is wiped and refilled with sample data every Sunday at 00:00 UTC
+- Sandbox mode for a public demo install (PCRM_SANDBOX_MODE): anyone who signs in with Google or Microsoft becomes an admin, the provider keys, the Postmark stream IDs, the Send email switch, payments, mailbox, calendar and connection settings are locked by the API, email goes only to the signed-in person's own address, Claude and Google Maps have daily limits per person and in all, nothing is indexed by search engines, "Sign in as" is off, a banner on every page shows that the data (sign-in names and emails included) is public and that it is wiped every Sunday, and the install is wiped and refilled with sample data every Sunday at 00:00 UTC

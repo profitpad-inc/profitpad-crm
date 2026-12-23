@@ -7,7 +7,8 @@
 }
 .sms-thread {
   position: relative; display: flex; flex-direction: column; overflow: hidden;
-  height: clamp(340px, calc(100dvh - 260px), 760px);
+  /* to 20px from the bottom of the screen: it starts 115px down, under the tabs */
+  height: max(340px, calc(100dvh - 135px - var(--sandbox-banner-h, 0px)));
   border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--page-background);
 }
 :root[data-mode='dark'] :is(.sms-thread, .sms-conversation) { --sms-in: #333a47; }
@@ -248,7 +249,7 @@
 /* whose texts these are, on companies, deals and other records (SmsRecordTab) */
 .sms-who { display: flex; align-items: center; gap: 6px; margin-top: 10px; }
 /* room for it under the message box without scrolling the page */
-.sms-thread:has(+ .sms-who) { height: clamp(300px, calc(100dvh - 300px), 720px); }
+.sms-thread:has(+ .sms-who) { height: max(300px, calc(100dvh - 181px - var(--sandbox-banner-h, 0px))); }
 .sms-who .select-face { width: auto; min-width: 200px; max-width: min(100%, 360px); }
 
 @media (max-width: 767px) {

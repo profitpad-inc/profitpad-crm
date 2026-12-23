@@ -214,11 +214,70 @@ export function TextMessageSettings() {
         </SettingRow>
       </SettingsSection>
 
+      <FormConsent locked={locked} />
+
       <SaveBar dirty={dirty} error={error}>
         <button className="btn" disabled={!dirty || busy} onClick={() => { setDraft(draftOf(state)); setReplacing(false); setError(null); }}>Discard</button>
         <button className="btn primary" disabled={!dirty || busy || locked || number.wrong} onClick={save}>{busy ? 'Saving…' : 'Save'}</button>
       </SaveBar>
     </SettingsPage>
+  );
+}
+
+// The consent box every form with a phone number shows (api/src/sms/consent.ts).
+interface Consent { business_name: string; terms_url: string; privacy_url: string }
+const consentOf = (v?: { [K in keyof Consent]?: string | null }): Consent => ({ business_name: v?.business_name ?? '', terms_url: v?.terms_url ?? '', privacy_url: v?.privacy_url ?? '' });
+
+function FormConsent({ locked }: { locked: boolean }) {
+  const { toast } = useApp();
+  const [draft, setDraft] = useState<Consent>(consentOf());
+  const [loaded, setLoaded] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const { dirty, markSaved } = useDirty(draft);
+
+  function take(v?: Parameters<typeof consentOf>[0]) {
+    setDraft(consentOf(v));
+    markSaved(consentOf(v));
+    setLoaded(true);
+  }
+  useEffect(() => {
+    api<{ sms_consent?: Parameters<typeof consentOf>[0] }>('GET', '/v1/ui/settings').then((s) => take(s.sms_consent)).catch((err) => setError((err as Error).message));
+    // once, on opening
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  async function save() {
+    setBusy(true);
+    setError(null);
+    try {
+      take(await api<Consent>('PUT', '/v1/ui/settings/sms_consent', draft));
+      toast('Consent on forms saved.');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  const off = locked || busy || !loaded;
+  const set = (key: keyof Consent) => (e: { target: { value: string } }) => setDraft((d) => ({ ...d, [key]: e.target.value }));
+
+  return (
+    <SettingsSection title="Consent on forms" description="Every form that asks for a phone number also asks, with an optional switch that starts off, whether you may text it. A yes is saved on the contact and in the form submission.">
+      <SettingRow label="Business name" htmlFor="sms-consent-name" hint={locked ? SANDBOX_LOCKED : 'Your legal name, as registered with Twilio. Named in the consent text.'}>
+        <input id="sms-consent-name" value={draft.business_name} disabled={off} maxLength={100} onChange={set('business_name')} />
+      </SettingRow>
+      <SettingRow label="Terms of Service link" htmlFor="sms-consent-terms" hint={locked ? SANDBOX_LOCKED : undefined}>
+        <input id="sms-consent-terms" value={draft.terms_url} disabled={off} placeholder="https://example.com/terms" onChange={set('terms_url')} />
+      </SettingRow>
+      <SettingRow label="Privacy Policy link" htmlFor="sms-consent-privacy" hint={locked ? SANDBOX_LOCKED : undefined}>
+        <input id="sms-consent-privacy" value={draft.privacy_url} disabled={off} placeholder="https://example.com/privacy" onChange={set('privacy_url')} />
+        <div className="key-row">
+          <button type="button" className="btn primary" disabled={off || !dirty} onClick={() => void save()}>{busy ? 'Saving…' : 'Save consent text'}</button>
+        </div>
+        {error && <div className="field-error" role="alert">{error}</div>}
+      </SettingRow>
+    </SettingsSection>
   );
 }
 

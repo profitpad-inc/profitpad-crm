@@ -65,6 +65,7 @@ export const FORM_CSS = `
 .pcrm-form .pcrm-check input:focus-visible { outline: 2px solid var(--pcrm-primary); outline-offset: 2px; }
 .pcrm-form .pcrm-check input:disabled { opacity: 0.5; cursor: default; }
 .pcrm-form .pcrm-check input { margin-top: 3px; }
+.pcrm-form .pcrm-check a { color: var(--pcrm-primary); text-decoration: underline; }
 .pcrm-form .pcrm-choices { display: flex; flex-direction: column; gap: 8px; }
 .pcrm-form .pcrm-invalid input, .pcrm-form .pcrm-invalid select, .pcrm-form .pcrm-invalid textarea, .pcrm-form .pcrm-invalid .pcrm-dd-face,
 .pcrm-form input.pcrm-invalid, .pcrm-form select.pcrm-invalid, .pcrm-form textarea.pcrm-invalid { border-color: #b42318; }
@@ -173,6 +174,19 @@ function control(f: FormField, id: string): HTMLElement {
 // it does instead ("Send"); any other wording the builder chose is kept.
 const submitText = (label: string | undefined) => (!label?.trim() || label.trim().toLowerCase() === 'submit' ? 'Send' : label);
 
+// A label's words, with the links it names (a consent box's terms and policy)
+function labelOf(f: FormField): (Node | string)[] {
+  const out: (Node | string)[] = [];
+  let rest = f.label;
+  for (const l of f.links ?? []) {
+    const at = rest.lastIndexOf(l.label);
+    if (at < 0) continue;
+    out.push(rest.slice(0, at), el('a', { href: l.url, target: '_blank', rel: 'noopener' }, l.label));
+    rest = rest.slice(at + l.label.length);
+  }
+  return [...out, rest];
+}
+
 // Generated markup for the fields the form asks. The builder's "Customize
 // HTML" starts from the same structure (see formHtml).
 function generatedField(f: FormField, id: string): HTMLElement {
@@ -181,7 +195,7 @@ function generatedField(f: FormField, id: string): HTMLElement {
   const req = f.required ? el('span', { class: 'pcrm-req', 'aria-hidden': 'true' }, '*') : null;
   const help = f.help ? el('div', { class: 'pcrm-help' }, f.help) : null;
   if (f.type === 'checkbox') {
-    return el('div', { class: 'pcrm-field', 'data-field': f.name }, el('label', { class: 'pcrm-check', for: id }, input, el('span', {}, f.label, req)), help, error);
+    return el('div', { class: 'pcrm-field', 'data-field': f.name }, el('label', { class: 'pcrm-check', for: id }, input, el('span', {}, ...labelOf(f), req)), help, error);
   }
   if (f.type === 'multiselect' || f.type === 'rating') {
     return el('fieldset', { class: 'pcrm-field', 'data-field': f.name }, el('legend', { class: 'pcrm-label' }, f.label, req), help, input, error);
@@ -350,6 +364,14 @@ export function renderForm(container: HTMLElement, opts: {
       return;
     }
     form = found;
+    // custom HTML without the consent boxes gets them before its button
+    for (const consent of asked.filter((f) => f.consent)) {
+      if (controlsNamed(form, consent.name).length) continue;
+      const box = generatedField(consent, `${prefix}-${consent.name}`);
+      const submit = form.querySelector('button[type=submit], button:not([type]), input[type=submit]');
+      if (submit) submit.before(box);
+      else form.append(box);
+    }
   } else {
     form = el('form', {}, ...withAddressBlocks(asked, (f) => generatedField(f, `${prefix}-${f.name}`), opts.form.address_blocks),
       el('div', { class: 'pcrm-error', role: 'alert', 'data-error': '_form' }),
@@ -408,7 +430,8 @@ export function renderForm(container: HTMLElement, opts: {
   form.append(el('div', { class: 'pcrm-hp' }, hp));
 
   for (const f of asked) {
-    const v = opts.initialValues?.[f.name] ?? fromParams(params, f);
+    // consent is the visitor's own tick: never from the page address or the HTML
+    const v = opts.initialValues?.[f.name] ?? (f.consent ? false : fromParams(params, f));
     if (v !== undefined) prefill(form, f, v);
   }
   for (const name of opts.lockedFields ?? []) {

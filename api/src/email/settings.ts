@@ -310,6 +310,8 @@ export async function saveEmailSettings(req: FastifyRequest, p: Principal, b: Bo
   let tokenChange: { sealed: Buffer | null; hint: string | null } | undefined;
   let server: string | undefined;
   if (b.server_token !== undefined) requireNotSandbox('postmark_token');
+  if (next.enabled !== cur.enabled) requireNotSandbox('email_sending');
+  if (next.broadcast_stream !== cur.broadcast_stream || next.transactional_stream !== cur.transactional_stream) requireNotSandbox('postmark_streams');
   if (b.server_token === null || b.server_token === '') {
     tokenChange = { sealed: null, hint: null };
   } else if (b.server_token !== undefined) {

@@ -15,7 +15,7 @@ import { secretBoxReady, seal } from './secret-box.js';
 //   - a few things stay locked, refused by the API whoever asks
 //     (requireNotSandbox): turning on Strict mode, changing the Google Maps or
 //     Anthropic keys (or turning address suggestions off), the Postmark
-//     token, setting up text messages (Twilio), connecting payments, connecting mailboxes and calendars, and
+//     token and stream IDs, turning Send email on or off, setting up text messages (Twilio), connecting payments, connecting mailboxes and calendars, and
 //     adding connections (Settings > Connections, Meetings > Zoom), and "Sign
 //     in as" (editing other users stays allowed)
 //   - email only goes to people who signed in (sandboxEmailRefusal), texts say
@@ -30,7 +30,7 @@ import { secretBoxReady, seal } from './secret-box.js';
 export const SANDBOX_MODE = /^(1|true|yes|on)$/i.test((process.env.PCRM_SANDBOX_MODE ?? '').trim());
 
 export type SandboxLock =
-  | 'strict_mode' | 'google_maps_key' | 'address_suggestions' | 'anthropic_key' | 'postmark_token'
+  | 'strict_mode' | 'google_maps_key' | 'address_suggestions' | 'anthropic_key' | 'postmark_token' | 'email_sending' | 'postmark_streams'
   | 'payments' | 'mailbox' | 'calendar' | 'connections' | 'zoom' | 'sms' | 'sign_in_as';
 
 const LOCK_MESSAGES: Record<SandboxLock, string> = {
@@ -39,6 +39,8 @@ const LOCK_MESSAGES: Record<SandboxLock, string> = {
   address_suggestions: 'Suggest addresses stays on in the sandbox.',
   anthropic_key: 'The Anthropic API key is set by ProfitPad in the sandbox and cannot be changed.',
   postmark_token: 'The Postmark server token is set by ProfitPad in the sandbox and cannot be changed.',
+  email_sending: 'Send email is set by ProfitPad in the sandbox and cannot be turned on or off.',
+  postmark_streams: 'The Postmark stream IDs are set by ProfitPad in the sandbox and cannot be changed.',
   payments: 'Payments cannot be connected in the sandbox.',
   mailbox: 'Mailboxes cannot be connected in the sandbox.',
   calendar: 'Calendars cannot be connected in the sandbox.',
@@ -296,9 +298,15 @@ const env = (name: string) => (process.env[name] ?? '').trim() || null;
 // PCRM_SANDBOX_EMAIL_FROM           from address; email is turned on only when
 // PCRM_SANDBOX_EMAIL_FROM_NAME      PCRM_SANDBOX_EMAIL_ENABLED is 1 as well
 // PCRM_SANDBOX_EMAIL_ENABLED
+// PCRM_SANDBOX_EMAIL_MARKETING_FROM       campaigns' from address and name
+// PCRM_SANDBOX_EMAIL_MARKETING_FROM_NAME
+// PCRM_SANDBOX_EMAIL_MAILING_ADDRESS_B64  postal address, base64 (it has lines)
+// PCRM_SANDBOX_EMAIL_BROADCAST_STREAM     the Postmark server's stream IDs
+// PCRM_SANDBOX_EMAIL_TRANSACTIONAL_STREAM
 // PCRM_SANDBOX_TWILIO_SID           text messages: Account SID, Auth Token and
 // PCRM_SANDBOX_TWILIO_TOKEN         the number they go out from, on when all
-// PCRM_SANDBOX_TWILIO_FROM          three are given
+// PCRM_SANDBOX_TWILIO_FROM          three are given. The number is the sandbox's own
+// PCRM_SANDBOX_TWILIO_SERVICE       Messaging Service SID of that number, optional
 // A key left out keeps whatever the database has.
 export async function applySandboxSettings(log: FastifyBaseLogger): Promise<void> {
   if (!SANDBOX_MODE) return;
@@ -313,8 +321,9 @@ export async function applySandboxSettings(log: FastifyBaseLogger): Promise<void
   const postmark = env('PCRM_SANDBOX_POSTMARK_TOKEN');
   const from = env('PCRM_SANDBOX_EMAIL_FROM');
   const fromName = env('PCRM_SANDBOX_EMAIL_FROM_NAME');
+  const mailingAddress = Buffer.from(env('PCRM_SANDBOX_EMAIL_MAILING_ADDRESS_B64') ?? '', 'base64').toString('utf8').trim() || null;
   const emailOn = /^(1|true|yes|on)$/i.test(env('PCRM_SANDBOX_EMAIL_ENABLED') ?? '');
-  const twilio = { sid: env('PCRM_SANDBOX_TWILIO_SID'), token: env('PCRM_SANDBOX_TWILIO_TOKEN'), from: env('PCRM_SANDBOX_TWILIO_FROM') };
+  const twilio = { sid: env('PCRM_SANDBOX_TWILIO_SID'), token: env('PCRM_SANDBOX_TWILIO_TOKEN'), from: env('PCRM_SANDBOX_TWILIO_FROM'), service: env('PCRM_SANDBOX_TWILIO_SERVICE') };
   const done: string[] = [];
 
   if (anthropic) {
@@ -352,19 +361,31 @@ export async function applySandboxSettings(log: FastifyBaseLogger): Promise<void
       `update auth.email_settings set server_token = $1, token_hint = $2,
          from_address = coalesce($3, from_address), from_name = coalesce($4, from_name),
          enabled = $5 and coalesce($3, from_address) is not null,
+         marketing_from_address = coalesce($6, marketing_from_address), marketing_from_name = coalesce($7, marketing_from_name),
+         mailing_address = coalesce($8, mailing_address),
+         broadcast_stream = coalesce($9, broadcast_stream), transactional_stream = coalesce($10, transactional_stream),
          updated_by = 'system:sandbox', updated_at = now()
        where id`,
-      [seal(postmark), postmark.slice(-4), from?.toLowerCase() ?? null, fromName, emailOn]
+      [seal(postmark), postmark.slice(-4), from?.toLowerCase() ?? null, fromName, emailOn,
+        env('PCRM_SANDBOX_EMAIL_MARKETING_FROM')?.toLowerCase() ?? null, env('PCRM_SANDBOX_EMAIL_MARKETING_FROM_NAME'),
+        mailingAddress, env('PCRM_SANDBOX_EMAIL_BROADCAST_STREAM'), env('PCRM_SANDBOX_EMAIL_TRANSACTIONAL_STREAM')]
     );
     done.push(`Postmark (email ${emailOn && from ? 'on' : 'off'})`);
   }
+  // who the consent box on forms says will text (sms/consent.ts): the public
+  // forms here are the ones the sandbox number's registration points at
+  await pool.query(
+    `insert into ui.settings (key, value, updated_by) values ('sms_consent', $1, 'system:sandbox')
+     on conflict (key) do update set value = excluded.value, updated_at = now(), updated_by = excluded.updated_by`,
+    [JSON.stringify({ business_name: 'ProfitPad Consulting Inc.', terms_url: 'https://www.profitpad.com/terms', privacy_url: 'https://www.profitpad.com/privacy' })]
+  );
   if (twilio.sid && twilio.token && twilio.from) {
     await pool.query(
       `with account as (
          update auth.twilio_account set account_sid = $1, auth_token = $2, token_hint = $3, updated_by = 'system:sandbox', updated_at = now() where id
        )
-       update auth.sms_settings set enabled = true, from_number = $4, messaging_service_sid = null, updated_by = 'system:sandbox', updated_at = now() where id`,
-      [twilio.sid, seal(twilio.token), twilio.token.slice(-4), twilio.from]
+       update auth.sms_settings set enabled = true, from_number = $4, messaging_service_sid = $5, updated_by = 'system:sandbox', updated_at = now() where id`,
+      [twilio.sid, seal(twilio.token), twilio.token.slice(-4), twilio.from, twilio.service]
     );
     done.push('text messages');
   }

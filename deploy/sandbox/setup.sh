@@ -16,9 +16,14 @@
 #   - Google and Microsoft sign-in (the same OAuth apps: they must list
 #     https://sandbox.profitpad.com/v1/auth/{google,microsoft}/callback)
 #   - the Anthropic key, the Google Maps server key, the Maps browser key and
-#     Map ID, the Postmark server token and from address, the Twilio
-#     Account SID, Auth Token and number (PCRM_SANDBOX_*,
+#     Map ID, the Postmark server token, stream IDs and sender
+#     (from names and addresses, mailing address), the Twilio
+#     Account SID and Auth Token (PCRM_SANDBOX_*,
 #     which the sandbox API writes into its own database when it starts)
+# The number it texts from is its own, on the same Twilio account: set
+# PCRM_SANDBOX_TWILIO_FROM (+1...) and PCRM_SANDBOX_TWILIO_SERVICE (its
+# Messaging Service SID, if it has one) in the sandbox's .env by hand; copying
+# the keys again keeps them. Texting stays off without a number.
 # Its MASTER_ENCRYPTION_KEY, database passwords and file key are its own.
 set -euo pipefail
 
@@ -46,8 +51,8 @@ const one = async (sql) => (await pool.query(sql)).rows[0] ?? {};
 const unseal = (b) => { try { return b ? open(b) : ''; } catch { return ''; } };
 const card = await one('select anthropic_key from auth.card_scan_settings');
 const addr = await one('select google_key, maps_browser_key, maps_map_id from auth.address_settings');
-const mail = await one('select server_token, from_address, from_name from auth.email_settings');
-const text = await one('select a.account_sid, a.auth_token, s.from_number from auth.twilio_account a cross join auth.sms_settings s');
+const mail = await one('select server_token, from_address, from_name, marketing_from_address, marketing_from_name, mailing_address, broadcast_stream, transactional_stream from auth.email_settings');
+const text = await one('select account_sid, auth_token from auth.twilio_account');
 const clean = (v) => String(v ?? '').replace(/[\r\n]/g, ' ').trim();
 const out = {
   PCRM_SANDBOX_ANTHROPIC_KEY: unseal(card.anthropic_key),
@@ -57,9 +62,14 @@ const out = {
   PCRM_SANDBOX_POSTMARK_TOKEN: unseal(mail.server_token),
   PCRM_SANDBOX_EMAIL_FROM: mail.from_address,
   PCRM_SANDBOX_EMAIL_FROM_NAME: mail.from_name,
+  PCRM_SANDBOX_EMAIL_MARKETING_FROM: mail.marketing_from_address,
+  PCRM_SANDBOX_EMAIL_MARKETING_FROM_NAME: mail.marketing_from_name,
+  // base64: a postal address has several lines, and .env values have one
+  PCRM_SANDBOX_EMAIL_MAILING_ADDRESS_B64: Buffer.from(mail.mailing_address ?? '').toString('base64'),
+  PCRM_SANDBOX_EMAIL_BROADCAST_STREAM: mail.broadcast_stream,
+  PCRM_SANDBOX_EMAIL_TRANSACTIONAL_STREAM: mail.transactional_stream,
   PCRM_SANDBOX_TWILIO_SID: text.account_sid,
-  PCRM_SANDBOX_TWILIO_TOKEN: unseal(text.auth_token),
-  PCRM_SANDBOX_TWILIO_FROM: text.from_number
+  PCRM_SANDBOX_TWILIO_TOKEN: unseal(text.auth_token)
 };
 for (const [k, v] of Object.entries(out)) console.log(`${k}=${clean(v)}`);
 await pool.end();
@@ -74,7 +84,7 @@ copy_keys() {
   keys="$(live_keys)" || die "could not read the keys from the live CRM"
   umask 077
   tmp="$(mktemp "$dir/.env.XXXXXX")"
-  grep -vE '^(PCRM_SANDBOX_(ANTHROPIC_KEY|GOOGLE_MAPS_KEY|MAPS_BROWSER_KEY|MAPS_MAP_ID|POSTMARK_TOKEN|EMAIL_FROM|EMAIL_FROM_NAME|TWILIO_SID|TWILIO_TOKEN|TWILIO_FROM)|GOOGLE_CLIENT_ID|GOOGLE_CLIENT_SECRET|MICROSOFT_CLIENT_ID|MICROSOFT_CLIENT_SECRET)=' "$dir/.env" > "$tmp"
+  grep -vE '^(PCRM_SANDBOX_(ANTHROPIC_KEY|GOOGLE_MAPS_KEY|MAPS_BROWSER_KEY|MAPS_MAP_ID|POSTMARK_TOKEN|EMAIL_FROM|EMAIL_FROM_NAME|EMAIL_MARKETING_FROM|EMAIL_MARKETING_FROM_NAME|EMAIL_MAILING_ADDRESS_B64|EMAIL_BROADCAST_STREAM|EMAIL_TRANSACTIONAL_STREAM|TWILIO_SID|TWILIO_TOKEN)|GOOGLE_CLIENT_ID|GOOGLE_CLIENT_SECRET|MICROSOFT_CLIENT_ID|MICROSOFT_CLIENT_SECRET)=' "$dir/.env" > "$tmp"
   {
     echo
     echo "# sign-in: the live CRM's OAuth apps (setup.sh keys copies them again)"
@@ -88,7 +98,9 @@ copy_keys() {
   mv -f "$tmp" "$dir/.env"
   for k in GOOGLE_CLIENT_SECRET MICROSOFT_CLIENT_SECRET PCRM_SANDBOX_ANTHROPIC_KEY PCRM_SANDBOX_GOOGLE_MAPS_KEY \
     PCRM_SANDBOX_MAPS_BROWSER_KEY PCRM_SANDBOX_MAPS_MAP_ID PCRM_SANDBOX_POSTMARK_TOKEN PCRM_SANDBOX_EMAIL_FROM \
-    PCRM_SANDBOX_TWILIO_SID PCRM_SANDBOX_TWILIO_TOKEN PCRM_SANDBOX_TWILIO_FROM; do
+    PCRM_SANDBOX_EMAIL_MARKETING_FROM PCRM_SANDBOX_EMAIL_MARKETING_FROM_NAME PCRM_SANDBOX_EMAIL_MAILING_ADDRESS_B64 \
+    PCRM_SANDBOX_EMAIL_BROADCAST_STREAM PCRM_SANDBOX_EMAIL_TRANSACTIONAL_STREAM \
+    PCRM_SANDBOX_TWILIO_SID PCRM_SANDBOX_TWILIO_TOKEN PCRM_SANDBOX_TWILIO_FROM PCRM_SANDBOX_TWILIO_SERVICE; do
     v="$(env_of "$dir/.env" "$k")"
     if [[ -n "$v" ]]; then say "  $k: found"; else say "  $k: MISSING"; fi
   done

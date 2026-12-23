@@ -218,14 +218,14 @@ export function EmailSettings() {
             )
           )}
         </SettingRow>
-        <SettingRow label="Send email" htmlFor="pm-enabled" hint={needs.length ? `First add ${needs.join(' and ')}.` : 'Turn off to stop all email (campaigns wait) without removing the token.'}>
-          <label className="toggle"><input id="pm-enabled" type="checkbox" role="switch" checked={enabled} disabled={busy || needs.length > 0} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} /> {enabled ? 'On' : 'Off'}</label>
+        <SettingRow label="Send email" htmlFor="pm-enabled" hint={locked ? SANDBOX_LOCKED : needs.length ? `First add ${needs.join(' and ')}.` : 'Turn off to stop all email (campaigns wait) without removing the token.'}>
+          <label className="toggle"><input id="pm-enabled" type="checkbox" role="switch" checked={enabled} disabled={locked || busy || needs.length > 0} onChange={(e) => setDraft({ ...draft, enabled: e.target.checked })} /> {enabled ? 'On' : 'Off'}</label>
         </SettingRow>
-        <SettingRow label="Broadcast stream ID" htmlFor="pm-broadcast" hint="The stream campaigns use, as Postmark shows it. Set its unsubscribe handling to none: the CRM adds its own link.">
-          <input id="pm-broadcast" value={draft.broadcast_stream} onChange={set('broadcast_stream')} />
+        <SettingRow label="Broadcast stream ID" htmlFor="pm-broadcast" hint={locked ? SANDBOX_LOCKED : 'The stream campaigns use, as Postmark shows it. Set its unsubscribe handling to none: the CRM adds its own link.'}>
+          <input id="pm-broadcast" disabled={locked} value={draft.broadcast_stream} onChange={set('broadcast_stream')} />
         </SettingRow>
-        <SettingRow label="Transactional stream ID" htmlFor="pm-transactional" hint="Usually outbound.">
-          <input id="pm-transactional" value={draft.transactional_stream} onChange={set('transactional_stream')} />
+        <SettingRow label="Transactional stream ID" htmlFor="pm-transactional" hint={locked ? SANDBOX_LOCKED : 'Usually outbound.'}>
+          <input id="pm-transactional" disabled={locked} value={draft.transactional_stream} onChange={set('transactional_stream')} />
         </SettingRow>
       </SettingsSection>
 

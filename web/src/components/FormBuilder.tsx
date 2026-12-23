@@ -68,7 +68,12 @@ interface Definition {
   routing?: { map_id: string; track?: string; booking: 'always' | 'never' | { field: string; values: string[] } };
   // the street box suggests addresses from Google Maps (Settings > Google Maps)
   address_lookup?: boolean;
+  // the consent boxes a visitor must tick (api/src/sms/consent.ts)
+  require_consent?: ConsentKind[];
 }
+type ConsentKind = 'sms' | 'terms';
+interface ConsentBoxes { sms: Field; sms_required: Field; terms: Field | null }
+const asksPhone = (f: Field) => f.format === 'phone' && !f.hidden && !f.from_url;
 interface MapOption { id: string; name: string; tracks: { key: string; label: string }[] }
 
 const SURVEY_LABEL: Record<SurveyType, string> = { csat: 'CSAT survey', nps: 'NPS survey' };
@@ -105,7 +110,8 @@ function parse(raw: unknown): Definition {
         success_message: d.success_message ?? 'Thanks, your answers were sent.',
         ...(d.survey && (d.survey.type === 'csat' || d.survey.type === 'nps') ? { survey: { type: d.survey.type, resurvey_days: Number(d.survey.resurvey_days ?? 0) || 0 } } : {}),
         ...(d.routing && typeof d.routing === 'object' && d.routing.map_id ? { routing: d.routing as Definition['routing'] } : {}),
-        ...(d.address_lookup === true ? { address_lookup: true } : {})
+        ...(d.address_lookup === true ? { address_lookup: true } : {}),
+        ...(Array.isArray(d.require_consent) && d.require_consent.length ? { require_consent: d.require_consent as ConsentKind[] } : {})
       };
     }
   } catch {
@@ -254,6 +260,17 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
   // tie to the group, not its label)
   const placeProps = useMemo(() => new Set(contactGroups.flatMap((g) => [g.city, g.province, g.postal_code]).filter((n): n is string => !!n)), [contactGroups]);
   const hasPlace = def.fields.some((f) => !f.hidden && f.property?.object === 'contacts' && placeProps.has(f.property.name));
+  // the consent boxes the live form gets when it asks for a phone number
+  const [consent, setConsent] = useState<ConsentBoxes | null>(null);
+  useEffect(() => {
+    api<ConsentBoxes>('GET', '/v1/ui/sms-consent').then(setConsent).catch(() => {});
+  }, []);
+  const hasPhone = def.fields.some(asksPhone);
+  const requireConsent = (kind: ConsentKind, on: boolean) => {
+    const { require_consent: was = [], ...rest } = def;
+    const next = on ? [...was.filter((k) => k !== kind), kind] : was.filter((k) => k !== kind);
+    change(next.length ? { ...rest, require_consent: next } : rest);
+  };
   const [maps, setMaps] = useState<MapOption[]>([]);
   useEffect(() => {
     api<{ results: MapOption[] }>('GET', '/v1/territory-maps/options').then((r) => setMaps(r.results)).catch(() => setMaps([]));
@@ -284,6 +301,11 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
   };
 
   function change(next: Definition) {
+    // no phone number question, no consent boxes to require
+    if (next.require_consent && !next.fields.some(asksPhone)) {
+      const { require_consent: _r, ...rest } = next;
+      next = rest;
+    }
     setDef(next);
     setDirty(true);
     setSaved(null);
@@ -482,6 +504,7 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
         <Preview
           def={{ ...def, fields: def.fields.filter((f) => !f.hidden && !isBroken(f)).map(resolved) }}
           blocks={blocksOf(def.fields.filter((f) => !isBroken(f)), formGroups)}
+          consent={consent}
           html={dirty ? null : html}
           name={publicName.trim() || textOf(record.properties.name)}
           description={description.trim() || null}
@@ -633,6 +656,37 @@ export function FormBuilder({ record, onSaved }: { record: CrmRecord; onSaved: (
               </div>
             </div>
           </section>
+
+          {hasPhone && (
+            <section className="ed-section">
+              <div className="ed-section-head">
+                <h3>Consent</h3>
+                <p>This form asks for a phone number, so visitors also see these boxes, off to begin with. The business name and links are in Settings &gt; Text messages.</p>
+              </div>
+              <div className="ed-rows">
+                <div className="ed-row">
+                  <span className="ed-row-label">Require agreeing to texts</span>
+                  <div className="ed-row-control">
+                    <label>
+                      <input type="checkbox" role="switch" checked={!!def.require_consent?.includes('sms')} onChange={(e) => requireConsent('sms', e.target.checked)} />
+                      {' '}{def.require_consent?.includes('sms') ? 'On' : 'Off'}
+                    </label>
+                    <p className="muted small">On: the form cannot be sent without it. Twilio may refuse a US registration for a form that requires it.</p>
+                  </div>
+                </div>
+                <div className="ed-row">
+                  <span className="ed-row-label">Require agreeing to the terms</span>
+                  <div className="ed-row-control">
+                    <label>
+                      <input type="checkbox" role="switch" checked={!!def.require_consent?.includes('terms')} onChange={(e) => requireConsent('terms', e.target.checked)} />
+                      {' '}{def.require_consent?.includes('terms') ? 'On' : 'Off'}
+                    </label>
+                    {consent && !consent.terms && <p className="muted small">This box shows once a terms or privacy policy link is set in Settings &gt; Text messages.</p>}
+                  </div>
+                </div>
+              </div>
+            </section>
+          )}
 
           {hasStreet && (
             <section className="ed-section">
@@ -1182,14 +1236,27 @@ function SurveySettings({ survey, score, onChange, onScore }: {
   );
 }
 
+// Same rule as api/src/sms/consent.ts withConsent.
+function withConsent(def: Definition, boxes: ConsentBoxes | null): Definition {
+  const phones = def.fields.filter(asksPhone);
+  if (!boxes || !phones.length) return def;
+  const required = def.require_consent ?? [];
+  const consent = required.includes('sms') ? boxes.sms_required : boxes.sms;
+  const terms = boxes.terms ? [{ ...boxes.terms, required: required.includes('terms') }] : [];
+  const at = def.fields.indexOf(phones[phones.length - 1]) + 1;
+  const box = phones.length === 1 && phones[0].conditions ? { ...consent, conditions: phones[0].conditions } : consent;
+  return { ...def, fields: [...def.fields.slice(0, at), box, ...def.fields.slice(at), ...terms] };
+}
+
 // The real renderer, fed the unsaved definition (and the saved custom HTML,
 // when the definition has no unsaved changes); nothing is sent.
-function Preview({ def, html, name, description, primary, blocks }: { def: Definition; html: string | null; name: string; description: string | null; primary: string; blocks: AddressBlock[] }) {
+function Preview({ def, consent, html, name, description, primary, blocks }: { def: Definition; consent: ConsentBoxes | null; html: string | null; name: string; description: string | null; primary: string; blocks: AddressBlock[] }) {
   const ref = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState('');
   const [run, setRun] = useState(0);
   const blockKey = JSON.stringify(blocks);
-  const form = useMemo(() => ({ name, description: null, html, definition: def, theme: { primary }, address_blocks: blocks }), [def, html, name, primary, blockKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const shown = useMemo(() => withConsent(def, consent), [def, consent]);
+  const form = useMemo(() => ({ name, description: null, html, definition: shown, theme: { primary }, address_blocks: blocks }), [shown, html, name, primary, blockKey]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (!ref.current) return;
     injectFormCss();

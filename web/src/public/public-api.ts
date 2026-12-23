@@ -83,6 +83,9 @@ export interface FormField {
   style?: 'numbers' | 'stars' | 'faces';
   low_label?: string;
   high_label?: string;
+  // a consent box (api/src/sms/consent.ts), with the links its words name
+  consent?: 'sms' | 'terms';
+  links?: { label: string; url: string }[];
 }
 
 export interface AddressSuggestion { place_id: string; main: string; secondary: string; label: string }

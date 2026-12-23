@@ -1,3 +1,5 @@
+import { loadSmsConsentSettings, readSmsConsentSettings, smsConsentField, termsConsentField, type SmsConsentSettings } from '../sms/consent.js';
+import { requireNotSandbox } from '../sandbox-mode.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { pool } from '../db.js';
 import { badRequest, forbidden, notFound } from '../errors.js';
@@ -225,6 +227,26 @@ export async function saveEmbedDomains(p: Principal, body: unknown, req?: Fastif
   if (requested.length) await log('embed_domain.requested', { origins: requested });
   if (approver && added.length) await log('embed_domain.approved', { origins: added });
   return { ...value, requested, ...(pending.length ? { approve_url: EMBED_DOMAINS_URL } : {}) };
+}
+
+// ---- text message consent on forms ---------------------------------------------
+
+async function saveSmsConsent(p: Principal, body: unknown, req: FastifyRequest): Promise<SmsConsentSettings> {
+  requirePermission(p, 'integrations');
+  requireNotSandbox('sms');
+  let value: SmsConsentSettings;
+  try {
+    value = readSmsConsentSettings(body);
+  } catch (err) {
+    throw badRequest((err as Error).message);
+  }
+  await pool.query(
+    `insert into ui.settings (key, value, updated_by) values ('sms_consent', $1, $2)
+     on conflict (key) do update set value = excluded.value, updated_at = now(), updated_by = excluded.updated_by`,
+    [JSON.stringify(value), p.actor]
+  );
+  await logEvent(req, 'settings.updated', { target: { type: 'setting', id: 'sms_consent' }, details: { value } });
+  return value;
 }
 
 // ---- sidebar menus -----------------------------------------------------------
@@ -698,6 +720,13 @@ export async function uiRoutes(app: FastifyInstance) {
     };
   });
 
+  // the consent boxes forms with a phone number get, optional and required, for the form builder's preview
+  app.get('/v1/ui/sms-consent', async (req) => {
+    requireScope(req.principal!, 'read');
+    const s = await loadSmsConsentSettings();
+    return { sms: smsConsentField(s), sms_required: smsConsentField(s, true), terms: termsConsentField(s) };
+  });
+
   // theme and other portal settings
   app.get('/v1/ui/settings', async (req) => {
     requireScope(req.principal!, 'read');
@@ -712,6 +741,7 @@ export async function uiRoutes(app: FastifyInstance) {
       requirePermission(p, 'integrations');
       return saveEmbedDomains(p, req.body, req);
     }
+    if (req.params.key === 'sms_consent') return saveSmsConsent(p, req.body, req);
     // tracking consent sits with the embed domains and the tracking code
     if (req.params.key === 'tracking') {
       requirePermission(p, 'integrations');

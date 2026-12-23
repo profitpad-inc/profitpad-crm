@@ -481,7 +481,7 @@ export async function handleInbound(params: Record<string, string>): Promise<boo
     if (contact) await c.query('select meta.associate($1, $2, $3, $4)', [TEXTS, rows[0].id, CONTACTS, contact.id]);
     const word = optOutWord(params);
     if (word && contacts.length) {
-      await c.query('update crm.pc_0010 set sms_opt_out = $2, sms_opt_out_at = $3 where pc_0010_id = any ($1)',
+      await c.query(`update crm.pc_0010 set sms_opt_out = $2, sms_opt_out_at = $3${word === 'stop' ? ", sms_opt_in = case when sms_opt_in is null then null else '{false}'::text[] end" : ''} where pc_0010_id = any ($1)`,
         [contacts.map((x) => x.id), [word === 'stop' ? 'true' : 'false'], word === 'stop' ? new Date() : null]);
     }
     if (contact) await notifyContacts(c, [contact.id], number, 'system:sms');
