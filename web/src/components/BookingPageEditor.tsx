@@ -41,6 +41,9 @@ interface Check {
   // the host's mailbox visitor emails go out from (null: none, or round robin)
   email_from?: string | null;
   round_robin?: boolean;
+  // text reminders: what the picked forms lack for them, and what the CRM lacks
+  text_problem?: string | null;
+  text_setup?: string | null;
 }
 
 const NINE_TO_FIVE: Range[] = [['09:00', '17:00']];
@@ -346,9 +349,9 @@ function Lengths({ value, onChange, disabled }: { value: LengthsDraft; onChange:
   );
 }
 
-// ---- emails to the visitor (api/src/calendar/booking-email-text.ts) --------------------
+// ---- reminders to the visitor (api/src/calendar/booking-email-text.ts) --------------------
 
-interface EmailSettings { confirm: boolean; reminders: number[]; note: string }
+interface EmailSettings { confirm: boolean; reminders: number[]; texts: number[]; note: string }
 
 const REMINDER_CHOICES = [15, 30, 60, 120, 240, 1440, 2880, 10080];
 
@@ -359,13 +362,14 @@ function reminderLabel(minutes: number): string {
 }
 
 function readEmails(raw: unknown): EmailSettings {
-  const fallback = { confirm: true, reminders: [60], note: '' };
+  const fallback = { confirm: true, reminders: [60], texts: [], note: '' };
   if (typeof raw !== 'string' || !raw) return fallback;
   try {
-    const v = JSON.parse(raw) as Partial<{ confirm: boolean; reminders: number[]; note: string | null }>;
+    const v = JSON.parse(raw) as Partial<{ confirm: boolean; reminders: number[]; text_reminders: number[]; note: string | null }>;
     return {
       confirm: v.confirm !== false,
       reminders: Array.isArray(v.reminders) ? [...v.reminders].sort((a, b) => b - a) : fallback.reminders,
+      texts: Array.isArray(v.text_reminders) ? [...v.text_reminders].sort((a, b) => b - a) : [],
       note: typeof v.note === 'string' ? v.note : ''
     };
   } catch {
@@ -373,25 +377,50 @@ function readEmails(raw: unknown): EmailSettings {
   }
 }
 
-function EmailsCard({ v, setV, check, saving }: { v: EmailSettings; setV: (v: EmailSettings) => void; check: Check | null; saving: boolean }) {
-  const left = REMINDER_CHOICES.filter((m) => !v.reminders.includes(m));
+// Up to three times before the meeting, as chips with a menu to add one.
+function ReminderTimes({ value, onChange, disabled, what, canAdd = true }: {
+  value: number[]; onChange: (v: number[]) => void; disabled: boolean; what: 'email' | 'text'; canAdd?: boolean;
+}) {
+  const left = REMINDER_CHOICES.filter((m) => !value.includes(m));
+  return (
+    <>
+      <div className="bk-reminders">
+        {value.map((m) => (
+          <span key={m} className="bk-reminder">
+            {reminderLabel(m)}
+            <button type="button" className="bk-reminder-x" aria-label={`Remove the ${what} reminder ${reminderLabel(m)}`} disabled={disabled}
+              onClick={() => onChange(value.filter((x) => x !== m))}><Trash2 size={12} /></button>
+          </span>
+        ))}
+        {value.length === 0 && <span className="ed-hint">No {what} reminders.</span>}
+      </div>
+      {canAdd && value.length < 3 && left.length > 0 && (
+        <Select aria-label={`Add ${what === 'email' ? 'an email' : 'a text'} reminder`} value="" disabled={disabled} face={<><Plus size={12} /> Add {what === 'email' ? 'an email' : 'a text'} reminder</>}
+          options={left.map((m) => ({ value: String(m), label: reminderLabel(m) }))}
+          onChange={(x) => x && onChange([...value, Number(x)].sort((a, b) => b - a))} />
+      )}
+    </>
+  );
+}
+
+function RemindersCard({ v, setV, check, saving }: { v: EmailSettings; setV: (v: EmailSettings) => void; check: Check | null; saving: boolean }) {
   return (
     <section className="ed-section">
       <div className="ed-section-head">
-        <h3>Emails to the visitor</h3>
+        <h3>Reminders to the visitor</h3>
         <p>
-          Sent from the host's own mailbox, so they come from the host's Gmail or Outlook and show in their Sent folder.
-          The calendar invite still goes out as well.
+          Emails are sent from the host's own mailbox, so they come from the host's Gmail or Outlook and show in their Sent folder.
+          Texts are sent from the CRM's phone number. The calendar invite still goes out as well.
         </p>
       </div>
       {check && !check.round_robin && !check.email_from && (
         <div className="callout warn">The host has no mailbox the CRM can send from (Settings &gt; Mailboxes), so no emails go out.</div>
       )}
-      {check?.email_from && <p className="ed-hint">Sent from {check.email_from}.</p>}
+      {check?.email_from && <p className="ed-hint">Emails are sent from {check.email_from}.</p>}
       {check?.round_robin && <p className="ed-hint">Round robin: each email comes from the mailbox of the person hosting that meeting.</p>}
       <div className="ed-rows">
         <div className="ed-row">
-          <span className="ed-row-label">Confirmation</span>
+          <span className="ed-row-label">Confirmation email</span>
           <div className="ed-row-control">
             <label className="bk-switch">
               <input type="checkbox" checked={v.confirm} disabled={saving} onChange={(e) => setV({ ...v, confirm: e.target.checked })} />
@@ -400,28 +429,26 @@ function EmailsCard({ v, setV, check, saving }: { v: EmailSettings; setV: (v: Em
           </div>
         </div>
         <div className="ed-row">
-          <span className="ed-row-label">Reminders</span>
+          <span className="ed-row-label">Email reminders</span>
           <div className="ed-row-control">
-            <div className="bk-reminders">
-              {v.reminders.map((m) => (
-                <span key={m} className="bk-reminder">
-                  {reminderLabel(m)}
-                  <button type="button" className="bk-reminder-x" aria-label={`Remove the reminder ${reminderLabel(m)}`} disabled={saving}
-                    onClick={() => setV({ ...v, reminders: v.reminders.filter((x) => x !== m) })}><Trash2 size={12} /></button>
-                </span>
-              ))}
-              {v.reminders.length === 0 && <span className="ed-hint">No reminders.</span>}
-            </div>
-            {v.reminders.length < 3 && left.length > 0 && (
-              <Select aria-label="Add a reminder" value="" disabled={saving} face={<><Plus size={12} /> Add a reminder</>}
-                options={left.map((m) => ({ value: String(m), label: reminderLabel(m) }))}
-                onChange={(x) => x && setV({ ...v, reminders: [...v.reminders, Number(x)].sort((a, b) => b - a) })} />
-            )}
+            <ReminderTimes what="email" value={v.reminders} disabled={saving} onChange={(reminders) => setV({ ...v, reminders })} />
             <p className="ed-hint">Up to 3. A reminder whose time has already passed when someone books is not sent.</p>
           </div>
         </div>
         <div className="ed-row">
-          <label className="ed-row-label" htmlFor="bk-email-note">Note</label>
+          <span className="ed-row-label">Text reminders</span>
+          <div className="ed-row-control">
+            {/* ones already set can always be removed */}
+            <ReminderTimes what="text" value={v.texts} disabled={saving} canAdd={!!check && !check.text_problem && !check.text_setup} onChange={(texts) => setV({ ...v, texts })} />
+            {check?.text_setup && <div className="callout warn">{check.text_setup}</div>}
+            {check?.text_problem && <div className="callout warn">{check.text_problem}</div>}
+            <p className="ed-hint">
+              Up to 3, to US and Canada numbers only. One of the forms must require the contact's phone number and agreeing to texts.
+            </p>
+          </div>
+        </div>
+        <div className="ed-row">
+          <label className="ed-row-label" htmlFor="bk-email-note">Email note</label>
           <div className="ed-row-control">
             <textarea id="bk-email-note" rows={3} maxLength={2000} value={v.note} disabled={saving}
               placeholder="Anything they should know or bring, added to every email" onChange={(e) => setV({ ...v, note: e.target.value })} />
@@ -563,9 +590,15 @@ export function BookingPageEditor({ record, onSaved }: { record: CrmRecord; onSa
   const [saving, setSaving] = useState(false);
   const zoneList = useMemo(zones, []);
 
+  const checkRun = useRef(0);
   const loadCheck = useCallback(() => {
-    api<Check>('GET', `/v1/objects/booking_pages/${record.id}/check`).then(setCheck).catch((e) => setError((e as Error).message));
-  }, [record.id]);
+    // with the forms picked here, saved or not, so the text reminders follow them; only the newest answer counts
+    const run = ++checkRun.current;
+    const q = new URLSearchParams({ form_before_id: formIds.before, form_after_id: formIds.after });
+    api<Check>('GET', `/v1/objects/booking_pages/${record.id}/check?${q}`)
+      .then((c) => { if (run === checkRun.current) setCheck(c); })
+      .catch((e) => { if (run === checkRun.current) setError((e as Error).message); });
+  }, [record.id, formIds.before, formIds.after]);
 
   useEffect(() => {
     api<{ results: CrmRecord[] }>('GET', '/v1/objects/forms?limit=200&properties=name,status')
@@ -636,7 +669,7 @@ export function BookingPageEditor({ record, onSaved }: { record: CrmRecord; onSa
       out.duration_options = lengths.lengths.length > 1 ? JSON.stringify(lengths.lengths) : null;
     }
     if (formsDirty) Object.assign(out, { form_before_id: formIds.before || null, form_after_id: formIds.after || null });
-    if (emailsDirty) out.email_settings = JSON.stringify({ confirm: emails.confirm, reminders: emails.reminders, note: emails.note.trim() || null });
+    if (emailsDirty) out.email_settings = JSON.stringify({ confirm: emails.confirm, reminders: emails.reminders, text_reminders: emails.texts, note: emails.note.trim() || null });
     if (rotationDirty) out.rotation_id = rotationId || null;
     if (coHostsDirty) {
       const picked = coHosts.map((c) => c.id);
@@ -761,7 +794,7 @@ export function BookingPageEditor({ record, onSaved }: { record: CrmRecord; onSa
         </div>
       </section>
 
-      <EmailsCard v={emails} setV={setEmails} check={check} saving={saving} />
+      <RemindersCard v={emails} setV={setEmails} check={check} saving={saving} />
 
       <CoHostsCard value={coHosts} onChange={setCoHosts} users={users} host={first(record.properties.host)} saving={saving} noCalendar={noCalendar} />
 

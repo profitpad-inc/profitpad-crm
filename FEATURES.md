@@ -101,7 +101,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Big GIFs are made smaller before they are sent, so carriers do not ruin them
 - Texts of one to three emojis show big, without a bubble
 - Pictures in texts open full screen out of their bubble, with zoom, and close with a swipe
-- A sent text moves out of the message box into the conversation, and a new one pops in
+- A sent text moves out of the message box into the conversation (scrolled to its end first), and a new one pops in
 - The SMS tab opens at the newest text, or where you were when you come back within three minutes, with a button to go to the end
 - Emoji button on computers, with a search and the ones used lately
 - Incoming HEIC and WebP pictures show as JPEG, and incoming GIFs keep playing
@@ -114,6 +114,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Meetings booker: public booking pages with several meeting lengths, buffers, notice and daily limits, before and after questions
 - Google Calendar and Microsoft 365 calendar connections, with Meet, Teams and Zoom links
 - Cancel and reschedule links for booked meetings
+- Reminders to the visitor: up to three emails from the host's mailbox and up to three texts before the meeting. Text reminders need a form that requires the phone number and agreeing to texts
 - Booking pages embeddable on other websites
 - Meetings with contacts logged automatically from everyone's calendar
 - Meeting recordings and transcripts from Zoom, Meet and Teams

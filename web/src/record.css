@@ -1190,6 +1190,8 @@ span.email-card-from { cursor: auto; }
 .activity-html-box > iframe { display: block; width: 100%; border: 0; }
 /* a message on its email's screen: straight on the tile */
 .activity-html.blend { background: transparent; border-radius: 0; padding-bottom: 0; }
+/* also in dark mode, like the page in it (HtmlBody): else it flashes white as it opens */
+iframe.activity-html.blend, .activity-html-box.blend > iframe { color-scheme: light; }
 .activity-html-box > .email-quote-toggle { margin: 0 0 0 16px; border-color: #dadce0; background: #f1f3f4; color: #5f6368; }
 .activity-html-box > .email-quote-toggle:hover, .activity-html-box > .email-quote-toggle[aria-expanded='true'] { border-color: #bdc1c6; background: #e8eaed; color: #202124; }
 .activity-html-box.blend > .email-quote-toggle { margin: 8px 0 0; border-color: var(--border); background: transparent; color: var(--muted-text); }

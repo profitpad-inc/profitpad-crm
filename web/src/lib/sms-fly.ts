@@ -19,6 +19,34 @@ const MS = 420;
 export const flies = () => typeof Element.prototype.animate === 'function' && !document.hidden
   && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
+// To the end of the conversation, before a text is sent from further up. The
+// distance to the end is what shrinks, so older texts loading above, or
+// pictures, do not throw it off. Never takes much longer than its time, also
+// when the tab is hidden halfway.
+export function glideToEnd(box: HTMLElement): Promise<void> {
+  const left = box.scrollHeight - box.scrollTop - box.clientHeight;
+  const ms = Math.min(360, 180 + left * 0.2);
+  return new Promise((resolve) => {
+    const start = performance.now();
+    let frame = 0;
+    const place = (part: number) => { box.scrollTop = box.scrollHeight - box.clientHeight - left * part; };
+    const late = setTimeout(done, ms + 200);
+    function done() {
+      cancelAnimationFrame(frame);
+      clearTimeout(late);
+      place(0);
+      resolve();
+    }
+    function step() {
+      const t = (performance.now() - start) / ms;
+      if (t >= 1) return done();
+      place((1 - t) ** 3);
+      frame = requestAnimationFrame(step);
+    }
+    frame = requestAnimationFrame(step);
+  });
+}
+
 // Before the box is emptied. box: the conversation
 export function launchFrom(thread: Element, box: Element): Launch | null {
   if (!flies()) return null;

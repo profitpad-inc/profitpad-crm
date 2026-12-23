@@ -13,6 +13,7 @@ import type { Principal } from '../auth.js';
 import { getObject } from '../registry.js';
 import { createRecord } from '../records.js';
 import { listSenders } from '../mailbox/senders.js';
+import { cancelBookingTexts } from './booking-texts.js';
 import { buildBookingEmail, type BookingEmailKind, type EmailSettings, type MeetingInfo } from './booking-email-text.js';
 
 export interface QueueTarget {
@@ -89,6 +90,7 @@ export async function queueBookingEmails(
 // cancelled). Only the mailbox sender may change a queued email's status.
 export async function cancelReminders(client: pg.PoolClient, callIds: string[]): Promise<void> {
   if (!callIds.length) return;
+  await cancelBookingTexts(client, callIds);
   const { rows } = await client.query<{ id: string; email_id: string }>(
     `update auth.booking_emails b set status = 'cancelled'
      where b.call_id = any ($1) and b.kind = 'reminder' and b.status = 'queued'

@@ -10,6 +10,7 @@ import { checkPhone } from '../phone.js';
 import { MAX_GUESTS, readGuests } from '../calendar/guests.js';
 import { readEmailSettings, SettingsError, type BookingEmailKind, type EmailSettings } from '../calendar/booking-email-text.js';
 import { cancelReminders, queueBookingEmails } from '../calendar/booking-emails.js';
+import { numberToText, queueBookingTexts, textReminderProblem, textSetupProblem } from '../calendar/booking-texts.js';
 import { wakeMailWorker } from '../mailbox/send.js';
 import { listSenders } from '../mailbox/senders.js';
 import { isAway, pickMember } from '../rotations/pick.js';
@@ -91,7 +92,7 @@ interface BookingPage {
   coHostsUnchecked: string[];
   // round robin: the owner rotation whose members host (instead of host)
   rotationId: string | null;
-  // confirmation, reminders and a note to the visitor
+  // confirmation, reminders (emails and texts) and a note to the visitor
   emails: EmailSettings;
 }
 
@@ -176,14 +177,21 @@ async function loadPage(db: Db, where: 'key' | 'id', value: string): Promise<Boo
   return rows[0] ? pageFromRow(rows[0]) : null;
 }
 
-async function loadForm(db: Db, id: string | null): Promise<BookingForm | null> {
+async function loadForm(db: Db, id: string | null, anyStatus = false): Promise<BookingForm | null> {
   if (!id) return null;
   const { rows } = await db.query(
-    `select pc_0052_id as id, name, html, definition from crm.pc_0052 where pc_0052_id = $1 and record_status = 'active' and status @> '{published}'`,
+    `select pc_0052_id as id, name, html, definition from crm.pc_0052 where pc_0052_id = $1 and record_status = 'active'${anyStatus ? '' : " and status @> '{published}'"}`,
     [id]
   );
   if (!rows[0]) return null;
   return { id: rows[0].id, name: rows[0].name, html: rows[0].html || null, definition: await readDefinition(rows[0].definition ?? '', false) };
+}
+
+// What keeps the page from sending text reminders, when it has any. Forms that
+// are not published count, so a page can be set up before they are.
+async function textProblem(db: Db, page: BookingPage): Promise<string | null> {
+  const forms = [await loadForm(db, page.formBeforeId, true), await loadForm(db, page.formAfterId, true)].filter((f): f is BookingForm => !!f);
+  return textReminderProblem(forms);
 }
 
 const asksContactEmail = (f: BookingForm | null) =>
@@ -233,7 +241,7 @@ async function problems(db: Db, page: BookingPage): Promise<string[]> {
 // a reminder 1 hour before. Anything the create sends wins.
 export const NEW_PAGE_DEFAULTS: Record<string, unknown> = {
   slot_step_minutes: 15, buffer_before_minutes: 0, buffer_after_minutes: 0, min_notice_minutes: 30, max_guests: MAX_GUESTS,
-  email_settings: JSON.stringify({ confirm: true, reminders: [60], note: null })
+  email_settings: JSON.stringify({ confirm: true, reminders: [60], text_reminders: [], note: null })
 };
 
 // Booking page writes: the time zone, the hours and the forms are checked,
@@ -287,6 +295,12 @@ onWrite('booking_pages', async (client, properties, existing) => {
     const { rows } = await client.query('select name from crm.pc_0000 where pc_0000_id = $1', [first(out.host ?? existing.host)]);
     const found = await problems(client, pageFromRow({ ...existing, ...out, host_name: rows[0]?.name ?? null }));
     if (found.length) throw badRequest(`This booking page cannot be published yet. ${found.join(' ')}`, { property: 'status' });
+  }
+  // text reminders need a number and a yes: checked on a published page whenever the reminders or forms change
+  if (first(out.status !== undefined ? out.status : existing?.status) === 'published' && ['status', 'email_settings', 'form_before_id', 'form_after_id'].some((k) => out[k] !== undefined)) {
+    const page = pageFromRow({ ...existing, ...out });
+    const lacks = page.emails.text_reminders.length ? await textProblem(client, page) : null;
+    if (lacks) throw badRequest(lacks, { property: 'email_settings' });
   }
   return out;
 });
@@ -461,11 +475,12 @@ async function chooseRotationHost(
   return { rot, host: pick.member.userId, pick, kept: false, setOwner: !contactOwner || !rot.skipIfOwned };
 }
 
-// Emails to the visitor about their meeting (page settings decide which).
+// Emails and text reminders to the visitor about their meeting (page settings decide which).
+// textNumber: where they agreed to be texted (left out when the meeting moved: the number from the booking).
 // Queued in the caller's transaction; wakeMailWorker() after it commits.
-async function emailVisitor(
+async function tellVisitor(
   client: pg.PoolClient, page: BookingPage,
-  m: { callId: string; host: string; email: string | null; name: string | null; timezone: string | null; manageKey: string | null },
+  m: { callId: string; host: string; email: string | null; name: string | null; timezone: string | null; manageKey: string | null; textNumber?: string | null },
   when: { start: Date; end: Date }, meetingUrl: string | null, kinds: BookingEmailKind[], reason: string | null = null
 ): Promise<void> {
   if (!m.email || !m.host) return;
@@ -476,7 +491,8 @@ async function emailVisitor(
   );
   const { rows: people } = await client.query('select co_hosts from crm.pc_0030 where pc_0030_id = $1', [m.callId]);
   const tz = m.timezone && isTimeZone(m.timezone) ? m.timezone : page.rules?.timezone ?? 'UTC';
-  await queueBookingEmails(client, BOOKING_PRINCIPAL, { callId: m.callId, contactId: rows[0]?.contact_id ?? null, host: m.host, to: m.email }, {
+  const contactId = (rows[0]?.contact_id as string | undefined) ?? null;
+  const info = {
     pageName: page.name ?? 'Meeting',
     // group meetings: "Chris and Ann"
     hostName: await teamName(client, [m.host, ...((people[0]?.co_hosts as string[] | null) ?? [])]),
@@ -489,7 +505,9 @@ async function emailVisitor(
     locationDetails: page.locationDetails,
     manageUrl: m.manageKey ? manageUrl(m.manageKey) : null,
     reason
-  }, page.emails, kinds);
+  };
+  await queueBookingEmails(client, BOOKING_PRINCIPAL, { callId: m.callId, contactId, host: m.host, to: m.email }, info, page.emails, kinds);
+  if (kinds.includes('reminder')) await queueBookingTexts(client, { callId: m.callId, contactId, host: m.host, number: m.textNumber }, info, page.emails);
 }
 
 // After a round robin booking: the contact gets the host as owner (unless it
@@ -908,7 +926,7 @@ export async function bookingRoutes(app: FastifyInstance) {
           ...submissions.map((id) => ({ object: 'form_submissions', id }))
         ]);
         if (choice) await saveRotationPick(client, choice, { pageId: page.id, contact, contactOwner, callId, callName: title });
-        await emailVisitor(client, page, { callId, host, email: attendee.email, name: attendee.name, timezone: visitorZone, manageKey },
+        await tellVisitor(client, page, { callId, host, email: attendee.email, name: attendee.name, timezone: visitorZone, manageKey, textNumber: numberToText(answers) },
           { start, end }, ev.meetingUrl, ['confirmation', 'reminder']);
         return { meetingUrl: ev.meetingUrl };
       });
@@ -1028,7 +1046,7 @@ export async function bookingRoutes(app: FastifyInstance) {
       await cancelReminders(client, [m.id]);
       const page = m.pageId ? await loadPage(client, 'id', m.pageId) : null;
       if (page && m.host) {
-        await emailVisitor(client, page, { callId: m.id, host: m.host, email: m.attendeeEmail, name: m.attendeeName, timezone: m.attendeeTimezone, manageKey: null },
+        await tellVisitor(client, page, { callId: m.id, host: m.host, email: m.attendeeEmail, name: m.attendeeName, timezone: m.attendeeTimezone, manageKey: null },
           { start: m.start, end: m.end }, null, ['cancelled'], reason);
       }
       if (m.zoomId) {
@@ -1091,7 +1109,7 @@ export async function bookingRoutes(app: FastifyInstance) {
         });
         // the visitor hears about the new time; reminders for the old one are taken back
         await cancelReminders(client, [m.id]);
-        await emailVisitor(client, page, {
+        await tellVisitor(client, page, {
           callId: m.id, host: m.host ?? page.host!, email: m.attendeeEmail, name: m.attendeeName, timezone: m.attendeeTimezone, manageKey: req.params.mkey
         }, { start, end }, m.meetingUrl, ['rescheduled', 'reminder']);
         return { meetingUrl: m.meetingUrl };
@@ -1112,12 +1130,20 @@ export async function bookingRoutes(app: FastifyInstance) {
 
   // Staff: whether a booking page can take bookings, and its next open times
   // (record page). Needs read access to the page.
-  app.get<{ Params: { id: string } }>('/v1/objects/booking_pages/:id/check', async (req) => {
+  // form_before_id and form_after_id: the forms picked in the editor but not saved yet, for text_problem.
+  app.get<{ Params: { id: string }; Querystring: { form_before_id?: string; form_after_id?: string } }>('/v1/objects/booking_pages/:id/check', async (req) => {
     const obj = await getObject('booking_pages');
     await assertAccessible(pool, obj, req.principal!, [req.params.id], 'read');
     const page = await loadPage(pool, 'id', req.params.id);
     if (!page) throw notFound('booking page not found');
     const found = await problems(pool, page);
+    // a published page keeps taking bookings when a form changes under it; the visitor then gets no text
+    if (page.status !== 'published' && page.emails.text_reminders.length) {
+      const lacks = await textProblem(pool, page);
+      if (lacks) found.push(lacks);
+    }
+    const picked = (v: string | undefined, saved: string | null) => (v === undefined ? saved : FORM_ID_RE.test(v) ? v : null);
+    const forms = { ...page, formBeforeId: picked(req.query.form_before_id, page.formBeforeId), formAfterId: picked(req.query.form_after_id, page.formAfterId) };
     const conns = page.host ? await hostConnections(pool, page.host) : [];
     let next: string[] = [];
     let slotError: string | null = null;
@@ -1136,7 +1162,10 @@ export async function bookingRoutes(app: FastifyInstance) {
       slot_error: slotError,
       // the mailbox visitor emails go out from (round robin pages: each host's own)
       email_from: page.rotationId ? null : page.host ? (await listSenders(page.host, false)).find((x) => x.kind === 'own')?.mailbox ?? null : null,
-      round_robin: Boolean(page.rotationId)
+      round_robin: Boolean(page.rotationId),
+      // text reminders: what the forms lack, and what the CRM lacks
+      text_problem: await textProblem(pool, forms),
+      text_setup: await textSetupProblem()
     };
   });
 }

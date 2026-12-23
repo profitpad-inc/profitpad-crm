@@ -3490,12 +3490,15 @@ function HtmlBody({ html, email = false, seamless = false }: { html: string; ema
   const blend = seamless && !whole;
   // dark mode: a message with colours of its own is turned dark, like Gmail does (hues and pictures keep theirs)
   const flip = blend && dark && /color|background|<font|<img/i.test(shown);
+  // The frame and its page are both "light" in dark mode too (record.css): a frame
+  // starts out as an empty light page, and a browser paints white behind a page
+  // whose scheme is not its frame's. Its colours are all set here instead.
   const css = blend ? getComputedStyle(document.documentElement) : null;
   const doc = whole
     ? (/<head\b[^>]*>/i.test(shown) ? shown.replace(/<head\b[^>]*>/i, (m) => `${m}<base target="_blank">`) : `<base target="_blank">${shown}`)
     : `<!doctype html><html><head><meta charset="utf-8"><base target="_blank"><style>
     html, body { margin: 0; } body { padding: 14px 16px; font: 14px/1.55 Inter, system-ui, sans-serif; color: #1f2328; background: #fff; overflow-wrap: anywhere; }${css ? `
-    html { color-scheme: ${dark ? 'dark' : 'light'}; } body { padding: 2px 0; font-size: 15px; color: ${flip ? '#1f2328' : css.getPropertyValue('--text')}; background: transparent; } ${flip ? 'body, img, video { filter: invert(1) hue-rotate(180deg); }' : `a { color: ${css.getPropertyValue('--primary')}; }`}` : ''}
+    html { color-scheme: light; } body { padding: 2px 0; font-size: 15px; color: ${flip ? '#1f2328' : css.getPropertyValue('--text')}; background: transparent; } ${flip ? 'body, img, video { filter: invert(1) hue-rotate(180deg); }' : `a { color: ${css.getPropertyValue('--primary')}; }`}` : ''}
     img { max-width: 100%; height: auto; } table { max-width: 100%; } pre { white-space: pre-wrap; }
   </style></head><body>${shown}</body></html>`;
   return (
@@ -3966,7 +3969,7 @@ function ActivityAssociations({ object, id, page, onPageAssociationChanged }: { 
           </nav>
           <div className="activity-associations-list">
             <input type="search" placeholder={only ? `Search ${(objectByName.get(only)?.label_plural ?? only).toLowerCase()}` : 'Search current associations'}
-              value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search associations" autoFocus />
+              value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search associations" />
             {error && <div className="error">{error}</div>}
             {only && results === null && <TableSkeleton rows={3} />}
             {shown.length === 0 || (only && results !== null && shown[0].records.length === 0) ? (

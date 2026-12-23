@@ -4,7 +4,7 @@ import { ArrowUp, ChevronDown, ImagePlus, MessageCircle, Mic, Paperclip, Square,
 import { API_BASE, api, can } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { useLiveStamp } from '../lib/live';
-import { flyIn, launchFrom, popIn, type Launch } from '../lib/sms-fly';
+import { flies, flyIn, glideToEnd, launchFrom, popIn, type Launch } from '../lib/sms-fly';
 import { bigEmoji, EMOJI_RUN } from '../lib/big-emoji';
 import { displayPhone } from '../lib/phone-display';
 import { labelText } from '../lib/multi-values';
@@ -822,24 +822,36 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
   const voice = pictures.length === 1 && pictures[0]!.kind === 'audio' && !text && !preparing ? pictures[0]! : null;
   const canPicture = !blocked && !!page?.can_send_pictures;
 
-  function submit() {
-    if (!ready) return;
+  // on its way to the end, before the text leaves the message box
+  const gliding = useRef(false);
+  async function submit() {
+    if (!ready || gliding.current) return;
     const el = box.current;
+    // now, not after the scroll: a phone opens its keyboard only for a tap
+    input.current?.focus({ preventScroll: true });
+    if (el && flies() && el.scrollHeight - el.scrollTop - el.clientHeight > 2) {
+      gliding.current = true;
+      holding.current = null;
+      await glideToEnd(el);
+      gliding.current = false;
+    }
     launch.current = el?.parentElement ? launchFrom(el.parentElement, el) : null;
     const shown = [...(el?.parentElement?.querySelectorAll<HTMLImageElement>('.sms-pictures li:not(.voice) img') ?? [])];
     pictures.filter((p) => p.kind === 'image').forEach((p, i) => { p.width = shown[i]?.naturalWidth; p.height = shown[i]?.naturalHeight; });
-    setText('');
-    setPictures([]);
+    // what was typed or added during the scroll stays, for the next text
+    const now = drafts.get(contactId) ?? '';
+    setText(now.startsWith(text) ? now.slice(text.length) : '');
+    setPictures(picturesRef.current.filter((p) => !pictures.includes(p)));
     setPictureError(null);
     void send(body, target, pictures);
-    input.current?.focus();
+    input.current?.focus({ preventScroll: true });
   }
 
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key !== 'Enter' || e.defaultPrevented || e.nativeEvent.isComposing) return;
     if (e.shiftKey || (touch && !e.metaKey && !e.ctrlKey)) return;
     e.preventDefault();
-    submit();
+    void submit();
   }
 
   if (!page) {
@@ -1010,7 +1022,7 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
               <button type="button" className="sms-discard" onClick={() => removePicture(voice)} aria-label="Remove the voice note" title="Remove"><X size={18} aria-hidden /></button>
               <div className="sms-input">
                 <VoiceNote key={voice.key} src={voice.url} file={voice.file} label="Voice note" />
-                <button type="button" className="sms-send" autoFocus onClick={submit} disabled={!ready} aria-label="Send voice note" title="Send"><ArrowUp size={17} strokeWidth={2.75} aria-hidden /></button>
+                <button type="button" className="sms-send" autoFocus onClick={() => void submit()} disabled={!ready} aria-label="Send voice note" title="Send"><ArrowUp size={17} strokeWidth={2.75} aria-hidden /></button>
               </div>
             </div>
           ) : <div className="sms-input">
@@ -1038,7 +1050,7 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
               // as in Messages: the microphone until there is something to send
               <button type="button" className="sms-attach" onClick={() => void record()} aria-label="Record a voice note" title="Record a voice note"><Mic size={18} aria-hidden /></button>
             ) : (
-              <button type="button" className="sms-send" onClick={submit} disabled={!ready} aria-label="Send text message" title="Send">
+              <button type="button" className="sms-send" onClick={() => void submit()} disabled={!ready} aria-label="Send text message" title="Send">
                 <ArrowUp size={17} strokeWidth={2.75} aria-hidden />
               </button>
             )}
