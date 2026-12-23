@@ -1,0 +1,18 @@
+/* The emoji box (EmojiPicker.tsx); the parent places it */
+.emoji-picker {
+  display: flex; flex-direction: column; width: 320px; max-width: 100%; height: 320px; overflow: hidden;
+  border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--page-background); box-shadow: 0 8px 28px rgb(0 0 0 / 18%);
+}
+.emoji-picker > input { flex: none; width: auto; margin: 8px; }
+.emoji-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 0 8px 8px; }
+.emoji-list > :is(p, .error) { margin: 8px 4px; }
+/* groups out of view are not drawn: there are 1,900 emojis */
+.emoji-list section { content-visibility: auto; contain-intrinsic-size: auto 700px; }
+.emoji-list h3 { margin: 8px 4px 4px; font-size: 11.5px; font-weight: 600; color: var(--muted-text); }
+.emoji-grid { display: grid; grid-template-columns: repeat(8, 1fr); }
+.emoji-grid button {
+  display: grid; place-items: center; aspect-ratio: 1; min-width: 0; padding: 0; border: 0; border-radius: var(--radius); background: none;
+  font-family: 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', sans-serif; font-size: 21px; line-height: 1;
+}
+@media (hover: hover) { .emoji-grid button:hover { background: var(--surface); } }
+.emoji-grid button:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; }

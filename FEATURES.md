@@ -73,6 +73,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Native Gmail and Outlook (Google Workspace and Microsoft 365) integration
 - Write and send email from record pages as yourself or from shared mailboxes, with aliases, scheduling, attachments and templates
 - Automatic logging of email exchanged with contacts, grouped into threads
+- The Emails tab looks like the Gmail app's inbox: sender avatar (a CRM user's profile photo), sender, subject and one line of text, the time or day, attachment names, the Incoming or Outgoing tag, and a blue dot and bold text until you open an incoming email (each user has their own)
 - Gmail-style threads on the Emails tab: a count after the subject, the email cards oldest to newest with the newest open, older messages folded, a "to ... ⌄" box with From, To, Cc and Date, and quoted replies hidden behind "•••"
 - Email signatures
 - Email templates
@@ -87,6 +88,8 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - GIFs, sent like pictures
 - Voice notes: record up to two minutes on the SMS tab, listen, then send; sound that contacts send plays in the conversation when the browser can
 - Pull the conversation to the left to see when each text was sent
+- Big GIFs are made smaller before they are sent, so carriers do not ruin them
+- Emoji button on computers, with a search and the ones used lately
 - Incoming HEIC and WebP pictures show as JPEG, and incoming GIFs keep playing
 - A contact who replies STOP is opted out and can no longer be texted
 - Automations can send transactional texts

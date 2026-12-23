@@ -642,7 +642,7 @@ function recordPaths(o: ObjectDef): Record<string, Schema> {
     [`${base}/{id}/activities`]: {
       get: {
         tags: [tag], summary: 'Activity stream',
-        description: 'Read scope. The calls, emails, notes, tasks, signing requests and form submissions associated with this record that the caller may read, merged newest first (by start, sent, due or submitted time, else created), a page at a time. Bodies are short plain-text previews (body_cut marks one that was cut); read the activity itself for the whole body. counts has every associated activity of each type, whatever the filters; thread_sizes how many associated emails each thread on this page has.',
+        description: 'Read scope. The calls, emails, notes, tasks, signing requests and form submissions associated with this record that the caller may read, merged newest first (by start, sent, due or submitted time, else created), a page at a time. Bodies are short plain-text previews (body_cut marks one that was cut); read the activity itself for the whole body. counts has every associated activity of each type, whatever the filters; thread_sizes how many associated emails each thread on this page has. An email may also have unread (incoming, and the signed-in user has not opened it), from_user_id (the CRM user who sent it) and attachments (names).',
         operationId: `activities_${o.api_name}`,
         parameters: [
           idParam,
@@ -652,7 +652,7 @@ function recordPaths(o: ObjectDef): Record<string, Schema> {
           { name: 'limit', in: 'query', schema: { type: 'integer', minimum: 1, maximum: 200, default: 25 } },
           { name: 'after', in: 'query', description: 'The previous page\'s next', schema: { type: 'string' } }
         ],
-        responses: { 200: json({ type: 'object', properties: { results: { type: 'array', items: { type: 'object', properties: { object: { type: 'string' }, at: { type: 'string' }, record: { type: 'object' }, body_cut: { type: 'boolean' } } } }, next: { type: 'string', nullable: true }, counts: { type: 'object' }, thread_sizes: { type: 'object' } } }), ...errors }
+        responses: { 200: json({ type: 'object', properties: { results: { type: 'array', items: { type: 'object', properties: { object: { type: 'string' }, at: { type: 'string' }, record: { type: 'object' }, body_cut: { type: 'boolean' }, unread: { type: 'boolean' }, from_user_id: { type: 'string' }, attachments: { type: 'array', items: { type: 'string' } } } } }, next: { type: 'string', nullable: true }, counts: { type: 'object' }, thread_sizes: { type: 'object' } } }), ...errors }
       }
     },
     [`${base}/{id}/associations/{toObject}/{toId}`]: {

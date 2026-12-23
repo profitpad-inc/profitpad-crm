@@ -80,6 +80,18 @@ export async function checkAccount(a: TwilioAccount): Promise<void> {
   }
 }
 
+// What became of a text. Null: Twilio does not have it (any more).
+export async function messageStatus(a: TwilioAccount, sid: string): Promise<{ status: string; errorCode: string; errorMessage: string; at: Date | null } | null> {
+  try {
+    const r = await call(a, 'GET', `/Messages/${encodeURIComponent(sid)}.json`);
+    const at = new Date(String(r.date_updated ?? ''));
+    return { status: String(r.status ?? ''), errorCode: String(r.error_code ?? ''), errorMessage: String(r.error_message ?? ''), at: Number.isNaN(at.getTime()) ? null : at };
+  } catch (err) {
+    if (err instanceof TwilioError && err.status === 404) return null;
+    throw err;
+  }
+}
+
 export async function sendMessage(a: TwilioAccount, m: { to: string; from: string | null; serviceSid: string | null; body: string; mediaUrls?: string[]; statusCallback: string | null }): Promise<{ sid: string; status: string }> {
   const form: Form = { To: m.to };
   if (m.body) form.Body = m.body;

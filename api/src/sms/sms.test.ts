@@ -4,7 +4,7 @@ import { contactNumbers, inboundMedia, mediaOf, movesOn, optOutWord, statusFor }
 import { textMediaType } from '../files.js';
 import { byteRange } from './routes.js';
 import { northAmerican } from './settings.js';
-import { inboundSetup, inboundState, isTwilioMedia, reasonFor, sendMessage, signatureFor, signatureOk, usRegistration, usRegistrationOf } from './twilio.js';
+import { inboundSetup, inboundState, messageStatus, isTwilioMedia, reasonFor, sendMessage, signatureFor, signatureOk, usRegistration, usRegistrationOf } from './twilio.js';
 
 test('the signature matches the example in Twilio\'s own library tests', () => {
   const params = { CallSid: 'CA1234567890ABCDE', Digits: '1234', From: '+12349013030', To: '+18005551212', Caller: '+12349013030' };
@@ -138,4 +138,16 @@ test('one range of an attachment, for players that ask in parts', () => {
   assert.equal(byteRange('bytes=100-', 100), 'bad');
   assert.equal(byteRange('bytes=0-1,5-6', 100), null);
   assert.equal(byteRange(undefined, 100), null);
+});
+
+test('a text\'s status can be asked for, and one Twilio does not have is no error', async (t) => {
+  let status = 200;
+  t.mock.method(globalThis, 'fetch', async () => new Response(JSON.stringify(status === 200
+    ? { status: 'undelivered', error_code: 30003, error_message: null, date_updated: 'Wed, 23 Dec 2026 04:37:14 +0000' } : { code: 20404, message: 'not found' }), { status }));
+  const a = { accountSid: `AC${'0'.repeat(32)}`, authToken: '0'.repeat(32) };
+  assert.deepEqual(await messageStatus(a, 'SM1'), { status: 'undelivered', errorCode: '30003', errorMessage: '', at: new Date('2026-12-23T04:37:14Z') });
+  status = 404;
+  assert.equal(await messageStatus(a, 'SM1'), null);
+  status = 500;
+  await assert.rejects(messageStatus(a, 'SM1'));
 });

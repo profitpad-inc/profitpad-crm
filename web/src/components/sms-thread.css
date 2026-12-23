@@ -77,7 +77,9 @@ span.sms-image.sending { opacity: 0.75; }
 .sms-note { margin: 0; padding: 12px 16px; border-top: 1px solid var(--hairline); font-size: 13px; color: var(--muted-text); text-align: center; }
 .error.sms-note { color: var(--danger); }
 
-.sms-compose { padding: 10px 12px 12px; border-top: 1px solid var(--hairline); }
+.sms-compose { position: relative; padding: 10px 12px 12px; border-top: 1px solid var(--hairline); }
+/* over the conversation, inside the thread (at least 340px tall) */
+.sms-compose > .emoji-picker { position: absolute; z-index: 5; left: 12px; bottom: calc(100% - 4px); height: clamp(220px, calc(100dvh - 380px), 340px); max-width: calc(100% - 24px); }
 .sms-to { display: flex; align-items: center; gap: 8px; margin: 0 4px 8px; font-size: 13px; color: var(--muted-text); }
 .sms-to .select-face { width: auto; min-width: 190px; }
 .sms-input {
@@ -132,16 +134,17 @@ span.sms-image.sending { opacity: 0.75; }
   .sms-send, .sms-attach { width: 30px; height: 30px; }
 }
 
-/* The SMS tab on a phone fills the screen above the bottom bar: the header and
-   the tabs stay put and only the conversation scrolls. The email and the
+/* The SMS tab on a phone fills the screen, without the bottom bar: the header
+   and the tabs stay put and only the conversation scrolls. The email and the
    Call, Email, Note and Task buttons are left out for room. */
 @media (max-width: 767px) {
   .main:has(.sms-tab) { overflow: hidden; }
+  .app.mobile:has(.sms-tab) .bottom-bar { display: none; }
   .record-page:has(.sms-tab) { height: 100%; }
   .record-page:has(.sms-tab) .record-left { flex: none; padding: 12px 16px 0; border-bottom: 0; }
   .record-page:has(.sms-tab) .record-head { margin-bottom: 0; }
   .record-page:has(.sms-tab) :is(.record-quick-actions, .header-email) { display: none; }
-  .record-page:has(.sms-tab) .record-middle { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 8px 16px 12px; }
+  .record-page:has(.sms-tab) .record-middle { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 8px 16px max(12px, env(safe-area-inset-bottom)); }
   .sms-tab { flex: 1; min-height: 0; width: 100%; display: flex; flex-direction: column; }
   .record-page .activity.sms-tab > .tabs-scroll { flex: none; margin-bottom: 10px; }
   .sms-tab > .sms-thread { flex: 1; min-height: 0; height: auto; }
@@ -156,12 +159,16 @@ span.sms-image.sending { opacity: 0.75; }
   .sms-compact .record-page:has(.sms-tab) .record-archived { order: 4; width: 100%; }
   .sms-compact .record-page:has(.sms-tab) :is(.record-avatar, .record-subtitle) { display: none; }
   .sms-compact .record-page:has(.sms-tab) .record-identity h1 { display: block; font-size: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .sms-compact .record-page:has(.sms-tab) .record-middle { padding: 2px 10px 8px; }
+  .sms-compact .record-page:has(.sms-tab) .record-middle { padding: 2px 10px max(8px, env(safe-area-inset-bottom)); }
   .sms-compact .record-page .activity.sms-tab > .tabs-scroll { margin-bottom: 6px; }
   .sms-compact .sms-scroll > .empty-state { padding-block: 12px; }
 
-  /* the keyboard is open: the tabs and the bottom bar make room for the conversation */
+  /* the keyboard is open: no tabs, and only the name, small, above the conversation */
+  .sms-typing .record-page:has(.sms-tab) .record-left { padding: 0 10px; }
+  .sms-typing .record-page:has(.sms-tab) .record-head { padding: 0; border: 0; border-radius: 0; background: none; box-shadow: none; }
+  .sms-typing .record-page:has(.sms-tab) .record-head-bar { display: none; }
+  .sms-typing .record-page:has(.sms-tab) .record-identity h1 { font-size: 13px; line-height: 24px; text-align: center; letter-spacing: 0; }
   .sms-typing .app.mobile { height: var(--sms-room); }
-  .sms-typing :is(.bottom-bar, .sms-tab > .tabs-scroll) { display: none; }
-  .sms-typing .record-page:has(.sms-tab) .record-middle { padding-top: 8px; }
+  .sms-typing .record-page .sms-tab > .tabs-scroll { display: none; }
+  .sms-typing .record-page:has(.sms-tab) .record-middle { padding-block: 0 6px; }
 }

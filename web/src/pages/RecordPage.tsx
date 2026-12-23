@@ -17,6 +17,7 @@ import { PaymentConfirmCard } from '../components/PaymentConfirmCard';
 import { FormBuilder } from '../components/FormBuilder';
 import { SurveyResultsCard, useSurveyResultsShown } from '../components/SurveyResultsCard';
 import { BookingPageEditor } from '../components/BookingPageEditor';
+import { useUserPhotos } from '../components/UserAvatar';
 import { FileCard } from '../components/FileCard';
 import { PageViewsCard, VisitItem, groupVisits, type PageViews, type Visit } from '../components/PageViewsCard';
 import { FilePreviewModal, FileViewer } from '../components/FileViewer';
@@ -91,9 +92,12 @@ const ACTIVITY_OBJECTS = ['calls', 'emails', 'sms_messages', 'notes', 'tasks', '
 const ACTIVITY_TAB_LABELS: Record<string, string> = { sms_messages: 'SMS', signing_requests: 'Signing', form_submissions: 'Forms' };
 // the activity stream's page (GET /v1/objects/:object/:id/activities, api/src/activities.ts)
 const STREAM_PAGE = 25;
+// what the server adds to an email in the stream (api/src/email-reads.ts): not opened yet by
+// this user, the CRM user who sent it, and its attachments' names
+interface EmailExtras { unread?: boolean; from_user_id?: string; attachments?: string[] }
 interface ActivityPageResponse {
   // record.properties.body is a short plain-text preview (body_cut when cut); opening an activity reads it whole
-  results: { object: string; at: string; record: CrmRecord; body_cut?: boolean }[];
+  results: ({ object: string; at: string; record: CrmRecord; body_cut?: boolean } & EmailExtras)[];
   next: string | null;
   counts: Record<string, number>;
   thread_sizes: Record<string, number>;
@@ -1898,7 +1902,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   // only the panels and Changes: no activity tabs (custom views)
   bare?: boolean;
 }) {
-  const { objectByName, toast } = useApp();
+  const { objectByName, toast, me } = useApp();
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const liveStamp = useLiveStamp();
@@ -2018,7 +2022,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   // the time. Quote responses and visits are few and stay here.
   // text: the sentence of a Created entry
   // signing: a signing request event (signingEvents)
-  type StreamItem = { object: string; record: CrmRecord; at: string; quoteResponse: boolean; text?: string; signing?: string };
+  type StreamItem = { object: string; record: CrmRecord; at: string; quoteResponse: boolean; text?: string; signing?: string } & EmailExtras;
   // a contact's SMS tab is the conversation (SmsThread), not a list
   const smsTab = tab === 'sms_messages' && object === 'contacts';
   const isStreamTab = !smsTab && (tab === 'activity' || (ACTIVITY_OBJECTS as readonly string[]).includes(tab));
@@ -2059,7 +2063,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
     if (after) q.set('after', after);
     return api<ActivityPageResponse>('GET', `/v1/objects/${object}/${encodeURIComponent(id)}/activities?${q.toString()}`);
   };
-  const toItems = (r: ActivityPageResponse): StreamItem[] => (serverTypes === 'none' ? [] : r.results.map((x) => ({ object: x.object, record: x.record, at: x.at, quoteResponse: false })));
+  const toItems = (r: ActivityPageResponse): StreamItem[] => (serverTypes === 'none' ? [] : r.results.map((x) => ({ object: x.object, record: x.record, at: x.at, quoteResponse: false, unread: x.unread, from_user_id: x.from_user_id, attachments: x.attachments })));
   useEffect(() => {
     let live = true;
     const same = loaded.current.key === feedKey;
@@ -2239,6 +2243,21 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
       </button>
     </span>
   );
+  // an email is read once it is opened here, alone or in its thread, or on its own page
+  const [readHere, setReadHere] = useState<Set<string>>(new Set());
+  const isUnread = (x: StreamItem) => !!x.unread && !readHere.has(x.record.id);
+  const readNow = items.filter((x) => x.object === 'emails' && isUnread(x)
+    && (`emails-${x.record.id}` === openedKey || (grouped && threadOpen(threadOf(x.record))))).slice(0, 200).map((x) => x.record.id).join(',');
+  useEffect(() => {
+    if (!readNow) return;
+    const ids = readNow.split(',');
+    setReadHere((s) => new Set([...s, ...ids]));
+    api('POST', '/v1/emails/read', { ids }).catch(() => undefined);
+  }, [readNow]);
+  useEffect(() => {
+    if (object === 'emails') api('POST', '/v1/emails/read', { ids: [id] }).catch(() => undefined);
+  }, [object, id]);
+
   // who to suggest in To, Cc and Bcc, and which files to offer as attachments
   // every address of a contact is offered; the primary is the one filled in
   const addressesOf = (r: CrmRecord): Recipient[] => {
@@ -2389,7 +2408,8 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
     onCommentCount: (rid, n) => setCommentCounts((m) => ({ ...m, [`emails-${rid}`]: n }))
   };
 
-  const renderItem = ({ object: o, record: r, at, quoteResponse, text, signing }: StreamItem) => {
+  const renderItem = (item: StreamItem) => {
+    const { object: o, record: r, at, quoteResponse, text, signing } = item;
     const visit = o === 'page_views' ? visitById.get(r.id) : undefined;
     if (visit) return <VisitItem key={visit.id} visit={visit} />;
     if (o === CREATED_EVENT) {
@@ -2476,6 +2496,22 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
     const key = `${o}-${r.id}`;
     const open = openedKey === key;
     const toggle = () => go(open ? searchFor(tab, null) : searchFor(tab, o, r.id));
+    if (o === 'emails' && tab === 'emails' && !open) {
+      const from = fromOf(r);
+      return (
+        <EmailRow key={key} id={`activity-${key}`} avatar={from} userId={item.from_user_id} from={from} subject={title} snippet={body}
+          direction={p.direction} at={at} unread={isUnread(item)} attachments={item.attachments} comments={commentCounts[key] ?? 0} onOpen={toggle}>
+          {!grouped && (threadSizes.get(threadOf(r)) ?? 0) > 1 && (
+            <button type="button" className="email-thread-tag" title="Show the whole thread"
+              onClick={(e) => { e.stopPropagation(); showThread(threadOf(r)); }}>
+              <Mails size={12} strokeWidth={1.75} aria-hidden /> Thread ({threadSizes.get(threadOf(r))})
+            </button>
+          )}
+          {EMAIL_SEND_STATES.includes(String(p.status)) && <EmailSendState emailId={r.id} status={String(p.status)} scheduledAt={p.scheduled_at as string | null} onChanged={changed} />}
+          <EmailTracking p={p} />
+        </EmailRow>
+      );
+    }
     return (
       // collapsed, the whole entry opens it (unless text is being selected); open, only the head closes it
       <div key={key} id={`activity-${key}`} className={`activity-item${open ? ' open' : ''}`}
@@ -2648,13 +2684,18 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
                   : `${objectByName.get(tab)?.label_plural} associated with this ${schema.label_singular.toLowerCase()} show here.`}
             </EmptyState>
           )}
-          {grouped ? byDay(threadGroups, (g) => g.at).map(({ day, rows }) => (
-            <LedgerDay key={day} day={day}>
-              {rows.map((g) => (g.rows.length === 1 && (threadSizes.get(g.thread) ?? 0) <= 1
-                ? renderItem(g.rows[0]!)
-                : <EmailThread key={`thread-${g.thread}`} threadId={g.thread} rows={g.rows} open={threadOpen(g.thread)} onToggle={() => toggleThread(g.thread)} cards={threadCards} />))}
-            </LedgerDay>
-          )) : byDay(items, (x) => x.at).map(({ day, rows }) => (
+          {/* the Emails tab is an inbox like Gmail's: no day headings, each row says its day */}
+          {tab === 'emails' ? items.length > 0 && (
+            <div className="mail-list">
+              {grouped
+                ? threadGroups.map((g) => (g.rows.length === 1 && (threadSizes.get(g.thread) ?? 0) <= 1
+                  ? renderItem(g.rows[0]!)
+                  : <EmailThread key={`thread-${g.thread}`} threadId={g.thread} rows={g.rows.map((x) => ({ ...x, unread: isUnread(x) }))} myId={me?.user?.id ?? null}
+                      comments={g.rows.reduce((n, x) => n + (commentCounts[`emails-${x.record.id}`] ?? 0), 0)}
+                      open={threadOpen(g.thread)} onToggle={() => toggleThread(g.thread)} cards={threadCards} />))
+                : items.map(renderItem)}
+            </div>
+          ) : byDay(items, (x) => x.at).map(({ day, rows }) => (
             <LedgerDay key={day} day={day}>
               {rows.map(renderItem)}
             </LedgerDay>
@@ -2698,6 +2739,70 @@ function EmailDirection({ value }: { value: unknown }) {
     <span className={`email-direction ${d}`} title={d === 'inbound' ? 'Incoming' : 'Outgoing'}>
       <Arrow size={12} strokeWidth={2} aria-hidden /> <span className="email-direction-text">{d === 'inbound' ? 'Incoming' : 'Outgoing'}</span>
     </span>
+  );
+}
+
+// who an email is from, by name when it has one (one logged by hand has no sender)
+const fromOf = (r: CrmRecord) => {
+  const from = parseAddresses(r.properties.from_address)[0];
+  return from ? personLabel(from) : 'Logged email';
+};
+
+// When an email came, like Gmail's list: the time today, the day this year
+// ("Dec 17"), else the whole date ("12/17/25").
+const mailTime = (iso: string) => {
+  const d = localDate(iso);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return timeOf(iso) || 'Today';
+  if (d.getFullYear() === now.getFullYear()) return d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  return d.toLocaleDateString(undefined, { dateStyle: 'short' });
+};
+
+// One closed email or thread on the Emails tab, like a row of the Gmail app's
+// inbox: avatar, then sender, subject and text on a line each, the time and a
+// dot (and bold) while unread, and chips for the attachments. The whole row
+// opens it. children: tags and states under the text.
+function EmailRow({ id, avatar, userId, from, count, subject, snippet, direction, at, unread, attachments = [], comments, onOpen, children }: {
+  id: string; avatar: string; userId?: string; from: ReactNode; count?: number; subject: string; snippet: string; direction: unknown; at: string;
+  unread: boolean; attachments?: string[]; comments: number; onOpen: () => void; children?: ReactNode;
+}) {
+  return (
+    <div id={id} className={`mail-row${unread ? ' unread' : ''}`} onClick={() => { if (!window.getSelection()?.toString()) onOpen(); }}>
+      <EmailAvatar label={avatar} userId={userId} />
+      <div className="mail-row-body">
+        <button type="button" className="mail-row-main" aria-expanded={false} onClick={(e) => { e.stopPropagation(); onOpen(); }}>
+          <span className="mail-row-top">
+            <span className="mail-row-from">{from}</span>
+            {count !== undefined && <span className="mail-row-count" title={`${count} emails in this thread`}>{count}</span>}
+            <span className="mail-row-side">
+              <EmailDirection value={direction} />
+              {at && <time dateTime={at} title={when(at)}>{mailTime(at)}</time>}
+              {unread && <span className="mail-row-dot" role="img" aria-label="Unread" title="Unread" />}
+            </span>
+          </span>
+          <span className="mail-row-subject">{subject}</span>
+          <span className="mail-row-line">
+            <span className="mail-row-snippet">{snippet || 'No body'}</span>
+            {comments > 0 && (
+              <span className="activity-comment-count" title={`${comments} comment${comments === 1 ? '' : 's'}`}>
+                <MessageSquare size={13} strokeWidth={1.75} aria-hidden /> {comments}
+              </span>
+            )}
+            {/* phones: the tag sits here, where Gmail has its star, so the names keep their room */}
+            <span className="mail-row-tag"><EmailDirection value={direction} /></span>
+          </span>
+        </button>
+        {attachments.length > 0 && (
+          <div className="mail-row-files">
+            {attachments.slice(0, 2).map((name, i) => (
+              <span key={i} className="mail-row-file" title={name}><Paperclip size={12} strokeWidth={1.75} aria-hidden /><span>{name}</span></span>
+            ))}
+            {attachments.length > 2 && <span className="mail-row-file" title={attachments.slice(2).join(', ')}>+{attachments.length - 2}</span>}
+          </div>
+        )}
+        <div className="mail-row-extra">{children}</div>
+      </div>
+    </div>
   );
 }
 
@@ -2759,8 +2864,8 @@ interface ThreadCardProps {
   highlightComment: string | null;
   onCommentCount: (id: string, n: number) => void;
 }
-function EmailThread<T extends { record: CrmRecord; at: string }>({ threadId, rows, open, onToggle, cards }: {
-  threadId: string; rows: T[]; open: boolean; onToggle: () => void; cards: ThreadCardProps;
+function EmailThread<T extends { record: CrmRecord; at: string } & EmailExtras>({ threadId, rows, myId, comments, open, onToggle, cards }: {
+  threadId: string; rows: T[]; myId: string | null; comments: number; open: boolean; onToggle: () => void; cards: ThreadCardProps;
 }) {
   const [all, setAll] = useState<{ ignored: boolean; results: ThreadEmail[] } | null>(null);
   useEffect(() => {
@@ -2774,8 +2879,20 @@ function EmailThread<T extends { record: CrmRecord; at: string }>({ threadId, ro
   const latest = rows[0]!;
   const oldest = rows[rows.length - 1]!;
   const subject = stripReplyPrefix(String(oldest.record.properties.subject ?? latest.record.properties.subject ?? '')) || 'Email thread';
-  // who wrote in the thread, oldest first
-  const people = [...new Set([...rows].reverse().map((x) => senderName(x.record.properties.from_address)).filter(Boolean))];
+  // who wrote in the thread, oldest first, like Gmail: "Darrin, me, Darrin" (full name when
+  // it is one person), in bold while something they wrote is unread
+  const writers: { name: string; full: string; unread: boolean }[] = [];
+  for (const x of [...rows].reverse()) {
+    const from = parseAddresses(x.record.properties.from_address)[0];
+    const full = fromOf(x.record);
+    const name = myId && x.from_user_id === myId ? 'me' : from ? shortLabel(from) : full;
+    const last = writers[writers.length - 1];
+    if (last && last.full === full) last.unread ||= !!x.unread;
+    else writers.push({ name, full, unread: !!x.unread });
+  }
+  const named = writers.length > 3 ? [writers[0]!, null, ...writers.slice(-2)] : writers;
+  // the face of the thread: the newest incoming email's sender, else the newest email's
+  const face = rows.find((x) => firstOf(x.record.properties.direction) === 'inbound') ?? rows[0]!;
   const here = new Set(rows.map((x) => x.record.id));
   const elsewhere = (all?.results ?? []).filter((e) => !here.has(e.id));
   const snippet = emailSnippet(latest.record.properties.body);
@@ -2800,50 +2917,57 @@ function EmailThread<T extends { record: CrmRecord; at: string }>({ threadId, ro
   const ordered = [...rows].reverse();
   const folded = !unfolded && ordered.length > 4;
   const shown: (T | 'fold')[] = folded ? [ordered[0]!, 'fold', ...ordered.slice(-2)] : ordered;
+  if (!open) {
+    return (
+      <EmailRow id={`thread-${threadId}`} avatar={fromOf(face.record)} userId={face.from_user_id} count={rows.length} subject={subject} snippet={snippet}
+        from={writers.length === 1 ? writers[0]!.full : named.map((w, i) => (w === null ? ' .. ' : (
+          <Fragment key={i}>{i > 0 && named[i - 1] !== null && ', '}<span className={w.unread ? 'mail-row-new' : undefined}>{w.name}</span></Fragment>
+        )))}
+        direction={latest.record.properties.direction} at={latest.at} unread={rows.some((x) => x.unread)} comments={comments} onOpen={onToggle}
+        attachments={[...new Set(rows.flatMap((x) => x.attachments ?? []))]}>
+        {EMAIL_SEND_STATES.includes(String(latest.record.properties.status)) && <EmailSendState emailId={latest.record.id} status={String(latest.record.properties.status)}
+          scheduledAt={latest.record.properties.scheduled_at as string | null} onChanged={cards.onChanged} />}
+        <EmailTracking p={latest.record.properties} />
+      </EmailRow>
+    );
+  }
   return (
-    <div id={`thread-${threadId}`} className={`activity-item email-thread${open ? ' open' : ''}`}
-      onClick={open ? undefined : () => { if (!window.getSelection()?.toString()) onToggle(); }}>
+    <div id={`thread-${threadId}`} className="activity-item email-thread open">
       <span className="activity-icon"><Mails size={15} strokeWidth={1.75} /></span>
       <div className="activity-body">
         <div className="activity-head">
-          <button className="activity-toggle" aria-expanded={open} onClick={(e) => { e.stopPropagation(); onToggle(); }}>
+          <button className="activity-toggle" aria-expanded onClick={(e) => { e.stopPropagation(); onToggle(); }}>
             <ChevronRight size={14} className="activity-chevron" aria-hidden="true" />
             <strong>{subject}</strong>
             <span className="email-thread-count" title={`${rows.length} emails in this thread`}>{rows.length}</span>
           </button>
-          {!open && <EmailDirection value={latest.record.properties.direction} />}
-          {open && all ? (
+          {all ? (
             <span className="activity-actions push-right"><ThreadIgnoreButton threadId={threadId} ignored={all.ignored} onChange={(ignored) => setAll((a) => (a ? { ...a, ignored } : a))} /></span>
           ) : <span className="push-right" />}
           <time className="ledger-time" dateTime={latest.at}>{timeOf(latest.at)}</time>
         </div>
-        {!open && people.length > 0 && <div className="small muted email-thread-people">{people.slice(0, 4).join(', ')}{people.length > 4 ? ` and ${people.length - 4} more` : ''}</div>}
-        {open ? (
-          <div className="email-thread-items" onClick={(e) => e.stopPropagation()}>
-            {shown.map((x) => (x === 'fold' ? (
-              <button key="fold" type="button" className="email-thread-fold" onClick={() => setUnfolded(true)}>
-                <span>{ordered.length - 3} older messages</span>
-              </button>
-            ) : (
-              <EmailCard key={x.record.id} record={x.record} at={x.at} expanded={expanded.has(x.record.id)} detailsOpen={details.has(x.record.id)}
-                onToggle={() => flip(setExpanded, x.record.id)} onDetails={() => flip(setDetails, x.record.id)} {...cards} />
-            )))}
-            {elsewhere.length > 0 && (
-              <div className="email-thread-elsewhere">
-                <div className="small muted">Also in this thread, associated with other records:</div>
-                {elsewhere.map((e) => (
-                  <Link key={e.id} to={`/objects/emails/${e.id}`} className="email-thread-extra">
-                    <span>{senderName(e.from_address) || 'Email'}</span>
-                    <span className="muted">{e.subject}</span>
-                    <time className="ledger-time" dateTime={e.sent_at ?? e.created_at}>{when(e.sent_at ?? e.created_at)}</time>
-                  </Link>
-                ))}
-              </div>
-            )}
-          </div>
-        ) : (
-          snippet && <div className="activity-text">{snippet.length > 300 ? `${snippet.slice(0, 300)}…` : snippet}</div>
-        )}
+        <div className="email-thread-items" onClick={(e) => e.stopPropagation()}>
+          {shown.map((x) => (x === 'fold' ? (
+            <button key="fold" type="button" className="email-thread-fold" onClick={() => setUnfolded(true)}>
+              <span>{ordered.length - 3} older messages</span>
+            </button>
+          ) : (
+            <EmailCard key={x.record.id} record={x.record} at={x.at} expanded={expanded.has(x.record.id)} detailsOpen={details.has(x.record.id)}
+              onToggle={() => flip(setExpanded, x.record.id)} onDetails={() => flip(setDetails, x.record.id)} {...cards} />
+          )))}
+          {elsewhere.length > 0 && (
+            <div className="email-thread-elsewhere">
+              <div className="small muted">Also in this thread, associated with other records:</div>
+              {elsewhere.map((e) => (
+                <Link key={e.id} to={`/objects/emails/${e.id}`} className="email-thread-extra">
+                  <span>{senderName(e.from_address) || 'Email'}</span>
+                  <span className="muted">{e.subject}</span>
+                  <time className="ledger-time" dateTime={e.sent_at ?? e.created_at}>{when(e.sent_at ?? e.created_at)}</time>
+                </Link>
+              ))}
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );
@@ -2855,8 +2979,12 @@ const cardDate = (iso: string) => {
   return d.toLocaleString(undefined, { month: 'short', day: 'numeric', ...(d.getFullYear() !== new Date().getFullYear() ? { year: 'numeric' } : {}), hour: 'numeric', minute: '2-digit' });
 };
 
-function EmailAvatar({ label }: { label: string }) {
+// The sender's profile photo when they are a CRM user with one, else their letter.
+function EmailAvatar({ label, userId }: { label: string; userId?: string }) {
   const { letter, color } = avatarOf(label);
+  const photo = useUserPhotos()[userId ?? ''];
+  const [failed, setFailed] = useState<string | null>(null);
+  if (photo && failed !== photo) return <span className="email-avatar" aria-hidden><img src={photo} alt="" onError={() => setFailed(photo)} /></span>;
   return <span className="email-avatar" style={{ background: color }} aria-hidden>{letter}</span>;
 }
 

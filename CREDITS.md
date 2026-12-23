@@ -29,6 +29,10 @@ For reviewing the CRM and suggesting changes.
 
 For the conversations about how people aren't going to want to pay for SaaS anymore.
 
+## Emojibase
+
+For the emoji names and search words in the emoji picker (`web/src/lib/emoji-data.json`), from emojibase-data 18 by Miles Johnson, MIT licence.
+
 ## Claude
 
 For building everything 💯

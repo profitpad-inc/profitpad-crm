@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { convertibleKind, loopGif, toJpeg } from './image-convert.js';
+import { convertibleKind, gifInfo, loopGif, shrinkGif, toJpeg } from './image-convert.js';
 
 const heicHead = Buffer.from('\0\0\0\x18ftypheic\0\0\0\0', 'latin1');
 
@@ -44,4 +44,22 @@ test('an animated GIF without a repeat setting repeats; others are left alone', 
   const cut = gif(2).subarray(0, 24);
   assert.equal(loopGif(cut), cut);
   assert.equal(loopGif(Buffer.from('not a gif at all')).toString(), 'not a gif at all');
+});
+
+test('a big GIF is made to fit, as long as before', { skip: !magick && 'ImageMagick is not installed' }, async () => {
+  const gif = execFileSync('magick', ['-size', '300x200', '-delay', '5', '-seed', '1', ...Array.from({ length: 12 }, () => 'plasma:red-blue'), 'gif:-'], { maxBuffer: 2e7 });
+  const was = gifInfo(gif)!;
+  assert.deepEqual([was.width, was.height, was.frames], [300, 200, 12]);
+  const limit = Math.round(gif.length / 3);
+  const small = await shrinkGif(gif, limit);
+  assert.ok(small && small.length <= limit);
+  const is = gifInfo(small)!;
+  assert.ok(is.width >= 80 && Math.abs(is.width / is.height - 1.5) < 0.05, `${is.width}x${is.height}`);
+  assert.ok(Math.abs(is.seconds - was.seconds) < 0.15, `${was.seconds} to ${is.seconds} seconds`);
+  assert.equal(loopGif(small), small, 'it repeats');
+});
+
+test('what is not a whole GIF is not one', async () => {
+  assert.equal(gifInfo(Buffer.from('GIF89a')), null);
+  assert.equal(await shrinkGif(Buffer.from('<svg/>'), 1000), null);
 });

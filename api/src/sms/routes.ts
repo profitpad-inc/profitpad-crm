@@ -1,15 +1,17 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { logEvent } from '../audit.js';
-import { requirePermission, requireRecentSignIn } from '../auth.js';
-import { ApiError, notFound } from '../errors.js';
+import { requireObjectPermission, requirePermission, requireRecentSignIn, requireScope } from '../auth.js';
+import { ApiError, badRequest, notFound } from '../errors.js';
 import { sentMedia } from '../files.js';
-import { loopGif, toJpeg } from '../image-convert.js';
+import { gifInfo, loopGif, shrinkGif, toJpeg } from '../image-convert.js';
+import { getObject } from '../registry.js';
 import { requireVendor } from '../strict-mode.js';
 import { contactThread, isConverted, handleInbound, handleStatus, MAX_MEDIA_BYTES, messageMedia, sendText } from './send.js';
 import { accountOf, connectNumber, INBOUND_PATH, loadSmsSettings, saveSmsSettings, settingsOutWithStatus, smsBaseUrl, STATUS_PATH } from './settings.js';
 import { fetchMedia, signatureOk } from './twilio.js';
 
 // Texting contacts (docs/sms.md):
+//   a GIF made to fit    POST /v1/sms/gif
 //   the SMS tab          GET/POST /v1/contacts/:id/sms, GET /v1/sms/messages/:id/media/:index
 //   Settings             GET/PUT /v1/sms/settings, POST /v1/sms/settings/webhook
 //   Twilio's calls       POST /v1/twilio/inbound, /v1/twilio/status (signed, no session)
@@ -40,7 +42,26 @@ async function signedParams(req: FastifyRequest): Promise<Record<string, string>
   return params;
 }
 
+// Carriers squash a picture message over about 600 KB themselves, a GIF down
+// to a stamp, so it is made smaller here first, with more care.
+const GIF_BYTES = 590_000;
+const GIF_MAX_UPLOAD = 20 * 1024 * 1024;
+
 export async function smsRoutes(app: FastifyInstance) {
+  app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer', bodyLimit: GIF_MAX_UPLOAD }, (_req, body, done) => done(null, body));
+
+  // Takes a GIF and gives back one small enough to text. Nothing is kept: the
+  // SMS tab shows the result and uploads it as any picture.
+  app.post<{ Body: unknown }>('/v1/sms/gif', { bodyLimit: GIF_MAX_UPLOAD }, async (req, reply) => {
+    const p = req.principal!;
+    requireScope(p, 'write');
+    requireObjectPermission(p, await getObject('sms_messages'), 'create');
+    if (!Buffer.isBuffer(req.body) || !gifInfo(req.body)) throw badRequest('Send a GIF as application/octet-stream.');
+    const small = req.body.length <= GIF_BYTES ? req.body : await shrinkGif(req.body, GIF_BYTES);
+    if (!small) throw new ApiError(422, 'This GIF could not be made smaller. Try a shorter one.', 'gif_too_big');
+    return reply.header('content-type', 'image/gif').header('content-security-policy', "default-src 'none'; sandbox").header('cache-control', 'no-store').send(small);
+  });
+
   app.get<{ Params: { id: string }; Querystring: { limit?: string; before?: string } }>('/v1/contacts/:id/sms', async (req) =>
     contactThread(req.principal!, req.params.id, { limit: req.query.limit ? Number(req.query.limit) : undefined, before: req.query.before || undefined }));
 

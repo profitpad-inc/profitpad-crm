@@ -1,3 +1,4 @@
+import { API_BASE } from './api';
 import { uploadFile } from './files';
 
 // Pictures and voice notes (voice-note.ts) to send by text. Twilio takes JPEG, PNG and GIF, ten and 5 MB in
@@ -26,8 +27,27 @@ const nameFor = (file: File, ext: string) => {
   return `${base || 'picture'}.${ext}`;
 };
 
+// Carriers squash a bigger GIF to a stamp; the server makes it fit with more
+// care (api/src/image-convert.ts). When it cannot, the GIF goes as it is.
+const GIF_BYTES = 590_000;
+const GIF_MAX_UPLOAD = 20 * 1024 * 1024;
+async function fitGif(file: File): Promise<Blob> {
+  if (file.size <= GIF_BYTES) return file;
+  if (file.size > GIF_MAX_UPLOAD) throw new Error(`${file.name || 'This GIF'} is too big: a GIF can be up to 20 MB.`);
+  let why = 'This GIF could not be made smaller. Try a shorter one.';
+  try {
+    const res = await fetch(`${API_BASE}/v1/sms/gif`, { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/octet-stream' }, body: file });
+    if (res.ok) return await res.blob();
+    why = ((await res.json().catch(() => null)) as { message?: string } | null)?.message ?? why;
+  } catch {
+    // no answer: as it is, below
+  }
+  if (file.size > MAX_PICTURE_BYTES) throw new Error(why);
+  return file;
+}
+
 async function shrink(file: File): Promise<File> {
-  if (file.type === 'image/gif') return new File([file], nameFor(file, 'gif'), { type: 'image/gif' });
+  if (file.type === 'image/gif') return new File([await fitGif(file)], nameFor(file, 'gif'), { type: 'image/gif' });
   let bitmap: ImageBitmap;
   try {
     bitmap = await createImageBitmap(file);

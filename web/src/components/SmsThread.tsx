@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowUp, ImagePlus, MessageCircle, Mic, Paperclip, Square, X } from 'lucide-react';
+import { ArrowUp, ImagePlus, MessageCircle, Mic, Paperclip, Square, X, Smile } from 'lucide-react';
 import { API_BASE, api, can } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { useLiveStamp } from '../lib/live';
@@ -12,6 +12,7 @@ import { dropPicture, MAX_PICTURE_BYTES, MAX_PICTURES, preparePicture, sizeOf, u
 import { canRecord, MAX_SECONDS, startRecording, type Recording } from '../lib/voice-note';
 import { useMediaQuery } from '../lib/use-mobile';
 import { Loading } from './Loading';
+import { EmojiPicker } from './EmojiPicker';
 import { Select } from './Select';
 import { EmptyState } from './settings';
 import './sms-thread.css';
@@ -232,7 +233,8 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
 
   // On a phone the tab fills the screen and only the conversation scrolls
   // (sms-thread.css). Small screens, and any phone while its keyboard is open,
-  // get a one-line header; with the keyboard open the page is only as tall as
+  // get a one-line header; with the keyboard open that is only the name, there
+  // are no tabs, and the page is only as tall as
   // what is left above it, so the message box stays in sight.
   const small = useMediaQuery('(max-width: 359px), (max-width: 767px) and (max-height: 600px)');
   const phone = useMediaQuery('(max-width: 767px)');
@@ -240,8 +242,19 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
     if (!phone) return;
     const root = document.documentElement;
     const vv = window.visualViewport;
+    // The keyboard is open when a box here has focus and the screen is much
+    // shorter than its tallest at this width. Compared with that, not with the
+    // window's height: some browsers shrink the window for the keyboard too.
+    let width = window.innerWidth;
+    let tallest = Math.max(window.innerHeight, vv?.height ?? 0);
     const fit = () => {
-      const typing = !!vv && vv.scale < 1.05 && window.innerHeight - vv.height > 120 && document.activeElement === input.current;
+      if (window.innerWidth !== width) { // turned on its side
+        width = window.innerWidth;
+        tallest = 0;
+      }
+      tallest = Math.max(tallest, window.innerHeight, vv?.height ?? 0);
+      const at = document.activeElement;
+      const typing = !!vv && vv.scale < 1.05 && tallest - vv.height > 120 && !!at?.matches('.sms-thread :is(textarea, input)');
       root.classList.toggle('sms-typing', typing);
       root.classList.toggle('sms-compact', small || typing);
       if (!typing) return;
@@ -485,6 +498,27 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
     else setPictureError('Only pictures and GIFs can be dropped here.');
   }
 
+  const [emojis, setEmojis] = useState(false);
+  // where the emoji went in, to put the cursor after it once it is drawn
+  const caret = useRef<number | null>(null);
+  function addEmoji(emoji: string, keepOpen: boolean) {
+    const el = input.current;
+    const from = el?.selectionStart ?? text.length;
+    const till = el?.selectionEnd ?? from;
+    setText(text.slice(0, from) + emoji + text.slice(till));
+    caret.current = from + emoji.length;
+    if (!keepOpen) closeEmojis();
+  }
+  function closeEmojis() {
+    setEmojis(false);
+    input.current?.focus();
+  }
+  useLayoutEffect(() => {
+    if (caret.current === null) return;
+    input.current?.setSelectionRange(caret.current, caret.current);
+    caret.current = null;
+  }, [text]);
+
   async function send(body: string, number: string, pics: TextPicture[] = []) {
     const item: Pending = { key: ++keys.current, body, pictures: pics, to: number, at: new Date().toISOString(), error: null, known: new Set(current.current.messages.map((m) => m.id)) };
     atBottom.current = true;
@@ -627,6 +661,7 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
       {error && <div className="error sms-note">{error}</div>}
       {why ? <div className="sms-note" role="note">{why}</div> : (
         <div className="sms-compose">
+          {emojis && !touch && !recording && <EmojiPicker onPick={addEmoji} onClose={closeEmojis} />}
           {usable.length > 1 && (
             <div className="sms-to">
               <span id="sms-to-label">To</span>
@@ -666,6 +701,12 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
                   <ImagePlus size={18} aria-hidden />
                 </button>
               </>
+            )}
+            {/* a phone's keyboard has its own */}
+            {!touch && (
+              <button type="button" className="sms-attach" data-emoji-button onClick={() => (emojis ? closeEmojis() : setEmojis(true))} aria-label="Add an emoji" aria-haspopup="dialog" aria-expanded={emojis} title="Add an emoji">
+                <Smile size={18} aria-hidden />
+              </button>
             )}
             <TextArea ref={input} grow rows={1} placeholder="Text message" aria-label={`Text message to ${first}`} aria-describedby={body.length >= COUNT_FROM ? 'sms-count' : undefined}
               aria-invalid={tooLong || undefined} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKeyDown} onPaste={onPaste} />

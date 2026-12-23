@@ -173,6 +173,8 @@ export async function messageMedia(p: Principal, id: string, index: number): Pro
   return mediaOf(rows[0]?.media)[index] ?? null;
 }
 
+export const UNSURE_IF_SENT = 'Twilio did not answer in time, so this text may or may not have gone out. Check before sending it again.';
+
 // ---- sending --------------------------------------------------------------------------
 
 // Texts one contact. The record is saved before Twilio is called, so nothing
@@ -240,7 +242,7 @@ export async function sendText(input: { principal: Principal; contactId: string;
   } catch (err) {
     status = 'failed';
     error = err instanceof TwilioError && err.status === 0
-      ? 'Twilio did not answer in time, so this text may or may not have gone out. Check before sending it again.'
+      ? UNSURE_IF_SENT
       : (err as Error).message;
   }
   await withTx({ actor: 'system:sms', source: 'sms' }, async (c) => {
@@ -277,7 +279,8 @@ export function movesOn(from: string, to: string, hasSid: boolean): boolean {
   return (rank[to] ?? -1) > (rank[from] ?? 3);
 }
 
-export async function handleStatus(params: Record<string, string>, messageId: string | null): Promise<boolean> {
+// at: when it happened, when that was not just now (status-check.ts)
+export async function handleStatus(params: Record<string, string>, messageId: string | null, at: Date | null = null): Promise<boolean> {
   const status = statusFor(params.MessageStatus ?? params.SmsStatus);
   const sid = params.MessageSid ?? params.SmsSid;
   if (!status || !sid) return false;
@@ -293,9 +296,9 @@ export async function handleStatus(params: Record<string, string>, messageId: st
     const on = movesOn(m.status, status, !!m.twilio_sid);
     await c.query(
       `update crm.pc_0069 set twilio_sid = $2, status = case when $3 then $4::text[] else status end,
-         delivered_at = case when $3 and $4::text[] = '{delivered}' then now() else delivered_at end,
+         delivered_at = case when $3 and $4::text[] = '{delivered}' then coalesce($6::timestamptz, now()) else delivered_at end,
          error = case when $3 then $5 else error end where pc_0069_id = $1`,
-      [m.id, sid, on, [status], status === 'failed' ? reasonFor(params.ErrorCode, params.ErrorMessage) : null]
+      [m.id, sid, on, [status], status === 'failed' ? reasonFor(params.ErrorCode, params.ErrorMessage) : null, at]
     );
     if (on) await notifyContacts(c, await contactsOf(c, m.id), 'system:sms');
     return on;

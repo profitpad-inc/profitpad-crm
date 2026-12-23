@@ -5,6 +5,7 @@ import { getObject, type ObjectDef } from './registry.js';
 import { selectList, serialize, visibleProperties, type RecordOut } from './records.js';
 // calls and notes get a readable name on create (registers write hooks)
 import './activity-names.js';
+import { emailExtras, type EmailExtras } from './email-reads.js';
 
 // A record's activity stream, a page at a time: the calls, emails, texts, notes,
 // tasks, signing requests and form submissions associated with it, merged newest first (the record
@@ -82,7 +83,8 @@ export interface ActivityQuery {
   limit?: number;
 }
 
-export interface ActivityItem {
+// (emails also say whether the caller has read them, who sent them and what is attached)
+export interface ActivityItem extends EmailExtras {
   object: string;
   at: string;
   record: RecordOut;
@@ -208,6 +210,9 @@ export async function listActivities(obj: ObjectDef, id: string, principal: Prin
     }
     return item;
   });
+  const extras = await emailExtras(principal, results.filter((r) => r.object === 'emails')
+    .map((r) => ({ id: r.record.id, from: r.record.properties.from_address })));
+  for (const r of results) if (r.object === 'emails') Object.assign(r, extras.get(r.record.id));
   const last = page[page.length - 1];
   const next = merged.length > limit && last
     ? encodeCursor({ at: last.at, object: last.obj.object_type_id, id: String(last.row[last.obj.id_column]) })
