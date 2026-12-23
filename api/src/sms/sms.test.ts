@@ -157,7 +157,9 @@ test('kinds browsers do not show or play are converted', () => {
   assert.equal(convertedType('audio/AMR-WB'), 'audio/mpeg');
   assert.equal(convertedType('audio/3gpp'), 'audio/mpeg');
   assert.equal(convertedType('image/heic'), 'image/jpeg');
-  for (const t of ['audio/mpeg', 'audio/mp4', 'image/gif', 'video/3gpp', 'text/vcard']) assert.equal(convertedType(t), null, t);
+  assert.equal(convertedType('video/3gpp'), 'video/mp4');
+  assert.equal(convertedType('video/quicktime'), 'video/mp4');
+  for (const t of ['audio/mpeg', 'audio/mp4', 'image/gif', 'video/mp4', 'text/vcard']) assert.equal(convertedType(t), null, t);
 });
 
 test('a past text needs an end, a time that has passed and something said', () => {

@@ -108,6 +108,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - A sent text moves out of the message box into the conversation (scrolled to its end first), and a new one pops in
 - The SMS tab opens at the newest text, or where you were when you come back within three minutes, with a button to go to the end
 - Emoji button on computers, with a search and the ones used lately
+- Videos contacts send play in the conversation
 - Incoming HEIC and WebP pictures show as JPEG, and incoming GIFs keep playing
 - A contact who replies STOP is opted out and can no longer be texted
 - Automations can send transactional texts

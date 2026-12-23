@@ -50,11 +50,12 @@ export function mediaOf(raw: unknown): StoredMedia[] {
   }
 }
 
-// Pictures that came in as HEIC or WebP are shown as JPEG, and a phone's
-// voice notes play as MP3 (routes.ts). Null: shown as it came
-export function convertedType(type: string): 'image/jpeg' | 'audio/mpeg' | null {
+// Pictures that came in as HEIC or WebP are shown as JPEG, a phone's voice
+// notes play as MP3 and its videos as MP4 (routes.ts). Null: shown as it came
+export function convertedType(type: string): 'image/jpeg' | 'audio/mpeg' | 'video/mp4' | null {
   const t = type.trim().toLowerCase();
   if (/^image\/(hei[cf](-sequence)?|webp)$/.test(t)) return 'image/jpeg';
+  if (/^video\/(3gpp2?|quicktime)$/.test(t)) return 'video/mp4';
   return /^audio\/(x-)?(amr(-[nw]b)?|3gpp2?)$/.test(t) ? 'audio/mpeg' : null;
 }
 

@@ -155,6 +155,15 @@ export function Media({ message, onLoad, mine, sending }: { message: { id: strin
         if (audio) {
           return <VoiceNote key={m.index} className={`sms-bubble${sending ? ' sending' : ''}`} src={url} file={own?.file} label="Voice note" onError={() => setBroken((s) => new Set(s).add(m.index))} />;
         }
+        // the API gives a phone's 3GPP and QuickTime videos as MP4
+        const video = /^video\//i.test(m.content_type) && !broken.has(m.index);
+        if (video) {
+          return (
+            // from just after its start: an iPhone shows no first frame otherwise
+            <video key={m.index} className="sms-video" src={`${url}#t=0.001`} controls playsInline preload="metadata" aria-label="Video in this text"
+              onLoadedMetadata={onLoad} onError={() => setBroken((s) => new Set(s).add(m.index))} />
+          );
+        }
         const image = /^image\/(jpe?g|png|gif|webp)$/i.test(m.content_type) && !broken.has(m.index);
         return image ? (
           <a key={m.index} className={`sms-image${sending ? ' sending' : ''}`} href={link ?? url} target="_blank" rel="noopener noreferrer" aria-haspopup="dialog" onClick={(e) => {

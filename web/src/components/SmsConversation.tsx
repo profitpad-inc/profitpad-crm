@@ -13,6 +13,7 @@ const text = (v: unknown) => (typeof v === 'string' ? v : '');
 // the kinds the API hands out as another one (convertedType in api/src/sms/send.ts)
 function shownType(type: string): string {
   if (/^image\/(hei[cf](-sequence)?|webp)$/i.test(type)) return 'image/jpeg';
+  if (/^video\/(3gpp2?|quicktime)$/i.test(type)) return 'video/mp4';
   return /^audio\/(x-)?(amr(-[nw]b)?|3gpp2?)$/i.test(type) ? 'audio/mpeg' : type;
 }
 function mediaOf(v: unknown): { index: number; content_type: string }[] {
@@ -37,10 +38,10 @@ export function SmsConversation({ texts, contactName, timeOf, onOpen, onOpenStar
   const shown = texts.slice(0, SHOWN).reverse();
   const more = texts.length - shown.length;
   const lastOut = [...shown].reverse().find((t) => firstOf(t.record.properties.direction) === 'outbound')?.record.id;
-  // playing a voice note, opening a picture or a link is not opening the tab
+  // playing a voice note or a video, opening a picture or a link is not opening the tab
   const open = (id: string) => (e: MouseEvent) => {
     e.stopPropagation(); // the whole entry opens the tab too
-    if (!(e.target as Element).closest('a, button, .voice-note') && !window.getSelection()?.toString()) onOpen(id);
+    if (!(e.target as Element).closest('a, button, video, .voice-note') && !window.getSelection()?.toString()) onOpen(id);
   };
   return (
     <div className="sms-conversation">

@@ -4,6 +4,7 @@ import { requireObjectPermission, requirePermission, requireRecentSignIn, requir
 import { ApiError, badRequest, notFound } from '../errors.js';
 import { sentMedia } from '../files.js';
 import { toMp3 } from '../audio-convert.js';
+import { toMp4 } from '../video-convert.js';
 import { gifInfo, loopGif, shrinkGif, toJpeg } from '../image-convert.js';
 import { getObject } from '../registry.js';
 import { requireVendor } from '../strict-mode.js';
@@ -24,9 +25,9 @@ import { fetchMedia, signatureOk } from './twilio.js';
 
 const EMPTY_TWIML = '<?xml version="1.0" encoding="UTF-8"?><Response></Response>';
 // what opens in the browser; the rest downloads
-const INLINE = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/ogg', 'audio/webm', 'audio/aac', 'audio/3gpp']);
+const INLINE = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/ogg', 'audio/webm', 'audio/aac', 'audio/3gpp', 'video/mp4', 'video/webm']);
 
-// One range of a file ("bytes=0-1"): Safari plays sound only from a server
+// One range of a file ("bytes=0-1"): Safari plays sound and video only from a server
 // that answers these. Null: send it whole. 'bad': past its end.
 export function byteRange(header: unknown, size: number): { start: number; end: number } | 'bad' | null {
   const m = typeof header === 'string' ? /^bytes=(\d*)-(\d*)$/.exec(header.trim()) : null;
@@ -37,13 +38,32 @@ export function byteRange(header: unknown, size: number): { start: number; end: 
   return end < start ? null : { start, end };
 }
 
-// Players ask for one voice note in several parts: the last few converted
-// ones are kept, by text and place in it. Only read after the access check.
-const voices = new Map<string, Buffer>();
-function keepVoice(key: string, mp3: Buffer) {
-  if (mp3.length > 3_000_000) return;
-  voices.set(key, mp3);
-  if (voices.size > 20) voices.delete(voices.keys().next().value!);
+// Players ask for one voice note or video in several parts, often at once: the
+// last few converted ones are kept, by text and place in it, and a part asked
+// for meanwhile waits for the same conversion. Only read after the access check.
+const KEEP_BYTES = 80 * 1024 * 1024;
+interface Played { bytes: Buffer; type: string }
+const played = new Map<string, Played>();
+const converting = new Map<string, Promise<Played>>();
+function playable(key: string, make: () => Promise<Played & { keep: boolean }>): Promise<Played> {
+  const ready = played.get(key);
+  if (ready) return Promise.resolve(ready);
+  const busy = converting.get(key);
+  if (busy) return busy;
+  const job = make().then(({ keep, ...made }) => {
+    if (keep) {
+      played.set(key, made);
+      let size = [...played.values()].reduce((n, x) => n + x.bytes.length, 0);
+      for (const [k, x] of played) {
+        if (played.size <= 20 && size <= KEEP_BYTES) break;
+        played.delete(k);
+        size -= x.bytes.length;
+      }
+    }
+    return made;
+  }).finally(() => converting.delete(key));
+  converting.set(key, job);
+  return job;
 }
 
 // The form fields of a call Twilio signed, or a 403.
@@ -115,15 +135,20 @@ export async function smsRoutes(app: FastifyInstance) {
       if (account) {
         await requireVendor('twilio');
         const want = convertedType(type);
-        const key = `${req.params.id}/${req.params.index}`;
-        const ready = want === 'audio/mpeg' ? voices.get(key) : undefined;
-        bytes = ready ?? await fetchMedia(account, media.url);
-        const made = ready ?? (want === 'image/jpeg' ? await toJpeg(bytes) : want ? await toMp3(bytes) : null);
-        if (want && made) {
-          bytes = made;
-          type = want;
-          if (want === 'audio/mpeg' && !ready) keepVoice(key, made);
-        } else if (type === 'image/gif') bytes = loopGif(bytes);
+        if (want === 'audio/mpeg' || want === 'video/mp4') {
+          ({ bytes, type } = await playable(`${req.params.id}/${req.params.index}`, async () => {
+            const original = await fetchMedia(account, media.url);
+            const made = want === 'video/mp4' ? await toMp4(original) : await toMp3(original);
+            return made ? { bytes: made, type: want, keep: true } : { bytes: original, type: media.content_type, keep: false };
+          }));
+        } else {
+          bytes = await fetchMedia(account, media.url);
+          const made = want ? await toJpeg(bytes) : null;
+          if (want && made) {
+            bytes = made;
+            type = want;
+          } else if (type === 'image/gif') bytes = loopGif(bytes);
+        }
       }
     }
     if (!bytes) throw notFound('This attachment was not found.');

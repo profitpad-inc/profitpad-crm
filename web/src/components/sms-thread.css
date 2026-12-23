@@ -122,6 +122,7 @@
 .sms-image { display: block; max-width: min(75%, 320px); margin-bottom: 2px; }
 /* carriers shrink pictures, a GIF to the size of a stamp: small ones are drawn larger */
 .sms-image img { display: block; min-width: 220px; max-width: 100%; max-height: 320px; object-fit: cover; border-radius: 18px; }
+.sms-video { display: block; width: auto; min-width: 220px; max-width: min(75%, 320px); max-height: 320px; margin-bottom: 2px; border-radius: 18px; background: #000; }
 .sms-file {
   display: inline-flex; align-items: center; gap: 6px; margin-bottom: 2px; padding: 7px 13px; border-radius: 18px;
   background: var(--sms-in); color: var(--text); font-size: 13.5px;
@@ -143,6 +144,7 @@
 .sms-conversation .voice-bars { height: 20px; }
 .sms-conversation .voice-time { min-width: 26px; font-size: 12px; }
 .sms-conversation .sms-image img { min-width: 140px; max-height: 150px; border-radius: 15px; }
+.sms-conversation .sms-video { min-width: 180px; max-height: 200px; border-radius: 15px; }
 .sms-earlier { display: block; margin: 6px auto 2px; padding: 2px 10px; border: 0; background: none; font-size: 12px; font-weight: 600; color: var(--primary); }
 .sms-earlier:hover { text-decoration: underline; }
 /* no tint on hover: the tails are cut out with the page's colour */
