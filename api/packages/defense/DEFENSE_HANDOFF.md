@@ -222,6 +222,7 @@ Checked: API typecheck and 284 tests, web build, SQL suite, and on a throwaway c
 
 Package and installer:
 
+- Activities on the package's objects (2026-12-23): partnerships, OEM integrations, proposals and leads show calls and emails (`activities` in the manifest; migration 0210 where the package is installed already). The other objects show notes and tasks only; an admin can change either in Settings > Objects.
 - No upgrade path (version-aware changes to owned items) and no uninstall.
 - No manifest key for tenant switches (such as turning gamification off).
 - The `leads` object's future (see Data model).

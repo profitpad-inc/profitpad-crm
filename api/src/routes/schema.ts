@@ -14,6 +14,13 @@ function iconArg(v: unknown): string | null {
   return v;
 }
 
+// The optional activities a custom object shows, from a request (migration 0210
+// checks the names).
+function activitiesArg(v: unknown): string[] | undefined {
+  if (v !== undefined && !(Array.isArray(v) && v.every((x) => typeof x === 'string'))) throw badRequest('activity_types must be a list, like ["calls", "emails"]');
+  return v as string[] | undefined;
+}
+
 // Schema changes always go through the meta.* functions, which enforce the
 // naming, typing and dependency rules and log to meta.schema_changes.
 
@@ -26,6 +33,7 @@ function objectOut(o: ObjectDef) {
     kind: o.kind,
     description: o.description,
     icon: o.icon,
+    activity_types: o.activity_types,
     search_properties: o.search_properties,
     id_property: o.id_column,
     associates_with: o.associates_with,
@@ -239,14 +247,16 @@ export async function schemaRoutes(app: FastifyInstance) {
     };
   });
 
-  app.post<{ Body: { api_name: string; label_singular: string; label_plural: string; description?: string; icon?: string | null } }>('/v1/schema', async (req, reply) => {
+  app.post<{ Body: { api_name: string; label_singular: string; label_plural: string; description?: string; icon?: string | null; activity_types?: string[] } }>('/v1/schema', async (req, reply) => {
     const p = req.principal!;
     requireScope(p, 'schema');
     const b = req.body ?? ({} as never);
     const icon = b.icon === undefined ? null : iconArg(b.icon);
+    const activities = activitiesArg(b.activity_types);
     const code = await withTx({ principal: p }, async (c) => {
       const { rows } = await c.query('select meta.create_object($1, $2, $3, $4) as code', [b.api_name, b.label_singular, b.label_plural, b.description ?? null]);
       if (icon) await c.query('select meta.set_object_icon($1, $2)', [rows[0].code, icon]);
+      if (activities) await c.query('select meta.set_object_activities($1, $2)', [rows[0].code, activities]);
       return rows[0].code as string;
     });
     reply.code(201);
@@ -266,8 +276,9 @@ export async function schemaRoutes(app: FastifyInstance) {
     return objectOut(await getObject(obj.object_type_id));
   });
 
-  // icon: a Lucide name, or null to go back to the default; left out, it stays
-  app.patch<{ Params: { object: string }; Body: { label_singular?: string; label_plural?: string; description?: string; icon?: string | null } }>(
+  // icon: a Lucide name, or null to go back to the default; left out, it stays.
+  // activity_types: custom objects only; replaces the list
+  app.patch<{ Params: { object: string }; Body: { label_singular?: string; label_plural?: string; description?: string; icon?: string | null; activity_types?: string[] } }>(
     '/v1/schema/:object',
     async (req) => {
       const p = req.principal!;
@@ -275,9 +286,11 @@ export async function schemaRoutes(app: FastifyInstance) {
       const obj = await getObject(req.params.object);
       const b = req.body ?? {};
       const icon = b.icon === undefined ? undefined : iconArg(b.icon);
+      const activities = activitiesArg(b.activity_types);
       await withTx({ principal: p }, async (c) => {
         await c.query('select meta.update_object($1, $2, $3, $4)', [obj.object_type_id, b.label_singular ?? null, b.label_plural ?? null, b.description ?? null]);
         if (icon !== undefined) await c.query('select meta.set_object_icon($1, $2)', [obj.object_type_id, icon]);
+        if (activities) await c.query('select meta.set_object_activities($1, $2)', [obj.object_type_id, activities]);
       });
       return objectOut(await getObject(obj.object_type_id));
     }

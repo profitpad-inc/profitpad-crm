@@ -2,12 +2,11 @@ import { useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { displayPhone } from '../lib/phone-display';
+import { useNumberCheck } from '../lib/number-check';
 import { useDirty } from '../lib/use-dirty';
 import { SANDBOX_LOCKED, useSandbox } from '../lib/sandbox';
 import { confirmDialog } from '../components/confirm';
 import { SetupSteps, type SetupStep } from '../components/SetupSteps';
-import type { PhoneResult } from '../components/PhoneInput';
-import { APP_PHONE } from '../components/ui';
 import { CopyField, SaveBar, SavedSecret, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
 
 // Settings > Text messages (api/src/sms/settings.ts): the Twilio account texts
@@ -38,41 +37,6 @@ const draftOf = (s: State): Draft => ({
   enabled: s.enabled, account_sid: s.account_sid ?? '', from_number: s.from_number ? displayPhone(s.from_number) : '', messaging_service_sid: s.messaging_service_sid ?? '', token: ''
 });
 const EMPTY: Draft = { enabled: false, account_sid: '', from_number: '', messaging_service_sid: '', token: '' };
-
-// Checks the number while it is typed, a moment after each key, with the same
-// check the API makes when it is saved. A number that is only unfinished is
-// not called wrong until the box is left.
-type NumberCheck = { number: string; problem: string | null; unfinished: boolean; display: string | null };
-function useNumberCheck(number: string, saved: string) {
-  const [result, setResult] = useState<NumberCheck | null>(null);
-  const [left, setLeft] = useState(false);
-  const typed = number.trim();
-  const same = typed === saved;
-  useEffect(() => {
-    if (!typed || same) return;
-    let live = true;
-    const t = setTimeout(() => {
-      APP_PHONE.check(typed).then((res) => { if (live) setResult(numberProblem(typed, res)); })
-        .catch(() => {}); // offline or refused: saving checks it again
-    }, 250);
-    return () => { live = false; clearTimeout(t); };
-  }, [typed, same]);
-  const current = typed && !same && result?.number === typed ? result : null;
-  return {
-    wrong: !!current?.problem,
-    shown: current?.problem && (left || !current.unfinished) ? current.problem : null,
-    display: current?.display ?? null,
-    onFocus: () => setLeft(false),
-    onBlur: () => setLeft(true)
-  };
-}
-function numberProblem(number: string, res: PhoneResult): NumberCheck {
-  const digits = number.replace(/\D/g, '');
-  const unfinished = !res.valid && digits.length < (/^\+?\s*1/.test(number) ? 11 : 10);
-  const problem = !res.valid ? `Not a valid phone number${res.reason ? ` (${res.reason})` : ''}.`
-    : res.region !== 'US' && res.region !== 'CA' ? 'Enter a US or Canada number.' : null;
-  return { number, problem, unfinished, display: problem ? null : res.display };
-}
 
 export function TextMessageSettings() {
   const { toast } = useApp();

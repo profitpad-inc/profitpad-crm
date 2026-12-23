@@ -19,6 +19,15 @@ import { ViewIcon } from '../lib/lucide-icons';
 
 const SOURCE: Record<ObjectSummary['kind'], string> = { system: 'System', native: 'Built in', custom: 'Custom' };
 
+// The activities a custom object can turn on (meta.set_object_activities)
+const OPTIONAL_ACTIVITIES = [
+  { value: 'calls', label: 'Calls' },
+  { value: 'emails', label: 'Emails' },
+  { value: 'sms_messages', label: "Text messages with the record's contacts" },
+  { value: 'form_submissions', label: 'Form submissions' }
+];
+const optionalOf = (o: ObjectSummary | null) => OPTIONAL_ACTIVITIES.map((a) => a.value).filter((v) => o?.activity_types.includes(v));
+
 // a plural from a singular label: Project → Projects, Property → Properties, Box → Boxes
 function pluralOf(singular: string): string {
   const s = singular.trim();
@@ -114,7 +123,7 @@ export function ObjectSettings() {
                           <button onClick={() => { close(); navigate(`/settings/properties?object=${encodeURIComponent(o.api_name)}`); }}>Edit properties</button>
                           <button onClick={() => { close(); navigate(`/settings/association-labels?object=${encodeURIComponent(o.api_name)}`); }}>Association labels</button>
                           <button onClick={() => { close(); navigate(`/objects/${o.api_name}`); }}>Open records</button>
-                          {o.kind === 'custom' && <button onClick={() => { close(); setEditing(o); }}>Edit name and icon</button>}
+                          {o.kind === 'custom' && <button onClick={() => { close(); setEditing(o); }}>Edit object</button>}
                         </>
                       )}
                     </Menu>
@@ -151,12 +160,13 @@ function ObjectEditor({ object, onClose, onSaved }: {
   // the plural and internal name follow the labels until edited (new objects only)
   const [autoPlural, setAutoPlural] = useState(isNew);
   const [autoName, setAutoName] = useState(isNew);
+  const [activities, setActivities] = useState<string[]>(() => optionalOf(object));
   const [addToMenu, setAddToMenu] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const dirty = isNew
-    ? !!(singular || plural || apiName || description || icon)
-    : singular !== object.label_singular || plural !== object.label_plural || description !== (object.description ?? '') || icon !== (object.icon ?? null);
+    ? !!(singular || plural || apiName || description || icon || activities.length)
+    : singular !== object.label_singular || plural !== object.label_plural || description !== (object.description ?? '') || icon !== (object.icon ?? null) || [...activities].sort().join() !== optionalOf(object).sort().join();
 
   function onSingular(v: string) {
     setSingular(v);
@@ -183,7 +193,8 @@ function ObjectEditor({ object, onClose, onSaved }: {
           label_singular: singular.trim(),
           label_plural: plural.trim(),
           description: description.trim() || undefined,
-          icon: icon ?? undefined
+          icon: icon ?? undefined,
+          activity_types: activities
         });
         let note = '';
         if (addToMenu) {
@@ -203,7 +214,8 @@ function ObjectEditor({ object, onClose, onSaved }: {
           label_singular: singular.trim(),
           label_plural: plural.trim(),
           description: description.trim(),
-          icon
+          icon,
+          activity_types: activities
         });
         await onSaved(`${plural.trim()} saved`);
       }
@@ -267,6 +279,18 @@ function ObjectEditor({ object, onClose, onSaved }: {
           <span>Description</span>
           <textarea rows={2} value={description} onChange={(e) => setDescription(e.target.value)} />
         </label>
+        <div className="field" role="group" aria-labelledby="object-activities">
+          <span id="object-activities">Activities</span>
+          <div className="checks">
+            {OPTIONAL_ACTIVITIES.map((a) => (
+              <label key={a.value}>
+                <input type="checkbox" checked={activities.includes(a.value)}
+                  onChange={(e) => setActivities((l) => (e.target.checked ? [...l, a.value] : l.filter((x) => x !== a.value)))} /> {a.label}
+              </label>
+            ))}
+          </div>
+          <p className="muted small">What each record shows besides notes and tasks, which are always on. Turning one off only hides it.</p>
+        </div>
         {isNew && (
           <>
             <div className="checks">

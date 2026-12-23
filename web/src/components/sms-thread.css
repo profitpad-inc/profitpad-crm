@@ -6,7 +6,7 @@
   --sms-in: #e9e9eb;
 }
 .sms-thread {
-  display: flex; flex-direction: column; overflow: hidden;
+  position: relative; display: flex; flex-direction: column; overflow: hidden;
   height: clamp(340px, calc(100dvh - 260px), 760px);
   border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--page-background);
 }
@@ -40,18 +40,32 @@
 .sms-row.out .sms-bubble a { color: #fff; text-decoration: underline; }
 .sms-row.in .sms-bubble { background: var(--sms-in); color: var(--text); }
 .sms-row.in .sms-bubble a { color: inherit; text-decoration: underline; }
-.sms-bubble.sending { opacity: 0.75; }
+/* only when it takes a while */
+.sms-bubble.sending, span.sms-image.sending { animation: sms-dim 0.3s 1.5s both; }
+@keyframes sms-dim { to { opacity: 0.75; } }
+/* a text on its way from the message box (lib/sms-fly.ts), and its place meanwhile */
+.sms-row[data-flying] > :is(.sms-bubble, .sms-image, .sms-file, .sms-sender, .sms-status) { opacity: 0; animation: none; }
+.sms-row > .sms-status { transition: opacity 0.2s; }
+.sms-row.sms-flying { position: absolute; z-index: 6; margin: 0; pointer-events: none; transform-origin: 0 0; will-change: transform, translate; }
+.sms-row.sms-flying > :is(.sms-time, .sms-sender, .sms-status) { visibility: hidden; }
+.sms-row.sms-flying > * { animation: none; }
+/* its tail once it is clear of the message box: a tail is cut out with the page's colour */
+.sms-row.sms-flying .sms-bubble::before, .sms-row.sms-flying .sms-bubble::after { animation: sms-tail 0.42s both; }
+@keyframes sms-tail { 0%, 35% { opacity: 0; } 55%, 100% { opacity: 1; } }
+.sms-item > .sms-heading { transition: opacity 0.2s; }
+.sms-item:has(> .sms-row[data-flying]) > .sms-heading { opacity: 0; }
 .sms-row.marked .sms-bubble { box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 55%, transparent); }
 
 /* the tail, on the last bubble of a run: a curved corner, then the page's
    colour cut back over it */
 .sms-row.ends .sms-bubble::before, .sms-row.ends .sms-bubble::after { content: ''; position: absolute; bottom: 0; height: 18px; }
 /* a little taller, or a line of the tail's top shows between pixels */
+/* it shows only beside the tail, so it never covers the scrollbar */
 .sms-row.ends .sms-bubble::after { height: 21px; }
 .sms-row.ends.out .sms-bubble::before { right: -6px; width: 18px; background: var(--sms-out); border-bottom-left-radius: 15px 13px; }
-.sms-row.ends.out .sms-bubble::after { right: -26px; width: 26px; background: var(--page-background); border-bottom-left-radius: 10px; }
+.sms-row.ends.out .sms-bubble::after { right: -26px; width: 26px; clip-path: inset(0 19px 0 0); background: var(--page-background); border-bottom-left-radius: 10px; }
 .sms-row.ends.in .sms-bubble::before { left: -6px; width: 18px; background: var(--sms-in); border-bottom-right-radius: 15px 13px; }
-.sms-row.ends.in .sms-bubble::after { left: -26px; width: 26px; background: var(--page-background); border-bottom-right-radius: 10px; }
+.sms-row.ends.in .sms-bubble::after { left: -26px; width: 26px; clip-path: inset(0 0 0 19px); background: var(--page-background); border-bottom-right-radius: 10px; }
 
 /* when it was sent, out of sight on the right until the conversation is pulled
    to the left (SmsThread.tsx); sent texts move over for it */
@@ -72,7 +86,7 @@
 .sms-scroll.springs :is(.sms-lane > :not(.sms-item), .sms-heading, .sms-row.in > :not(.sms-time)) { animation: sms-stay linear both; animation-timeline: scroll(nearest x); }
 @keyframes sms-stay { to { transform: translateX(72px); } }
 /* the bar for that scroll is under this */
-.sms-scroll.springs ~ :is(.sms-compose, .sms-note) { position: relative; background: var(--page-background); }
+.sms-scroll.springs ~ :is(.sms-compose, .sms-note, .sms-add-number) { position: relative; background: var(--page-background); }
 
 /* browsers draw a small emoji wider than its place, so neighbours would overlap */
 .sms-emoji { font-size: 1.15em; line-height: 1; letter-spacing: 3px; }
@@ -102,7 +116,6 @@
 .sms-image { display: block; max-width: min(75%, 320px); margin-bottom: 2px; }
 /* carriers shrink pictures, a GIF to the size of a stamp: small ones are drawn larger */
 .sms-image img { display: block; min-width: 220px; max-width: 100%; max-height: 320px; object-fit: cover; border-radius: 18px; }
-span.sms-image.sending { opacity: 0.75; }
 .sms-file {
   display: inline-flex; align-items: center; gap: 6px; margin-bottom: 2px; padding: 7px 13px; border-radius: 18px;
   background: var(--sms-in); color: var(--text); font-size: 13.5px;
@@ -110,7 +123,20 @@ span.sms-image.sending { opacity: 0.75; }
 
 /* texts in a row on the Activity tab (SmsConversation.tsx) */
 .sms-conversation { max-width: 620px; padding: 2px 10px 4px 8px; }
-.sms-conversation .sms-image img { max-height: 220px; }
+/* smaller than on the SMS tab, so a conversation leaves room for the rest */
+.sms-conversation .sms-row.starts { margin-top: 7px; }
+.sms-conversation .sms-bubble { padding: 5px 11px; border-radius: 15px; font-size: 13px; }
+.sms-conversation .sms-row.ends .sms-bubble::before { height: 13px; }
+.sms-conversation .sms-row.ends .sms-bubble::after { height: 16px; }
+.sms-conversation .sms-bubble.emoji { padding: 0 3px; font-size: 26px; }
+.sms-conversation .sms-bubble.emoji.one { font-size: 34px; }
+.sms-conversation .voice-note { gap: 8px; }
+.sms-conversation .voice-note.sms-bubble { width: min(75%, 230px); padding: 5px 11px 5px 6px; }
+.sms-conversation .voice-play { width: 26px; height: 26px; }
+.sms-conversation .voice-play svg { width: 13px; height: 13px; }
+.sms-conversation .voice-bars { height: 20px; }
+.sms-conversation .voice-time { min-width: 26px; font-size: 12px; }
+.sms-conversation .sms-image img { min-width: 140px; max-height: 150px; border-radius: 15px; }
 .sms-earlier { display: block; margin: 6px auto 2px; padding: 2px 10px; border: 0; background: none; font-size: 12px; font-weight: 600; color: var(--primary); }
 .sms-earlier:hover { text-decoration: underline; }
 /* no tint on hover: the tails are cut out with the page's colour */
@@ -123,6 +149,12 @@ span.sms-image.sending { opacity: 0.75; }
 .sms-retry:hover { text-decoration: underline; }
 
 .sms-note { margin: 0; padding: 12px 16px; border-top: 1px solid var(--hairline); font-size: 13px; color: var(--muted-text); text-align: center; }
+.sms-add-number { padding: 12px 16px 14px; border-top: 1px solid var(--hairline); text-align: center; }
+.sms-add-number p { margin: 0 0 8px; font-size: 13px; color: var(--muted-text); }
+.sms-add-row { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+.sms-add-phone { flex: 0 1 270px; min-width: 0; }
+.sms-add-row .sms-add-label { flex: none; width: 124px; }
+.sms-add-number .field-error { margin-top: 6px; }
 .error.sms-note { color: var(--danger); }
 
 /* to the newest texts, over the corner of the conversation */
@@ -140,6 +172,7 @@ span.sms-image.sending { opacity: 0.75; }
 /* over the conversation, inside the thread (at least 340px tall) */
 .sms-compose > .emoji-picker { position: absolute; z-index: 5; left: 12px; bottom: calc(100% - 4px); height: clamp(220px, calc(100dvh - 380px), 340px); max-width: calc(100% - 24px); }
 .sms-to { display: flex; align-items: center; gap: 8px; margin: 0 4px 8px; font-size: 13px; color: var(--muted-text); }
+.sms-shared { margin: 0 4px 8px; font-size: 12px; color: var(--muted-text); }
 .sms-to .select-face { width: auto; min-width: 190px; }
 .sms-input {
   display: flex; align-items: flex-end; gap: 4px; padding: 3px 3px 3px 4px;
@@ -194,12 +227,18 @@ span.sms-image.sending { opacity: 0.75; }
 .sms-count { margin: 6px 6px 0; font-size: 12px; text-align: right; color: var(--muted-text); }
 .sms-count.over { color: var(--danger); }
 
+/* whose texts these are, on companies, deals and other records (SmsRecordTab) */
+.sms-who { display: flex; align-items: center; gap: 6px; margin-bottom: 10px; }
+.sms-who .select-face { width: auto; min-width: 200px; max-width: min(100%, 360px); }
+
 @media (max-width: 767px) {
   .sms-scroll { padding: 8px 14px 12px; }
   .sms-bubble, .sms-status { max-width: 82%; }
   .sms-compose { padding: 8px; }
   /* 16px: iPhones zoom the page in on smaller text boxes */
   .sms-input textarea { font-size: 16px; min-height: 30px; padding-block: 5px; }
+  .sms-add-phone { flex: 1 0 100%; }
+  .sms-add-row .sms-add-label { flex: 1; width: auto; }
   .sms-send, .sms-attach { width: 30px; height: 30px; }
 }
 
@@ -216,6 +255,7 @@ span.sms-image.sending { opacity: 0.75; }
   .record-page:has(.sms-tab) .record-middle { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 8px 16px max(12px, env(safe-area-inset-bottom)); }
   .sms-tab { flex: 1; min-height: 0; width: 100%; display: flex; flex-direction: column; }
   .record-page .activity.sms-tab > .tabs-scroll { flex: none; margin-bottom: 10px; }
+  .sms-tab > .sms-who { flex: none; margin-bottom: 8px; }
   .sms-tab > .sms-thread { flex: 1; min-height: 0; height: auto; }
 
   /* one line: back, the name, the menu (SmsThread.tsx says when) */
@@ -239,5 +279,7 @@ span.sms-image.sending { opacity: 0.75; }
   .sms-typing .record-page:has(.sms-tab) .record-identity h1 { font-size: 13px; line-height: 24px; text-align: center; letter-spacing: 0; }
   .sms-typing .app.mobile { height: var(--sms-room); }
   .sms-typing .record-page .sms-tab > .tabs-scroll { display: none; }
+  .sms-typing .sms-tab > .sms-who { margin-bottom: 4px; }
+  .sms-typing .sms-shared { display: none; }
   .sms-typing .record-page:has(.sms-tab) .record-middle { padding-block: 0 6px; }
 }

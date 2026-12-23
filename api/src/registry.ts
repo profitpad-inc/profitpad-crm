@@ -22,6 +22,10 @@ export interface ObjectDef {
   aliases: string[];
   // Lucide icon name for menus (0116); null means the UI's default
   icon: string | null;
+  // the activities its records show: on custom objects notes, tasks and those
+  // turned on (0210), on the others all they associate with, and the texts of
+  // their contacts on SMS_OF_CONTACTS
+  activity_types: string[];
   id_column: string;
   properties: PropertyDef[];
   byName: Map<string, PropertyDef>;
@@ -65,6 +69,15 @@ export interface PropertyDef {
   option_list: { id: string; api_name: string; label: string } | null;
 }
 
+// Every activity a record can show (activities.ts has them in the stream)
+export const ACTIVITY_OBJECTS = ['calls', 'emails', 'sms_messages', 'notes', 'tasks', 'signing_requests', 'form_submissions'] as const;
+// Built-in objects whose SMS tab has their contacts' texts (docs/sms.md)
+const SMS_OF_CONTACTS = ['companies', 'deals', 'tickets', 'services'];
+export function activityTypes(o: { api_name: string; kind: string; associates_with: string[]; activity_types: string[] }): string[] {
+  return ACTIVITY_OBJECTS.filter((a) => (o.kind === 'custom' ? a === 'notes' || a === 'tasks' || o.activity_types.includes(a)
+    : o.associates_with.includes(a) || (a === 'sms_messages' && SMS_OF_CONTACTS.includes(o.api_name))));
+}
+
 export interface Registry {
   version: string;
   objects: ObjectDef[];
@@ -82,7 +95,7 @@ export async function getRegistry(): Promise<Registry> {
 
   // user renames reach the registry through sync_user_options, which logs a schema change
   const [objects, properties, options, users, lists] = await Promise.all([
-    pool.query(`select o.object_type_id, o.api_name, o.label_singular, o.label_plural, o.kind, o.description, o.record_status, o.search_properties, o.search_text_properties, o.aliases, o.icon,
+    pool.query(`select o.object_type_id, o.api_name, o.label_singular, o.label_plural, o.kind, o.description, o.record_status, o.search_properties, o.search_text_properties, o.aliases, o.icon, o.activity_types,
                        array(select x.api_name from meta.pc_0001 x where x.schema_name = 'crm' and x.object_type_id <> 'pc_0005'
                                and meta.association_allowed(o.object_type_id, x.object_type_id) order by x.object_type_id) as associates_with,
                        array(select x.api_name from meta.pc_0001 x where x.schema_name = 'crm' and x.object_type_id <> 'pc_0005'
@@ -117,7 +130,7 @@ export async function getRegistry(): Promise<Registry> {
 
   const byKey = new Map<string, ObjectDef>();
   const list: ObjectDef[] = objects.rows.map((o) => {
-    const def: ObjectDef = { ...o, id_column: `${o.object_type_id}_id`, properties: [], byName: new Map() };
+    const def: ObjectDef = { ...o, activity_types: activityTypes(o), id_column: `${o.object_type_id}_id`, properties: [], byName: new Map() };
     byKey.set(o.object_type_id, def);
     byKey.set(o.api_name, def);
     return def;

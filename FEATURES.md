@@ -6,6 +6,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 
 - Built-in objects: contacts, companies, deals, tickets, services, products, line items, quotes, invoices, payments, carts, orders, calls and meetings, emails, notes, tasks, files, forms and form submissions, booking pages, marketing events, object events, lists, email campaigns, landing pages, document templates
 - Custom objects with their own properties, icons and aliases
+- Each custom object chooses which activities its records show: calls, emails, text messages and form submissions are switches, off to begin with; notes and tasks are always on
 - Typed properties (text, numbers, dates, dropdowns, phone, address, files, multi-value and more), each a real database column
 - Shared option lists that several dropdowns can use
 - Calculated properties, recalculated live and in a nightly full run at a time the admin picks
@@ -85,6 +86,9 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 ## Text messages
 
 - Two-way texting with contacts through the install's own Twilio account, on an SMS tab that looks like a phone's messages, US and Canada numbers
+- The SMS tab on companies, deals, tickets and services too, and on custom objects with text messages turned on (Settings > Objects): a switcher picks one of the record's contacts, starting with the one texted last
+- A company's phone number that no contact has can be made into a contact from its SMS tab
+- When several contacts share a number, the conversation says who else has it
 - On a contact's Activity tab, texts in a row show as one conversation with the same bubbles
 - Delivery status on each text, and the reason when one fails
 - Pictures both ways: send up to 10 in a text (button, paste or drag), and the ones contacts send show in the conversation
@@ -94,6 +98,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Voice notes both ways, drawn with their sound wave; ones from phones (AMR) play in the browser
 - Big GIFs are made smaller before they are sent, so carriers do not ruin them
 - Texts of one to three emojis show big, without a bubble
+- A sent text moves out of the message box into the conversation, and a new one pops in
 - The SMS tab opens at the newest text, or where you were when you come back within three minutes, with a button to go to the end
 - Emoji button on computers, with a search and the ones used lately
 - Incoming HEIC and WebP pictures show as JPEG, and incoming GIFs keep playing

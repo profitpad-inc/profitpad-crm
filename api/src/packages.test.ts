@@ -55,6 +55,12 @@ test('the manifest check refuses duplicates and missing parts', () => {
   assert.doesNotThrow(() => checkManifest('x', base));
 });
 
+test('the manifest check covers the activities an object turns on', () => {
+  const m = (activities: string[]) => ({ name: 'x', label: 'X', version: '1', objects: [{ api_name: 'a', label_singular: 'A', label_plural: 'As', activities }] }) as never;
+  assert.doesNotThrow(() => checkManifest('x', m(['calls', 'sms_messages'])));
+  assert.throws(() => checkManifest('x', m(['signing_requests'])), /not an activity/);
+});
+
 test('the manifest check covers option lists', () => {
   const base: Manifest = { name: 'x', label: 'X', version: '1' };
   const list = (dropdowns: { object: string; property: string }[], api_name = 'cats') => ({ ...base, option_lists: [{ api_name, label: 'Cats', dropdowns }] });

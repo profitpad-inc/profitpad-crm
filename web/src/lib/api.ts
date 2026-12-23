@@ -109,6 +109,8 @@ export interface ObjectSummary {
   description: string | null;
   // Lucide icon name for menus (Settings, Objects); null uses the built-in icon or a box
   icon: string | null;
+  // the activities its records show; custom objects opt in to all but notes and tasks
+  activity_types: string[];
   search_properties: string[];
   id_property: string;
   // objects this one may be associated with; system_associations are associated only by the system

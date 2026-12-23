@@ -10,6 +10,7 @@ These rules are enforced by the database (`meta.*` functions, constraints, grant
 | Change | Function |
 |---|---|
 | New custom object | `meta.create_object(api_name, label_singular, label_plural, description)` |
+| Activities on a custom object | `meta.set_object_activities(object, types)`: calls, emails, sms_messages, form_submissions (notes and tasks are always on) |
 | Relabel object | `meta.update_object(...)` |
 | New property | `meta.create_property(object, api_name, label, type, options, description, dropdown_options, calc_sql, calc_output_type)` |
 | Change label/description/options | `meta.update_property(object, api_name, label, description, options)` |

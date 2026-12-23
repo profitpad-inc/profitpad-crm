@@ -46,6 +46,7 @@ import type { Attachable, ComposeStart, Recipient } from '../components/EmailCom
 import { SendSignatureModal, SigningRequestPanel, SigningStatusPill, type EmailStarter } from '../components/SigningCards';
 import { SigningFlowCard } from '../components/SigningFlowCard';
 import { SmsConversation } from '../components/SmsConversation';
+import { SmsRecordTab, useSmsContacts } from '../components/SmsRecordTab';
 import { SmsThread } from '../components/SmsThread';
 
 type Compose = { object: ComposeObject; key: number; mode?: 'send'; to?: string[]; start?: ComposeStart };
@@ -397,6 +398,13 @@ export function RecordPage() {
   const onStreamLoaded = useCallback((keys: string[]) => {
     setStreamKeys((prev) => (prev.join(',') === keys.join(',') ? prev : keys));
   }, []);
+  // the contacts on the SMS tab's switcher, watched for new texts
+  const [smsKeys, setSmsKeys] = useState<string[]>([]);
+  const onSmsContacts = useCallback((ids: string[]) => {
+    // sorted: a new text reorders the switcher, which must not reopen the live stream
+    const keys = ids.map((x) => `contacts:${x}`).sort();
+    setSmsKeys((prev) => (prev.join(',') === keys.join(',') ? prev : keys));
+  }, []);
   // how many of each object the cards hold, so a reload (an association added, a live
   // update) keeps what "Show more" opened
   const associatedSizes = useRef<{ of: string; sizes: Record<string, number> }>({ of: '', sizes: {} });
@@ -603,9 +611,9 @@ export function RecordPage() {
     const cardKeys = (full: boolean) => associated
       .filter((a) => ASSOCIATED_FULL.includes(a.object) === full)
       .flatMap((a) => a.records.map((r) => `${a.object}:${r.record.id}`));
-    const keys = [`${object}:${recordId_}`, ...openedActivity, ...streamKeys.slice(0, 100), ...cardKeys(false), ...cardKeys(true), ...streamKeys.slice(100)];
+    const keys = [`${object}:${recordId_}`, ...openedActivity, ...smsKeys, ...streamKeys.slice(0, 100), ...cardKeys(false), ...cardKeys(true), ...streamKeys.slice(100)];
     return [...new Set(keys)].slice(0, 200);
-  }, [object, recordId_, associated, openedActivity, streamKeys]);
+  }, [object, recordId_, associated, openedActivity, smsKeys, streamKeys]);
   const onLive = useCallback(async (events: LiveEvents) => {
     setVersions((prev) => bumpVersions(prev, events, watch));
     setStamp((n) => n + 1);
@@ -734,7 +742,7 @@ export function RecordPage() {
   const hasStream = !isUser && !['forms', 'booking_pages', 'form_submissions', 'automations'].includes(object);
   // nobody calls or emails a product or a file: those keep Note and Task only
   const composable = hasStream && record.record_status !== 'archived'
-    ? COMPOSE_OBJECTS.filter((o) => objectByName.has(o) && associatesWith.includes(o)
+    ? COMPOSE_OBJECTS.filter((o) => objectByName.has(o) && associatesWith.includes(o) && schema.activity_types.includes(o)
       && !(NO_CALL_OR_EMAIL.includes(object) && (o === 'calls' || o === 'emails'))) : [];
   // opens the box on that activity's tab; a draft of another kind is only thrown away once confirmed
   async function startCompose(o: ComposeObject, mode?: 'send', begun?: { to: string[]; start: ComposeStart }) {
@@ -746,7 +754,7 @@ export function RecordPage() {
     if (compose?.object !== o || compose.mode !== mode || begun || compose.start) composeDirty.current = false;
     setCompose({ object: o, key: Date.now(), mode, ...begun });
     const next = new URLSearchParams(location.search);
-    next.set('tab', o);
+    next.set('tab', tabInUrl(o));
     // a new email is written over the list; a reply stays on its email's screen
     const emailCode = objectByName.get('emails')?.object_type_id;
     if (o === 'emails' && emailCode && !begun?.start.reply) next.delete(emailCode);
@@ -780,7 +788,7 @@ export function RecordPage() {
     : object === 'signing_flows' ? (record.record_status === 'archived'
       ? <div className="card muted">Archived signing flows cannot be sent. Restore this flow to use it.</div>
       : <SigningFlowCard record={record} />) : undefined;
-  const streamProps = { preview, object, id, record, associated, onChanged: loadAssociations, onLoaded: onStreamLoaded, schema, compose, onComposeDirty, canSend, onEmailSigning: emailSigning, onReply: canSend && composable.includes('emails') ? (to: string[], start: ComposeStart) => void startCompose('emails', 'send', { to, start }) : null, onCompose: (o: ComposeObject | null, mode?: 'send') => { if (o) void startCompose(o, mode); else { composeDirty.current = false; setCompose(null); } } };
+  const streamProps = { preview, object, id, record, associated, onChanged: loadAssociations, onLoaded: onStreamLoaded, onSmsContacts, schema, compose, onComposeDirty, canSend, onEmailSigning: emailSigning, onReply: canSend && composable.includes('emails') ? (to: string[], start: ComposeStart) => void startCompose('emails', 'send', { to, start }) : null, onCompose: (o: ComposeObject | null, mode?: 'send') => { if (o) void startCompose(o, mode); else { composeDirty.current = false; setCompose(null); } } };
   const propertyList = <PropertyList schema={schema} record={record} lock={recordLock(object, record, associated)} onSaved={saved} flash={flash} changedBy={changedBy} />;
   // deals and tickets (and any object whose stage follows a pipeline): the stage bar over the middle column
   const stageProp = schema.properties.find((p) => p.api_name === 'stage' && p.type === 'dropdown');
@@ -1881,10 +1889,13 @@ function decodeEntities(text: string): string {
 // so a copied link brings back both. File records open on Preview and other
 // records on phones on Properties (lead), unless the link opens an activity
 // (then Activity); the default tab is left out.
+// The texts' tab is ?tab=sms; links from before with tab=sms_messages still open it.
+const tabInUrl = (tab: string) => (tab === 'sms_messages' ? 'sms' : tab);
+const tabFromUrl = (tab: string | null) => (tab === 'sms' ? 'sms_messages' : tab) as Tab | null;
 function activitySearch(params: URLSearchParams, tab: Tab, open: { code: string; id: string } | null, codes: string[], lead: Tab | null = null): string {
   const next = new URLSearchParams(params);
   if (tab === (lead && !open ? lead : 'activity')) next.delete('tab');
-  else next.set('tab', tab);
+  else next.set('tab', tabInUrl(tab));
   // an automation's open run (?run=) belongs to its Automation tab: left
   // behind, a ?run= with no tab would send phones straight back there
   if (tab !== 'editor' && tab !== 'preview') next.delete('run');
@@ -1894,7 +1905,7 @@ function activitySearch(params: URLSearchParams, tab: Tab, open: { code: string;
   return q ? `?${q}` : '';
 }
 
-function ActivityStream({ preview, object, id, record, associated, onChanged, onLoaded, schema, compose, onCompose, onComposeDirty, canSend, onEmailSigning = null, onReply = null, panels = [], bare = false }: {
+function ActivityStream({ preview, object, id, record, associated, onChanged, onLoaded, onSmsContacts, schema, compose, onCompose, onComposeDirty, canSend, onEmailSigning = null, onReply = null, panels = [], bare = false }: {
   // the Preview tab's content (landing pages, quotes); files show the file
   preview?: ReactNode;
   object: string; id: string; record: CrmRecord; associated: Associated[]; onChanged: () => Promise<void>; schema: ObjectDef;
@@ -1906,6 +1917,8 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   onReply?: ((to: string[], start: ComposeStart) => void) | null;
   // told which activities are loaded (object:id, newest first), for live updates
   onLoaded?: (keys: string[]) => void;
+  // told which contacts the SMS tab can show, for live updates
+  onSmsContacts?: (ids: string[]) => void;
   // only the panels and Changes: no activity tabs (custom views)
   bare?: boolean;
 }) {
@@ -1924,6 +1937,15 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   // which automations changed this record or have it enrolled (left of Changes)
   const showAutomations = object !== 'automations';
   const [automationCount, setAutomationCount] = useState(0);
+  // companies, deals and others show their contacts' texts (SmsRecordTab)
+  const smsOfContacts = !bare && object !== 'contacts' && schema.activity_types.includes('sms_messages') && objectByName.has('sms_messages') && objectByName.has('contacts');
+  // "Calls, emails, notes and tasks": what the Activity tab can have here
+  const streamWords = (() => {
+    const w = ([['calls', 'calls'], ['emails', 'emails'], ['sms_messages', 'texts'], ['notes', 'notes'], ['tasks', 'tasks']] as const)
+      .filter(([o]) => schema.activity_types.includes(o) && (o !== 'sms_messages' || (object === 'contacts' && objectByName.has(o)))).map(([, word]) => word);
+    const all = w.length > 1 ? `${w.slice(0, -1).join(', ')} and ${w[w.length - 1]}` : w[0] ?? 'activities';
+    return all[0]!.toUpperCase() + all.slice(1);
+  })();
   // a form: its panels with Form submissions right after the Form (editor) tab, no Activity tab
   const formSubs: Tab[] = object === 'forms' && objectByName.has('form_submissions') && associatesWith.includes('form_submissions') ? ['form_submissions'] : [];
   const tabs: Tab[] = bare
@@ -1932,11 +1954,11 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
     ? [...panels.flatMap((p): Tab[] => (p.key === 'editor' ? [p.key, ...formSubs] : [p.key])), ...(showAutomations ? ['automations' as const] : []), 'changes']
     // automations have no activity (their runs are on the Automation tab); signing requests keep
     // the Activity tab but not one tab per activity kind
-    : [...(previewFirst && !propsLead ? ['preview' as const] : []), ...panels.flatMap((p) => (propsLead && previewFirst && p.key === 'properties' ? [p.key, 'preview' as const] : [p.key])), ...(object === 'automations' ? [] : ['activity' as const]), ...(object === 'signing_requests' ? [] : ACTIVITY_OBJECTS.filter((o) => objectByName.has(o) && associatesWith.includes(o))), ...(object === 'contacts' ? ['page_views' as const] : []), ...(showAutomations ? ['automations' as const] : []), 'changes'];
+    : [...(previewFirst && !propsLead ? ['preview' as const] : []), ...panels.flatMap((p) => (propsLead && previewFirst && p.key === 'properties' ? [p.key, 'preview' as const] : [p.key])), ...(object === 'automations' ? [] : ['activity' as const]), ...(object === 'signing_requests' ? [] : ACTIVITY_OBJECTS.filter((o) => (o === 'sms_messages' && smsOfContacts) || (objectByName.has(o) && associatesWith.includes(o) && schema.activity_types.includes(o)))), ...(object === 'contacts' ? ['page_views' as const] : []), ...(showAutomations ? ['automations' as const] : []), 'changes'];
   const codeOf = (o: string) => objectByName.get(o)?.object_type_id ?? '';
   const codes = ACTIVITY_OBJECTS.map(codeOf).filter(Boolean);
   const opened = ACTIVITY_OBJECTS.map((o) => ({ object: o, id: codeOf(o) ? params.get(codeOf(o)) : null })).find((x) => x.id) as { object: string; id: string } | undefined;
-  const tabParam = params.get('tab') as Tab | null;
+  const tabParam = tabFromUrl(params.get('tab'));
   // a bare stream has no preview tab (its preview is one of the panels): it opens on its first panel
   const lead: Tab | null = previewFirst && !bare && !propsLead ? 'preview' : panels[0]?.key ?? null;
   // a link to an automation run (?run=, from a record's Automations tab) opens on the Automation tab on phones
@@ -2031,8 +2053,8 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   // text: the sentence of a Created entry
   // signing: a signing request event (signingEvents)
   type StreamItem = { object: string; record: CrmRecord; at: string; quoteResponse: boolean; text?: string; signing?: string } & EmailExtras;
-  // a contact's SMS tab is the conversation (SmsThread), not a list
-  const smsTab = tab === 'sms_messages' && object === 'contacts';
+  // the SMS tab is a conversation (SmsThread), not a list
+  const smsTab = tab === 'sms_messages';
   const isStreamTab = !smsTab && (tab === 'activity' || (ACTIVITY_OBJECTS as readonly string[]).includes(tab));
   // the type filter is for the Activity tab; the other tabs are one type already
   const kindFilter = tab === 'activity' ? kind : '';
@@ -2061,6 +2083,10 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
     await onChanged();
     setReloadKey((n) => n + 1);
   }, [onChanged]);
+  const sms = useSmsContacts(object, id, smsOfContacts, `${liveStamp}-${reloadKey}`);
+  // the newest conversations first, so these are the ones likely to change
+  const smsIds = sms.list?.results.filter((c, i) => i < 50 || c.id === params.get('sms_contact')).map((c) => c.id).join(',') ?? '';
+  useEffect(() => { onSmsContacts?.(smsIds ? smsIds.split(',') : []); }, [smsIds, onSmsContacts]);
   // how many the feed holds, so a live update reloads as many
   const loaded = useRef({ key: '', n: 0 });
   const fetchActivities = (after: string | null, limit: number) => {
@@ -2282,6 +2308,8 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
     if (p) return p.count ?? 0;
     if (t === 'page_views') return pageViewTotal;
     if (t === 'automations') return automationCount;
+    // the last texted contact's, whoever the switcher shows
+    if (t === 'sms_messages' && smsOfContacts) return sms.list?.results[0]?.texts ?? 0;
     return t === 'preview' || t === 'activity' || t === 'changes' ? 0 : counts[t] ?? 0;
   };
 
@@ -2415,7 +2443,30 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   // from a copied link stays an entry of its own, with its comments
   const renderTexts = (texts: StreamItem[]) => {
     const Icon = objectIcon('sms_messages');
-    const openAt = (rid?: string) => navigate({ search: rid ? searchFor('sms_messages', 'sms_messages', rid) : searchFor('sms_messages', null) });
+    const showText = (rid: string, smsTop: boolean) => navigate({ search: searchFor('sms_messages', 'sms_messages', rid) }, { state: { smsTop } });
+    // An older conversation opens the SMS tab where it starts. The newest one
+    // opens it at its end, or at the text clicked.
+    const newest = !search && items.find((x) => x.object === 'sms_messages')?.record.id === texts[0]!.record.id;
+    const openStart = async () => {
+      let first = texts[texts.length - 1]!;
+      // the last of what is loaded: the conversation may go on in what is not
+      let next = feedItems.at(-1) === first ? feed.next : null;
+      try {
+        for (let pages = 0; next && pages < 10; pages++) {
+          const r = await fetchActivities(next, 100);
+          const older = toItems(r);
+          const end = older.findIndex((x) => x.object !== 'sms_messages' || localDate(x.at).toDateString() !== localDate(first.at).toDateString());
+          first = older[(end < 0 ? older.length : end) - 1] ?? first;
+          next = end < 0 ? r.next : null;
+        }
+      } catch { /* the first one loaded, then */ }
+      showText(first.record.id, true);
+    };
+    const openAt = (rid?: string) => {
+      if (!newest) void openStart();
+      else if (rid) showText(rid, false);
+      else navigate({ search: searchFor('sms_messages', null) });
+    };
     return (
       <div key={`texts-${texts[texts.length - 1]!.record.id}`} className="activity-item sms-group" onClick={() => { if (!window.getSelection()?.toString()) openAt(); }}>
         <span className="activity-icon"><Icon size={15} strokeWidth={1.75} /></span>
@@ -2425,7 +2476,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
             <span className="activity-kind push-right">{texts.length > 1 ? `${texts.length} texts` : 'Text message'}</span>
             <time className="ledger-time" dateTime={texts[0]!.at}>{timeOf(texts[0]!.at)}</time>
           </div>
-          <SmsConversation texts={texts} contactName={displayName(record.properties, id)} timeOf={timeOf} onOpen={openAt} />
+          <SmsConversation texts={texts} contactName={displayName(record.properties, id)} timeOf={timeOf} onOpen={openAt} onOpenStart={() => void openStart()} />
         </div>
       </div>
     );
@@ -2640,9 +2691,12 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
         <div className="stream-panel">{panel.content}</div>
       ) : tab === 'preview' ? (
         preview ?? <FileViewer fileId={id} />
+      ) : smsTab && smsOfContacts ? (
+        <SmsRecordTab key={`${object}/${id}`} object={object} id={id} label={schema.label_singular.toLowerCase()} archived={record.record_status === 'archived'}
+          list={sms.list} error={sms.error} onSent={() => setReloadKey((n) => n + 1)} onChanged={changed} />
       ) : smsTab ? (
         <SmsThread key={id} contactId={id} contactName={displayName(record.properties, id)} archived={record.record_status === 'archived'}
-          highlight={opened?.object === 'sms_messages' ? opened.id : null} onSent={() => setReloadKey((n) => n + 1)} />
+          highlight={opened?.object === 'sms_messages' ? opened.id : null} highlightTop={!!(location.state as { smsTop?: boolean } | null)?.smsTop} onSent={() => setReloadKey((n) => n + 1)} />
       ) : tab === 'page_views' ? (
         <PageViewsCard contactId={id} bare />
       ) : tab === 'automations' ? (
@@ -2705,7 +2759,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
           {!feedLoading && !hasAny && !openedHidden && !feed.error && (
             <EmptyState icon={<Inbox size={18} />} title={tab === 'activity' ? 'No activity yet' : `No ${(objectByName.get(tab)?.label_plural ?? '').toLowerCase()} yet`}>
               {tab === 'activity'
-                ? `Calls, emails, ${object === 'contacts' && objectByName.has('sms_messages') ? 'texts, ' : ''}notes and tasks associated with this ${schema.label_singular.toLowerCase()} show here, newest first.`
+                ? `${streamWords} associated with this ${schema.label_singular.toLowerCase()} show here, newest first.`
                 : tab === 'signing_requests' && signingFrom
                   ? `Documents sent for signature from this ${schema.label_singular.toLowerCase()} show here. Use Send for signature to send one.`
                   : `${objectByName.get(tab)?.label_plural} associated with this ${schema.label_singular.toLowerCase()} show here.`}

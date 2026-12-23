@@ -7,13 +7,14 @@ import { toMp3 } from '../audio-convert.js';
 import { gifInfo, loopGif, shrinkGif, toJpeg } from '../image-convert.js';
 import { getObject } from '../registry.js';
 import { requireVendor } from '../strict-mode.js';
-import { contactThread, convertedType, handleInbound, handleStatus, MAX_MEDIA_BYTES, messageMedia, sendText } from './send.js';
+import { contactsToText, contactThread, convertedType, handleInbound, handleStatus, MAX_MEDIA_BYTES, messageMedia, sendText } from './send.js';
 import { accountOf, connectNumber, INBOUND_PATH, loadSmsSettings, saveSmsSettings, settingsOutWithStatus, smsBaseUrl, STATUS_PATH } from './settings.js';
 import { fetchMedia, signatureOk } from './twilio.js';
 
 // Texting contacts (docs/sms.md):
 //   a GIF made to fit    POST /v1/sms/gif
 //   the SMS tab          GET/POST /v1/contacts/:id/sms, GET /v1/sms/messages/:id/media/:index
+//   on other records     GET /v1/objects/:object/:id/sms-contacts (whose texts to show)
 //   Settings             GET/PUT /v1/sms/settings, POST /v1/sms/settings/webhook
 //   Twilio's calls       POST /v1/twilio/inbound, /v1/twilio/status (signed, no session)
 
@@ -74,6 +75,9 @@ export async function smsRoutes(app: FastifyInstance) {
 
   app.get<{ Params: { id: string }; Querystring: { limit?: string; before?: string } }>('/v1/contacts/:id/sms', async (req) =>
     contactThread(req.principal!, req.params.id, { limit: req.query.limit ? Number(req.query.limit) : undefined, before: req.query.before || undefined }));
+
+  app.get<{ Params: { object: string; id: string }; Querystring: { q?: string; contact?: string } }>('/v1/objects/:object/:id/sms-contacts', async (req) =>
+    contactsToText(req.principal!, req.params.object, req.params.id, { q: req.query.q, contact: req.query.contact }));
 
   app.post<{ Params: { id: string }; Body: { body?: string; to?: string; files?: string[] } }>('/v1/contacts/:id/sms', { bodyLimit: 32 * 1024 }, async (req) =>
     sendText({ principal: req.principal!, contactId: req.params.id, body: req.body?.body ?? '', to: req.body?.to, files: req.body?.files, source: 'sms' }));

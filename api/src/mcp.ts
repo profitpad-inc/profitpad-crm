@@ -267,6 +267,7 @@ export function buildServer(p: Principal, icons: { src: string; mimeType: string
       ...(renames.length ? { recent_renames: renames } : {}),
       label: obj.label_singular,
       ...(obj.icon ? { icon: obj.icon } : {}),
+      ...(obj.kind === 'custom' ? { activity_types: obj.activity_types } : {}),
       ...(obj.aliases.length ? { aliases: obj.aliases } : {}),
       associates_with: obj.associates_with,
       ...(obj.system_associations.length ? { associated_only_by_crm: obj.system_associations } : {}),
@@ -1628,6 +1629,20 @@ function registerAdminTools(server: McpServer, p: Principal, req?: FastifyReques
     await withTx({ principal: p, source: SCHEMA_SOURCE }, (c) => c.query('select meta.set_object_icon($1, $2)', [obj.object_type_id, icon || null]));
     const reg = await getRegistry();
     return { object: obj.api_name, icon: reg.byKey.get(obj.object_type_id)?.icon ?? null };
+  }));
+
+  server.registerTool('set_object_activities', {
+    title: 'Set object activities',
+    description: 'Sets which activities the records of a custom object show, as tabs, in the Activity tab and as buttons: calls, emails, sms_messages (the texts of their associated contacts, with a switcher for the contact) and form_submissions. Replaces the list; [] turns them all off, as on a new custom object. Notes and tasks are always on. Turning one off only hides it. Built-in objects cannot be changed. Ask the admin first.',
+    inputSchema: z.object({ object: objectArg, activities: z.array(z.enum(['calls', 'emails', 'sms_messages', 'form_submissions'])) }),
+    annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
+    scopeChallenge: schemaChallenge
+  }, async ({ object, activities }) => run(async () => {
+    requireScope(p, 'schema');
+    const obj = await readableObject(p, object);
+    await withTx({ principal: p, source: SCHEMA_SOURCE }, (c) => c.query('select meta.set_object_activities($1, $2)', [obj.object_type_id, activities]));
+    const reg = await getRegistry();
+    return { object: obj.api_name, activity_types: reg.byKey.get(obj.object_type_id)?.activity_types ?? [] };
   }));
 
   server.registerTool('add_dropdown_option', {

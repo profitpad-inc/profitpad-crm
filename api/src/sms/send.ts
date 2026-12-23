@@ -4,7 +4,7 @@ import { ApiError, badRequest } from '../errors.js';
 import { recordFilter, requireObjectPermission, requireScope, type Principal } from '../auth.js';
 import { mediaToText, textMediaLink } from '../files.js';
 import { entriesOf } from '../multi-values.js';
-import { assertAccessible } from '../records.js';
+import { assertAccessible, objectForWrite, visibleProperties } from '../records.js';
 import { getObject } from '../registry.js';
 import { requireNotSandbox } from '../sandbox-mode.js';
 import { requireVendor } from '../strict-mode.js';
@@ -96,7 +96,8 @@ const shortName = (body: string): string => {
   return !t ? 'Text message' : t.length > 60 ? `${t.slice(0, 59).trimEnd()}…` : t;
 };
 
-export interface ContactNumber { value: string; label: string | null; ok: boolean; reason: string | null }
+// shared_with: the other active contacts with this number that the reader may see
+export interface ContactNumber { value: string; label: string | null; ok: boolean; reason: string | null; shared_with?: { id: string; name: string | null }[] }
 export function contactNumbers(phone: unknown): ContactNumber[] {
   const out: ContactNumber[] = [];
   for (const e of entriesOf(phone)) {
@@ -156,10 +157,12 @@ export async function contactThread(p: Principal, contactId: string, opts: { lim
   const page = rows.slice(0, limit);
   const last = page[page.length - 1];
   const s = await loadSmsSettings();
+  const numbers = contactNumbers(contact.phone);
+  if (!opts.before) await addSharedWith(p, contactId, numbers);
   return {
     results: page.map(messageOut).reverse(),
     next: rows.length > limit && last ? Buffer.from(JSON.stringify([last.at, last.id])).toString('base64url') : null,
-    numbers: contactNumbers(contact.phone),
+    numbers,
     opted_out: contact.opted_out,
     ready: smsReady(s),
     can_send: mayCreate(p) && contact.record_status === 'active',
@@ -167,6 +170,88 @@ export async function contactThread(p: Principal, contactId: string, opts: { lim
     can_send_pictures: !p.permissions || p.permissions.objects.get(FILES)?.create === true,
     from: s.from_number
   };
+}
+
+// Two contacts can have one number (a couple, an office line). Each has a
+// conversation of its own, and a reply is saved on the one last texted, so
+// the page says who else has the number.
+async function addSharedWith(p: Principal, contactId: string, numbers: ContactNumber[]): Promise<void> {
+  const contacts = await getObject('contacts');
+  const named = visibleProperties(contacts, p).some((x) => x.api_name === 'name');
+  await Promise.all(numbers.filter((n) => n.ok).map(async (n) => {
+    const params: unknown[] = [n.value, contactId];
+    const access = recordFilter(p, contacts, params);
+    const { rows } = await pool.query(
+      `select t.pc_0010_id as id, ${named ? 't.name' : 'null'} as name from crm.pc_0010 t
+       where t.record_status = 'active' and t.phone @> jsonb_build_array(jsonb_build_object('value', $1::text)) and t.pc_0010_id <> $2 and ${access}
+       order by t.created_at, t.pc_0010_id limit 3`,
+      params
+    );
+    if (rows.length) n.shared_with = rows.map((r) => ({ id: String(r.id), name: (r.name as string | null) ?? null }));
+  }));
+}
+
+// ---- the SMS tab on other records ----------------------------------------------------
+
+export const CONTACTS_SHOWN = 100;
+export interface ContactToText { id: string; name: string | null; texts: number; last_text_at: string | null }
+
+// The contacts associated with a company, deal, ticket, service or custom
+// object record, for its SMS tab: the one with the newest text first, then
+// the newest contacts. Only contacts and texts the caller may read count.
+// contact: one to include wherever it falls (the one being looked at).
+export async function contactsToText(p: Principal, objectKey: string, id: string, opts: { q?: string; contact?: string }):
+  Promise<{ results: ContactToText[]; total: number; unlisted_number: string | null }> {
+  requireScope(p, 'read');
+  const obj = await objectForWrite(objectKey);
+  requireObjectPermission(p, obj, 'read');
+  const contacts = await getObject('contacts');
+  const texts = await getObject('sms_messages');
+  requireObjectPermission(p, contacts, 'read');
+  requireObjectPermission(p, texts, 'read');
+  await assertAccessible(pool, obj, p, [id]);
+  const named = visibleProperties(contacts, p).some((x) => x.api_name === 'name');
+  const params: unknown[] = [obj.object_type_id, id, CONTACTS, TEXTS, opts.contact ?? null, CONTACTS_SHOWN];
+  const contactAccess = recordFilter(p, contacts, params, 'c');
+  const textAccess = recordFilter(p, texts, params, 't');
+  let search = '';
+  if (opts.q?.trim() && named) {
+    params.push(`%${opts.q.trim().replace(/[\\%_]/g, (x) => `\\${x}`)}%`);
+    search = `and c.name ilike $${params.length}`;
+  }
+  const { rows } = await pool.query(
+    `with people as (
+       select c.pc_0010_id as id, ${named ? 'c.name' : 'null::text'} as name, c.created_at from crm.pc_0010 c
+       where c.record_status = 'active' and c.pc_0010_id in (select a.other_record_id from crm.associations_both a
+         where a.object_type_id = $1 and a.record_id = $2 and a.other_object_type_id = $3) and ${contactAccess} ${search}
+     ), said as (
+       select a.record_id as id, count(distinct t.pc_0069_id)::int as texts, max(coalesce(t.sent_at, t.created_at)) as last_at
+       from people join crm.associations_both a on a.object_type_id = $3 and a.record_id = people.id and a.other_object_type_id = $4
+       join crm.pc_0069 t on t.pc_0069_id = a.other_record_id
+       where t.record_status = 'active' and ${textAccess} group by 1
+     ), ranked as (
+       select people.id, people.name, coalesce(said.texts, 0) as texts, said.last_at, count(*) over ()::int as total,
+         row_number() over (order by said.last_at desc nulls last, people.created_at desc, people.id desc) as place
+       from people left join said on said.id = people.id
+     )
+     select * from ranked where place <= $6 or id = $5 order by place`,
+    params
+  );
+  return {
+    results: rows.map((r) => ({ id: String(r.id), name: (r.name as string | null) || null, texts: r.texts as number, last_text_at: r.last_at instanceof Date ? r.last_at.toISOString() : null })),
+    total: (rows[0]?.total as number | undefined) ?? 0,
+    unlisted_number: obj.api_name === 'companies' && visibleProperties(obj, p).some((x) => x.api_name === 'phone') ? await unlistedNumber(id) : null
+  };
+}
+
+// A company's own number when it can be texted and no contact has it: only
+// contacts are texted, so the page offers to make one.
+async function unlistedNumber(companyId: string): Promise<string | null> {
+  const { rows } = await pool.query('select phone from crm.pc_0011 where pc_0011_id = $1', [companyId]);
+  const number = contactNumbers(rows[0]?.phone).find((n) => n.ok)?.value;
+  if (!number) return null;
+  const taken = await pool.query("select 1 from crm.pc_0010 where record_status = 'active' and phone @> jsonb_build_array(jsonb_build_object('value', $1::text)) limit 1", [number]);
+  return taken.rows[0] ? null : number;
 }
 
 export async function messageMedia(p: Principal, id: string, index: number): Promise<StoredMedia | null> {

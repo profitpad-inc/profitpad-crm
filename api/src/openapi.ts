@@ -655,6 +655,19 @@ function recordPaths(o: ObjectDef): Record<string, Schema> {
         responses: { 200: json({ type: 'object', properties: { results: { type: 'array', items: { type: 'object', properties: { object: { type: 'string' }, at: { type: 'string' }, record: { type: 'object' }, body_cut: { type: 'boolean' }, unread: { type: 'boolean' }, from_user_id: { type: 'string' }, attachments: { type: 'array', items: { type: 'string' } } } } }, next: { type: 'string', nullable: true }, counts: { type: 'object' }, thread_sizes: { type: 'object' } } }), ...errors }
       }
     },
+    ...(o.api_name !== 'contacts' && o.associates_with.includes('contacts') ? { [`${base}/{id}/sms-contacts`]: {
+      get: {
+        tags: [tag], summary: 'Contacts to text',
+        description: 'Read scope. The active contacts associated with this record that the caller may read, for the SMS tab: the one with the newest text first, then those without texts, newest created first. texts counts the ones the caller may read.',
+        operationId: `sms_contacts_${o.api_name}`,
+        parameters: [
+          idParam,
+          { name: 'q', in: 'query', description: 'Part of the name', schema: { type: 'string' } },
+          { name: 'contact', in: 'query', description: 'A contact ID to include even when it is past the first 100', schema: { type: 'string' } }
+        ],
+        responses: { 200: json({ type: 'object', properties: { results: { type: 'array', items: { type: 'object', properties: { id: { type: 'string' }, name: { type: 'string', nullable: true }, texts: { type: 'integer' }, last_text_at: { type: 'string', nullable: true } } } }, total: { type: 'integer' }, unlisted_number: { type: 'string', nullable: true, description: 'Companies: the company\'s phone number, when it can be texted and no contact has it' } } }), ...errors }
+      }
+    } } : {}),
     [`${base}/{id}/associations/{toObject}/{toId}`]: {
       put: { tags: [tag], summary: 'Associate', description: 'Associates this record with another. Optional body {"label_id"}; without it the default unlabeled type is used.', operationId: `associate_${o.api_name}`, parameters: [idParam, toObjectParam, toIdParam], requestBody: { content: { 'application/json': { schema: { type: 'object', properties: { label_id: { type: 'string' } } } } } }, responses: { 200: json({ type: 'object' }), ...errors } },
       delete: { tags: [tag], summary: 'Remove association', description: 'Removes one label (label_id query parameter) or every label between the two records.', operationId: `dissociate_${o.api_name}`, parameters: [idParam, toObjectParam, toIdParam, { name: 'label_id', in: 'query', schema: { type: 'string' } }], responses: { 200: json({ type: 'object' }), ...errors } }
@@ -768,13 +781,13 @@ export async function buildOpenApi(serverUrl: string): Promise<Schema> {
       get: { tags: ['Schema'], summary: 'List objects', operationId: 'list_objects', responses: { 200: json({ type: 'object' }), ...errors } },
       post: {
         tags: ['Schema'], summary: 'Create an object', description: 'Creates a custom object; it gets the next free pc_2xxx code.', operationId: 'create_object',
-        requestBody: body({ type: 'object', required: ['api_name', 'label_singular', 'label_plural'], properties: { api_name: { type: 'string', pattern: '^[a-z][a-z0-9_]{0,62}$' }, label_singular: { type: 'string' }, label_plural: { type: 'string' }, description: { type: 'string' }, icon: { type: 'string', description: 'Lucide icon name for menus, like handshake' } } }),
+        requestBody: body({ type: 'object', required: ['api_name', 'label_singular', 'label_plural'], properties: { api_name: { type: 'string', pattern: '^[a-z][a-z0-9_]{0,62}$' }, label_singular: { type: 'string' }, label_plural: { type: 'string' }, description: { type: 'string' }, icon: { type: 'string', description: 'Lucide icon name for menus, like handshake' }, activity_types: { type: 'array', items: { type: 'string', enum: ['calls', 'emails', 'sms_messages', 'form_submissions'] }, description: 'The activities its records show besides notes and tasks (default none); sms_messages shows the texts of their contacts' } } }),
         responses: { 201: json({ type: 'object' }, 'Created'), ...errors }
       }
     },
     '/v1/schema/{object}': {
       get: { tags: ['Schema'], summary: 'Get an object with its properties', description: 'Includes `permissions` ({create, edit, delete}) for the caller, from their roles and the key\'s scopes; each property\'s `read_only` also covers properties the caller\'s roles make read-only. Record-level access can still refuse a single record; a single record read returns `can_edit` for that.', operationId: 'get_object', parameters: [objectParam], responses: { 200: json({ type: 'object' }), ...errors } },
-      patch: { tags: ['Schema'], summary: 'Relabel an object or change its icon', operationId: 'update_object', parameters: [objectParam], requestBody: body({ type: 'object', properties: { label_singular: { type: 'string' }, label_plural: { type: 'string' }, description: { type: 'string' }, icon: { type: 'string', nullable: true, description: 'Lucide icon name for menus, like handshake; null goes back to the default; left out, it stays' } } }), responses: { 200: json({ type: 'object' }), ...errors } }
+      patch: { tags: ['Schema'], summary: 'Relabel an object or change its icon', operationId: 'update_object', parameters: [objectParam], requestBody: body({ type: 'object', properties: { label_singular: { type: 'string' }, label_plural: { type: 'string' }, description: { type: 'string' }, icon: { type: 'string', nullable: true, description: 'Lucide icon name for menus, like handshake; null goes back to the default; left out, it stays' }, activity_types: { type: 'array', items: { type: 'string', enum: ['calls', 'emails', 'sms_messages', 'form_submissions'] }, description: 'Custom objects only: the activities its records show besides notes and tasks. Replaces the list; left out, it stays' } } }), responses: { 200: json({ type: 'object' }), ...errors } }
     },
     '/v1/schema/{object}/properties': {
       get: { tags: ['Schema'], summary: 'List properties', operationId: 'list_properties', parameters: [objectParam], responses: { 200: json({ type: 'object' }), ...errors } },

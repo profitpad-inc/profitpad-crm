@@ -4,6 +4,7 @@ import { ArrowUp, ChevronDown, ImagePlus, MessageCircle, Mic, Paperclip, Square,
 import { API_BASE, api, can } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { useLiveStamp } from '../lib/live';
+import { flyIn, launchFrom, popIn, type Launch } from '../lib/sms-fly';
 import { bigEmoji, EMOJI_RUN } from '../lib/big-emoji';
 import { displayPhone } from '../lib/phone-display';
 import { labelText } from '../lib/multi-values';
@@ -14,6 +15,7 @@ import { canRecord, MAX_SECONDS, startRecording, type Recording } from '../lib/v
 import { useMediaQuery } from '../lib/use-mobile';
 import { Loading } from './Loading';
 import { EmojiPicker } from './EmojiPicker';
+import { SmsAddNumber } from './SmsAddNumber';
 import { Select } from './Select';
 import { clock, RecordingWave, VoiceNote } from './VoiceNote';
 import { EmptyState } from './settings';
@@ -37,7 +39,7 @@ interface SmsMessage {
   sender: { id: string; name: string | null } | null;
   media: { index: number; content_type: string; file_id?: string }[];
 }
-interface SmsNumber { value: string; label: string | null; ok: boolean; reason: string | null }
+interface SmsNumber { value: string; label: string | null; ok: boolean; reason: string | null; shared_with?: { id: string; name: string | null }[] }
 interface SmsPage {
   results: SmsMessage[]; // oldest first; the first page is the newest messages
   next: string | null;
@@ -145,12 +147,14 @@ export function Media({ message, onLoad }: { message: Pick<SmsMessage, 'id' | 'm
   );
 }
 
-export function SmsThread({ contactId, contactName, archived, highlight, onSent }: {
+export function SmsThread({ contactId, contactName, archived, highlight, highlightTop, onSent }: {
   contactId: string;
   contactName: string;
   archived: boolean;
-  // a text opened from a link: scrolled to and marked, when it is on the first page
+  // a text opened from a link: scrolled to and marked, older texts loaded until it is there
   highlight?: string | null;
+  // at the top of the box (where a conversation in Activity starts), not in the middle
+  highlightTop?: boolean;
   // after a text was sent, for the tab's count
   onSent?: () => void;
 }) {
@@ -168,6 +172,8 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
   const [error, setError] = useState<string | null>(null);
   const [olderError, setOlderError] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending[]>([]);
+  const [readAgain, setReadAgain] = useState(0);
+  const focusInput = useRef(false);
   const [text, setTextState] = useState(() => drafts.get(contactId) ?? '');
   const [pictures, setPicturesState] = useState<TextPicture[]>(() => pictureDrafts.get(contactId) ?? []);
   const [preparing, setPreparing] = useState(0);
@@ -190,12 +196,16 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
   const picker = useRef<HTMLInputElement>(null);
 
   const box = useRef<HTMLDivElement>(null);
+  // a text just sent, on its way out of the message box (lib/sms-fly.ts)
+  const launch = useRef<Launch | null>(null);
+  // a text keeps the key it had while it was sent, so its bubble is not drawn anew
+  const sentKeys = useRef(new Map<string, string>());
   const input = useRef<HTMLTextAreaElement>(null);
   const atBottom = useRef(!place);
   // held at that place while pictures load, until the person scrolls
-  const holding = useRef(place);
-  // the box's height, and how far from the end it was, when last looked at
-  const seen = useRef({ height: 0, fromEnd: 0 });
+  const holding = useRef<Pick<Place, 'id' | 'offset'> | null>(place);
+  // the box's height, its contents' height, and how far from the end it was, when last looked at
+  const seen = useRef({ height: 0, all: 0, fromEnd: 0 });
   // far enough from the end for the button that goes there
   const [away, setAway] = useState(false);
   // the height before older texts went in above, so the view stays where it was
@@ -233,7 +243,13 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
       .then((p) => { if (live) { takeNewest(p); setError(null); } })
       .catch((err) => { if (live) setError((err as Error).message); });
     return () => { live = false; };
-  }, [url, stamp, takeNewest]);
+  }, [url, stamp, takeNewest, readAgain]);
+  // a number was just added: on to writing the text
+  useEffect(() => {
+    if (!focusInput.current || !page?.numbers.length) return;
+    focusInput.current = false;
+    input.current?.focus({ preventScroll: true });
+  }, [page]);
 
   async function loadOlder() {
     if (!next || loadingOlder.current) return;
@@ -263,7 +279,7 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
     const el = box.current;
     const h = holding.current;
     if (!el) return;
-    const look = () => { seen.current = { height: el.clientHeight, fromEnd: el.scrollHeight - el.scrollTop - el.clientHeight }; };
+    const look = () => { seen.current = { height: el.clientHeight, all: el.scrollHeight, fromEnd: el.scrollHeight - el.scrollTop - el.clientHeight }; };
     // The box itself got shorter or taller (the keyboard, pictures to send):
     // the texts at its bottom stay there, wherever it was scrolled to.
     if (seen.current.height && el.clientHeight !== seen.current.height) {
@@ -352,28 +368,66 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
     if (heightBefore.current !== null) {
       el.scrollTop = el.scrollHeight - heightBefore.current;
       heightBefore.current = null;
-      return;
+      if (!highlight || shownHighlight.current === highlight) return;
     }
     if (highlight && shownHighlight.current !== highlight) {
       const bubble = document.getElementById(`sms-${highlight}`);
       if (bubble) {
         shownHighlight.current = highlight;
         // only the thread scrolls, never the page
-        el.scrollTop += bubble.getBoundingClientRect().top - el.getBoundingClientRect().top - el.clientHeight / 2;
-        atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 40;
+        const topOf = (x: Element) => x.getBoundingClientRect().top - el.getBoundingClientRect().top;
+        // its day, when it is the first of one, is above it in the same item
+        el.scrollTop += highlightTop ? topOf(bubble.closest('.sms-item') ?? bubble) - 8 : topOf(bubble) - el.clientHeight / 2;
+        // held there while the pictures above it load
+        holding.current = { id: highlight, offset: topOf(bubble) };
+        atBottom.current = false;
+        settle();
         return;
       }
     }
     settle();
-  }, [messages, pending, highlight, page, settle]);
+  }, [messages, pending, highlight, highlightTop, page, settle]);
+  useLayoutEffect(() => {
+    const from = launch.current;
+    const el = box.current;
+    if (!from || !el || !pending.length) return;
+    launch.current = null;
+    const rows = el.querySelectorAll<HTMLElement>('.sms-row');
+    const thread = el.closest<HTMLElement>('.sms-thread');
+    if (thread && rows.length) void flyIn(thread, el, rows[rows.length - 1]!, from);
+  }, [pending]);
+  // texts that came in while the conversation is open and at its end
+  const lastSeen = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const el = box.current;
+    const before = lastSeen.current;
+    if (!page) return; // what was kept from the last visit, not read again yet
+    lastSeen.current = messages[messages.length - 1]?.id ?? '';
+    if (!el || before === null || !atBottom.current || holding.current) return;
+    const from = before ? messages.findIndex((m) => m.id === before) + 1 : 0;
+    if (before && !from) return;
+    const rows = messages.slice(from).slice(-5).filter((m) => !sentKeys.current.has(m.id))
+      .map((m) => document.getElementById(`sms-${m.id}`)).filter((r) => r !== null);
+    if (rows.length) void popIn(el, rows);
+  }, [messages, page]);
+  // the text to show is older than what is loaded: on to the page before, up to a thousand texts
+  const looked = useRef(0);
+  useEffect(() => {
+    if (!highlight || !page || !next || olderError || shownHighlight.current === highlight || looked.current >= 20) return;
+    looked.current += 1;
+    void loadOlder();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [highlight, page, next, olderError]);
 
   function onScroll() {
     const el = box.current;
     if (!el) return;
     // the keyboard resizing the box is not the person scrolling
     if (seen.current.height && el.clientHeight !== seen.current.height) return settle();
+    // nor is a picture that loads, or is drawn again, at the end
+    if (atBottom.current && !holding.current && el.scrollHeight !== seen.current.all) return settle();
     const left = el.scrollHeight - el.scrollTop - el.clientHeight;
-    seen.current = { height: el.clientHeight, fromEnd: left };
+    seen.current = { height: el.clientHeight, all: el.scrollHeight, fromEnd: left };
     atBottom.current = !holding.current && left < 40;
     setAway(left > 160);
     if (el.scrollTop < 200 && !olderError) void loadOlder();
@@ -702,6 +756,7 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
     try {
       const files = await uploadPictures(pics, contactId);
       const sent = await api<SmsMessage>('POST', url, { body, to: number, ...(files.length ? { files } : {}) });
+      sentKeys.current.set(sent.id, `pending-${item.key}`);
       setPending((l) => l.filter((x) => x.key !== item.key));
       pics.forEach(dropPicture);
       // live updates may have brought it already, perhaps with a newer status
@@ -711,6 +766,9 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
       setPending((l) => l.map((x) => (x.key === item.key ? { ...x, error: (err as Error).message } : x)));
     }
   }
+
+  // other contacts with the number being texted: replies may land on their conversation
+  const shared = usable.find((n) => n.value === target)?.shared_with ?? [];
 
   const body = text.trim();
   const tooLong = body.length > MAX_CHARS;
@@ -722,6 +780,8 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
 
   function submit() {
     if (!ready) return;
+    const el = box.current;
+    launch.current = el?.parentElement ? launchFrom(el.parentElement, el) : null;
     setText('');
     setPictures([]);
     setPictureError(null);
@@ -741,15 +801,24 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
   }
 
   // the record the API made for a text still being sent can arrive first: one bubble, not two
-  const shownPending = pending.filter((p) => p.error || !messages.some((m) => m.direction === 'outbound' && (m.body ?? '') === p.body && m.media.length === p.pictures.length && !p.known.has(m.id)));
+  const shownPending = pending.filter((p) => {
+    if (p.error) return true;
+    const made = messages.find((m) => m.direction === 'outbound' && (m.body ?? '') === p.body && m.media.length === p.pictures.length && !p.known.has(m.id));
+    if (made && !sentKeys.current.has(made.id) && ![...sentKeys.current.values()].includes(`pending-${p.key}`)) sentKeys.current.set(made.id, `pending-${p.key}`);
+    return !made;
+  });
   type Row = { key: string; out: boolean; at: string; who: string; message?: SmsMessage; pending?: Pending };
   const rows: Row[] = [
-    ...messages.map((m) => ({ key: m.id, out: m.direction === 'outbound', at: m.sent_at, who: m.direction === 'outbound' ? m.sender?.id ?? 'crm' : 'them', message: m })),
+    ...messages.map((m) => ({ key: sentKeys.current.get(m.id) ?? m.id, out: m.direction === 'outbound', at: m.sent_at, who: m.direction === 'outbound' ? m.sender?.id ?? 'crm' : 'them', message: m })),
     ...shownPending.map((p) => ({ key: `pending-${p.key}`, out: true, at: p.at, who: me.user?.id ?? 'crm', pending: p }))
   ];
   const lastOut = [...rows].reverse().find((r) => r.out)?.key;
   const senderName = (r: Row) => (!r.out ? contactName : r.pending || r.message?.sender?.id === me.user?.id ? 'You' : r.message?.sender?.name ?? 'Sent automatically');
 
+  function numberSaved() {
+    focusInput.current = !touch;
+    setReadAgain((n) => n + 1);
+  }
   const canSetUp = can(me, 'integrations');
   const settingsLink = canSetUp && !sandbox ? <Link to="/settings/text-messages">Settings &gt; Text messages</Link> : null;
   const first = contactName || 'This contact';
@@ -758,9 +827,12 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
       : settingsLink ? <>Texting is not set up yet. Set it up in {settingsLink}.</> : 'Texting is not set up yet. Ask an admin to set it up.')
     : page.opted_out ? `${first} opted out of text messages, so texts to them are blocked.`
     : !page.can_send ? 'Your role cannot send text messages.'
-    : usable.length === 0 ? (page.numbers.length === 0 ? 'Add a phone number to this contact to send a text.'
+    : usable.length === 0 ? (page.numbers.length === 0 ? <SmsAddNumber contactId={contactId} contactName={contactName} onSaved={numberSaved} />
       : `No number here can get texts. ${page.numbers.map((n) => `${displayPhone(n.value)}: ${n.reason ?? 'not usable'}`).join('. ')}`)
     : null;
+
+  // why is then the form that adds one
+  const noNumber = !archived && page.ready && !page.opted_out && page.can_send && page.numbers.length === 0;
 
   return (
     <section className={`sms-thread${dropping ? ' dropping' : ''}`} aria-label={`Text messages with ${first}`}
@@ -842,7 +914,7 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
         <div className={`sms-down${away ? ' shown' : ''}`}><button type="button" onClick={toEnd} aria-label="Go to the newest texts" title="Newest texts"><ChevronDown size={20} aria-hidden /></button></div>
       )}
       {error && <div className="error sms-note">{error}</div>}
-      {why ? <div className="sms-note" role="note">{why}</div> : (
+      {why ? (noNumber ? why : <div className="sms-note" role="note">{why}</div>) : (
         <div className="sms-compose">
           {emojis && !touch && !recording && <EmojiPicker onPick={addEmoji} onClose={closeEmojis} />}
           {usable.length > 1 && (
@@ -850,6 +922,12 @@ export function SmsThread({ contactId, contactName, archived, highlight, onSent 
               <span id="sms-to-label">To</span>
               <Select value={target} onChange={setTo} aria-label="Number to text"
                 options={usable.map((n) => ({ value: n.value, label: displayPhone(n.value), hint: n.label ? labelText(n.label) : undefined }))} />
+            </div>
+          )}
+          {shared.length > 0 && (
+            <div className="sms-shared">
+              {/* the API lists three at most */}
+              {shared.length > 2 ? 'Other contacts have' : <>{shared.map((c, i) => <span key={c.id}>{i > 0 && ' and '}<Link to={`/objects/contacts/${c.id}`}>{c.name ?? 'another contact'}</Link></span>)} {shared.length > 1 ? 'have' : 'has'}</>} this number too. A reply goes to whoever was texted last.
             </div>
           )}
           {(pictures.length > 0 || preparing > 0) && !voice && (

@@ -25,12 +25,14 @@ function mediaOf(v: unknown): { index: number; content_type: string }[] {
 }
 
 // texts: newest first, as the stream has them
-export function SmsConversation({ texts, contactName, timeOf, onOpen }: {
+export function SmsConversation({ texts, contactName, timeOf, onOpen, onOpenStart }: {
   texts: { record: CrmRecord; at: string }[];
   contactName: string;
   timeOf: (at: string) => string;
   // the SMS tab, at this text
   onOpen: (id: string) => void;
+  // the SMS tab, at the first of these texts
+  onOpenStart: () => void;
 }) {
   const shown = texts.slice(0, SHOWN).reverse();
   const more = texts.length - shown.length;
@@ -42,7 +44,7 @@ export function SmsConversation({ texts, contactName, timeOf, onOpen }: {
   };
   return (
     <div className="sms-conversation">
-      {more > 0 && <button type="button" className="sms-earlier" onClick={(e) => { e.stopPropagation(); onOpen(texts[SHOWN]!.record.id); }}>{more} earlier {more === 1 ? 'text' : 'texts'}</button>}
+      {more > 0 && <button type="button" className="sms-earlier" onClick={(e) => { e.stopPropagation(); onOpenStart(); }}>{more} earlier {more === 1 ? 'text' : 'texts'}</button>}
       {shown.map(({ record, at }, i) => {
         const p = record.properties;
         const out = firstOf(p.direction) === 'outbound';

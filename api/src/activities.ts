@@ -1,7 +1,7 @@
 import { pool, quoteIdent } from './db.js';
 import { badRequest } from './errors.js';
 import { recordFilter, requireObjectPermission, type Principal } from './auth.js';
-import { getObject, type ObjectDef } from './registry.js';
+import { ACTIVITY_OBJECTS, getObject, type ObjectDef } from './registry.js';
 import { selectList, serialize, visibleProperties, type RecordOut } from './records.js';
 // calls and notes get a readable name on create (registers write hooks)
 import './activity-names.js';
@@ -12,7 +12,7 @@ import { emailExtras, type EmailExtras } from './email-reads.js';
 // page's Activity tab and each type's own tab). Paging has to happen here:
 // sorting across types in the browser needs every activity first.
 
-export const ACTIVITY_OBJECTS = ['calls', 'emails', 'sms_messages', 'notes', 'tasks', 'signing_requests', 'form_submissions'] as const;
+export { ACTIVITY_OBJECTS };
 
 // The time each type sorts by, then created_at when it has none (a draft
 // email, a task with no due date).
@@ -113,9 +113,10 @@ export async function listActivities(obj: ObjectDef, id: string, principal: Prin
   const patterns = searchPatterns(query.q);
 
   // the activity objects this record associates with that the caller may read
+  // (a custom object only shows the ones turned on for it)
   const objects: ObjectDef[] = [];
   for (const name of ACTIVITY_OBJECTS) {
-    if (!obj.associates_with.includes(name)) continue;
+    if (!obj.associates_with.includes(name) || !obj.activity_types.includes(name)) continue;
     const other = await getObject(name).catch(() => null);
     if (!other) continue;
     try {

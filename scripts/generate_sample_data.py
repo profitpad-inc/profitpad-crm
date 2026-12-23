@@ -301,7 +301,7 @@ class Generator:
                                               EMAIL_LABELS, i in several),
                              "phone": entries(lambda n: phone_number(), PHONE_LABELS, i in several),
                              "job_title": random.choice(TITLES), "address_city": city, "address_province": state, "address_country": country,
-                             "lifecycle_stage": random.choice(["lead", "mql", "sql", "opportunity", "customer", "other"]),
+                             "lifecycle_stage": random.choice(["lead", "mql", "sql", "opportunity", "customer"]),
                              "owner": company_owner[co], "created_at": iso(past(700))}, i, no_email, no_phone))
         contact_ids = self.create("contacts", contacts)
         company_of = dict(zip(contact_ids, contact_company))

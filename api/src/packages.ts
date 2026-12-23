@@ -41,7 +41,7 @@ export interface Manifest {
   label: string;
   version: string;
   description?: string;
-  objects?: { api_name: string; label_singular: string; label_plural: string; description?: string; icon?: string }[];
+  objects?: { api_name: string; label_singular: string; label_plural: string; description?: string; icon?: string; activities?: string[] }[];
   properties?: {
     object: string;
     api_name: string;
@@ -210,6 +210,8 @@ export function checkManifest(name: string, m: Manifest): void {
     if (!o.api_name || !o.label_singular || !o.label_plural) fail('every object needs api_name, label_singular and label_plural');
     once(`object ${o.api_name}`);
     if (o.icon !== undefined && !ICON_NAMES.has(o.icon)) fail(`object ${o.api_name}: "${o.icon}" is not a Lucide icon name`);
+    // what its records show besides notes and tasks (meta.set_object_activities)
+    for (const a of o.activities ?? []) if (!['calls', 'emails', 'sms_messages', 'form_submissions'].includes(a)) fail(`object ${o.api_name}: "${a}" is not an activity it can turn on`);
   }
   for (const p of m.properties ?? []) {
     if (!p.object || !p.api_name || !p.label || !p.type) fail('every property needs object, api_name, label and type');
@@ -475,6 +477,7 @@ async function runManifest(ctx: Ctx, m: Manifest): Promise<void> {
       const { rows } = await ctx.c.query('select meta.create_object($1, $2, $3, $4) as code', [o.api_name, o.label_singular, o.label_plural, o.description ?? null]);
       newCode = rows[0].code;
       if (o.icon) await ctx.c.query('select meta.set_object_icon($1, $2)', [newCode, o.icon]);
+      if (o.activities?.length) await ctx.c.query('select meta.set_object_activities($1, $2)', [newCode, o.activities]);
     } else {
       ctx.planned.set(o.api_name.toLowerCase(), newCode);
     }
