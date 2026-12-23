@@ -85,12 +85,12 @@
 .sms-lane { position: relative; }
 .sms-scroll.springs { overflow: auto; scroll-snap-type: x mandatory; scroll-padding-left: 18px; margin-bottom: -16px; padding-bottom: 30px; }
 .sms-scroll.springs .sms-lane { min-height: 100%; scroll-snap-align: none start; }
-.sms-scroll.springs .sms-lane::after { content: ''; position: absolute; top: 0; right: -306px; width: 1px; height: 1px; }
+.sms-scroll.springs .sms-lane::after { content: ''; position: absolute; top: 0; right: -234px; width: 1px; height: 1px; }
 .sms-scroll.springs :is(.sms-lane > :not(.sms-item), .sms-heading, .sms-row.in > :not(.sms-time)) { animation: sms-stay linear both; animation-timeline: scroll(nearest x); }
-@keyframes sms-stay { to { transform: translateX(288px); } }
-/* the scroll is 288px for the 72px the times need: they move a quarter as far as the fingers (PULL_RATIO in SmsThread.tsx) */
+@keyframes sms-stay { to { transform: translateX(216px); } }
+/* the scroll is 216px for the 72px the times need: they move a third as far as the fingers (PULL_RATIO in SmsThread.tsx) */
 .sms-scroll.springs :is(.sms-row.out > *, .sms-time) { animation: sms-slow linear both; animation-timeline: scroll(nearest x); }
-@keyframes sms-slow { to { transform: translateX(216px); } }
+@keyframes sms-slow { to { transform: translateX(144px); } }
 /* the bar for that scroll is under this */
 .sms-scroll.springs ~ :is(.sms-compose, .sms-note, .sms-add-number) { position: relative; background: var(--page-background); }
 

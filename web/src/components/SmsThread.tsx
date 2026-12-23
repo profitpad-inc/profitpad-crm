@@ -61,8 +61,8 @@ const MAX_CHARS = 1600;
 const COUNT_FROM = 1400;
 // how far the conversation moves to show the times (px)
 const TIME_PULL = 72;
-// they move a quarter as far as the fingers; sms-thread.css has the same for trackpads
-const PULL_RATIO = 1 / 4;
+// they move a third as far as the fingers; sms-thread.css has the same for trackpads
+const PULL_RATIO = 1 / 3;
 // a pause this long gets a new time heading
 const GAP_MS = 60 * 60_000;
 
