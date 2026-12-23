@@ -424,6 +424,17 @@ Email users exchange with contacts in their own Gmail or Outlook mailbox is logg
 - Zoom links (`booking.ts`): booking pages with location `zoom` make a Zoom meeting hosted by the host's calendar address (`createZoomMeeting`), put the join link in the event's location and description and on the call (`meeting_url`, `meeting_platform` zoom, `external_meeting_id`); reschedule moves it, cancel deletes it, a failed booking deletes it. Meet and Teams links still come from the calendar event (`online` in `createEvent`).
 - Known limits: events deleted on Microsoft (not cancelled) are not noticed; a meeting with no contact stays unmarked if the contact is added more than 24 hours after it ended; only the main calendar is read.
 
+### Text messages (`src/sms/`, migration 0207)
+
+Two-way SMS through the tenant's Twilio account, US and Canada numbers only. Setup and behaviour: [sms.md](sms.md).
+
+- One `sms_messages` record (`pc_0069`) per text, associated only with contacts (`meta.association_allowed`). Everything but `owner` is read-only; `twilio_sid` is unique, so a repeated call from Twilio cannot store a text twice. Roles copied their reach from emails.
+- `auth.twilio_account` (one row): account SID and sealed auth token, apart from texting so calling can share it later. `auth.sms_settings` (one row): on or off, number, optional Messaging Service SID. `GET/PUT /v1/sms/settings`, `POST /v1/sms/settings/webhook` (Integrations permission; locked in the sandbox).
+- `GET/POST /v1/contacts/:id/sms` reads and writes a contact's conversation; `GET /v1/sms/messages/:id/media/:index` passes on an inbound attachment. Automations send through `sendText` (`src/sms/send.ts`).
+- Contacts have `sms_opt_out` (set by a STOP reply or by hand) and `sms_opt_out_at`.
+- Changes are sent as live updates for the contact, so an open conversation refreshes itself.
+- `twilio` is a vendor in `auth.vendor_agreements` (Strict mode). `meta.erase_contact_plan` wipes a contact's texts.
+
 ### Phone numbers (`src/phone.ts`, migration 0017)
 
 Checked with Google's libphonenumber (`google-libphonenumber` 3.2.47, a packaging of Google's official JavaScript build). Numbers without a country code are read as Canadian (`DEFAULT_REGION = 'CA'`; +1 is shared with the US). Valid numbers are stored as E.164 plus `ext` and the extension, `+18882345678ext9`, and shown as `+1 888-234-5678 ext9` (`displayPhone` in `web/src/lib/display.tsx`, which formats +1 numbers and leaves other countries as stored digits).

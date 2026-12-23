@@ -6,16 +6,16 @@ import { selectList, serialize, visibleProperties, type RecordOut } from './reco
 // calls and notes get a readable name on create (registers write hooks)
 import './activity-names.js';
 
-// A record's activity stream, a page at a time: the calls, emails, notes,
+// A record's activity stream, a page at a time: the calls, emails, texts, notes,
 // tasks, signing requests and form submissions associated with it, merged newest first (the record
 // page's Activity tab and each type's own tab). Paging has to happen here:
 // sorting across types in the browser needs every activity first.
 
-export const ACTIVITY_OBJECTS = ['calls', 'emails', 'notes', 'tasks', 'signing_requests', 'form_submissions'] as const;
+export const ACTIVITY_OBJECTS = ['calls', 'emails', 'sms_messages', 'notes', 'tasks', 'signing_requests', 'form_submissions'] as const;
 
 // The time each type sorts by, then created_at when it has none (a draft
 // email, a task with no due date).
-const TIME_OF: Record<string, string | null> = { calls: 'started_at', emails: 'sent_at', tasks: 'due_at', signing_requests: 'sent_at', form_submissions: 'submitted_at', notes: null };
+const TIME_OF: Record<string, string | null> = { calls: 'started_at', emails: 'sent_at', sms_messages: 'sent_at', tasks: 'due_at', signing_requests: 'sent_at', form_submissions: 'submitted_at', notes: null };
 
 // What the stream shows of each type (the web's ACTIVITY_PROPS); missing or
 // hidden ones are left out.
@@ -23,6 +23,7 @@ const STREAM_PROPS: Record<string, string[]> = {
   calls: ['name', 'call_type', 'direction', 'status', 'started_at', 'duration_seconds', 'body', 'created_at', 'logged_via'],
   emails: ['name', 'subject', 'body', 'direction', 'status', 'from_address', 'to_addresses', 'cc_addresses', 'sent_at', 'scheduled_at', 'created_at',
     'stream', 'delivered_at', 'first_opened_at', 'open_count', 'first_clicked_at', 'click_count', 'replied_at', 'thread_id', 'logged_via'],
+  sms_messages: ['name', 'body', 'direction', 'status', 'error', 'from_number', 'to_number', 'sent_at', 'owner', 'created_at'],
   notes: ['name', 'body', 'created_at'],
   tasks: ['name', 'task_type', 'status', 'priority', 'due_at', 'body', 'created_at'],
   signing_requests: ['name', 'owner', 'status', 'sent_at', 'submitted_at', 'completed_at', 'expires_at', 'decline_reason', 'ended_at', 'created_at'],
@@ -30,7 +31,7 @@ const STREAM_PROPS: Record<string, string[]> = {
 };
 
 // What a search looks through (each one that is there and not hidden).
-const SEARCH_PROPS = ['name', 'subject', 'body', 'from_address', 'to_addresses', 'cc_addresses', 'summary', 'submission_values'];
+const SEARCH_PROPS = ['name', 'subject', 'body', 'from_address', 'to_addresses', 'cc_addresses', 'from_number', 'to_number', 'summary', 'submission_values'];
 
 export const PAGE_DEFAULT = 25;
 export const PAGE_MAX = 200;

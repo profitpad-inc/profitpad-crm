@@ -1,0 +1,139 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
+import { ApiError } from '../errors.js';
+
+// The few Twilio calls texting needs, over plain HTTP (no SDK). The account's
+// Auth Token signs in and is also what Twilio signs its webhook calls with.
+
+export interface TwilioAccount { accountSid: string; authToken: string }
+
+const TIMEOUT_MS = 15_000;
+const apiBase = () => (process.env.TWILIO_API_URL ?? 'https://api.twilio.com').replace(/\/$/, '');
+const authHeader = (a: TwilioAccount) => `Basic ${Buffer.from(`${a.accountSid}:${a.authToken}`).toString('base64')}`;
+
+// What went wrong, in words for the person texting. Twilio's own message is
+// used for every code that is not here.
+const REASONS: Record<number, string> = {
+  21211: 'This is not a phone number Twilio can text.',
+  21408: 'Your Twilio account is not allowed to text this country. Turn it on in Twilio under Messaging > Settings > Geo permissions.',
+  21608: 'Twilio trial accounts can only text numbers verified in Twilio. Upgrade the Twilio account.',
+  21610: 'This person replied STOP, so Twilio does not deliver texts to them. They can text START to your number to opt back in.',
+  21614: 'This number cannot receive texts.',
+  30003: 'The phone is off or out of reach.',
+  30004: 'The carrier or the person blocks texts from your number.',
+  30005: 'This number does not exist or is no longer in service.',
+  30006: 'This is a landline, or its carrier cannot receive texts.',
+  30007: 'The carrier filtered this text as unwanted.',
+  30034: 'Your Twilio number is not registered to text US numbers yet (A2P 10DLC registration).'
+};
+
+export function reasonFor(code: unknown, message?: unknown): string {
+  const n = Number(code);
+  const known = REASONS[n];
+  if (known) return known;
+  const text = typeof message === 'string' && message.trim() ? message.trim().slice(0, 400) : 'Twilio could not deliver this text.';
+  return Number.isInteger(n) && n > 0 ? `${text} (Twilio error ${n})` : text;
+}
+
+export class TwilioError extends Error {
+  constructor(message: string, readonly status: number, readonly code: number | null) {
+    super(message);
+  }
+}
+
+async function call(a: TwilioAccount, method: 'GET' | 'POST', path: string, form?: Record<string, string>): Promise<Record<string, unknown>> {
+  let res: Response;
+  let data: Record<string, unknown> | null;
+  try {
+    res = await fetch(`${apiBase()}/2010-04-01/Accounts/${encodeURIComponent(a.accountSid)}${path}`, {
+      method,
+      headers: { authorization: authHeader(a), ...(form ? { 'content-type': 'application/x-www-form-urlencoded' } : {}) },
+      body: form ? new URLSearchParams(form).toString() : undefined,
+      signal: AbortSignal.timeout(TIMEOUT_MS)
+    });
+    data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+  } catch {
+    throw new TwilioError('Twilio did not answer.', 0, null);
+  }
+  if (!res.ok) {
+    const code = Number(data?.code) || null;
+    throw new TwilioError(reasonFor(code, data?.message), res.status, code);
+  }
+  return data ?? {};
+}
+
+// Checks the Account SID and Auth Token by reading the account.
+export async function checkAccount(a: TwilioAccount): Promise<void> {
+  try {
+    await call(a, 'GET', '.json');
+  } catch (err) {
+    if (err instanceof TwilioError && (err.status === 401 || err.status === 403 || err.status === 404)) {
+      throw new ApiError(400, 'Twilio did not accept this Account SID and Auth Token. Copy both from the Twilio Console home page.', 'twilio_rejected');
+    }
+    throw new ApiError(502, `Could not check the account with Twilio: ${(err as Error).message}`, 'twilio_unreachable');
+  }
+}
+
+export async function sendMessage(a: TwilioAccount, m: { to: string; from: string | null; serviceSid: string | null; body: string; statusCallback: string | null }): Promise<{ sid: string; status: string }> {
+  const form: Record<string, string> = { To: m.to, Body: m.body };
+  if (m.from) form.From = m.from;
+  if (m.serviceSid) form.MessagingServiceSid = m.serviceSid;
+  if (m.statusCallback) form.StatusCallback = m.statusCallback;
+  const r = await call(a, 'POST', '/Messages.json', form);
+  return { sid: String(r.sid ?? ''), status: String(r.status ?? 'queued') };
+}
+
+// Points a number's incoming texts at the CRM.
+export async function setNumberWebhook(a: TwilioAccount, number: string, url: string): Promise<void> {
+  const list = await call(a, 'GET', `/IncomingPhoneNumbers.json?PhoneNumber=${encodeURIComponent(number)}`);
+  const found = (Array.isArray(list.incoming_phone_numbers) ? list.incoming_phone_numbers as { sid?: string; phone_number?: string }[] : [])
+    .find((n) => n.phone_number === number);
+  if (!found?.sid) throw new ApiError(400, `${number} is not a number on this Twilio account.`, 'twilio_number_missing');
+  await call(a, 'POST', `/IncomingPhoneNumbers/${encodeURIComponent(found.sid)}.json`, { SmsUrl: url, SmsMethod: 'POST' });
+}
+
+// Media sits behind the account's sign-in. Only ever fetched from Twilio: the
+// address came in on a webhook. fetch drops the sign-in when Twilio redirects
+// to its file store on another host.
+export function isTwilioMedia(url: string): boolean {
+  try {
+    const u = new URL(url);
+    return u.protocol === 'https:' && u.hostname === 'api.twilio.com' && !u.port && !u.username;
+  } catch {
+    return false;
+  }
+}
+
+const MAX_MEDIA_BYTES = 20 * 1024 * 1024;
+export async function fetchMedia(a: TwilioAccount, url: string): Promise<Buffer> {
+  if (!isTwilioMedia(url)) throw new ApiError(404, 'This attachment cannot be opened.', 'not_found');
+  let bytes: Buffer;
+  try {
+    const res = await fetch(url, { headers: { authorization: authHeader(a) }, signal: AbortSignal.timeout(TIMEOUT_MS) });
+    if (!res.ok || !res.body) throw new Error(`status ${res.status}`);
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    for await (const c of res.body as unknown as AsyncIterable<Uint8Array>) {
+      size += c.length;
+      if (size > MAX_MEDIA_BYTES) throw new Error('too big');
+      chunks.push(c);
+    }
+    bytes = Buffer.concat(chunks);
+  } catch {
+    throw new ApiError(502, 'Twilio did not return this attachment.', 'twilio_unreachable');
+  }
+  return bytes;
+}
+
+// X-Twilio-Signature: the full address Twilio called, then every form field
+// sorted by name as name+value, HMAC-SHA1 with the Auth Token, in base64.
+export function signatureFor(authToken: string, url: string, params: Record<string, string>): string {
+  const text = url + Object.keys(params).sort().map((k) => k + params[k]).join('');
+  return createHmac('sha1', authToken).update(Buffer.from(text, 'utf8')).digest('base64');
+}
+
+export function signatureOk(authToken: string | null, url: string, params: Record<string, string>, given: unknown): boolean {
+  if (!authToken || typeof given !== 'string') return false;
+  const want = Buffer.from(signatureFor(authToken, url, params));
+  const got = Buffer.from(given);
+  return want.length === got.length && timingSafeEqual(want, got);
+}

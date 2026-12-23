@@ -79,6 +79,30 @@ test('helper script: valid JavaScript, bridges only the public form routes, load
   assert.match(code, /parent\.postMessage\(m,UI\|\|'\*'\)/);
 });
 
+test('helper script: reports the scroll position and restores it when the shell says so', () => {
+  const js = lp.preparePageHtml('<p>x</p>').match(/<script data-pcrm-page>([\s\S]*?)<\/script>/)![1];
+  const body = js.slice(js.indexOf('var moved=false'), js.indexOf('var CARRY=[];'));
+  const on: Record<string, (e?: unknown) => void> = {};
+  const posted: unknown[] = [];
+  const scrolled: unknown[] = [];
+  const events: Array<{ detail: unknown }> = [];
+  const parent = {};
+  const window = { scrollY: 640.4, scrollTo: (o: unknown) => scrolled.push(o), addEventListener: (t: string, fn: () => void) => { on[t] = fn; } };
+  const document = { readyState: 'complete', dispatchEvent: (e: { detail: unknown }) => events.push(e), addEventListener: (t: string, fn: () => void) => { on[t] = fn; } };
+  class CustomEvent { detail: unknown; constructor(_: string, o: { detail: unknown }) { this.detail = o.detail; } }
+  new Function('window', 'document', 'parent', 'framed', 'post', 'CustomEvent', 'setTimeout', body)(
+    window, document, parent, true, (m: unknown) => posted.push(m), CustomEvent, (fn: () => void) => fn()
+  );
+  on.DOMContentLoaded();
+  on.scroll();
+  assert.deepEqual(posted, [{ pcrmPage: 'ready' }, { pcrmPage: 'scroll', y: 640 }]);
+  on.message({ source: {}, data: { pcrmShell: 'restore', y: 900 } });
+  assert.equal(scrolled.length, 0);
+  on.message({ source: parent, data: { pcrmShell: 'restore', y: 900, state: '4' } });
+  assert.deepEqual(scrolled, [{ top: 900, behavior: 'instant' }]);
+  assert.deepEqual(events.map((e) => e.detail), [{ y: 900, state: '4' }]);
+});
+
 test('sniffType: reads the file type from its first bytes', () => {
   assert.equal(lp.sniffType(Buffer.from('89504e470d0a1a0a0000', 'hex')), 'image/png');
   assert.equal(lp.sniffType(Buffer.from('ffd8ffe000104a46', 'hex')), 'image/jpeg');

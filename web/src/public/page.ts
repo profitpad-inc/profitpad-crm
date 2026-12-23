@@ -114,21 +114,58 @@ async function load(): Promise<void> {
     badge.textContent = draft ? 'Draft preview' : 'Preview';
     parts.push(badge);
   }
+  const place = returningPlace();
   root.replaceChildren(...parts);
   if (!draft && !previewToken) void consentThenTrack(page.slug);
 
   window.addEventListener('message', (e) => {
     if (e.source !== frame.contentWindow) return;
-    const d = e.data as BridgeRequest & { pcrmPage?: string; title?: unknown; color?: unknown } | null;
+    const d = e.data as BridgeRequest & { pcrmPage?: string; title?: unknown; color?: unknown; y?: unknown; state?: unknown } | null;
     // the page reports its <title> (it may change it while running)
     if (d?.pcrmPage === 'title' && typeof d.title === 'string' && d.title.trim()) document.title = d.title.trim().slice(0, 200);
     // and its background colour, so the window around the frame (the strips
     // behind a phone's status bar and Safari's toolbar) matches it, not white
     if (d?.pcrmPage === 'bg' && typeof d.color === 'string') setBackground(d.color);
+    // where the visitor is on the page, given back when they return to it
+    if (d?.pcrmPage === 'ready' && place) frame.contentWindow?.postMessage({ pcrmShell: 'restore', ...place }, '*');
+    if (d?.pcrmPage === 'scroll' && typeof d.y === 'number' && Number.isFinite(d.y)) savePlace({ y: Math.max(0, d.y) });
+    if (d?.pcrmPage === 'state' && typeof d.state === 'string') savePlace({ state: d.state.slice(0, 500) });
     if (d?.pcrmBridge === 'fetch') void answer(d, e.source as Window);
     // a "Cookie settings" link in the page: parent.postMessage({ pcrmConsent: 'show' }, '*')
     if ((d as { pcrmConsent?: unknown } | null)?.pcrmConsent === 'show' && !draft && !previewToken) void showConsent(page.slug);
   });
+}
+
+// ---- the visitor's place on the page -------------------------------------------
+
+// The sandboxed page has no storage, so this window keeps how far down it was
+// scrolled, plus any short text the page reports about itself (which slide is
+// showing), for this tab only. Given back after Back, Forward or a reload; a
+// page opened from a link starts at its top, as on any website.
+interface Place { y: number; state: string }
+const PLACE_KEY = `pcrm_place:${window.location.pathname}${window.location.search}`;
+let current: Place = { y: 0, state: '' };
+
+function returningPlace(): Place | null {
+  try {
+    const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+    if (nav?.type !== 'back_forward' && nav?.type !== 'reload') return null;
+    const saved = JSON.parse(sessionStorage.getItem(PLACE_KEY) ?? 'null') as Partial<Place> | null;
+    if (!saved) return null;
+    current = { y: Number(saved.y) || 0, state: typeof saved.state === 'string' ? saved.state : '' };
+    return { ...current };
+  } catch {
+    return null;
+  }
+}
+
+function savePlace(change: Partial<Place>): void {
+  current = { ...current, ...change };
+  try {
+    sessionStorage.setItem(PLACE_KEY, JSON.stringify(current));
+  } catch {
+    // storage is off: the page opens at its top
+  }
 }
 
 // The page's background colour (its theme-color, else its body's) on this

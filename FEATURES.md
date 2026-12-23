@@ -79,6 +79,14 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Email campaigns through Postmark: multi-step, A/B variants, test sends, audience counts, tracking
 - Email subscription types and unsubscribe pages
 
+## Text messages
+
+- Two-way texting with contacts through the install's own Twilio account, on an SMS tab that looks like a phone's messages, US and Canada numbers
+- Delivery status on each text, and the reason when one fails
+- Pictures sent by contacts show in the conversation
+- A contact who replies STOP is opted out and can no longer be texted
+- Automations can send transactional texts
+
 ## Meetings and calendars
 
 - Meetings booker: public booking pages with several meeting lengths, buffers, notice and daily limits, before and after questions

@@ -50,6 +50,7 @@ const { meetingAdminRoutes } = await import('./calendar/admin.js');
 const { automationRoutes } = await import('./automations/routes.js');
 const { ssoRoutes } = await import('./sso.js');
 const { userRoutes } = await import('./routes/users.js');
+const { smsRoutes } = await import('./sms/routes.js');
 const postmark = await import('./email/postmark.js');
 type Principal = import('./auth.js').Principal;
 
@@ -78,7 +79,7 @@ async function build(): Promise<FastifyInstance> {
     }
   });
   for (const r of [addressRoutes, cardScanRoutes, emailRoutes, paymentRoutes, mailboxRoutes, userConnectionRoutes,
-    calendarRoutes, meetingAdminRoutes, automationRoutes, ssoRoutes, userRoutes]) await a.register(r);
+    calendarRoutes, meetingAdminRoutes, automationRoutes, ssoRoutes, userRoutes, smsRoutes]) await a.register(r);
   await a.ready();
   return a;
 }
@@ -126,6 +127,12 @@ test('sandbox: the Anthropic API key cannot be changed or removed', async () => 
 test('sandbox: the Postmark server token cannot be changed or removed', async () => {
   await assertLocked('PUT', '/v1/email/settings', { server_token: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' }, 'postmark_token');
   await assertLocked('PUT', '/v1/email/settings', { server_token: null }, 'postmark_token');
+});
+
+test('sandbox: text messages cannot be set up', async () => {
+  await assertLocked('PUT', '/v1/sms/settings', { account_sid: `AC${'a'.repeat(32)}`, auth_token: 'b'.repeat(32) }, 'sms');
+  await assertLocked('POST', '/v1/sms/settings/webhook', {}, 'sms');
+  await assertLocked('POST', '/v1/contacts/0000000001/sms', { body: 'Hi' }, 'sms');
 });
 
 test('sandbox: payments cannot be connected', async () => {

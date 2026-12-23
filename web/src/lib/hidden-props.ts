@@ -15,6 +15,7 @@ export const HIDDEN_PROPS: Record<string, string[]> = {
   // the Preview tab (EmailTemplateCard)
   email_templates: ['body'],
   emails: ['reply_token'],
+  sms_messages: ['media'],
   // the editor cards (DocumentTemplateEditor, AutomationCard, LandingPageCard)
   // fetch and show these themselves; this list only hides the raw values
   document_templates: ['draft_source', 'draft_queries', 'source', 'queries'],

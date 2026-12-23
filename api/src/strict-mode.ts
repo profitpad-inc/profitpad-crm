@@ -24,7 +24,8 @@ export const VENDORS = {
   zoom: { name: 'Zoom', usedFor: 'Zoom meetings and recordings' },
   anthropic: { name: 'Anthropic', usedFor: 'Card scanner with Claude, ai() in automations' },
   google_maps: { name: 'Google Maps Platform', usedFor: 'Address autocomplete' },
-  stripe: { name: 'Stripe', usedFor: 'Payments on quotes and forms' }
+  stripe: { name: 'Stripe', usedFor: 'Payments on quotes and forms' },
+  twilio: { name: 'Twilio', usedFor: 'Text messages with contacts' }
 } as const;
 export type Vendor = keyof typeof VENDORS;
 export const isVendor = (v: unknown): v is Vendor => typeof v === 'string' && Object.hasOwn(VENDORS, v);
@@ -211,7 +212,7 @@ export async function requireMcpEnabled(): Promise<void> {
 export async function vendorsInUse(): Promise<Set<Vendor>> {
   const used = new Set<Vendor>();
   const one = async (sql: string) => (await pool.query(sql)).rows.length > 0;
-  const [postmark, google, microsoft, zoom, anthropic, maps] = await Promise.all([
+  const [postmark, google, microsoft, zoom, anthropic, maps, twilio] = await Promise.all([
     one('select 1 from auth.email_settings where enabled and server_token is not null'),
     one(`select 1 from auth.mailbox_providers where provider = 'google' and enabled
          union all select 1 from auth.calendar_connections where provider = 'google' and status = 'active'`),
@@ -220,7 +221,8 @@ export async function vendorsInUse(): Promise<Set<Vendor>> {
     one('select 1 from auth.meeting_settings where zoom_enabled'),
     one(`select 1 from auth.card_scan_settings where reader = 'claude'
          union all select 1 from auth.automation_connections where type = 'anthropic'`),
-    one('select 1 from auth.address_settings where enabled and google_key is not null')
+    one('select 1 from auth.address_settings where enabled and google_key is not null'),
+    one('select 1 from auth.sms_settings where enabled')
   ]);
   if (postmark) used.add('postmark');
   if (google) used.add('google_workspace');
@@ -228,6 +230,7 @@ export async function vendorsInUse(): Promise<Set<Vendor>> {
   if (zoom) used.add('zoom');
   if (anthropic) used.add('anthropic');
   if (maps) used.add('google_maps');
+  if (twilio) used.add('twilio');
   if (process.env.STRIPE_SECRET_KEY) used.add('stripe');
   return used;
 }

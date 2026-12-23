@@ -44,6 +44,7 @@ import { ActivityComposer, COMPOSE_OBJECTS, COMPOSE_VERB, type ComposeObject } f
 import type { Attachable, ComposeStart, Recipient } from '../components/EmailComposer';
 import { SendSignatureModal, SigningRequestPanel, SigningStatusPill, type EmailStarter } from '../components/SigningCards';
 import { SigningFlowCard } from '../components/SigningFlowCard';
+import { SmsThread } from '../components/SmsThread';
 
 type Compose = { object: ComposeObject; key: number; mode?: 'send'; to?: string[]; start?: ComposeStart };
 // the rich text editor is big: loaded when someone writes an email
@@ -85,9 +86,9 @@ export interface Associated {
 }
 
 // signing requests sit after tasks: their tab is where documents are sent for signature
-const ACTIVITY_OBJECTS = ['calls', 'emails', 'notes', 'tasks', 'signing_requests', 'form_submissions'] as const;
+const ACTIVITY_OBJECTS = ['calls', 'emails', 'sms_messages', 'notes', 'tasks', 'signing_requests', 'form_submissions'] as const;
 // short tab names for activity objects whose plural label is too long for a record page tab
-const ACTIVITY_TAB_LABELS: Record<string, string> = { signing_requests: 'Signing', form_submissions: 'Forms' };
+const ACTIVITY_TAB_LABELS: Record<string, string> = { sms_messages: 'SMS', signing_requests: 'Signing', form_submissions: 'Forms' };
 // the activity stream's page (GET /v1/objects/:object/:id/activities, api/src/activities.ts)
 const STREAM_PAGE = 25;
 interface ActivityPageResponse {
@@ -134,6 +135,7 @@ const ACTIVITY_PROPS: Record<string, string[]> = {
   // to suggest as recipients and attachments when writing an email
   contacts: ['email'],
   files: ['size_bytes'],
+  sms_messages: ['name', 'body', 'direction', 'status', 'from_number', 'to_number', 'sent_at', 'delivered_at', 'owner', 'error', 'created_at'],
   notes: ['name', 'body', 'created_at'],
   tasks: ['name', 'task_type', 'status', 'priority', 'due_at', 'body', 'created_at'],
   signing_requests: ['name', 'owner', 'status', 'sent_at', 'submitted_at', 'completed_at', 'expires_at', 'decline_reason', 'ended_at', 'created_at'],
@@ -1819,7 +1821,7 @@ function createdSentence(label: string, row: HistoryRow | null): string {
 
 function activityTime(object: string, r: CrmRecord): string {
   const p = r.properties;
-  const t = object === 'calls' ? p.started_at : object === 'emails' ? p.sent_at : object === 'tasks' ? p.due_at : object === 'signing_requests' ? p.sent_at : object === 'form_submissions' ? p.submitted_at : null;
+  const t = object === 'calls' ? p.started_at : object === 'emails' || object === 'sms_messages' ? p.sent_at : object === 'tasks' ? p.due_at : object === 'signing_requests' ? p.sent_at : object === 'form_submissions' ? p.submitted_at : null;
   return String(t ?? p.created_at ?? '');
 }
 
@@ -1827,9 +1829,15 @@ function activityTime(object: string, r: CrmRecord): string {
 function searchText(object: string, r: CrmRecord): string {
   const p = r.properties;
   const answers = object === 'form_submissions' ? answersOf(r).map((a) => `${a.label} ${a.value}`).join(' ') : '';
-  return [p.name, p.subject, mentionsAsText(plain(p.body)), p.from_address, p.to_addresses, p.responder_name, p.responder_email, answers]
+  return [p.name, p.subject, mentionsAsText(plain(p.body)), p.from_address, p.to_addresses, p.from_number, p.to_number, p.responder_name, p.responder_email, answers]
     .filter((v) => v !== null && v !== undefined).map(String).join(' ');
 }
+
+const firstOf = (v: unknown) => (Array.isArray(v) ? v[0] : v);
+// a text's name is only its first words, which show under the title anyway
+const smsTitle = (p: Record<string, unknown>) => (firstOf(p.direction) === 'inbound' ? 'Text received' : 'Text sent');
+const SMS_NO_WORDS = 'No words. Pictures and files show on the SMS tab.';
+const smsText = (p: Record<string, unknown>) => (typeof p.body === 'string' && p.body.trim()) || SMS_NO_WORDS;
 
 function plain(text: unknown): string {
   if (typeof text !== 'string') return '';
@@ -2011,7 +2019,9 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   // text: the sentence of a Created entry
   // signing: a signing request event (signingEvents)
   type StreamItem = { object: string; record: CrmRecord; at: string; quoteResponse: boolean; text?: string; signing?: string };
-  const isStreamTab = tab === 'activity' || (ACTIVITY_OBJECTS as readonly string[]).includes(tab);
+  // a contact's SMS tab is the conversation (SmsThread), not a list
+  const smsTab = tab === 'sms_messages' && object === 'contacts';
+  const isStreamTab = !smsTab && (tab === 'activity' || (ACTIVITY_OBJECTS as readonly string[]).includes(tab));
   // the type filter is for the Activity tab; the other tabs are one type already
   const kindFilter = tab === 'activity' ? kind : '';
   // a search waits for typing to pause before asking the server
@@ -2359,9 +2369,10 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
   }
 
   // a copied link opens the activity in its own tab, whichever tab it was copied from
+  // a text opens in the Activity tab: the SMS tab starts at the newest texts, which may not reach it
   async function copyLink(o: string, rid: string) {
     try {
-      await navigator.clipboard.writeText(`${window.location.origin}${window.location.pathname}${searchFor(o as Tab, o, rid)}`);
+      await navigator.clipboard.writeText(`${window.location.origin}${window.location.pathname}${searchFor(o === 'sms_messages' ? 'activity' : o as Tab, o, rid)}`);
       toast('Link copied');
     } catch {
       toast('Could not copy the link');
@@ -2460,8 +2471,8 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
         </Link>
       );
     }
-    const title = o === 'emails' ? (p.subject as string) || 'Email' : o === 'notes' ? 'Note' : displayName(p, r.id);
-    const body = o === 'emails' ? emailSnippet(p.body) : plain(p.body);
+    const title = o === 'emails' ? (p.subject as string) || 'Email' : o === 'sms_messages' ? smsTitle(p) : o === 'notes' ? 'Note' : displayName(p, r.id);
+    const body = o === 'emails' ? emailSnippet(p.body) : o === 'sms_messages' ? smsText(p) : plain(p.body);
     const key = `${o}-${r.id}`;
     const open = openedKey === key;
     const toggle = () => go(open ? searchFor(tab, null) : searchFor(tab, o, r.id));
@@ -2492,7 +2503,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
                 </span>
               )}
             </button>
-            {o === 'emails' && <EmailDirection value={p.direction} />}
+            {(o === 'emails' || o === 'sms_messages') && <EmailDirection value={p.direction} />}
             {open ? (
               <span className="activity-actions push-right">
                 {o === 'emails' && p.logged_via === 'autolog' && (threadSizes.get(threadOf(r)) ?? 0) <= 1 && <ThreadIgnoreButton threadId={threadOf(r)} />}
@@ -2523,6 +2534,9 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
               {o === 'tasks' && p.status ? <div className="activity-status"><StatusPill tone={TASK_TONES[String(p.status)] ?? 'off'}>{String(p.status).replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase())}</StatusPill></div> : null}
               {o === 'emails' && EMAIL_SEND_STATES.includes(String(p.status)) && <EmailSendState emailId={r.id} status={String(p.status)} scheduledAt={p.scheduled_at as string | null} onChanged={changed} />}
               {body && <div className="activity-text"><MentionText text={body.length > 400 ? `${body.slice(0, 400)}…` : body} /></div>}
+              {o === 'sms_messages' && firstOf(p.status) === 'failed' && (
+                <div className="activity-status"><StatusPill tone="failed">Not delivered</StatusPill>{p.error ? <span className="small muted"> {String(p.error)}</span> : null}</div>
+              )}
               {o === 'form_submissions' && <Answers record={r} limit={6} />}
               {o === 'emails' && <EmailTracking p={p} />}
             </>
@@ -2561,13 +2575,16 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
           onSaved={async () => { onCompose(null); await changed(); }} onCancel={() => onCompose(null)} />
       ))}
       {showAutomations && <RecordAutomationCount object={object} id={id} onCount={setAutomationCount} />}
-      {openedHidden && opened && tab !== 'changes' && tab !== 'automations' && tab !== 'page_views' && tab !== 'preview' && !panel && (
+      {openedHidden && opened && !smsTab && tab !== 'changes' && tab !== 'automations' && tab !== 'page_views' && tab !== 'preview' && !panel && (
         <MentionedActivity object={opened.object} id={opened.id} highlight={params.get('comment')} quiet pinned />
       )}
       {panel ? (
         <div className="stream-panel">{panel.content}</div>
       ) : tab === 'preview' ? (
         preview ?? <FileViewer fileId={id} />
+      ) : smsTab ? (
+        <SmsThread key={id} contactId={id} contactName={displayName(record.properties, id)} archived={record.record_status === 'archived'}
+          highlight={opened?.object === 'sms_messages' ? opened.id : null} onSent={() => setReloadKey((n) => n + 1)} />
       ) : tab === 'page_views' ? (
         <PageViewsCard contactId={id} bare />
       ) : tab === 'automations' ? (
@@ -2625,7 +2642,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
           {!feedLoading && !hasAny && !openedHidden && !feed.error && (
             <EmptyState icon={<Inbox size={18} />} title={tab === 'activity' ? 'No activity yet' : `No ${(objectByName.get(tab)?.label_plural ?? '').toLowerCase()} yet`}>
               {tab === 'activity'
-                ? `Calls, emails, notes and tasks associated with this ${schema.label_singular.toLowerCase()} show here, newest first.`
+                ? `Calls, emails, ${object === 'contacts' && objectByName.has('sms_messages') ? 'texts, ' : ''}notes and tasks associated with this ${schema.label_singular.toLowerCase()} show here, newest first.`
                 : tab === 'signing_requests' && signingFrom
                   ? `Documents sent for signature from this ${schema.label_singular.toLowerCase()} show here. Use Send for signature to send one.`
                   : `${objectByName.get(tab)?.label_plural} associated with this ${schema.label_singular.toLowerCase()} show here.`}
@@ -2998,7 +3015,7 @@ function MentionedActivity({ object, id, highlight, quiet = false, pinned = fals
   if (!record) return quiet ? null : <div className="card muted small"><Loading /></div>;
   const Icon = objectIcon(object);
   const p = record.properties;
-  const title = object === 'emails' ? (p.subject as string) || 'Email' : object === 'notes' ? 'Note' : displayName(p, record.id);
+  const title = object === 'emails' ? (p.subject as string) || 'Email' : object === 'sms_messages' ? smsTitle(p) : object === 'notes' ? 'Note' : displayName(p, record.id);
   const at = activityTime(object, record);
   const kindLabel = (objectByName.get(object)?.label_singular ?? object).toLowerCase();
   const card = (
@@ -3073,7 +3090,7 @@ const DETAIL_SKIP = new Set(['name', 'subject', 'body', 'summary', 'submission_v
 // an email card's header already shows these (EmailCard)
 const CARD_HEAD = new Set(['from_address', 'to_addresses', 'cc_addresses', 'sent_at', 'direction', 'thread_id']);
 // fields an activity card leaves out when they are empty (a form without routing)
-const HIDE_WHEN_EMPTY = new Set(['routed_territory', 'routed_owner', 'routed_booking_page_id']);
+const HIDE_WHEN_EMPTY = new Set(['routed_territory', 'routed_owner', 'routed_booking_page_id', 'delivered_at', 'error']);
 
 // A booking page by its ID, as a link with its name (a submission's routed
 // booking page); the ID alone when the page cannot be read.
@@ -3223,7 +3240,8 @@ function ActivityExpanded({ object, id, initial, page, onPageAssociationChanged,
   // a plain-text body (notes, call notes, task notes) is edited in place; HTML
   // bodies (emails from outside) are not
   const bodyProp = props.find((x) => x.api_name === 'body');
-  const isHtmlBody = /<[a-z][\s\S]*>/i.test(body);
+  // (a text message is never HTML, whatever someone typed in it)
+  const isHtmlBody = object !== 'sms_messages' && /<[a-z][\s\S]*>/i.test(body);
   const bodyEditable = canEdit && !!bodyProp && isEditable(bodyProp) && !isHtmlBody && object !== 'form_submissions';
   // an auto-logged email's attachments show as tiles under the body, in place
   // of the line naming them that the log wrote into the body
@@ -3275,7 +3293,7 @@ function ActivityExpanded({ object, id, initial, page, onPageAssociationChanged,
       ) : bodyEditable ? (
         <button className="btn small" onClick={() => setEditing(true)}><Pencil size={13} /> {object === 'calls' ? 'Add call notes' : 'Add notes'}</button>
       ) : (
-        <div className="muted small">{object === 'calls' ? 'No call notes' : 'No body'}</div>
+        <div className="muted small">{object === 'calls' ? 'No call notes' : object === 'sms_messages' ? SMS_NO_WORDS : 'No body'}</div>
       )}
       {showAttachments && (
         <LoggedAttachments emailId={id} onFetched={async () => { setAssociationsKey((n) => n + 1); await onPageAssociationChanged(); }} />

@@ -99,6 +99,7 @@ const __kit = {
   ai: (prompt, o) => __call('ai', Object.assign({}, o || {}, { prompt })),
   notify: (o) => __call('notify', o || {}),
   sendEmail: (o) => __call('send_email', o || {}),
+  sendText: (o) => __call('send_text', o || {}),
   runAutomation: (key, input, o) => __call('run_automation', Object.assign({}, o || {}, { key, input: input === undefined ? null : input })),
   scheduleRun: (at, payload) => __call('schedule_run', { at, payload: payload === undefined ? null : payload }),
   sleep: (ms) => __call('wait', { ms }),

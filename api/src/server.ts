@@ -17,6 +17,7 @@ import { userRoutes } from './routes/users.js';
 import { userConnectionRoutes } from './routes/user-connections.js';
 import { allowedOrigins, publicRoutes } from './routes/public.js';
 import { phoneRoutes } from './routes/phone.js';
+import { smsRoutes } from './sms/routes.js';
 import { bookingRoutes } from './routes/booking.js';
 import { rotationRoutes } from './rotations/routes.js';
 import { territoryRoutes } from './territories/routes.js';
@@ -193,6 +194,8 @@ export async function buildApp() {
     if (path === '/v1/stripe/webhook') return;
     // Postmark calls with basic auth, checked by the route (routes/email.ts)
     if (path === '/v1/postmark/webhook' || path === '/v1/postmark/inbound') return;
+    // Twilio signs its calls, checked by the routes (sms/routes.ts)
+    if (path === '/v1/twilio/inbound' || path === '/v1/twilio/status') return;
     // customer-facing quote and form pages find records by their public key or page address
     if (path.startsWith('/v1/public/')) return;
     // inbound webhook sources check their own secret (automations/webhook-sources.ts)
@@ -282,6 +285,7 @@ export async function buildApp() {
   await app.register(publicRoutes);
   await app.register(signingRoutes);
   await app.register(phoneRoutes);
+  await app.register(smsRoutes);
   await app.register(bookingRoutes);
   await app.register(rotationRoutes);
   await app.register(territoryRoutes);

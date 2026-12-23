@@ -91,6 +91,7 @@ export const SETTINGS_PAGES: SettingsPageLink[] = [
   { path: 'territories', label: 'Territories', gate: ['owner_rotations'], keywords: 'zip postal code region routing map county' },
   { path: 'connections', label: 'Connections', gate: ['integrations'], keywords: 'integrations' },
   { path: 'email', label: 'Sending email', gate: ['integrations'], keywords: 'postmark smtp' },
+  { path: 'text-messages', label: 'Text messages', gate: ['integrations'], keywords: 'sms twilio texting' },
   { path: 'notification-emails', label: 'Notification emails', gate: ['integrations'] },
   { path: 'mailboxes', label: 'Mailboxes', gate: ['integrations'], keywords: 'inbox email logging' },
   { path: 'meetings', label: 'Meetings', gate: ['integrations'], keywords: 'zoom video' },

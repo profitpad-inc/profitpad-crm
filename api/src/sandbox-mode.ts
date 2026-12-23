@@ -15,7 +15,7 @@ import { secretBoxReady, seal } from './secret-box.js';
 //   - a few things stay locked, refused by the API whoever asks
 //     (requireNotSandbox): turning on Strict mode, changing the Google Maps or
 //     Anthropic keys (or turning address suggestions off), the Postmark
-//     token, connecting payments, connecting mailboxes and calendars, and
+//     token, setting up text messages (Twilio), connecting payments, connecting mailboxes and calendars, and
 //     adding connections (Settings > Connections, Meetings > Zoom), and "Sign
 //     in as" (editing other users stays allowed)
 //   - email only goes to people who signed in (sandboxEmailRefusal), and
@@ -30,7 +30,7 @@ export const SANDBOX_MODE = /^(1|true|yes|on)$/i.test((process.env.PCRM_SANDBOX_
 
 export type SandboxLock =
   | 'strict_mode' | 'google_maps_key' | 'address_suggestions' | 'anthropic_key' | 'postmark_token'
-  | 'payments' | 'mailbox' | 'calendar' | 'connections' | 'zoom' | 'sign_in_as';
+  | 'payments' | 'mailbox' | 'calendar' | 'connections' | 'zoom' | 'sms' | 'sign_in_as';
 
 const LOCK_MESSAGES: Record<SandboxLock, string> = {
   strict_mode: 'Strict mode cannot be turned on in the sandbox.',
@@ -43,6 +43,7 @@ const LOCK_MESSAGES: Record<SandboxLock, string> = {
   calendar: 'Calendars cannot be connected in the sandbox.',
   connections: 'New connections cannot be added in the sandbox.',
   zoom: 'Zoom cannot be connected in the sandbox.',
+  sms: 'Text messages cannot be set up in the sandbox.',
   sign_in_as: '"Sign in as" is off in the sandbox: everyone here is someone else signed in from the internet.'
 };
 

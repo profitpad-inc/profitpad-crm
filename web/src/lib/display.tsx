@@ -1,7 +1,7 @@
 import {
   Box, Building2, CalendarClock, FileCode2, CalendarDays, CircleDollarSign, ClipboardList, Contact, CreditCard, File, FileText, Handshake, Home, IdCard,
   ListChecks, Mail, MailPlus, Megaphone, Package, PhoneCall, ReceiptText, ShoppingBag, ShoppingCart, StickyNote, TextQuote,
-  Ticket, User, Users, Wrench, Zap, BarChart3, LayoutDashboard, MessageSquare, Globe, type LucideIcon, type LucideProps
+  Ticket, User, Users, Wrench, Zap, BarChart3, LayoutDashboard, MessageCircle, MessageSquare, Globe, type LucideIcon, type LucideProps
 } from 'lucide-react';
 import { List, Send } from 'lucide-react';
 import { useState, type ComponentType, type ReactNode } from 'react';
@@ -31,6 +31,7 @@ const OBJECT_ICONS: Record<string, LucideIcon> = {
   orders: ShoppingBag,
   calls: PhoneCall,
   emails: Mail,
+  sms_messages: MessageCircle,
   notes: StickyNote,
   tasks: ListChecks,
   booking_pages: CalendarClock,
@@ -83,7 +84,7 @@ export const ReportingIcon = BarChart3;
 // Groups for the "More" menu.
 export const MORE_GROUPS: { label: string; objects: string[] }[] = [
   { label: 'CRM', objects: ['contacts', 'companies', 'deals', 'tickets', 'products', 'orders', 'services', 'lines', 'quotes', 'invoices', 'payments', 'carts'] },
-  { label: 'Activities', objects: ['calls', 'emails', 'notes', 'tasks', 'comments'] },
+  { label: 'Activities', objects: ['calls', 'emails', 'sms_messages', 'notes', 'tasks', 'comments'] },
   { label: 'Marketing', objects: ['lists', 'forms', 'form_submissions', 'email_templates', 'email_campaigns', 'marketing_events', 'marketing_event_participations', 'card_scans', 'booking_pages', 'landing_pages'] },
   // every built-in object belongs in a group here: one left out shows under "Custom objects"
   { label: 'Data', objects: ['users', 'teams', 'files', 'views', 'document_templates', 'signing_flows', 'signing_requests', 'signing_recipients', 'automations', 'object_events', 'object_event_occurrences'] }

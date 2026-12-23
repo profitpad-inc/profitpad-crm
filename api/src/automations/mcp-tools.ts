@@ -129,7 +129,7 @@ export function registerAutomationTools(server: McpServer, p: Principal) {
 
   server.registerTool('test_automation', {
     title: 'Test automation',
-    description: 'Runs the DRAFT now and returns the run (run_id, status, output, error). dry_run (default true): reads, queries and AI calls happen; writes, emails, notifications and outside calls that change things are only reported. as "me" (default) runs as you within the scopes; "automation" runs exactly as a trigger would. Then get_automation_run for each step.',
+    description: 'Runs the DRAFT now and returns the run (run_id, status, output, error). dry_run (default true): reads, queries and AI calls happen; writes, emails, texts, notifications and outside calls that change things are only reported. as "me" (default) runs as you within the scopes; "automation" runs exactly as a trigger would. Then get_automation_run for each step.',
     inputSchema: z.object({
       automation: automationArg,
       record: recordArg,

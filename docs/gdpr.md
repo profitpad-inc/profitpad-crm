@@ -21,7 +21,7 @@ For health data, read [hipaa.md](hipaa.md) as well; Strict mode and the vendor l
 Erase this person wipes:
 
 - the contact and every contact merged into it, with their change history (in Strict mode the history rows stay as the audit trail, with their values blanked);
-- calls, emails, notes, tasks, form submissions, card scans, marketing event participations and object event occurrences about them, **unless another contact is on the same record** (an email to two people, a group call): those stay, only the association with the erased person goes;
+- calls, emails, text messages, notes, tasks, form submissions, card scans, marketing event participations and object event occurrences about them, **unless another contact is on the same record** (an email to two people, a group call): those stay, only the association with the erased person goes;
 - comments on what is erased, and files associated only with what is erased;
 - page views (theirs and their browser's earlier anonymous ones), marketing campaign sends, email delivery, open and click events, bounce counts, automation runs and enrollments, webhook deliveries and list memberships.
 
@@ -32,7 +32,7 @@ A SHA-256 hash of each of their email addresses is kept, never the address itsel
 Not covered by the erase:
 
 - **Backups.** Database dumps and the backup bucket keep the person until those backups expire. Set and write down how long backups are kept, and tell the person when asked.
-- **Other systems.** Postmark (its own suppression list and message history), Google or Microsoft mailboxes, calendars, n8n, and any webhook receiver keep their own copies. Remove the person there too where needed.
+- **Other systems.** Postmark (its own suppression list and message history), Twilio (its own copy of text messages), Google or Microsoft mailboxes, calendars, n8n, and any webhook receiver keep their own copies. Remove the person there too where needed.
 - **Shared records** that the erase kept (see above): read them, and edit out what is only about the erased person if the request calls for it.
 
 ## 3. Tracking consent settings

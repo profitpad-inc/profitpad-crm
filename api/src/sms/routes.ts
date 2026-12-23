@@ -1,0 +1,84 @@
+import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { logEvent } from '../audit.js';
+import { requirePermission, requireRecentSignIn } from '../auth.js';
+import { ApiError, notFound } from '../errors.js';
+import { requireVendor } from '../strict-mode.js';
+import { contactThread, handleInbound, handleStatus, messageMedia, sendText } from './send.js';
+import { accountOf, connectNumber, INBOUND_PATH, loadSmsSettings, saveSmsSettings, settingsOut, smsBaseUrl, STATUS_PATH } from './settings.js';
+import { fetchMedia, signatureOk } from './twilio.js';
+
+// Texting contacts (docs/sms.md):
+//   the SMS tab          GET/POST /v1/contacts/:id/sms, GET /v1/sms/messages/:id/media/:index
+//   Settings             GET/PUT /v1/sms/settings, POST /v1/sms/settings/webhook
+//   Twilio's calls       POST /v1/twilio/inbound, /v1/twilio/status (signed, no session)
+
+const EMPTY_TWIML = '<?xml version="1.0" encoding="UTF-8"?><Response></Response>';
+const INLINE = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
+
+// The form fields of a call Twilio signed, or a 403.
+async function signedParams(req: FastifyRequest): Promise<Record<string, string>> {
+  const body = req.body && typeof req.body === 'object' ? req.body as Record<string, unknown> : {};
+  const params = Object.fromEntries(Object.entries(body).map(([k, v]) => [k, String(v)]));
+  const s = await loadSmsSettings();
+  if (!signatureOk(s.token, `${smsBaseUrl(req)}${req.url}`, params, req.headers['x-twilio-signature'])) {
+    throw new ApiError(403, 'the Twilio signature does not match', 'forbidden');
+  }
+  return params;
+}
+
+export async function smsRoutes(app: FastifyInstance) {
+  app.get<{ Params: { id: string }; Querystring: { limit?: string; before?: string } }>('/v1/contacts/:id/sms', async (req) =>
+    contactThread(req.principal!, req.params.id, { limit: req.query.limit ? Number(req.query.limit) : undefined, before: req.query.before || undefined }));
+
+  app.post<{ Params: { id: string }; Body: { body?: string; to?: string } }>('/v1/contacts/:id/sms', { bodyLimit: 32 * 1024 }, async (req) =>
+    sendText({ principal: req.principal!, contactId: req.params.id, body: req.body?.body ?? '', to: req.body?.to, source: 'sms' }));
+
+  app.get<{ Params: { id: string; index: string } }>('/v1/sms/messages/:id/media/:index', async (req, reply) => {
+    const media = await messageMedia(req.principal!, req.params.id, Number(req.params.index));
+    const account = accountOf(await loadSmsSettings());
+    if (!media || !account) throw notFound('This attachment was not found.');
+    await requireVendor('twilio');
+    const bytes = await fetchMedia(account, media.url);
+    const inline = INLINE.has(media.content_type);
+    return reply
+      .header('content-type', inline ? media.content_type : 'application/octet-stream')
+      .header('content-disposition', inline ? 'inline' : 'attachment')
+      .header('content-security-policy', "default-src 'none'; sandbox")
+      .header('cache-control', 'private, max-age=3600')
+      .send(bytes);
+  });
+
+  app.get('/v1/sms/settings', async (req) => {
+    requirePermission(req.principal!, 'integrations', { write: false });
+    return settingsOut(req, await loadSmsSettings());
+  });
+
+  app.put<{ Body: Record<string, unknown> }>('/v1/sms/settings', async (req) => {
+    const p = req.principal!;
+    requirePermission(p, 'integrations');
+    requireRecentSignIn(p);
+    const s = await saveSmsSettings(p, req.body ?? {});
+    await logEvent(req, 'settings.updated', { target: { type: 'setting', id: 'sms' }, details: { fields: Object.keys(req.body ?? {}) } });
+    return settingsOut(req, s);
+  });
+
+  app.post('/v1/sms/settings/webhook', async (req) => {
+    const p = req.principal!;
+    requirePermission(p, 'integrations');
+    requireRecentSignIn(p);
+    await connectNumber(req);
+    await logEvent(req, 'settings.updated', { target: { type: 'setting', id: 'sms' }, details: { fields: ['webhook'] } });
+    return { ok: true };
+  });
+
+  app.post(INBOUND_PATH, { bodyLimit: 64 * 1024 }, async (req, reply) => {
+    await handleInbound(await signedParams(req));
+    return reply.type('text/xml; charset=utf-8').send(EMPTY_TWIML);
+  });
+
+  app.post<{ Querystring: { m?: string } }>(STATUS_PATH, { bodyLimit: 64 * 1024 }, async (req, reply) => {
+    const params = await signedParams(req);
+    await handleStatus(params, /^[0-9a-f]{10}$/.test(req.query.m ?? '') ? req.query.m! : null);
+    return reply.code(204).send();
+  });
+}

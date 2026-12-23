@@ -1,0 +1,348 @@
+import type pg from 'pg';
+import { pool, withTx, type Db } from '../db.js';
+import { ApiError, badRequest } from '../errors.js';
+import { recordFilter, requireObjectPermission, requireScope, type Principal } from '../auth.js';
+import { entriesOf } from '../multi-values.js';
+import { assertAccessible } from '../records.js';
+import { getObject } from '../registry.js';
+import { requireNotSandbox } from '../sandbox-mode.js';
+import { requireVendor } from '../strict-mode.js';
+import { accountOf, loadSmsSettings, missingSettings, northAmerican, smsBaseUrl, smsReady, STATUS_PATH } from './settings.js';
+import { reasonFor, sendMessage, TwilioError } from './twilio.js';
+
+// Texts with contacts through Twilio (docs/sms.md): each one is an
+// sms_messages record (pc_0069, migration 0207) associated with its contact.
+// Its properties are read only, so only this file writes them.
+
+export const MAX_BODY = 1600;
+const CONTACTS = 'pc_0010';
+const TEXTS = 'pc_0069';
+
+export interface SmsMessage {
+  id: string;
+  direction: 'inbound' | 'outbound';
+  body: string;
+  status: 'queued' | 'sent' | 'delivered' | 'failed' | 'received';
+  error: string | null;
+  from_number: string | null;
+  to_number: string | null;
+  sent_at: string;
+  delivered_at: string | null;
+  sender: { id: string; name: string | null } | null;
+  media: { index: number; content_type: string }[];
+}
+
+export interface StoredMedia { url: string; content_type: string }
+export function mediaOf(raw: unknown): StoredMedia[] {
+  if (typeof raw !== 'string' || !raw) return [];
+  try {
+    const v = JSON.parse(raw) as unknown;
+    return Array.isArray(v) ? v.filter((m): m is StoredMedia => !!m && typeof m.url === 'string' && typeof m.content_type === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+const COLUMNS = `t.pc_0069_id as id, t.direction[1] as direction, t.body, t.status[1] as status, t.error, t.from_number, t.to_number,
+  coalesce(t.sent_at, t.created_at) as sent_at, t.delivered_at, t.media, t.owner[1] as owner,
+  (select coalesce(nullif(btrim(u.name), ''), nullif(btrim(concat_ws(' ', u.first_name, u.last_name)), '')) from crm.pc_0000 u where u.pc_0000_id = t.owner[1]) as owner_name`;
+
+function messageOut(r: Record<string, unknown>): SmsMessage {
+  const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : v ? String(v) : null);
+  const outbound = r.direction === 'outbound';
+  return {
+    id: String(r.id), direction: outbound ? 'outbound' : 'inbound', body: String(r.body ?? ''), status: r.status as SmsMessage['status'],
+    error: (r.error as string | null) ?? null, from_number: (r.from_number as string | null) ?? null, to_number: (r.to_number as string | null) ?? null,
+    sent_at: iso(r.sent_at)!, delivered_at: iso(r.delivered_at),
+    // an incoming text's owner is the contact's owner, not who wrote it
+    sender: outbound && r.owner ? { id: String(r.owner), name: (r.owner_name as string | null) ?? null } : null,
+    media: mediaOf(r.media).map((m, index) => ({ index, content_type: m.content_type }))
+  };
+}
+
+async function readMessage(db: Db, id: string): Promise<SmsMessage> {
+  const { rows } = await db.query(`select ${COLUMNS} from crm.pc_0069 t where t.pc_0069_id = $1`, [id]);
+  if (!rows[0]) throw new ApiError(404, 'This text message was not found.', 'not_found');
+  return messageOut(rows[0]);
+}
+
+// Tells open pages of the contact to read its texts again (live.ts). Sent
+// when the transaction commits.
+async function notifyContacts(c: Db, contactIds: string[], actor: string): Promise<void> {
+  if (contactIds.length) await c.query("select pg_notify('record_changes', $1)", [JSON.stringify({ c: contactIds.map((id) => [CONTACTS, id, actor]) })]);
+}
+
+const contactsOf = async (c: Db, messageId: string): Promise<string[]> =>
+  (await c.query('select other_record_id as id from crm.associations_both where object_type_id = $1 and record_id = $2 and other_object_type_id = $3', [TEXTS, messageId, CONTACTS]))
+    .rows.map((r) => r.id as string);
+
+const shortName = (body: string): string => {
+  const t = body.replace(/\s+/g, ' ').trim();
+  return !t ? 'Text message' : t.length > 60 ? `${t.slice(0, 59).trimEnd()}…` : t;
+};
+
+export interface ContactNumber { value: string; label: string | null; ok: boolean; reason: string | null }
+export function contactNumbers(phone: unknown): ContactNumber[] {
+  const out: ContactNumber[] = [];
+  for (const e of entriesOf(phone)) {
+    const n = northAmerican(e.value);
+    const value = n.ok ? n.e164 : e.value;
+    if (out.some((x) => x.value === value)) continue;
+    out.push({ value, label: e.label ?? null, ok: n.ok, reason: n.ok ? null : n.reason });
+  }
+  return out;
+}
+
+// ---- reading a contact's texts ------------------------------------------------------
+
+function decodeCursor(s: string): [string, string] {
+  try {
+    const v = JSON.parse(Buffer.from(s, 'base64url').toString()) as unknown;
+    if (Array.isArray(v) && v.length === 2 && v.every((x) => typeof x === 'string') && !Number.isNaN(Date.parse(v[0]))) return v as [string, string];
+  } catch {
+    // falls through to the error
+  }
+  throw badRequest('invalid "before" cursor');
+}
+
+const mayCreate = (p: Principal) => (p.scopes.has('admin') || p.scopes.has('write')) && (!p.permissions || p.permissions.objects.get(TEXTS)?.create === true);
+
+async function contactRow(p: Principal, id: string) {
+  const contacts = await getObject('contacts');
+  requireObjectPermission(p, contacts, 'read');
+  await assertAccessible(pool, contacts, p, [id]);
+  const { rows } = await pool.query("select phone, coalesce(sms_opt_out[1] = 'true', false) as opted_out, record_status from crm.pc_0010 where pc_0010_id = $1", [id]);
+  return rows[0] as { phone: unknown; opted_out: boolean; record_status: string };
+}
+
+export async function contactThread(p: Principal, contactId: string, opts: { limit?: number; before?: string }) {
+  requireScope(p, 'read');
+  const texts = await getObject('sms_messages');
+  requireObjectPermission(p, texts, 'read');
+  const contact = await contactRow(p, contactId);
+  const limit = opts.limit ?? 50;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw badRequest('limit must be 1 to 200');
+  const params: unknown[] = [CONTACTS, contactId, TEXTS];
+  const at = 'coalesce(t.sent_at, t.created_at)';
+  let older = '';
+  if (opts.before) {
+    params.push(...decodeCursor(opts.before));
+    older = `and (${at}, t.pc_0069_id collate "C") < ($4::timestamptz, $5::text collate "C")`;
+  }
+  const access = recordFilter(p, texts, params);
+  const { rows } = await pool.query(
+    `select ${COLUMNS}, to_char(${at} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as at
+     from crm.pc_0069 t
+     where t.record_status = 'active' and t.pc_0069_id in (select a.other_record_id from crm.associations_both a
+       where a.object_type_id = $1 and a.record_id = $2 and a.other_object_type_id = $3) ${older} and ${access}
+     order by ${at} desc, t.pc_0069_id collate "C" desc limit ${limit + 1}`,
+    params
+  );
+  const page = rows.slice(0, limit);
+  const last = page[page.length - 1];
+  const s = await loadSmsSettings();
+  return {
+    results: page.map(messageOut).reverse(),
+    next: rows.length > limit && last ? Buffer.from(JSON.stringify([last.at, last.id])).toString('base64url') : null,
+    numbers: contactNumbers(contact.phone),
+    opted_out: contact.opted_out,
+    ready: smsReady(s),
+    can_send: mayCreate(p) && contact.record_status === 'active',
+    from: s.from_number
+  };
+}
+
+export async function messageMedia(p: Principal, id: string, index: number): Promise<StoredMedia | null> {
+  requireScope(p, 'read');
+  const texts = await getObject('sms_messages');
+  requireObjectPermission(p, texts, 'read');
+  await assertAccessible(pool, texts, p, [id]);
+  const { rows } = await pool.query('select media from crm.pc_0069 where pc_0069_id = $1', [id]);
+  return mediaOf(rows[0]?.media)[index] ?? null;
+}
+
+// ---- sending --------------------------------------------------------------------------
+
+// Texts one contact. The record is saved before Twilio is called, so nothing
+// goes out without a trace; when Twilio refuses, the record says why.
+export async function sendText(input: { principal: Principal; contactId: string; body: string; to?: string; ownerId?: string | null; source: string }): Promise<SmsMessage> {
+  const p = input.principal;
+  requireNotSandbox('sms');
+  requireScope(p, 'write');
+  requireObjectPermission(p, await getObject('sms_messages'), 'create');
+  const body = typeof input.body === 'string' ? input.body.trim() : '';
+  if (!body) throw badRequest('Write a message first.');
+  if (body.length > MAX_BODY) throw badRequest(`A text can have at most ${MAX_BODY} characters (this one has ${body.length}).`);
+  const contact = await contactRow(p, input.contactId);
+  if (contact.record_status !== 'active') throw badRequest('This contact is archived, so it cannot be texted.');
+  if (contact.opted_out) throw new ApiError(409, 'This contact opted out of text messages.', 'sms_opted_out');
+  const numbers = contactNumbers(contact.phone);
+  let to: string;
+  if (input.to) {
+    const wanted = northAmerican(input.to);
+    if (!wanted.ok) throw badRequest(wanted.reason);
+    if (!numbers.some((n) => n.ok && n.value === wanted.e164)) throw badRequest('That is not one of this contact\'s phone numbers.');
+    to = wanted.e164;
+  } else {
+    const first = numbers.find((n) => n.ok);
+    if (!first) throw badRequest(numbers[0]?.reason ?? 'This contact has no phone number.');
+    to = first.value;
+  }
+  const s = await loadSmsSettings();
+  const account = accountOf(s);
+  if (!smsReady(s) || !account) throw new ApiError(503, `Text messages are not set up yet. They need ${missingSettings(s).join(', ')} (Settings > Text messages).`, 'sms_not_configured');
+  await requireVendor('twilio');
+
+  const owner = input.ownerId === undefined ? p.userId : input.ownerId;
+  const id = await withTx({ principal: p, source: input.source }, async (c) => {
+    const { rows } = await c.query(
+      `insert into crm.pc_0069 (name, body, direction, status, from_number, to_number, sent_at, owner)
+       values ($1, $2, '{outbound}', '{queued}', $3, $4, now(), $5) returning pc_0069_id as id`,
+      [shortName(body), body, s.from_number, to, owner ? [owner] : null]
+    );
+    await c.query('select meta.associate($1, $2, $3, $4)', [TEXTS, rows[0].id, CONTACTS, input.contactId]);
+    await notifyContacts(c, [input.contactId], p.actor);
+    return rows[0].id as string;
+  });
+
+  // m: the status call can arrive before Twilio's answer to this one is saved
+  const base = smsBaseUrl();
+  const statusCallback = base.startsWith('https://') ? `${base}${STATUS_PATH}?m=${id}` : null;
+  let sid: string | null = null;
+  let status = 'queued';
+  let error: string | null = null;
+  try {
+    const r = await sendMessage(account, { to, from: s.from_number, serviceSid: s.messaging_service_sid, body, statusCallback });
+    sid = r.sid || null;
+    status = statusFor(r.status) ?? 'queued';
+  } catch (err) {
+    status = 'failed';
+    error = err instanceof TwilioError && err.status === 0
+      ? 'Twilio did not answer in time, so this text may or may not have gone out. Check before sending it again.'
+      : (err as Error).message;
+  }
+  await withTx({ actor: 'system:sms', source: 'sms' }, async (c) => {
+    // a status call that came first is not set back
+    await c.query(
+      `update crm.pc_0069 set twilio_sid = coalesce(twilio_sid, $2),
+         status = case when status[1] = 'queued' then $3::text[] else status end,
+         error = case when status[1] = 'queued' then $4 else error end where pc_0069_id = $1`,
+      [id, sid, [status], error]
+    );
+    await notifyContacts(c, [input.contactId], p.actor);
+  });
+  return readMessage(pool, id);
+}
+
+// ---- what Twilio tells us ----------------------------------------------------------------
+
+export function statusFor(twilio: unknown): 'queued' | 'sent' | 'delivered' | 'failed' | null {
+  switch (twilio) {
+    case 'accepted': case 'scheduled': case 'queued': case 'sending': return 'queued';
+    case 'sent': return 'sent';
+    case 'delivered': case 'read': return 'delivered';
+    case 'failed': case 'undelivered': case 'canceled': return 'failed';
+    default: return null;
+  }
+}
+
+// Twilio's calls can come out of order: queued, then sent, then one of the
+// two ends, never back. A text marked failed because Twilio did not answer
+// (it has no SID) may still turn out to have gone.
+export function movesOn(from: string, to: string, hasSid: boolean): boolean {
+  if (from === 'failed' && !hasSid) return true;
+  const rank: Record<string, number> = { queued: 0, sent: 1, delivered: 2, failed: 2 };
+  return (rank[to] ?? -1) > (rank[from] ?? 3);
+}
+
+export async function handleStatus(params: Record<string, string>, messageId: string | null): Promise<boolean> {
+  const status = statusFor(params.MessageStatus ?? params.SmsStatus);
+  const sid = params.MessageSid ?? params.SmsSid;
+  if (!status || !sid) return false;
+  return withTx({ actor: 'system:sms', source: 'sms' }, async (c) => {
+    const { rows } = await c.query(
+      `select pc_0069_id as id, status[1] as status, twilio_sid from crm.pc_0069
+       where record_status in ('active', 'archived') and direction[1] = 'outbound'
+         and (twilio_sid = $1 or (pc_0069_id = $2 and twilio_sid is null)) for update`,
+      [sid, messageId]
+    );
+    const m = rows[0];
+    if (!m) return false;
+    const on = movesOn(m.status, status, !!m.twilio_sid);
+    await c.query(
+      `update crm.pc_0069 set twilio_sid = $2, status = case when $3 then $4::text[] else status end,
+         delivered_at = case when $3 and $4::text[] = '{delivered}' then now() else delivered_at end,
+         error = case when $3 then $5 else error end where pc_0069_id = $1`,
+      [m.id, sid, on, [status], status === 'failed' ? reasonFor(params.ErrorCode, params.ErrorMessage) : null]
+    );
+    if (on) await notifyContacts(c, await contactsOf(c, m.id), 'system:sms');
+    return on;
+  });
+}
+
+const STOP_WORDS = new Set(['STOP', 'STOPALL', 'UNSUBSCRIBE', 'CANCEL', 'END', 'QUIT', 'REVOKE', 'OPTOUT']);
+// not YES, which Twilio also takes: here it is usually an answer to a question
+const START_WORDS = new Set(['START', 'UNSTOP']);
+export function optOutWord(params: Record<string, string>): 'stop' | 'start' | null {
+  const type = params.OptOutType?.toUpperCase();
+  if (type === 'STOP') return 'stop';
+  if (type === 'START') return 'start';
+  const word = (params.Body ?? '').trim().toUpperCase();
+  return STOP_WORDS.has(word) ? 'stop' : START_WORDS.has(word) ? 'start' : null;
+}
+
+export function inboundMedia(params: Record<string, string>): StoredMedia[] {
+  const n = Math.min(Math.max(Number(params.NumMedia) || 0, 0), 10);
+  return Array.from({ length: n }, (_, i) => ({ url: params[`MediaUrl${i}`] ?? '', content_type: (params[`MediaContentType${i}`] ?? 'application/octet-stream').slice(0, 100) }))
+    .filter((m) => m.url);
+}
+
+async function contactsWithNumber(c: pg.PoolClient, number: string): Promise<{ id: string; owner: string | null }[]> {
+  const { rows } = await c.query(
+    `select pc_0010_id as id, owner[1] as owner from crm.pc_0010
+     where record_status = 'active' and phone @> jsonb_build_array(jsonb_build_object('value', $1::text)) order by created_at, pc_0010_id`,
+    [number]
+  );
+  return rows;
+}
+
+// Saves an incoming text on the contact with that number. When several have
+// it, the one last texted at it, else the oldest. With none it is kept in the
+// Text messages table without a contact. False: this text was saved already.
+export async function handleInbound(params: Record<string, string>): Promise<boolean> {
+  const sid = params.MessageSid ?? params.SmsMessageSid ?? params.SmsSid;
+  if (!sid || !params.From) throw badRequest('not a Twilio message');
+  const from = northAmerican(params.From);
+  const number = from.ok ? from.e164 : params.From.slice(0, 40);
+  const body = (params.Body ?? '').slice(0, 4000);
+  const media = inboundMedia(params);
+  return withTx({ actor: 'system:sms', source: 'sms' }, async (c) => {
+    await c.query("select pg_advisory_xact_lock(hashtext('pcrm.sms_inbound'), hashtext($1))", [sid]);
+    if ((await c.query('select 1 from crm.pc_0069 where twilio_sid = $1', [sid])).rows[0]) return false;
+    const contacts = await contactsWithNumber(c, number);
+    let contact = contacts[0];
+    if (contacts.length > 1) {
+      const { rows } = await c.query(
+        `select a.other_record_id as id from crm.pc_0069 t
+         join crm.associations_both a on a.object_type_id = $1 and a.record_id = t.pc_0069_id and a.other_object_type_id = $2
+         where t.to_number = $3 and a.other_record_id = any ($4) order by t.sent_at desc nulls last limit 1`,
+        [TEXTS, CONTACTS, number, contacts.map((x) => x.id)]
+      );
+      contact = contacts.find((x) => x.id === rows[0]?.id) ?? contact;
+    }
+    const { rows } = await c.query(
+      `insert into crm.pc_0069 (name, body, direction, status, from_number, to_number, sent_at, twilio_sid, media, owner)
+       values ($1, $2, '{inbound}', '{received}', $3, $4, now(), $5, $6, $7) returning pc_0069_id as id`,
+      [body.trim() ? shortName(body) : media.length ? 'Picture or attachment' : 'Text message', body, number, params.To?.slice(0, 40) ?? null, sid,
+        media.length ? JSON.stringify(media) : null, contact?.owner ? [contact.owner] : null]
+    );
+    if (contact) await c.query('select meta.associate($1, $2, $3, $4)', [TEXTS, rows[0].id, CONTACTS, contact.id]);
+    const word = optOutWord(params);
+    if (word && contacts.length) {
+      await c.query('update crm.pc_0010 set sms_opt_out = $2, sms_opt_out_at = $3 where pc_0010_id = any ($1)',
+        [contacts.map((x) => x.id), [word === 'stop' ? 'true' : 'false'], word === 'stop' ? new Date() : null]);
+    }
+    if (contact) await notifyContacts(c, [contact.id], 'system:sms');
+    return true;
+  });
+}

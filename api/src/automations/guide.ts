@@ -15,8 +15,8 @@ Automations are JavaScript (or TypeScript) modules the CRM runs on record change
 1. Do not interview the user. Work out the request with sensible defaults (section "What people expect without asking" below) and build the draft; your reply lists what you assumed, and one line changes any of it. Ask first only for something you can neither look up nor safely assume, at most two short questions, each with the default you will use if they do not mind ("I'll check open deals only and remind you with a task each weekday at 9: OK, or something else?"). "Me" is the signed-in user you act for: never ask who they are. Then call list_automations and compare triggers and scopes with what is asked. If one already does this, say so ("We already have X that does this"). If one has the same trigger, ask whether to add this to it instead of making a new one.
 2. Read automations_guide topics code and settings (and scopes, credentials when outside services are involved). Use describe_object for property api_names and dropdown values; never guess them.
 3. create_automation with name, description, folder, config (triggers, scopes, ...), queries, source and handoff. Put every unit of work, and every write, in step('Name', ...): steps are what the flowchart and history show, and what is not repeated after a delay or retry.
-4. test_automation (dry run by default: writes, emails and outside calls that change things are reported, not made). Fix and test again. Test on a real record with record: {object, id}. Use as: "automation" to test exactly as the trigger would run it.
-4b. A test only counts when it went down the path that does the work, on a real record, and you read what it produced. Zero records found, or a step that failed, is not a pass: find or describe a record that fits, or tell the user plainly that it is untested and why (a connection has no key yet). Open the run (get_automation_run) and read the message, task or email it would send, word for word: no "[object Object]", raw ids, unformatted money or ISO dates. Fix and run again before you say it works; never report a fix you did not re-run.
+4. test_automation (dry run by default: writes, emails, texts and outside calls that change things are reported, not made). Fix and test again. Test on a real record with record: {object, id}. Use as: "automation" to test exactly as the trigger would run it.
+4b. A test only counts when it went down the path that does the work, on a real record, and you read what it produced. Zero records found, or a step that failed, is not a pass: find or describe a record that fits, or tell the user plainly that it is untested and why (a connection has no key yet). Open the run (get_automation_run) and read the message, task, email or text it would send, word for word: no "[object Object]", raw ids, unformatted money or ISO dates. Fix and run again before you say it works; never report a fix you did not re-run.
 5. In the same reply as the build (not only when asked), show the user what it does: show_automation (the flowchart), and the exact message or record the test would have produced. Say it in plain words: what starts it, what happens, who gets it. Leave out scope names, permission names and the handoff unless they ask. Then ask whether to publish and turn it on. Never publish or turn on unless the user asked.
 6. publish_automation, then set_automation_enabled true. Publishing lists scopes the version adds; tell the user.
 7. Keep the handoff current on every change (below), with a change log line each time.
@@ -24,7 +24,7 @@ Automations are JavaScript (or TypeScript) modules the CRM runs on record change
 
 ## What people expect without asking
 - Who gets it: "let me know", "remind me", "send me" go to the signed-in user, by their user id, not to each record's owner and not to "the team". "Remind the owner", "tell the rep" go to the record's owner; when a record has no owner, send it to the user instead of skipping it silently.
-- How they hear: "let me know", "notify me", "send me a summary" is notify() (an email from the CRM to a CRM user). "Remind me to do something" is a task for them. An email to a customer or lead is sendEmail() from a connected mailbox, set off by a trigger; that is an automation, not an email campaign (campaigns are one email to a list, sent by hand).
+- How they hear: "let me know", "notify me", "send me a summary" is notify() (an email from the CRM to a CRM user). "Remind me to do something" is a task for them. An email to a customer or lead is sendEmail() from a connected mailbox, set off by a trigger; that is an automation, not an email campaign (campaigns are one email to a list, sent by hand). "Text them" is sendText(), one contact at a time, and only for messages about something that contact is already doing with the company (a reminder, a confirmation, an answer). It is not for marketing and not for going through a list; say so if the user asks for that.
 - Slack, Teams and other chat tools: post through the tool's own incoming webhook, with a webhook_url connection (topic credentials). Never send the user off to create an app, a bot or a token for this. For Slack, tell them exactly: "In Slack, add an Incoming Webhook to the channel and copy its URL. Then open this link and paste the URL there." with set_secret_url from request_connection (type webhook_url). Teams, Discord, Zapier and Make work the same way, with that tool's webhook URL. Say it in one or two plain sentences, before the link, and never ask for the URL in the chat: it is a secret.
 - Record triggers, think of every way the record gets there: a deal can be created already won (trigger on created and on updated, same filter); records arrive by import and by bulk edit, dozens at once. Anything that emails people outside the company or posts to a channel must be guarded, not only noted under Edge cases: filter the trigger on how the record came in (the source property, see describe_object), and never send a "thanks for getting in touch" to someone who did not get in touch.
 - Time: schedules and all date math (which day is "today", weekdays, "last week") in one time zone, the one the CRM's other schedules use (list_automations) unless the user names one. Say which you used. A schedule with no timezone is UTC, which is rarely what they mean.
@@ -57,7 +57,7 @@ const CODE = `# Code
 One module, default export async function run(ctx). Import only from '@pcrm/automation'. No npm packages, no Node APIs, no network except through the kit.
 
 \`\`\`ts
-import { step, delay, branch, query, api, ai, connection, fetch, notify, sendEmail, runAutomation, scheduleRun, sleep, log } from '@pcrm/automation';
+import { step, delay, branch, query, api, ai, connection, fetch, notify, sendEmail, sendText, runAutomation, scheduleRun, sleep, log } from '@pcrm/automation';
 
 export default async function run(ctx) {
   // ctx.record: the record that triggered it (as the API returns it: {id, properties, ...}) or null
@@ -75,7 +75,7 @@ export default async function run(ctx) {
 \`\`\`
 
 ## The kit
-- step(name, fn, {keep, retry}): one unit of work. Its result is saved; after a delay or a retry, finished steps return their saved result without running again. keep(result) picks what history keeps after the full detail expires (e.g. ids). retry: {attempts: 1-5, wait_ms}. Every write (api POST/PATCH/DELETE, notify, sendEmail, fetch other than GET, runAutomation, scheduleRun) must be inside a step, or it is refused.
+- step(name, fn, {keep, retry}): one unit of work. Its result is saved; after a delay or a retry, finished steps return their saved result without running again. keep(result) picks what history keeps after the full detail expires (e.g. ids). retry: {attempts: 1-5, wait_ms}. Every write (api POST/PATCH/DELETE, notify, sendEmail, sendText, fetch other than GET, runAutomation, scheduleRun) must be inside a step, or it is refused.
 - delay(name, wait): waits ("3 days", "2 hours", {days: 1, hours: 2}, milliseconds, or a date "2026-12-01T09:00:00Z"). The run sleeps in the database; when it wakes, unenrollment rules are checked, then the code runs again from the top, replaying finished steps. So code between steps must give the same result on each pass (no Math.random or Date.now deciding what happens; put those inside a step).
 - branch(name, condition, {yes, no}): a named decision, drawn as a diamond in the flowchart; its outcome is saved like a step.
 - query(name, params): runs one of the automation's queries (read-only SQL over view_data, same rules as custom views; view_guide topics sql and data). Returns rows.
@@ -86,6 +86,11 @@ export default async function run(ctx) {
 - fetch(url, options): an outside https API without credentials. Needs scope fetch:<host>. In Strict mode, fetch and connection fetch only reach domains an admin allowed in Settings > Security, redirects included, and ai() needs an Anthropic agreement there (OpenAI and Gemini: their API host allowed).
 - notify({to: [user ids or emails of CRM users], subject, text or html, link}): a notification email to CRM users. Needs scope notify_users.
 - sendEmail({as, to, cc, bcc, subject, html, record: {object, id}}): an email from someone's Gmail or Outlook mailbox, logged on the record. as: "self" (the person running it), "record_owner", or a user id. Needs scope mailbox:send:self|record_owner|any_user|<user id>; anything but self needs a Super Admin to publish. Automations never send through Postmark: to email many contacts, create an email campaign (api.post on email campaigns) and notify an admin to send it.
+- sendText({contact, body, to}): a text message to one contact from the CRM's Twilio number, saved on the contact's text messages. contact: one contact id (never a list). body: up to 1600 characters. to: one of the contact's phone numbers; leave it out for the usual one. Canada and US numbers only, no attachments. Returns {id, status, from_number, to_number, sent_at}. Needs scopes contacts:read and sms_messages:create.
+  - For one contact at a time and transactional messages only: a reminder, a confirmation, an answer. Not for marketing, and never in a loop over a list, a query or search results. Say who is writing.
+  - It throws, with the reason in e.message, when the contact opted out of text messages, has no number that can get texts, texting is not set up, or Twilio refused it. Do not work around an opt-out. Refusals are not retried by themselves.
+  - Within a run the same words to the same contact go out once, even when the step or the run is retried. So make the body from saved data: not from the current time, and ai() text from an earlier step. When a send breaks off with no answer, it is not repeated and the run says to check the contact. A new run, or replaying a run with dry_run false, sends again.
+  - A dry run shows the text and sends nothing. It does not check the opt-out, the number or the Twilio settings.
 - Surveys (CSAT and NPS forms): api.post('/v1/objects/forms/<form id or slug>/survey-link', {contact_id, about: {object, id}}) returns {url, buttons_html, due} for that contact: a personal link and one-click score buttons to put in a sendEmail html. about is the record the survey is about (the ticket for a CSAT after it closes): the answer is associated with it and its csat_score shows the result. due is false when the contact answered a survey of that type inside the form's re-survey window: skip the email then. Answers are form_submissions with survey_type, score, score_group (promoter, passive, detractor, satisfied, neutral, dissatisfied) and comment, so following up on low scores is an automation with a record trigger on form_submissions (event created, filter score_group in detractor, dissatisfied) that creates a task for the contact owner.
 - runAutomation(key, input, {wait}): runs another (published) automation; wait (default true) returns its return value. Needs scope automation:<key>.
 - scheduleRun(at, payload): runs this automation again later with ctx.input = payload.
@@ -122,7 +127,7 @@ const SETTINGS = `# Settings (config)
 - No trigger is needed for runs from views, other automations or the MCP.
 - enrollment (record and criteria triggers): a record enrolls when it meets the trigger; while its run is going (or waiting on a delay) it does not enroll again. reenroll: never (once ever), rematch (again after it stopped matching and matches again), changed (again only when one of reenroll_properties changed since it last enrolled). unenroll_filter_groups: checked whenever a waiting run wakes; matching records leave. unenroll_when_not_matching: leave as soon as it stops meeting the trigger's filters. Without enrollment every matching event runs.
 - callable.from_views: custom views may call it with runAutomation(key, input) from @pcrm/view; it runs as the viewer. audience admins or everyone.
-- callable.read_only: it changes nothing in the CRM (no record writes, notify, sendEmail, runAutomation or scheduleRun; scopes may only read objects; fetch, connections and ai() are fine). Views then call it without asking the viewer first, document templates may use it as a data source ({"name": {"automation": "key", "input": {...}}}, run as the automation user), and render_view may run it (call_automations). A write in a read-only run fails.
+- callable.read_only: it changes nothing in the CRM (no record writes, notify, sendEmail, sendText, runAutomation or scheduleRun; scopes may only read objects; fetch, connections and ai() are fine). Views then call it without asking the viewer first, document templates may use it as a data source ({"name": {"automation": "key", "input": {...}}}, run as the automation user), and render_view may run it (call_automations). A write in a read-only run fails.
 - callable.interactive: for calls made while the viewer types (address autocomplete, lookups): 120 view calls a minute per viewer instead of 30. Needs read_only. Keep it fast (no delays, one quick fetch or query), and have the view debounce its input (about 300 ms).
 - history: shorter history tiers than the global ones (Settings > Automations: full 7 days, partial 90 days, summary long-term by default).
 - retries: after a passing failure (a 5xx, rate limit, crash or timeout) a run is tried again later from the failed step (1, 5, 30 minutes...). 5 failed runs in a row pause the automation and email its creator.`;
@@ -136,6 +141,7 @@ Declare the fewest scopes that work. Runs record which scopes they used; unused 
 - ai: the general AI action.
 - notify_users: notification emails to CRM users.
 - mailbox:send:self | record_owner | any_user | <user id>: email from Gmail/Outlook mailboxes. Anything but self needs a Super Admin to publish.
+- Text messages (sendText) have no scope of their own: contacts:read and sms_messages:create.
 - webhook_source:<key>: needed by a webhook trigger on that source.
 - automation:<key>: run another automation.
 
@@ -143,7 +149,7 @@ Publishing and turning on need the publisher's access to cover each scope: "all 
 
 const TESTING = `# Testing
 
-- test_automation runs the draft. dry_run (default true): reads, queries and AI calls happen; writes, notifications, emails, outside calls other than GET, runAutomation and scheduleRun are reported as "would ..." and not made. Delays do not wait in tests.
+- test_automation runs the draft. dry_run (default true): reads, queries and AI calls happen; writes, notifications, emails, texts, outside calls other than GET, runAutomation and scheduleRun are reported as "would ..." and not made. Delays do not wait in tests.
 - record: {object, id} sets ctx.record; input sets ctx.input.
 - as: "me" (default) runs as you, limited to the scopes; "automation" runs as the automation user exactly as a trigger would (needs access covering the scopes).
 - The answer has the run id: get_automation_run shows every step and call with timings, results and errors. replay_automation_run runs a past run's input again on the draft.
@@ -223,6 +229,61 @@ export default async function run(ctx) {
 }
 \`\`\`
 (amount and currency stand for the deal's money and currency properties: read their api_names with describe_object. When deals carry a source property that marks imports, filter the trigger on it as well.)
+
+## A text the day before an appointment
+config: {"triggers": [{"type": "record", "object": "calls", "events": ["created"], "filter_groups": [{"filters": [{"property": "call_type", "operator": "eq", "value": "meeting"}, {"property": "status", "operator": "eq", "value": "scheduled"}]}]}], "enrollment": {"reenroll": "never", "unenroll_filter_groups": [{"filters": [{"property": "status", "operator": "eq", "value": "cancelled"}]}]}, "scopes": ["calls:read", "contacts:read", "sms_messages:create"]}
+\`\`\`ts
+import { step, delay, api, sendText } from '@pcrm/automation';
+const DAY = 864e5;
+const timeZone = 'America/Toronto';
+export default async function run(ctx) {
+  // read again after each wait: the appointment may have moved
+  let visit;
+  for (let i = 1; i <= 5; i++) {
+    visit = await step('Read the appointment ' + i, async () => {
+      const r = await api.get('/v1/objects/calls/' + ctx.record.id, { associations: 'contacts', association_properties: 'contacts:first_name' });
+      const start = Date.parse(r.properties.started_at);
+      return { start, status: r.properties.status, contact: r.associations?.contacts?.[0] ?? null, early: start - Date.now() > DAY, past: !(start > Date.now()) };
+    });
+    if (!visit.early) break;
+    await delay('Until the day before ' + i, new Date(visit.start - DAY).toISOString());
+  }
+  if (visit.status !== 'scheduled' || visit.past) return { skipped: 'not coming up any more' };
+  if (!visit.contact) return { skipped: 'no contact on the appointment' };
+  const when = new Date(visit.start).toLocaleString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone });
+  const name = visit.contact.properties.first_name;
+  return step('Text the reminder', async () => {
+    try {
+      return await sendText({ contact: visit.contact.id, body: 'Hi' + (name ? ' ' + name : '') + ', this is Acme. A reminder of your appointment on ' + when + '. Reply here if you need to change it.' });
+    } catch (e) {
+      // not a failure: they asked not to be texted
+      if (e.code === 'sms_opted_out') return { skipped: e.message };
+      throw e;
+    }
+  });
+}
+\`\`\`
+(One run is one appointment and texts its first contact only. Acme stands for the company's name. Five failed runs in a row pause an automation, so an opt-out is returned as skipped, not thrown.)
+
+## Tell the owner when a text arrives
+config: {"triggers": [{"type": "record", "object": "sms_messages", "events": ["created"], "filter_groups": [{"filters": [{"property": "direction", "operator": "eq", "value": "inbound"}]}]}], "scopes": ["sms_messages:read", "contacts:read", "notify_users"]}
+\`\`\`ts
+import { step, api, notify } from '@pcrm/automation';
+// who hears about it when the contact has no owner, or no contact has the number: a CRM user's id
+const FALLBACK = '<user id>';
+export default async function run(ctx) {
+  const text = await step('Find the contact', () => api.get('/v1/objects/sms_messages/' + ctx.record.id, { associations: 'contacts', association_properties: 'contacts:name,contacts:owner' }));
+  const contact = text.associations?.contacts?.[0];
+  const from = contact?.properties.name || text.properties.from_number;
+  return step('Notify the owner', () => notify({
+    to: [contact?.properties.owner || FALLBACK],
+    subject: 'Text message: ' + from,
+    text: text.properties.body || 'They sent a picture or an attachment.',
+    link: contact ? '/objects/contacts/' + contact.id : '/objects/sms_messages/' + text.id
+  }));
+}
+\`\`\`
+(A text from a number no contact has is saved without a contact. Do not answer every incoming text with sendText: two automatic systems could keep answering each other.)
 
 ## Parse RFP emails arriving at an inbound webhook (forwarded email)
 config: {"triggers": [{"type": "webhook", "source": "rfp-inbox"}], "scopes": ["webhook_source:rfp-inbox", "contacts:read", "contacts:create", "notes:create", "ai"]}

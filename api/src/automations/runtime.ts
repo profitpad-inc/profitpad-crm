@@ -8,6 +8,8 @@ import { fetchPublic, publicHttpsUrl } from '../safe-fetch.js';
 import { queueApiEmail } from '../notifications/emails.js';
 import { createSend } from '../mailbox/send.js';
 import { listSenders } from '../mailbox/senders.js';
+import { sendText } from '../sms/send.js';
+import { readText, textOnce, TEXT_SCOPES } from './text.js';
 import { compileAutomation } from './compile.js';
 import { automationIdentity, personById, personIdentity, type RunIdentity } from './access.js';
 import { loadAutomation, loadVersion, type AutomationRow, type VersionParts } from './store.js';
@@ -471,6 +473,19 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
           subject: a.subject, body_html: a.html ?? a.body_html, add_signature: a.add_signature, track: a.track
         });
         return { value: r, summary: { status: r.status, mailbox: mailbox.mailbox }, detail: { to: a.to, subject: a.subject } };
+      });
+    }
+    case 'send_text': {
+      for (const s of TEXT_SCOPES) e.need(s, 'sendText()');
+      e.inStep('sendText()');
+      const t = readText(a);
+      const name = `Text to contact ${t.contactId}`;
+      if (e.run.dry_run) return call(e, 'text', name, async () => ({ value: { dry_run: true }, status: 'dry_run', summary: { dry_run: true }, detail: { contact: t.contactId, to: t.to ?? null, body: t.body } }));
+      return call(e, 'text', name, async () => {
+        const r = await textOnce({
+          id: e.run.id, principal: e.id.principal, ownerId: e.id.actsAs === 'automation' ? null : e.id.actsAs, source: `automation:${e.automation.key}`
+        }, t, sendText);
+        return { value: r, summary: { status: r.status, message_id: r.id }, detail: { contact: t.contactId, to: r.to_number } };
       });
     }
     case 'run_automation': {

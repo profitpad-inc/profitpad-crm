@@ -727,6 +727,9 @@ export function pageCsp(sameOrigin: boolean, draft: boolean, strictDomains: stri
 //   body's or html's background) goes to the shell, which paints the window
 //   around the frame with it, so a phone's status bar and Safari's toolbar
 //   are not white around a dark page
+// - the scroll position goes to the shell, which keeps it for the tab and
+//   gives it back after Back, Forward or a reload; pcrm:restore fires on
+//   document first, so a page with slides or tabs can show the right one
 // - <div data-pcrm-form="key"> and <div data-pcrm-booking="key"> are drawn
 //   in the page by the CRM's embed.js (a plain script loads fine in the
 //   sandbox). The page has no origin of its own, so the form's API calls
@@ -745,6 +748,25 @@ function sendBg(){try{var m=document.querySelector('meta[name="theme-color"]'),c
 var queued=false;
 function later(){if(queued)return;queued=true;setTimeout(function(){queued=false;sendTitle();mount()},100)}
 document.addEventListener('DOMContentLoaded',function(){sendTitle();mount();try{new MutationObserver(later).observe(document.documentElement,{childList:true,subtree:true})}catch(e){}});
+// where the visitor was, kept by the shell (the page has no storage of its
+// own) and sent back when they return with Back or a reload
+var moved=false,scrollQueued=false;
+function sendScroll(){scrollQueued=false;post({pcrmPage:'scroll',y:Math.round(window.scrollY)})}
+function restore(d){
+  var y=typeof d.y==='number'&&d.y>0?d.y:0;
+  document.dispatchEvent(new CustomEvent('pcrm:restore',{detail:{y:y,state:typeof d.state==='string'?d.state:''}}));
+  if(!y)return;
+  function to(){if(!moved)window.scrollTo({top:y,behavior:'instant'})}
+  ['wheel','touchstart','keydown','mousedown'].forEach(function(t){window.addEventListener(t,function(){moved=true},{passive:true,once:true})});
+  to();
+  if(document.readyState!=='complete')window.addEventListener('load',function(){setTimeout(to,0)});
+}
+if(framed){
+  window.addEventListener('scroll',function(){if(!scrollQueued){scrollQueued=true;setTimeout(sendScroll,150)}},{passive:true});
+  window.addEventListener('pagehide',sendScroll);
+  window.addEventListener('message',function(e){if(e.source===parent&&e.data&&e.data.pcrmShell==='restore')restore(e.data)});
+  document.addEventListener('DOMContentLoaded',function(){post({pcrmPage:'ready'})});
+}
 var CARRY=[];
 try{new URLSearchParams(location.search).forEach(function(v,k){if(k!=='draft'&&k!=='preview'&&k!=='token')CARRY.push([k,v])})}catch(e){}
 function carry(a){

@@ -39,7 +39,8 @@ import { OptionListSettings } from './OptionListSettings';
 import { AssociationLabelSettings } from './AssociationLabelSettings';
 import { AddressSettings } from './AddressSettings';
 import { EmailSettings } from './EmailSettings';
-import { BookOpen, Calculator, History, Inbox, Keyboard, ListChecks, Lock, MapPinned, PlugZap, Repeat, Send, Signature, Tags, Video, Workflow } from 'lucide-react';
+import { TextMessageSettings } from './TextMessageSettings';
+import { BookOpen, Calculator, History, Inbox, Keyboard, ListChecks, Lock, MapPinned, MessageCircle, PlugZap, Repeat, Send, Signature, Tags, Video, Workflow } from 'lucide-react';
 import { SigningFlowSettings } from './SigningFlowSettings';
 import { AutomationSettings } from './AutomationSettings';
 import { ConnectionSettings } from './ConnectionSettings';
@@ -97,6 +98,7 @@ const GROUPS: { label: string; links: SettingsLink[] }[] = [
   { label: 'Integrations', links: [
     { path: 'connections', label: 'Connections', icon: <PlugZap size={16} />, gate: ['integrations'], element: <ConnectionSettings /> },
     { path: 'email', label: 'Sending email', icon: <Send size={16} />, gate: ['integrations'], element: <EmailSettings /> },
+    { path: 'text-messages', label: 'Text messages', icon: <MessageCircle size={16} />, gate: ['integrations'], element: <TextMessageSettings /> },
     { path: 'notification-emails', label: 'Notification emails', icon: <BellRing size={16} />, gate: ['integrations'], element: <NotificationEmailSettings /> },
     { path: 'mailboxes', label: 'Mailboxes', icon: <Mail size={16} />, gate: ['integrations'], element: <MailboxSettings /> },
     { path: 'meetings', label: 'Meetings', icon: <Video size={16} />, gate: ['integrations'], element: <MeetingSettings /> },
