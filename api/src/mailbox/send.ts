@@ -69,6 +69,8 @@ export interface SendResult {
   status: 'scheduled' | 'sent' | 'failed';
   scheduled_at: string | null;
   error: string | null;
+  // failed without a clear answer: the email may have gone out
+  maybe_sent?: true;
 }
 
 // Contacts (that the sender can see) having one of the recipients among their addresses.
@@ -87,7 +89,9 @@ async function matchingContacts(db: Db, p: Principal, addresses: string[]): Prom
   return rows.map((r) => r.id as string);
 }
 
-export async function createSend(p: Principal, b: SendInput): Promise<SendResult> {
+// handingOver: called right before the email goes to the provider; an error
+// thrown before that sent nothing
+export async function createSend(p: Principal, b: SendInput, opts: { handingOver?: () => void } = {}): Promise<SendResult> {
   if (!p.userId || p.keyId !== null || p.oauth) throw badRequest('send email from the CRM while signed in');
   // where it is written
   const objName = typeof b.record?.object === 'string' ? b.record.object : '';
@@ -186,8 +190,8 @@ export async function createSend(p: Principal, b: SendInput): Promise<SendResult
     wake();
     return { email_id: emailId, status: 'scheduled', scheduled_at: scheduledAt.toISOString(), error: null };
   }
-  const outcome = await deliver(emailId, { retry: false });
-  return { email_id: emailId, status: outcome.ok ? 'sent' : 'failed', scheduled_at: null, error: outcome.error };
+  const outcome = await deliver(emailId, { retry: false, handingOver: opts.handingOver });
+  return { email_id: emailId, status: outcome.ok ? 'sent' : 'failed', scheduled_at: null, error: outcome.error, ...(outcome.maybe_sent ? { maybe_sent: true } : {}) };
 }
 
 // ---- sending -------------------------------------------------------------------------
@@ -238,7 +242,7 @@ async function setOutcome(row: SendRow, emails: ObjectDef, outcome: { status: 's
 // Sends one email (its send row must already say sending). retry: whether a
 // failure that may pass is tried again later (the worker) or reported at once
 // (send now, where the user is waiting).
-export async function deliver(emailId: string, opts: { retry: boolean }): Promise<{ ok: boolean; error: string | null }> {
+export async function deliver(emailId: string, opts: { retry: boolean; handingOver?: () => void }): Promise<{ ok: boolean; error: string | null; maybe_sent?: true }> {
   const { rows } = await pool.query<SendRow>(
     `select id::text as id, email_id, user_id, provider, mailbox, from_address, from_name, file_ids, attempts, status, track, track_token
      from auth.mailbox_sends where email_id = $1`,
@@ -258,6 +262,7 @@ export async function deliver(emailId: string, opts: { retry: boolean }): Promis
     await setOutcome(row, emails, { status: 'cancelled', error: 'the email was archived or deleted before it was sent' });
     return { ok: false, error: 'the email was archived or deleted before it was sent' };
   }
+  let accepted = false;
   try {
     const cfg = (await loadProviders()).get(row.provider);
     if (!cfg?.enabled) throw new MailAuthError(`${row.provider === 'google' ? 'Google' : 'Microsoft'} sending is turned off in Settings > Mailboxes`);
@@ -288,7 +293,9 @@ export async function deliver(emailId: string, opts: { retry: boolean }): Promis
       attachments,
       ...(cfg.provider === 'google' ? { messageId: newMessageId(emailId, row.from_address) } : {})
     };
+    opts.handingOver?.();
     const messageId = await sendMessage(cfg, msg, () => buildMime(msg));
+    accepted = true;
     await setOutcome(row, emails, { status: 'sent', messageId, rfcMessageId: msg.messageId ?? null });
     return { ok: true, error: null };
   } catch (err) {
@@ -300,7 +307,8 @@ export async function deliver(emailId: string, opts: { retry: boolean }): Promis
       return { ok: false, error: message };
     }
     await setOutcome(row, emails, { status: 'failed', error: message });
-    return { ok: false, error: message };
+    const maybeSent = accepted || (err instanceof MailSendError && err.maybeSent);
+    return { ok: false, error: message, ...(maybeSent ? { maybe_sent: true } : {}) };
   }
 }
 

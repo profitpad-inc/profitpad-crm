@@ -4,7 +4,7 @@ import { requirePermission, requireRecentSignIn } from '../auth.js';
 import { ApiError, notFound } from '../errors.js';
 import { requireVendor } from '../strict-mode.js';
 import { contactThread, handleInbound, handleStatus, messageMedia, sendText } from './send.js';
-import { accountOf, connectNumber, INBOUND_PATH, loadSmsSettings, saveSmsSettings, settingsOut, smsBaseUrl, STATUS_PATH } from './settings.js';
+import { accountOf, connectNumber, INBOUND_PATH, loadSmsSettings, saveSmsSettings, settingsOutWithStatus, smsBaseUrl, STATUS_PATH } from './settings.js';
 import { fetchMedia, signatureOk } from './twilio.js';
 
 // Texting contacts (docs/sms.md):
@@ -50,7 +50,7 @@ export async function smsRoutes(app: FastifyInstance) {
 
   app.get('/v1/sms/settings', async (req) => {
     requirePermission(req.principal!, 'integrations', { write: false });
-    return settingsOut(req, await loadSmsSettings());
+    return settingsOutWithStatus(req, await loadSmsSettings());
   });
 
   app.put<{ Body: Record<string, unknown> }>('/v1/sms/settings', async (req) => {
@@ -59,7 +59,7 @@ export async function smsRoutes(app: FastifyInstance) {
     requireRecentSignIn(p);
     const s = await saveSmsSettings(p, req.body ?? {});
     await logEvent(req, 'settings.updated', { target: { type: 'setting', id: 'sms' }, details: { fields: Object.keys(req.body ?? {}) } });
-    return settingsOut(req, s);
+    return settingsOutWithStatus(req, s);
   });
 
   app.post('/v1/sms/settings/webhook', async (req) => {
@@ -68,7 +68,7 @@ export async function smsRoutes(app: FastifyInstance) {
     requireRecentSignIn(p);
     await connectNumber(req);
     await logEvent(req, 'settings.updated', { target: { type: 'setting', id: 'sms' }, details: { fields: ['webhook'] } });
-    return { ok: true };
+    return settingsOutWithStatus(req, await loadSmsSettings());
   });
 
   app.post(INBOUND_PATH, { bodyLimit: 64 * 1024 }, async (req, reply) => {

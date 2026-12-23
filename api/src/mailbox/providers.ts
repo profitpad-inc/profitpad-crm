@@ -99,7 +99,8 @@ export class MailAuthError extends Error {}
 export class MailReadDenied extends MailAuthError {}
 // Sending failed; retryable says whether trying again later may work.
 export class MailSendError extends Error {
-  constructor(message: string, public retryable: boolean) {
+  // maybeSent: the send itself got no clear answer, so it may have gone out
+  constructor(message: string, public retryable: boolean, public maybeSent = false) {
     super(message);
   }
 }
@@ -219,14 +220,19 @@ export async function serviceToken(cfg: ProviderRow, mailbox: string, purpose: T
 
 // ---- API calls ------------------------------------------------------------------------
 
-async function call(cfg: ProviderRow, mailbox: string, url: string, init: RequestInit = {}, read = false): Promise<Response> {
+// no connection was made, so nothing arrived
+const NOT_CONNECTED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']);
+
+// sends: this call is the one that sends the email
+async function call(cfg: ProviderRow, mailbox: string, url: string, init: RequestInit = {}, read = false, sends = false): Promise<Response> {
   await requireVendor(mailVendor(cfg.provider));
   const token = await accessToken(cfg, mailbox, read);
   let res: Response;
   try {
     res = await fetch(url, { ...init, headers: { authorization: `Bearer ${token}`, ...(init.headers ?? {}) }, signal: AbortSignal.timeout(60_000) });
   } catch (err) {
-    throw new MailSendError(`could not reach ${cfg.provider === 'google' ? 'Gmail' : 'Microsoft Graph'}: ${(err as Error).message}`, true);
+    throw new MailSendError(`could not reach ${cfg.provider === 'google' ? 'Gmail' : 'Microsoft Graph'}: ${(err as Error).message}`, true,
+      sends && !NOT_CONNECTED.has((err as { cause?: { code?: string } }).cause?.code ?? ''));
   }
   if (res.ok) return res;
   const data = (await res.json().catch(() => ({}))) as { error?: { message?: string; code?: string | number } | string };
@@ -252,7 +258,7 @@ async function call(cfg: ProviderRow, mailbox: string, url: string, init: Reques
   }
   if (read && (res.status === 404 || res.status === 410)) return res;
   if (res.status === 404) throw new MailAuthError(`${who} has no mailbox ${mailbox}`);
-  throw new MailSendError(`${who}: ${message}`, res.status === 429 || res.status >= 500);
+  throw new MailSendError(`${who}: ${message}`, res.status === 429 || res.status >= 500, sends && res.status >= 500);
 }
 
 // A GET made with the reading token (mailbox/sync.ts). A 404 comes back as
@@ -360,7 +366,7 @@ export async function sendMessage(cfg: ProviderRow, msg: OutgoingMessage, mime: 
       method: 'POST',
       headers: { 'content-type': 'message/rfc822' },
       body: new Uint8Array(raw)
-    });
+    }, false, true);
     const data = (await res.json().catch(() => ({}))) as { id?: string };
     return data.id ?? null;
   }
@@ -400,7 +406,7 @@ async function sendGraph(cfg: ProviderRow, msg: OutgoingMessage): Promise<string
       method: 'POST',
       headers: json,
       body: JSON.stringify({ message: { ...graphMessage(msg), attachments: msg.attachments.map(fileAttachment) }, saveToSentItems: true })
-    });
+    }, false, true);
     return null;
   }
   // big attachments: a draft, its attachments one by one, then send it
@@ -443,5 +449,5 @@ async function fillAndSendDraft(cfg: ProviderRow, msg: OutgoingMessage, message:
       if (!res.ok) throw new MailSendError(`Microsoft refused the upload of ${a.filename} (HTTP ${res.status})`, res.status === 429 || res.status >= 500);
     }
   }
-  await call(cfg, msg.mailbox, `${message}/send`, { method: 'POST' });
+  await call(cfg, msg.mailbox, `${message}/send`, { method: 'POST' }, false, true);
 }

@@ -191,7 +191,7 @@ export function OwnerRotationSettings() {
   return (
     <SettingsPage
       title="Owner rotations"
-      description="Round robins that give new records an owner in turn. Booking pages can use one to pick who hosts each meeting (and owns the contact); n8n, the API and AI (Claude, ChatGPT, Gemini, etc.) use one for records from anywhere else."
+      description="Round robins that give new records an owner in turn. Booking pages can use one to pick who hosts each meeting (and owns the contact); n8n, the API and AI (such as Claude) use one for records from anywhere else."
       actions={showArchived
         ? <button className="btn" onClick={() => setParams({}, { replace: true })}><ArrowLeft size={14} /> Back to rotations</button>
         : <>
@@ -763,7 +763,7 @@ function RotationSettings({ r, busy, run, onChange, onArchived }: { r: Rotation;
 
       <SettingsSection
         title="Assign from n8n or the API"
-        description={<>For records from anywhere other than a booking page: send the record to this address with an API key (Settings &gt; API keys) that can edit it. The answer says who got it. AI (Claude, ChatGPT, Gemini, etc.) can do the same through the MCP (assign_with_owner_rotation). Rotation id: <code>{r.id}</code>.</>}
+        description={<>For records from anywhere other than a booking page: send the record to this address with an API key (Settings &gt; API keys) that can edit it. The answer says who got it. AI (such as Claude) can do the same through the MCP (assign_with_owner_rotation). Rotation id: <code>{r.id}</code>.</>}
       >
         <CopyField value={endpoint} label="Address" />
         <pre className="rot-code">{curl}</pre>

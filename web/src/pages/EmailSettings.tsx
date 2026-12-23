@@ -5,7 +5,8 @@ import { useApp } from '../lib/app-context';
 import { CopyField, SaveBar, SavedSecret, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
 import { confirmDialog } from '../components/confirm';
 import { EmailSubscriptionTypes } from '../components/EmailSubscriptionTypes';
-import { CheckCircle2, Circle, ExternalLink } from 'lucide-react';
+import { SetupSteps, type SetupStep } from '../components/SetupSteps';
+import { ExternalLink } from 'lucide-react';
 import { SANDBOX_LOCKED, useSandbox } from '../lib/sandbox';
 import '../email.css';
 import '../settings-access.css';
@@ -164,7 +165,7 @@ export function EmailSettings() {
         ? <><StatusPill tone="on">Ready</StatusPill> <button className="btn" disabled={busy} onClick={sendTest}>Send test email to me</button></>
         : <StatusPill tone={state.has_token ? 'pending' : 'off'}>{state.has_token ? 'Almost ready' : 'Not set up'}</StatusPill>}
     >
-      {(state.missing.length > 0 || !state.mailing_address || (state.webhooks && !state.webhooks.done) || !state.last_webhook_at) && <SetupSteps state={state} />}
+      {(state.missing.length > 0 || !state.mailing_address || (state.webhooks && !state.webhooks.done) || !state.last_webhook_at) && <EmailSetup state={state} />}
 
       <SettingsSection title="Postmark" description="Make a server in Postmark with a transactional stream and a broadcast stream, confirm your sending domain (DKIM and Return-Path), then paste the server's API token here.">
         <SettingRow
@@ -329,16 +330,15 @@ export function EmailSettings() {
 
 // What is done and what is left before email can go out, as a checklist
 // rather than a warning: a saved token is progress, not a problem.
-function SetupSteps({ state }: { state: State }) {
-  // target: the control each step is about; clicking the step scrolls to it
-  const steps: { done: boolean; label: string; hint: string; target: string; recommended?: boolean }[] = [
+function EmailSetup({ state }: { state: State }) {
+  const steps: SetupStep[] = [
     { done: state.has_token, label: 'Postmark server token', hint: state.has_token ? `Saved, ending in ${state.token_hint}.` : 'Paste it below.', target: 'pm-token' },
     { done: !!state.from_address, label: 'One-to-one from address', hint: state.from_address ?? 'Under Sender, on a domain confirmed in Postmark. Marketing can have its own.', target: 'pm-from' },
     { done: !!state.mailing_address, label: 'Mailing address', hint: state.mailing_address ? 'Added.' : 'Under Sender. Needed for campaigns, not for one-to-one email.', target: 'pm-mailing' },
     { done: state.enabled, label: 'Sending turned on', hint: state.enabled ? 'On.' : 'The Send email switch, then Save.', target: 'pm-enabled' },
-    { done: !!state.webhooks?.done, label: 'Webhooks connected', hint: webhooksHint(state), target: 'pm-webhooks', recommended: true },
+    { done: !!state.webhooks?.done, label: 'Webhooks connected', hint: webhooksHint(state), target: 'pm-webhooks', tag: 'Recommended' },
     {
-      done: !!state.last_webhook_at, label: 'Webhook tested', target: 'pm-webhooks', recommended: true,
+      done: !!state.last_webhook_at, label: 'Webhook tested', target: 'pm-webhooks', tag: 'Recommended',
       hint: state.last_webhook_at
         ? `Postmark last reached the CRM ${new Date(state.last_webhook_at).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}.`
         : state.missing.length === 0
@@ -346,22 +346,7 @@ function SetupSteps({ state }: { state: State }) {
           : 'Once sending is on, send yourself a test: its delivery comes back through the webhook and checks this off.'
     }
   ];
-  const done = steps.filter((s) => s.done).length;
-  return (
-    <div className="email-setup">
-      <div className="email-setup-head"><strong>Setup</strong><span className="muted">{done} of {steps.length} done</span></div>
-      <ul>
-        {steps.map((s) => (
-          <li key={s.label} className={s.done ? 'done' : ''}>
-            <button type="button" className="email-setup-step" onClick={() => goTo(s.target)}>
-              {s.done ? <CheckCircle2 size={16} aria-label="Done" /> : <Circle size={16} aria-label="To do" />}
-              <span><strong>{s.label}</strong>{s.recommended && <span className="email-setup-tag">Recommended</span>} <span className="muted">{s.hint}</span></span>
-            </button>
-          </li>
-        ))}
-      </ul>
-    </div>
-  );
+  return <SetupSteps steps={steps} />;
 }
 
 // The webhooks step: what is still to do in Postmark
@@ -395,16 +380,6 @@ function HookBadge({ hook }: { hook: StreamHook }) {
 // A link to one of Postmark's own settings pages, in a new tab
 function PostmarkLink({ href, children }: { href: string; children: ReactNode }) {
   return <a href={href} target="_blank" rel="noreferrer">{children} <ExternalLink size={12} aria-hidden /></a>;
-}
-
-// Scrolls a setup step's control into the middle of the screen and focuses it.
-// The token box is gone once a token is saved: then its row.
-function goTo(id: string) {
-  const control = document.getElementById(id);
-  const el = control ?? document.getElementById(`${id}-row`);
-  if (!el) return;
-  (el.closest('.setting-row') ?? el).scrollIntoView({ behavior: 'smooth', block: 'center' });
-  control?.focus({ preventScroll: true });
 }
 
 // The footer as it will look, with the mailing address in the box (so it

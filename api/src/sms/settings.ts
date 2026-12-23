@@ -5,8 +5,8 @@ import { apiBaseUrl, publicApiUrl, type Principal } from '../auth.js';
 import { checkPhone } from '../phone.js';
 import { requireNotSandbox, SANDBOX_MODE } from '../sandbox-mode.js';
 import { open, seal, secretBoxReady } from '../secret-box.js';
-import { requireVendor } from '../strict-mode.js';
-import { checkAccount, setNumberWebhook, type TwilioAccount } from './twilio.js';
+import { requireVendor, vendorAllowed } from '../strict-mode.js';
+import { checkAccount, inboundSetup, inboundState, setNumberWebhook, usRegistration, type InboundState, type TwilioAccount, type UsRegistration } from './twilio.js';
 
 // Settings > Text messages (migration 0207): the tenant's own Twilio account
 // (auth.twilio_account, kept apart so calling can share it later) and the
@@ -63,6 +63,39 @@ export function settingsOut(req: FastifyRequest, s: SmsSettings) {
     from_number: s.from_number, messaging_service_sid: s.messaging_service_sid, can_store_secrets: secretBoxReady(),
     inbound_url: `${smsBaseUrl(req)}${INBOUND_PATH}`, ready: smsReady(s), missing: missingSettings(s)
   };
+}
+
+// What Twilio says about the saved account, asked fresh each time (the admin
+// may just have changed it there). Null: not set up yet, or Twilio could not
+// be asked. us_registration is null without a Messaging Service to look in.
+async function twilioStatus(req: FastifyRequest, s: SmsSettings): Promise<{ inbound: InboundState | null; us_registration: UsRegistration | null }> {
+  const account = accountOf(s);
+  if (SANDBOX_MODE || !account || !(await vendorAllowed('twilio'))) return { inbound: null, us_registration: null };
+  const want = `${smsBaseUrl(req)}${INBOUND_PATH}`;
+  const [inbound, us_registration] = await Promise.all([
+    s.from_number || s.messaging_service_sid
+      ? inboundSetup(account, s.from_number, s.messaging_service_sid).then((x) => inboundState(x, !!s.from_number, want)).catch(() => null) : null,
+    s.messaging_service_sid ? usRegistration(account, s.messaging_service_sid).catch(() => null) : null
+  ]);
+  return { inbound, us_registration };
+}
+
+// The last text that arrived and the last one Twilio reported delivered:
+// proof that each direction works.
+async function lastTexts(): Promise<{ last_received_at: string | null; last_delivered_at: string | null }> {
+  const { rows } = await pool.query(
+    `select max(sent_at) filter (where direction[1] = 'inbound') as received,
+            max(coalesce(delivered_at, sent_at)) filter (where direction[1] = 'outbound' and status[1] = 'delivered') as delivered
+     from crm.pc_0069`
+  );
+  const iso = (v: unknown) => (v ? new Date(v as string).toISOString() : null);
+  return { last_received_at: iso(rows[0]?.received), last_delivered_at: iso(rows[0]?.delivered) };
+}
+
+// settingsOut plus what the setup steps on the page check off
+export async function settingsOutWithStatus(req: FastifyRequest, s: SmsSettings) {
+  const [twilio, last] = await Promise.all([twilioStatus(req, s), lastTexts()]);
+  return { ...settingsOut(req, s), ...twilio, ...last };
 }
 
 // A number texts may go to or from: US and Canada only.

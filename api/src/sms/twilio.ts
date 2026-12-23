@@ -7,6 +7,9 @@ import { ApiError } from '../errors.js';
 export interface TwilioAccount { accountSid: string; authToken: string }
 
 const TIMEOUT_MS = 15_000;
+// the settings page waits for these
+const STATUS_TIMEOUT_MS = 6_000;
+const messagingBase = () => (process.env.TWILIO_API_URL ?? 'https://messaging.twilio.com').replace(/\/$/, '');
 const apiBase = () => (process.env.TWILIO_API_URL ?? 'https://api.twilio.com').replace(/\/$/, '');
 const authHeader = (a: TwilioAccount) => `Basic ${Buffer.from(`${a.accountSid}:${a.authToken}`).toString('base64')}`;
 
@@ -40,15 +43,18 @@ export class TwilioError extends Error {
   }
 }
 
-async function call(a: TwilioAccount, method: 'GET' | 'POST', path: string, form?: Record<string, string>): Promise<Record<string, unknown>> {
+const call = (a: TwilioAccount, method: 'GET' | 'POST', path: string, form?: Record<string, string>, timeout?: number) =>
+  request(a, method, `${apiBase()}/2010-04-01/Accounts/${encodeURIComponent(a.accountSid)}${path}`, form, timeout);
+
+async function request(a: TwilioAccount, method: 'GET' | 'POST', url: string, form?: Record<string, string>, timeout = TIMEOUT_MS): Promise<Record<string, unknown>> {
   let res: Response;
   let data: Record<string, unknown> | null;
   try {
-    res = await fetch(`${apiBase()}/2010-04-01/Accounts/${encodeURIComponent(a.accountSid)}${path}`, {
+    res = await fetch(url, {
       method,
       headers: { authorization: authHeader(a), ...(form ? { 'content-type': 'application/x-www-form-urlencoded' } : {}) },
       body: form ? new URLSearchParams(form).toString() : undefined,
-      signal: AbortSignal.timeout(TIMEOUT_MS)
+      signal: AbortSignal.timeout(timeout)
     });
     data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
   } catch {
@@ -80,6 +86,51 @@ export async function sendMessage(a: TwilioAccount, m: { to: string; from: strin
   if (m.statusCallback) form.StatusCallback = m.statusCallback;
   const r = await call(a, 'POST', '/Messages.json', form);
   return { sid: String(r.sid ?? ''), status: String(r.status ?? 'queued') };
+}
+
+// Where incoming texts go now. A Messaging Service with
+// use_inbound_webhook_on_number off sends them to its own address instead of
+// the number's. An address of null: Twilio does not pass them on.
+export interface InboundSetup {
+  number: { url: string | null } | null; // null: no number saved, or not on this account
+  service: { url: string | null; uses_number: boolean } | null; // null: no Messaging Service saved
+}
+// ok: they come to the CRM. number_missing: the saved number is not on this
+// account. service: the Messaging Service sends them elsewhere or nowhere.
+// unknown: a Messaging Service that leaves it to its numbers, with none saved here.
+export type InboundState = 'ok' | 'missing' | 'number_missing' | 'service' | 'unknown';
+
+export function inboundState(s: InboundSetup, hasNumber: boolean, want: string): InboundState {
+  if (hasNumber && !s.number) return 'number_missing';
+  if (s.service && !s.service.uses_number) return s.service.url === want ? 'ok' : 'service';
+  if (!s.number) return 'unknown';
+  return s.number.url === want ? 'ok' : 'missing';
+}
+
+export async function inboundSetup(a: TwilioAccount, number: string | null, serviceSid: string | null): Promise<InboundSetup> {
+  const [list, service] = await Promise.all([
+    number ? call(a, 'GET', `/IncomingPhoneNumbers.json?PhoneNumber=${encodeURIComponent(number)}`, undefined, STATUS_TIMEOUT_MS) : null,
+    serviceSid ? request(a, 'GET', `${messagingBase()}/v1/Services/${encodeURIComponent(serviceSid)}`, undefined, STATUS_TIMEOUT_MS) : null
+  ]);
+  const found = (Array.isArray(list?.incoming_phone_numbers) ? list.incoming_phone_numbers as { phone_number?: string; sms_url?: string | null }[] : [])
+    .find((n) => n.phone_number === number);
+  return {
+    number: found ? { url: found.sms_url || null } : null,
+    service: service ? { url: (service.inbound_request_url as string | null) || null, uses_number: service.use_inbound_webhook_on_number === true } : null
+  };
+}
+
+// The Messaging Service's A2P 10DLC campaign, which texting US numbers needs.
+export type UsRegistration = 'verified' | 'in_review' | 'failed' | 'none';
+export function usRegistrationOf(list: unknown): UsRegistration {
+  const all = (Array.isArray(list) ? list as { campaign_status?: unknown }[] : []).map((c) => String(c.campaign_status ?? '').toUpperCase());
+  if (!all.length) return 'none';
+  if (all.includes('VERIFIED')) return 'verified';
+  return all.every((c) => c === 'FAILED') ? 'failed' : 'in_review';
+}
+export async function usRegistration(a: TwilioAccount, serviceSid: string): Promise<UsRegistration> {
+  const r = await request(a, 'GET', `${messagingBase()}/v1/Services/${encodeURIComponent(serviceSid)}/Compliance/Usa2p`, undefined, STATUS_TIMEOUT_MS);
+  return usRegistrationOf(r.compliance);
 }
 
 // Points a number's incoming texts at the CRM.

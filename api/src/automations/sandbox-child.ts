@@ -39,8 +39,62 @@ const __call = (op, args) => __host.apply(undefined, [op, JSON.stringify(args ==
   });
 const __SUSPEND = '__PCRM_SUSPEND__';
 const __text = (v) => { try { return typeof v === 'string' ? v : JSON.stringify(v); } catch (e) { return String(v); } };
+const __next = (map, k) => { const n = (map.get(k) || 0) + 1; map.set(k, n); return n; };
+// Every attempt of every step, by number. The step's function is called by a
+// function named after that number, so the stack of a call says which step made
+// it, also when steps run side by side (the stack follows awaits and .then).
+const __attempts = new Map();
+const __open = new Set();
+const __Error = Error;
+const __capture = Error.captureStackTrace;
+const __stepNow = () => {
+  const limit = __Error.stackTraceLimit;
+  const prepare = __Error.prepareStackTrace;
+  const at = {};
+  try {
+    __Error.stackTraceLimit = 1000;
+    __Error.prepareStackTrace = undefined;
+    __capture(at);
+    const m = /__pcrm_step_(\d+)__/.exec(at.stack);
+    if (m && __attempts.has(m[1])) return __attempts.get(m[1]);
+  } finally {
+    __Error.stackTraceLimit = limit;
+    __Error.prepareStackTrace = prepare;
+  }
+  // not on the stack (called from a callback): the step that started last
+  return [...__open].pop() || null;
+};
+const __attempt = (key, given) => {
+  const id = String(__attempts.size + 1);
+  // writes: how many so far per method and path. given: the keys of the steps
+  // inside this one, which each new attempt gets again, in the same order
+  const a = { id, key, given, writes: new Map(), used: new Map(), fn: '__pcrm_step_' + id + '__' };
+  __attempts.set(id, a);
+  return a;
+};
 const __counts = new Map();
-const __key = (kind, name) => { const k = kind + ':' + name; const n = (__counts.get(k) || 0) + 1; __counts.set(k, n); return k + '#' + n; };
+const __key = (kind, name) => {
+  const k = kind + ':' + name;
+  const inside = __stepNow();
+  if (!inside) return k + '#' + __next(__counts, k);
+  const n = __next(inside.used, k);
+  if (!inside.given.has(k)) inside.given.set(k, []);
+  const keys = inside.given.get(k);
+  if (n > keys.length) keys.push(k + '#' + __next(__counts, k));
+  return keys[n - 1];
+};
+// a write to the CRM says which step makes it and the how manieth to that path
+// it is in this attempt, for its retry id (runtime.ts)
+const __write = (method, path, body) => {
+  const s = __stepNow();
+  return __call('api', { method, path, body: body === undefined ? null : body, step: s && s.key, nth: s && __next(s.writes, method + ' ' + path) });
+};
+// an email or notification says which attempt of which step makes it, so that
+// it goes out once (send-once.ts)
+const __send = (op, o) => {
+  const s = __stepNow();
+  return __call(op, Object.assign({}, o || {}, { __from: s && { step: s.key, attempt: s.id } }));
+};
 const __kit = {
   async step(name, fn, opts) {
     if (typeof name !== 'string' || !name) throw new Error('step needs a name: step("Find owner", async () => ...)');
@@ -50,10 +104,13 @@ const __kit = {
     const begin = await __call('step_begin', { key, name });
     if (begin.replay) return begin.result;
     const attempts = Math.max(1, Math.min(5, (o.retry && o.retry.attempts) || 1));
+    const given = new Map();
     let lastError;
     for (let attempt = 1; attempt <= attempts; attempt++) {
+      const a = __attempt(key, given);
+      __open.add(a);
       try {
-        const value = await fn();
+        const value = await ({ async [a.fn]() { return await fn(); } })[a.fn]();
         let kept;
         if (typeof o.keep === 'function') {
           try { kept = o.keep(value); } catch (e) { kept = { keep_failed: String(e && e.message || e) }; }
@@ -64,6 +121,8 @@ const __kit = {
         if (e && e.message === __SUSPEND) throw e;
         lastError = e;
         if (attempt < attempts) await __call('wait', { ms: Math.min(30000, ((o.retry && o.retry.wait_ms) || 2000) * attempt) });
+      } finally {
+        __open.delete(a);
       }
     }
     await __call('step_end', { key, name, ok: false, error: String(lastError && lastError.message || lastError), code: lastError && lastError.code || null, status: lastError && lastError.status || null, attempt: attempts });
@@ -85,10 +144,10 @@ const __kit = {
   query: (name, params) => __call('query', { name, params: params || {} }),
   api: {
     get: (path, query) => __call('api', { method: 'GET', path, query: query || null }),
-    post: (path, body) => __call('api', { method: 'POST', path, body: body === undefined ? null : body }),
-    patch: (path, body) => __call('api', { method: 'PATCH', path, body: body === undefined ? null : body }),
-    put: (path, body) => __call('api', { method: 'PUT', path, body: body === undefined ? null : body }),
-    delete: (path) => __call('api', { method: 'DELETE', path })
+    post: (path, body) => __write('POST', path, body),
+    patch: (path, body) => __write('PATCH', path, body),
+    put: (path, body) => __write('PUT', path, body),
+    delete: (path) => __write('DELETE', path)
   },
   connection: (name) => ({
     fetch: (url, o) => __call('fetch', Object.assign({}, o || {}, { url, connection: name })),
@@ -97,8 +156,8 @@ const __kit = {
   }),
   fetch: (url, o) => __call('fetch', Object.assign({}, o || {}, { url })),
   ai: (prompt, o) => __call('ai', Object.assign({}, o || {}, { prompt })),
-  notify: (o) => __call('notify', o || {}),
-  sendEmail: (o) => __call('send_email', o || {}),
+  notify: (o) => __send('notify', o),
+  sendEmail: (o) => __send('send_email', o),
   sendText: (o) => __call('send_text', o || {}),
   runAutomation: (key, input, o) => __call('run_automation', Object.assign({}, o || {}, { key, input: input === undefined ? null : input })),
   scheduleRun: (at, payload) => __call('schedule_run', { at, payload: payload === undefined ? null : payload }),

@@ -5,7 +5,7 @@ import { createVerify, generateKeyPairSync, randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
 import { buildMime } from './mime.js';
 import { cleanEmailHtml, htmlToText, tightParagraphs, withSignature } from './html.js';
-import { forgetProvider, googleAssertion, parseGoogleKey, sendMessage, listAliases, MailAuthError, type OutgoingMessage, type ProviderRow } from './providers.js';
+import { forgetProvider, googleAssertion, parseGoogleKey, sendMessage, listAliases, MailAuthError, MailSendError, type OutgoingMessage, type ProviderRow } from './providers.js';
 import { cleanAddresses } from './send.js';
 
 process.env.MASTER_ENCRYPTION_KEY ??= randomBytes(32).toString('base64');
@@ -255,4 +255,50 @@ test('tracking: a logged reply loses the quoted tracking image', async () => {
   } as never);
   assert.ok(!body.includes('/v1/public/m/o/'));
   assert.ok(body.includes('logo.png'));
+});
+
+test('a send with no clear answer may have gone out; a refusal did not', async () => {
+  let answer: { status?: number; json?: unknown } | 'cut' = {};
+  let tokenStatus = 200;
+  const fake = await fakeServer((path, req) => {
+    if (path === '/token' || path.endsWith('/oauth2/v2.0/token')) return { status: tokenStatus, json: { access_token: 't', expires_in: 3600 } };
+    if (answer === 'cut') {
+      req.socket.destroy();
+      return {};
+    }
+    return answer;
+  });
+  process.env.GOOGLE_TOKEN_URL = `${fake.url}/token`;
+  process.env.GMAIL_API_URL = fake.url;
+  process.env.MICROSOFT_LOGIN_URL = fake.url;
+  process.env.MICROSOFT_GRAPH_URL = fake.url;
+  const google = row({ google_key: seal(keyJson) });
+  const microsoft = row({ provider: 'microsoft', ms_tenant_id: '11111111-2222-3333-4444-555555555555', ms_client_id: 'aaaaaaaa-2222-3333-4444-555555555555', ms_client_secret: seal('secret-value-123') });
+  const maybeSent = async (cfg: ProviderRow) => {
+    forgetProvider();
+    const err = await sendMessage(cfg, message(), () => buildMime(message())).then(() => null, (e: Error) => e);
+    assert.ok(err instanceof MailSendError, String(err));
+    return err.maybeSent;
+  };
+  try {
+    for (const cfg of [google, microsoft]) {
+      answer = { status: 503 };
+      assert.equal(await maybeSent(cfg), true);
+      answer = 'cut';
+      assert.equal(await maybeSent(cfg), true);
+      answer = { status: 400, json: { error: { message: 'bad address' } } };
+      assert.equal(await maybeSent(cfg), false);
+      answer = { status: 429 };
+      assert.equal(await maybeSent(cfg), false);
+      // signing in failed: the email was never handed over
+      tokenStatus = 503;
+      assert.equal(await maybeSent(cfg), false);
+      tokenStatus = 200;
+    }
+  } finally {
+    await fake.close();
+  }
+  // nobody listens there any more
+  process.env.GOOGLE_TOKEN_URL = `${fake.url}/token`;
+  assert.equal(await maybeSent(google), false);
 });

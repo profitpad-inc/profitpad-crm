@@ -86,6 +86,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Pictures sent by contacts show in the conversation
 - A contact who replies STOP is opted out and can no longer be texted
 - Automations can send transactional texts
+- Setup checklist in Settings > Text messages that checks each step, with Twilio too
 
 ## Meetings and calendars
 

@@ -135,7 +135,7 @@ function SandboxTryCard() {
           <p className="muted">Look up and update records by chatting with it.</p>
           <div className="home-try-ai">
             {AI_PROVIDERS.map((p) => (
-              <button key={p.id} type="button" className="btn small" onClick={() => setConnecting(p.id)} aria-label={`Connect ${p.name}`}>{p.name}</button>
+              <button key={p.id} type="button" className="btn small" onClick={() => setConnecting(p.id)} aria-label={`Connect ${p.name}`}>{AI_PROVIDERS.length > 1 ? p.name : `Connect ${p.name}`}</button>
             ))}
           </div>
         </li>

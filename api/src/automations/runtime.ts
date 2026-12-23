@@ -1,13 +1,9 @@
-import { createHash } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { pool } from '../db.js';
 import { ApiError, badRequest, forbidden } from '../errors.js';
 import { getRegistry } from '../registry.js';
 import { analyzeQuery, runQuery, type Queries } from '../views.js';
 import { fetchPublic, publicHttpsUrl } from '../safe-fetch.js';
-import { queueApiEmail } from '../notifications/emails.js';
-import { createSend } from '../mailbox/send.js';
-import { listSenders } from '../mailbox/senders.js';
 import { sendText } from '../sms/send.js';
 import { readText, textOnce, TEXT_SCOPES } from './text.js';
 import { compileAutomation } from './compile.js';
@@ -20,6 +16,8 @@ import { hostAllowed, scrubWebhookUrl, useConnection, webhookTarget, withCredent
 import { runAi } from './ai.js';
 import { requireAllowedHost } from '../strict-mode.js';
 import { once } from '../request-ids.js';
+import { emailOnce, loadPastSends, notifyOnce, outbound, people, type OnceKey, type PastSends } from './send-once.js';
+import { keepsOldWriteIds, oldWriteId, writeId } from './write-ids.js';
 
 // Running one automation run (docs/automations.md): loads the version it
 // runs, works out who it acts as, runs the code in the sandbox and answers
@@ -111,8 +109,14 @@ class Exec {
   aiCost = 0;
   // a call failed in a way worth retrying later (a 5xx, 429 or timeout)
   transient = false;
-  // writes so far per method and path, for their retry ids
-  writeCounts = new Map<string, number>();
+  // a run started before write-ids.ts that still needs its old retry ids:
+  // writes so far per method and path. Null for every other run
+  oldWriteCounts: Map<string, number> | null = null;
+  // emails and notifications so far per step attempt and people, for their retry ids
+  sendCounts = new Map<string, number>();
+  // whether an earlier attempt of this run left history, and what it sent
+  resumed = false;
+  pastSends: Promise<PastSends> | null = null;
   stepStarts = new Map<string, { seq: number; t0: number }>();
   token: string;
   constructor(
@@ -144,6 +148,20 @@ class Exec {
     if (this.suspendedUntil) throw badRequest('the run is waiting (after a delay); nothing more runs until it wakes');
     if (this.current === null) throw badRequest(`${what} changes something, so it must be inside a step: await step('Name', async () => ...). Steps are not repeated after a delay or retry.`);
   }
+}
+
+// What makes one sendEmail() or notify() the same send on every attempt: its
+// step, who gets it (so the order of sends side by side does not matter) and
+// the how manieth to them it is. from: added by the sandbox (sandbox-child.ts)
+function sendKey(e: Exec, kind: 'email' | 'notify', from: { step: string; attempt: string } | null, target: string, to: unknown): OnceKey {
+  if (!from) throw badRequest(`${kind === 'email' ? 'sendEmail' : 'notify'}() must be called inside a step`);
+  const counter = JSON.stringify([from.attempt, kind, target]);
+  const nth = (e.sendCounts.get(counter) ?? 0) + 1;
+  e.sendCounts.set(counter, nth);
+  return {
+    runId: e.run.id, principal: e.id.principal, step: from.step, target, nth,
+    past: async () => (e.resumed ? (await (e.pastSends ??= loadPastSends(e.run.id))).take(from.step, kind, to) : null)
+  };
 }
 
 async function saveState(e: Exec) {
@@ -299,8 +317,12 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
       }
       // a write gets a retry id that is the same each time this run gets here,
       // so a retried run gets the first answer back instead of a duplicate
-      const sig = `${name}#${(e.writeCounts.get(name) ?? 0) + 1}`;
-      if (writes) e.writeCounts.set(name, (e.writeCounts.get(name) ?? 0) + 1);
+      let retryId = '';
+      if (writes && e.oldWriteCounts) {
+        const nth = (e.oldWriteCounts.get(name) ?? 0) + 1;
+        e.oldWriteCounts.set(name, nth);
+        retryId = oldWriteId(e.run.id, name, nth);
+      } else if (writes) retryId = writeId(e.run.id, String(a.step), name, Number(a.nth));
       return call(e, 'api', name, async () => {
         if (!app) throw new ApiError(503, 'the automation runtime is not ready', 'not_ready');
         const inject = () => app!.inject({
@@ -326,7 +348,7 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
           }
           return { status: res.statusCode, body: parsed };
         };
-        const res = writes && !e.run.dry_run ? await once(e.id.principal, 'automation_api', `run:${e.run.id}:${createHash('sha256').update(sig).digest('hex').slice(0, 40)}`, send) as { status: number; body: unknown } : await send();
+        const res = writes ? await once(e.id.principal, 'automation_api', retryId, send) as { status: number; body: unknown } : await send();
         const body = res.body;
         if (target && writes) {
           const id = target.id ?? (body as { id?: string })?.id;
@@ -426,10 +448,11 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
       e.need({ kind: 'notify_users' }, 'notify()');
       e.inStep('notify()');
       const to = a.to;
-      if (e.run.dry_run) return call(e, 'notify', `Notify ${JSON.stringify(to)}`, async () => ({ value: { dry_run: true }, status: 'dry_run', summary: { dry_run: true }, detail: a }));
+      if (e.run.dry_run) return call(e, 'notify', `Notify ${JSON.stringify(to)}`, async () => ({ value: { dry_run: true }, status: 'dry_run', summary: { dry_run: true }, detail: { ...a, __from: undefined } }));
+      const key = sendKey(e, 'notify', a.__from, people(to), to);
       return call(e, 'notify', 'Notification email', async () => {
-        const r = await queueApiEmail(e.id.principal, { to, subject: a.subject, text: a.text, html: a.html, link: a.link, link_label: a.link_label });
-        return { value: r, summary: { recipients: r.ids.length }, detail: { to, subject: a.subject } };
+        const r = await notifyOnce(key, (opts) => outbound.queueApiEmail(e.id.principal, { to, subject: a.subject, text: a.text, html: a.html, link: a.link, link_label: a.link_label }, opts));
+        return { value: r, summary: { recipients: r.ids.length, once: true }, detail: { to, subject: a.subject } };
       });
     }
     case 'send_email': {
@@ -463,16 +486,17 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
       }
       const name = `Email as user ${userId}`;
       if (e.run.dry_run) return call(e, 'email', name, async () => ({ value: { dry_run: true }, status: 'dry_run', summary: { dry_run: true }, detail: { to: a.to, subject: a.subject } }));
+      const key = sendKey(e, 'email', a.__from, JSON.stringify([rec.object, rec.id, people(a.to), people(a.cc), people(a.bcc)]), a.to);
       return call(e, 'email', name, async () => {
-        const senders = await listSenders(userId, false);
+        const senders = await outbound.listSenders(userId, false);
         const mailbox = (typeof a.from === 'string' ? senders.find((s) => s.mailbox === a.from.toLowerCase()) : null) ?? senders.find((s) => s.kind === 'own') ?? senders[0];
         if (!mailbox) throw badRequest(`user ${userId} has no Gmail or Outlook mailbox the CRM can send from (Settings > Mailboxes)`);
-        const sender = { ...(await personById(userId)), automation: e.id.principal.automation };
-        const r = await createSend(sender, {
+        const sender = { ...(await outbound.personById(userId)), automation: e.id.principal.automation };
+        const r = await emailOnce(key, mailbox.mailbox, (opts) => outbound.createSend(sender, {
           record: rec, sender: mailbox.key, from_address: mailbox.mailbox, to: a.to, cc: a.cc, bcc: a.bcc, reply_to: a.reply_to,
           subject: a.subject, body_html: a.html ?? a.body_html, add_signature: a.add_signature, track: a.track
-        });
-        return { value: r, summary: { status: r.status, mailbox: mailbox.mailbox }, detail: { to: a.to, subject: a.subject } };
+        }, opts));
+        return { value: r, summary: { status: r.status, mailbox: mailbox.mailbox, once: true }, detail: { to: a.to, subject: a.subject } };
       });
     }
     case 'send_text': {
@@ -577,7 +601,9 @@ export async function executeRun(run: RunRow, opts: { nested?: boolean } = {}): 
   const { rows } = await pool.query<{ seq: number }>('select coalesce(max(seq), 0) as seq from auth.automation_steps where run_id = $1', [run.id]);
   const e = new Exec(run, a, version, id, run.state ?? {}, !!opts.nested);
   e.seq = rows[0].seq;
+  e.resumed = e.seq > 0;
   try {
+    if ((e.seq > 0 || run.attempt > 1) && await keepsOldWriteIds(id.principal.actor, run.id)) e.oldWriteCounts = new Map();
     const ctx = await contextFor(e);
     const res = await runInSandbox({
       runId: run.id,

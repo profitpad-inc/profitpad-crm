@@ -62,7 +62,7 @@ function McpExplainer({ kind, onClose }: { kind: McpKind; onClose: () => void })
         </ol>
         <CopyField value={MCP_URL} label="MCP server address" />
         <ol start={2}>
-          <li>In your AI app (Claude, ChatGPT, Gemini, etc.), add it as a connector (some apps call it a custom connector or an MCP server).</li>
+          <li>In your AI app (such as Claude), add it as a connector (some apps call it a custom connector or an MCP server).</li>
           <li>Sign in to the CRM when it asks, and allow access.</li>
           <li>Ask for what you want in plain English. For example: <em>"{EXAMPLE[kind]}"</em></li>
         </ol>

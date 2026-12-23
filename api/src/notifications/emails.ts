@@ -603,7 +603,8 @@ const textToHtml = (t: string) =>
     .map((p) => `<p style="margin:0 0 12px">${esc(p).replace(/\n/g, '<br>')}</p>`)
     .join('');
 
-export async function queueApiEmail(p: Principal, b: ApiEmailInput): Promise<{ ids: string[]; status: Status }> {
+// handingOver: called right before it is queued; an error before that queued nothing
+export async function queueApiEmail(p: Principal, b: ApiEmailInput, opts: { handingOver?: () => void } = {}): Promise<{ ids: string[]; status: Status }> {
   const sender = await loadSender();
   if (!sender?.enabled) throw new ApiError(409, 'notification emails are not set up or are turned off (Settings > Notification emails)', 'not_configured');
   const subject = typeof b.subject === 'string' ? b.subject.replace(/[\r\n]+/g, ' ').trim() : '';
@@ -622,6 +623,7 @@ export async function queueApiEmail(p: Principal, b: ApiEmailInput): Promise<{ i
   const linkLabel = typeof b.link_label === 'string' && b.link_label.trim() ? b.link_label.trim().slice(0, 60) : undefined;
   const to = await recipients(b.to);
   const html = layout({ heading: subject, bodyHtml: rawHtml ? cleanEmailHtml(rawHtml) : textToHtml(text), link, linkLabel });
+  opts.handingOver?.();
   const { rows } = await pool.query<{ id: string }>(
     `insert into auth.notification_emails (kind, user_id, actor_user_id, to_address, subject, html, link, created_by)
      select 'api', u.id, $1, u.email, $2, $3, $4, $5 from unnest($6::text[], $7::text[]) as u(id, email)

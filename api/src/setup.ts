@@ -4,6 +4,7 @@ import { forbidden } from './errors.js';
 import { apiBaseUrl, type Principal } from './auth.js';
 import { isAdmin, loadFormsSettings } from './routes/ui.js';
 import { loadEmailSettings, missing as emailMissing, settingsOutWithLinks } from './email/settings.js';
+import { loadSmsSettings, missingSettings as smsMissing, settingsOutWithStatus as smsStatus } from './sms/settings.js';
 import { loadSettings as loadAddressSettings } from './address.js';
 import { scanSettings } from './card-scan.js';
 import { loadSender } from './notifications/emails.js';
@@ -49,7 +50,7 @@ export async function setupStatus(p: Principal, req: FastifyRequest | undefined)
   const page = (path: string) => `${ui}/settings/${path}`;
   const locked = async (v: Vendor) => (STRICT_MODE ? !(await vendorAllowed(v)) : false);
 
-  const [security, users, roles, email, address, scan, sender, mailboxes, zoom, stripe, forms, articles, backup] = await Promise.all([
+  const [security, users, roles, email, address, scan, sender, mailboxes, zoom, stripe, forms, articles, backup, sms] = await Promise.all([
     securitySettings(),
     pool.query(`
       with u as (
@@ -75,7 +76,8 @@ export async function setupStatus(p: Principal, req: FastifyRequest | undefined)
     currentConnection(),
     loadFormsSettings(),
     listArticles(p).catch(() => null),
-    backupStatus()
+    backupStatus(),
+    loadSmsSettings()
   ]);
   const u = users.rows[0] as { active: number; admins: number; no_role: number };
   const items: Item[] = [];
@@ -176,6 +178,28 @@ export async function setupStatus(p: Principal, req: FastifyRequest | undefined)
       : `Sent through ${sender.provider} from ${sender.from_address}, ${sender.enabled ? 'on' : 'off'}${sender.last_error ? `, last error: ${sender.last_error}` : ''}.`,
     next_step: senderOk ? null : 'Pick how notifications go out (Postmark, or a Google or Microsoft mailbox) in Settings > Notification emails.',
     settings_url: page('notification-emails')
+  });
+
+  // ---- text messages (Twilio)
+  const smsGaps = smsMissing(sms);
+  const smsOut = sms.token && req ? await smsStatus(req, sms).catch(() => null) : null;
+  const smsInboundOff = !!smsOut?.inbound && smsOut.inbound !== 'ok' && smsOut.inbound !== 'unknown';
+  items.push({
+    key: 'text_messages',
+    title: 'Text messages through Twilio',
+    need: 'optional',
+    state: !sms.token ? 'not_set_up' : smsGaps.length || smsInboundOff ? 'to_do' : 'done',
+    detail: !sms.token ? 'No Twilio account yet.'
+      : [
+          smsGaps.length ? `Still needs ${smsGaps.join(', ')}.` : `On, from ${sms.from_number ?? 'a Messaging Service'}.`,
+          smsInboundOff ? 'Incoming texts do not come to the CRM yet.' : smsOut?.inbound === 'ok' ? 'Incoming texts come to the CRM.' : '',
+          smsOut?.us_registration ? `US registration (A2P 10DLC, only for texting US numbers): ${smsOut.us_registration.replace('_', ' ')}.` : ''
+        ].filter(Boolean).join(' '),
+    next_step: !sms.token ? 'Only if you text contacts: a paid Twilio account with a US or Canada number, then Settings > Text messages (docs/sms.md).'
+      : smsGaps.length ? `Add ${smsGaps.join(', ')} in Settings > Text messages.`
+      : smsInboundOff ? 'Follow the Incoming texts step in Settings > Text messages.' : null,
+    settings_url: page('text-messages'),
+    ...(await locked('twilio') ? { locked_by_strict_mode: true } : {})
   });
 
   // ---- address autocomplete

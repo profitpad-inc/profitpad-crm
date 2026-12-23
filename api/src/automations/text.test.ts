@@ -136,7 +136,11 @@ const runExample = async (heading: string, id: string, onOp: (op: string, args: 
       return onOp(op, args) ?? null;
     }
   });
-  return { r, calls, of: (op: string) => calls.filter((c) => c.op === op).map((c) => c.args) };
+  return { r, calls, of: (op: string) => calls.filter((c) => c.op === op).map((c) => {
+    // added by the kit for the retry id (send-once.ts)
+    const { __from, ...args } = c.args;
+    return args;
+  }) };
 };
 const HOUR = 3.6e6;
 

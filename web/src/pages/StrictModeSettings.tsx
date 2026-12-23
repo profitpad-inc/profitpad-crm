@@ -455,7 +455,7 @@ export function StrictModeSettings() {
       <SettingsSection title="Apps and tracking">
         <SettingRow
           label="Connected AI apps (MCP)"
-          hint="Lets people connect AI apps such as Claude or ChatGPT, which then read and change what those people can see. Turning it off stops every connected app right away."
+          hint="Lets people connect AI apps such as Claude, which then read and change what those people can see. Turning it off stops every connected app right away."
         >
           <label>
             <input type="checkbox" role="switch" checked={state.mcp_enabled} disabled={busy || !canEdit}

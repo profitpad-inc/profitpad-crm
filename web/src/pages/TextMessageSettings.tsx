@@ -5,6 +5,7 @@ import { displayPhone } from '../lib/phone-display';
 import { useDirty } from '../lib/use-dirty';
 import { SANDBOX_LOCKED, useSandbox } from '../lib/sandbox';
 import { confirmDialog } from '../components/confirm';
+import { SetupSteps, type SetupStep } from '../components/SetupSteps';
 import { CopyField, SaveBar, SavedSecret, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
 
 // Settings > Text messages (api/src/sms/settings.ts): the Twilio account texts
@@ -23,6 +24,11 @@ interface State {
   inbound_url: string | null;
   ready: boolean;
   missing: string[];
+  // asked fresh from Twilio (null: not set up yet, or Twilio could not be asked)
+  inbound: 'ok' | 'missing' | 'number_missing' | 'service' | 'unknown' | null;
+  us_registration: 'verified' | 'in_review' | 'failed' | 'none' | null;
+  last_received_at: string | null;
+  last_delivered_at: string | null;
 }
 interface Draft { enabled: boolean; account_sid: string; from_number: string; messaging_service_sid: string; token: string }
 
@@ -54,6 +60,18 @@ export function TextMessageSettings() {
     api<State>('GET', '/v1/sms/settings').then(take).catch((err) => setError((err as Error).message));
     // once, on opening
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // back from Twilio's tab or from texting someone: check the setup steps
+  // again (only those, so nothing being edited changes)
+  useEffect(() => {
+    const again = () => {
+      api<State>('GET', '/v1/sms/settings')
+        .then((s) => setState((cur) => (cur ? { ...cur, inbound: s.inbound, us_registration: s.us_registration, last_received_at: s.last_received_at, last_delivered_at: s.last_delivered_at } : cur)))
+        .catch(() => {});
+    };
+    window.addEventListener('focus', again);
+    return () => window.removeEventListener('focus', again);
   }, []);
 
   async function put(body: Record<string, unknown>, done: string) {
@@ -98,8 +116,10 @@ export function TextMessageSettings() {
     setBusy(true);
     setError(null);
     try {
-      await api('POST', '/v1/sms/settings/webhook');
-      toast('Incoming texts now come to this CRM.');
+      const s = await api<State>('POST', '/v1/sms/settings/webhook');
+      setState(s);
+      if (s.inbound === 'service') toast('The number is set, but its Messaging Service still sends texts elsewhere. See the setup steps.');
+      else toast('Incoming texts now come to this CRM.');
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -116,8 +136,10 @@ export function TextMessageSettings() {
     : !state.account_sid || !state.has_token || !state.from_number ? 'Save the Account SID, Auth Token and phone number first.' : null;
 
   return (
-    <SettingsPage title="Text messages" description={description}>
-      {locked && <div className="callout">{SANDBOX_LOCKED}</div>}
+    <SettingsPage title="Text messages" description={description}
+      actions={state.ready ? <StatusPill tone="on">Ready</StatusPill>
+        : <StatusPill tone={state.has_token ? 'pending' : 'off'}>{state.has_token ? 'Almost ready' : 'Not set up'}</StatusPill>}>
+      {locked ? <div className="callout">{SANDBOX_LOCKED}</div> : <TextSetup state={state} />}
       <SettingsSection title="Texting">
         <SettingRow label="Send and receive texts" htmlFor="sms-enabled"
           hint={state.ready ? undefined : state.missing.length ? `Still needed: ${state.missing.join(', ')}.` : undefined}>
@@ -125,16 +147,13 @@ export function TextMessageSettings() {
             <input id="sms-enabled" type="checkbox" role="switch" checked={draft.enabled} disabled={locked || busy} onChange={(e) => set({ enabled: e.target.checked })} /> {draft.enabled ? 'On' : 'Off'}
           </label>
         </SettingRow>
-        <SettingRow label="Status">
-          {state.ready ? <StatusPill tone="on">Ready to send</StatusPill> : <StatusPill tone="off">Not set up</StatusPill>}
-        </SettingRow>
       </SettingsSection>
 
       <SettingsSection title="Twilio account" description={<>Copy the Account SID and Auth Token from the <a href="https://console.twilio.com" target="_blank" rel="noreferrer">Twilio Console</a>.</>}>
         <SettingRow label="Account SID" htmlFor="sms-sid" hint="Starts with AC.">
           <input id="sms-sid" value={draft.account_sid} disabled={locked || busy} maxLength={64} spellCheck={false} placeholder="AC…" onChange={(e) => set({ account_sid: e.target.value })} />
         </SettingRow>
-        <SettingRow label="Auth Token" htmlFor={tokenShown ? undefined : 'sms-token'}
+        <SettingRow label="Auth Token" id="sms-token-row" htmlFor={tokenShown ? undefined : 'sms-token'}
           hint={state.has_token ? 'Stored encrypted. It is never shown again, only its last four characters.' : 'Checked with Twilio when you save, then stored encrypted.'}>
           {state.token_unreadable && <div className="error">The saved token can't be opened on this server (its encryption key changed). Save the Auth Token again.</div>}
           {!state.can_store_secrets ? (
@@ -158,7 +177,7 @@ export function TextMessageSettings() {
       </SettingsSection>
 
       <SettingsSection title="Incoming texts" description="Twilio sends replies to this address. Set up on Twilio puts it on your number for you, or paste it there yourself.">
-        <SettingRow label="Incoming message address" hint="If you use a Messaging Service with its own incoming message address, put this address there instead.">
+        <SettingRow label="Incoming message address" id="sms-inbound-row" hint="If you use a Messaging Service with its own incoming message address, put this address there instead.">
           {state.inbound_url ? <CopyField value={state.inbound_url} label="Incoming message address" /> : <span className="muted">Not available: this server has no public address set.</span>}
           <div className="key-row">
             <button type="button" className="btn" disabled={busy || !!connectWhy || !state.inbound_url} title={connectWhy ?? undefined} onClick={() => void connectNumber()}>Set up on Twilio</button>
@@ -172,4 +191,56 @@ export function TextMessageSettings() {
       </SaveBar>
     </SettingsPage>
   );
+}
+
+const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+
+// The checklist at the top, until everything but the US registration is done.
+// That one is only for US numbers, so it keeps the list open only while
+// Twilio is reviewing it or has refused it.
+function TextSetup({ state: s }: { state: State }) {
+  const account = !!s.account_sid && s.has_token && !s.token_unreadable;
+  const steps: SetupStep[] = [
+    {
+      done: account, label: 'Twilio account', target: s.account_sid ? 'sms-token' : 'sms-sid',
+      hint: account ? `Connected, token ending in ${s.token_hint}.` : s.token_unreadable ? 'Save the Auth Token again.'
+        : 'Paste the Account SID and Auth Token below. Use a paid account: a trial cannot send your own words.'
+    },
+    {
+      done: !!s.from_number || !!s.messaging_service_sid, label: 'Phone number', target: 'sms-from',
+      hint: s.from_number ? displayPhone(s.from_number) : s.messaging_service_sid ? 'Texts go out through the Messaging Service.' : 'Buy a US or Canada number with SMS in Twilio, then enter it below.'
+    },
+    { done: s.enabled, label: 'Texting turned on', target: 'sms-enabled', hint: s.enabled ? 'On.' : 'The Send and receive texts switch, then Save.' },
+    { done: s.inbound === 'ok', label: 'Incoming texts connected', target: 'sms-inbound', hint: inboundHint(s, account) },
+    { done: !!s.last_delivered_at && !!s.last_received_at, label: 'Tested both ways', target: 'sms-inbound', hint: testHint(s) },
+    { done: s.us_registration === 'verified', label: 'US registration (A2P 10DLC)', target: 'sms-service', tag: 'US numbers only', hint: registrationHint(s) }
+  ];
+  const open = steps.slice(0, -1).some((x) => !x.done) || s.us_registration === 'in_review' || s.us_registration === 'failed';
+  return open ? <SetupSteps steps={steps} /> : null;
+}
+
+function inboundHint(s: State, account: boolean): string {
+  if (s.inbound === 'ok') return 'Replies come to this CRM.';
+  if (s.inbound === 'missing') return 'Click Set up on Twilio below, or replies never reach the CRM.';
+  if (s.inbound === 'number_missing') return `${s.from_number ? displayPhone(s.from_number) : 'The number'} is not on this Twilio account. Check the number and the Account SID.`;
+  if (s.inbound === 'service') return "Your Messaging Service handles incoming texts itself. In Twilio, have the service use its number's webhook, or give it the address below.";
+  if (s.inbound === 'unknown') return "Enter the phone number too, so the CRM can check where its texts go.";
+  if (!account || !(s.from_number || s.messaging_service_sid)) return 'After the account and number: click Set up on Twilio below, so replies reach the CRM.';
+  return 'Twilio could not be asked whether this is set. See Incoming texts below.';
+}
+
+function testHint(s: State): string {
+  if (s.last_delivered_at && s.last_received_at) return `Last delivered ${when(s.last_delivered_at)}, last received ${when(s.last_received_at)}.`;
+  if (s.last_delivered_at) return 'A text was delivered. Now reply to it from that phone.';
+  if (s.last_received_at) return "A text came in. Now send one from a contact's SMS tab.";
+  return "Text your own phone from a contact's SMS tab, then reply to it.";
+}
+
+function registrationHint(s: State): string {
+  if (s.us_registration === 'verified') return 'Approved.';
+  if (s.us_registration === 'in_review') return 'Twilio is reviewing it. Texts to US numbers are refused until it is approved.';
+  if (s.us_registration === 'failed') return 'It was not approved. Twilio shows why in its Console.';
+  if (s.us_registration === 'none') return 'The Messaging Service has no registration yet. Twilio needs one before you text US numbers from a 10-digit number.';
+  if (s.messaging_service_sid) return 'Twilio could not be asked about it.';
+  return 'Twilio needs this before you text US numbers from a 10-digit number. Register in Twilio, then enter the Messaging Service SID below.';
 }

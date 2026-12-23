@@ -22,6 +22,8 @@ You need a paid Twilio account with a phone number that can send texts. To text 
 3. Point the number's incoming texts at the CRM with the button on that page. It replaces whatever address the number has now. If the Messaging Service has its own incoming webhook, set the address shown on the page there instead.
 4. Turn text messages on, send yourself a text from a contact, and reply to it.
 
+The Setup checklist at the top of the page checks each of these off. It asks Twilio whether incoming texts reach the CRM, and whether the Messaging Service's US registration is approved (only needed for US numbers; it needs the Messaging Service SID). It goes away once everything but the US registration is done, unless Twilio is still reviewing that or refused it.
+
 The CRM must be reachable from the internet at its public address for replies and delivery updates to arrive.
 
 If the Auth Token is changed in Twilio, replace it in Settings > Text messages: sending, replies and delivery updates stop working until it is.

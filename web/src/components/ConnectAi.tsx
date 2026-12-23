@@ -12,10 +12,12 @@ import { MCP_URL } from '../pages/ConnectedApps';
 
 // "Connect Claude", "Connect ChatGPT", "Connect Gemini": a step-by-step guide
 // to adding the CRM's MCP server to an AI assistant. Each assistant is one
-// entry in AI_PROVIDERS, with its own steps; the modal around them, the MCP
+// entry in ALL_PROVIDERS, with its own steps; the modal around them, the MCP
 // address, the "already connected" check and the "AI access is off" notice
 // are shared. Steps follow the provider's own help pages, linked in `help`:
 // keep them in step when the provider changes its screens.
+// ChatGPT and Gemini are hidden for now (2026-12-22, they don't work well
+// enough yet): remove `hidden` from an entry to show it everywhere again.
 
 interface Plan {
   id: string;
@@ -26,6 +28,8 @@ interface Plan {
 interface AiProvider {
   id: 'claude' | 'chatgpt' | 'gemini';
   name: string;
+  // left out of AI_PROVIDERS, so no button or menu offers it
+  hidden?: boolean;
   // matches the app name the assistant registers with the CRM's OAuth
   // server (api/src/oauth.ts), to tell whether this user has connected it
   appName: RegExp;
@@ -109,7 +113,7 @@ const geminiSteps = (url: string) => (
 
 const allow = <li>Sign in to the CRM when it asks, then click <strong>Allow</strong>. Leave all the access options on unless you want the AI to have less.</li>;
 
-export const AI_PROVIDERS: AiProvider[] = [
+const ALL_PROVIDERS: AiProvider[] = [
   {
     id: 'claude',
     name: 'Claude',
@@ -173,6 +177,7 @@ export const AI_PROVIDERS: AiProvider[] = [
   {
     id: 'chatgpt',
     name: 'ChatGPT',
+    hidden: true,
     appName: /chatgpt|openai/i,
     help: 'https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt',
     phone: chatgptSteps,
@@ -181,12 +186,15 @@ export const AI_PROVIDERS: AiProvider[] = [
   {
     id: 'gemini',
     name: 'Gemini',
+    hidden: true,
     appName: /gemini|google/i,
     help: 'https://support.google.com/gemini/answer/17209137',
     phone: geminiSteps,
     plans: [{ id: 'all', label: 'Gemini', steps: geminiSteps }]
   }
 ];
+
+export const AI_PROVIDERS = ALL_PROVIDERS.filter((p) => !p.hidden);
 
 export type AiProviderId = AiProvider['id'];
 
