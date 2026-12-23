@@ -256,6 +256,51 @@ test('sandbox: the same locks hold for MCP and automations, which call the funct
   assert.throws(() => sandbox.requireNotSandbox('strict_mode'), (err: InstanceType<typeof ApiError>) => err.status === 403 && err.code === 'sandbox_locked');
 });
 
+test('sandbox: an automation that texts, or emails anyone but CRM users, is refused when it is saved', async () => {
+  const { checkSandboxAutomation } = await import('./automations/demo-rules.js');
+  const reg = { byKey: new Map([['sms_messages', { api_name: 'sms_messages' }], ['pc_0069', { api_name: 'sms_messages' }], ['deals', { api_name: 'deals' }]]) } as unknown as import('./registry.js').Registry;
+  const code = (body: string, names = 'step, api, notify') => `import { ${names} } from '@pcrm/automation';\nexport default async function run(ctx) {\n  ${body}\n}`;
+  const refused = (source: string | null, scopes: string[], lock: string) => assert.throws(() => checkSandboxAutomation(reg, source, scopes),
+    (err: InstanceType<typeof ApiError>) => err.status === 403 && err.code === 'sandbox_locked' && (err.details as { lock?: string }).lock === lock, `${source} ${scopes}`);
+  refused(null, ['sms_messages:create'], 'automation_texts');
+  refused(null, ['pc_0069:create'], 'automation_texts');
+  refused(code("await sendText({ contact: ctx.record.id, body: 'Hi' });", 'sendText'), [], 'automation_texts');
+  refused(code("await t({ contact: ctx.record.id, body: 'Hi' });", 'sendText as t'), [], 'automation_texts');
+  refused(code("await api.post('/v1/contacts/' + ctx.record.id + '/sms', { body: 'Hi' });"), [], 'automation_texts');
+  refused(code('await api.post(`/v1/contacts/${ctx.record.id}/sms`, {});'), [], 'automation_texts');
+  for (const who of ['self', 'record_owner', 'any_user', '00000000a1']) refused(null, [`mailbox:send:${who}`], 'automation_emails');
+  refused(code("await sendEmail({ to: 'x@example.org' });", 'sendEmail'), [], 'automation_emails');
+  refused(code("await api.post('/v1/signing/requests', {});"), [], 'automation_emails');
+  // notify() only reaches CRM users; reading texts and naming the calls in a comment are fine
+  checkSandboxAutomation(reg, code("// not sendText() or sendEmail()\n  await step('Tell', () => notify({ to: [ctx.user.id], subject: 'sendText', text: 'x' }));"), ['notify_users', 'deals:read', 'sms_messages:read']);
+  checkSandboxAutomation(reg, null, []);
+});
+
+test('sandbox: saving through the API refuses it too, before anything is written', async () => {
+  sent.length = 0;
+  const { createAutomation } = await import('./automations/store.js');
+  await assert.rejects(() => createAutomation(admin, { name: 'Text them', source: "import { sendText } from '@pcrm/automation';\nexport default async function run() { await sendText({}); }" }),
+    (err: InstanceType<typeof ApiError>) => err.code === 'sandbox_locked');
+  assert.ok(!sent.some((s) => /insert into (crm\.pc_0065|ui\.automation_versions)/.test(s)));
+});
+
+test('sandbox: an automation cannot text or send signature requests through the CRM API either', async () => {
+  const { sendText } = await import('./sms/send.js');
+  const { approve, sendRequest } = await import('./signing.js');
+  const running: Principal = { ...admin, automation: { id: '0000000001', runId: '1', name: 'Test' } };
+  const locked = (lock: string) => (err: InstanceType<typeof ApiError>) => err.code === 'sandbox_locked' && (err.details as { lock?: string }).lock === lock;
+  await assert.rejects(() => sendText({ principal: running, contactId: '00000000c1', body: 'Hi', source: 'sms' }), locked('automation_texts'));
+  await assert.rejects(() => sendRequest(running, {}), locked('automation_emails'));
+  await assert.rejects(() => approve(running, '00000000e1'), locked('automation_emails'));
+  // a person still can: they get past the lock
+  await assert.rejects(() => sendText({ principal: admin, contactId: '00000000c1', body: 'Hi', source: 'sms' }), (err: InstanceType<typeof ApiError>) => err.code !== 'sandbox_locked');
+});
+
+test('sandbox: the automations guide says so', async () => {
+  const { automationGuide } = await import('./automations/guide.js');
+  for (const topic of ['overview', 'code'] as const) assert.match(automationGuide(topic), /^> This CRM is the public sandbox/);
+});
+
 test('sandbox: the sign-in page learns when the next wipe is', async () => {
   const res = await call('GET', '/v1/auth/config');
   assert.equal(res.statusCode, 200);

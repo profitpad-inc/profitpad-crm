@@ -21,6 +21,8 @@ import { secretBoxReady, seal } from './secret-box.js';
 //   - email only goes to people who signed in (sandboxEmailRefusal), texts say
 //     what they are and are few (sandboxText), and Claude and Google Maps have
 //     daily limits (sandboxUse)
+//   - automations send no texts, and email only CRM users, with notify()
+//     (automations/demo-rules.ts, requireNotSandboxAutomation)
 //   - every response asks search engines not to index it (server.ts)
 //   - the keys and settings in PCRM_SANDBOX_* are written to the database
 //     every time the API starts (applySandboxSettings), so a fresh database
@@ -31,7 +33,8 @@ export const SANDBOX_MODE = /^(1|true|yes|on)$/i.test((process.env.PCRM_SANDBOX_
 
 export type SandboxLock =
   | 'strict_mode' | 'google_maps_key' | 'address_suggestions' | 'anthropic_key' | 'postmark_token' | 'email_sending' | 'postmark_streams'
-  | 'payments' | 'mailbox' | 'calendar' | 'connections' | 'zoom' | 'sms' | 'sign_in_as';
+  | 'payments' | 'mailbox' | 'calendar' | 'connections' | 'zoom' | 'sms' | 'sign_in_as'
+  | 'automation_texts' | 'automation_emails';
 
 const LOCK_MESSAGES: Record<SandboxLock, string> = {
   strict_mode: 'Strict mode cannot be turned on in the sandbox.',
@@ -47,12 +50,20 @@ const LOCK_MESSAGES: Record<SandboxLock, string> = {
   connections: 'New connections cannot be added in the sandbox.',
   zoom: 'Zoom cannot be connected in the sandbox.',
   sms: 'Text messages cannot be set up in the sandbox.',
-  sign_in_as: '"Sign in as" is off in the sandbox: everyone here is someone else signed in from the internet.'
+  sign_in_as: '"Sign in as" is off in the sandbox: everyone here is someone else signed in from the internet.',
+  automation_texts: 'Automations cannot send text messages in the sandbox. Texts can only be sent by hand from the SMS tab.',
+  automation_emails: 'In the sandbox, automations can only email CRM users: use notify(), not sendEmail() or signature requests.'
 };
 
 // Throws a 403 (code sandbox_locked) in sandbox mode; does nothing elsewhere.
 export function requireNotSandbox(lock: SandboxLock): void {
   if (SANDBOX_MODE) throw new ApiError(403, LOCK_MESSAGES[lock], 'sandbox_locked', { lock });
+}
+
+// The same, only when an automation is doing it: in the few functions that text
+// or email people outside the CRM, however the automation's code gets there.
+export function requireNotSandboxAutomation(p: { automation?: unknown }, lock: 'automation_texts' | 'automation_emails'): void {
+  if (p.automation) requireNotSandbox(lock);
 }
 
 // ---- outbound email -------------------------------------------------------------

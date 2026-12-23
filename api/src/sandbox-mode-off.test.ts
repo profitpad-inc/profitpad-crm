@@ -18,7 +18,7 @@ const { STRICT_MODE } = await import('./strict-mode.js');
 test('not a sandbox: no locks, no sign-up, no banner, Strict mode as configured', async () => {
   assert.equal(sandbox.SANDBOX_MODE, false);
   assert.equal(STRICT_MODE, true);
-  for (const lock of ['strict_mode', 'google_maps_key', 'address_suggestions', 'anthropic_key', 'postmark_token', 'payments', 'mailbox', 'calendar', 'connections', 'zoom', 'sign_in_as'] as const) {
+  for (const lock of ['strict_mode', 'google_maps_key', 'address_suggestions', 'anthropic_key', 'postmark_token', 'payments', 'mailbox', 'calendar', 'connections', 'zoom', 'sign_in_as', 'automation_texts', 'automation_emails'] as const) {
     assert.doesNotThrow(() => sandbox.requireNotSandbox(lock));
   }
   assert.deepEqual(sandbox.sandboxConfig(), {});
@@ -28,5 +28,10 @@ test('not a sandbox: no locks, no sign-up, no banner, Strict mode as configured'
   assert.doesNotThrow(() => { for (let i = 0; i < 10_000; i++) sandbox.sandboxUse('claude', 'u1'); });
   assert.equal(await sandbox.sandboxEmailRefusal('anyone@example.org'), null);
   assert.equal(sandbox.sandboxText({ userId: null, source: 'automation', to: '+16135550100', body: 'See https://example.org', files: 2 }), 'See https://example.org');
+  assert.doesNotThrow(() => sandbox.requireNotSandboxAutomation({ automation: {} }, 'automation_texts'));
+  const { checkSandboxAutomation } = await import('./automations/demo-rules.js');
+  assert.doesNotThrow(() => checkSandboxAutomation({ byKey: new Map() } as never, 'sendText(); sendEmail()', ['mailbox:send:any_user', 'sms_messages:create']));
+  const { automationGuide } = await import('./automations/guide.js');
+  assert.doesNotMatch(automationGuide('overview'), /public sandbox/);
   assert.equal(queried, false, 'nothing touches the database');
 });

@@ -3,6 +3,7 @@ import { pool } from '../db.js';
 import { ApiError, badRequest, forbidden } from '../errors.js';
 import { getRegistry } from '../registry.js';
 import { analyzeQuery, runQuery, type Queries } from '../views.js';
+import { requireNotSandbox } from '../sandbox-mode.js';
 import { fetchPublic, publicHttpsUrl } from '../safe-fetch.js';
 import { sendText } from '../sms/send.js';
 import { readText, textOnce, TEXT_SCOPES } from './text.js';
@@ -456,6 +457,7 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
       });
     }
     case 'send_email': {
+      requireNotSandbox('automation_emails');
       e.inStep('sendEmail()');
       const rec = a.record ?? {};
       if (typeof rec.object !== 'string' || typeof rec.id !== 'string') throw badRequest('sendEmail needs record: {object, id}, the record the email is logged on');
@@ -500,6 +502,7 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
       });
     }
     case 'send_text': {
+      requireNotSandbox('automation_texts');
       for (const s of TEXT_SCOPES) e.need(s, 'sendText()');
       e.inStep('sendText()');
       const t = readText(a);

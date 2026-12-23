@@ -8,6 +8,7 @@ import { recordUrl } from '../record-url.js';
 import { applyEdits, checkQueriesOn, parseQueries, type Queries, type SourceEdit } from '../views.js';
 import { compileAutomation, flowOf, HANDOFF_SECTIONS, HANDOFF_TEMPLATE, handoffGaps, MAX_HANDOFF, mermaid, refuseSecrets } from './compile.js';
 import { describeTrigger, parseConfig, parseScope, scopeText, sendsAsOthers, storedConfig, type AutomationConfig } from './model.js';
+import { checkSandboxAutomation } from './demo-rules.js';
 import { requireCoverage, requireEditAutomations, requireViewAutomations } from './access.js';
 
 // Automations (migration 0179, docs/automations.md): records of the native
@@ -204,6 +205,7 @@ export interface AutomationInput extends DraftInput {
 
 async function checkDraftParts(c: pg.PoolClient, a: { source: string | null; queries: Queries; handoff: string | null; config: AutomationConfig }, label: string) {
   if (a.source) compileAutomation(a.source);
+  checkSandboxAutomation(await getRegistry(), a.source, a.config.scopes);
   refuseSecrets(a.source, 'the code', connectionsUrl());
   refuseSecrets(a.handoff, 'the handoff', connectionsUrl());
   refuseSecrets(JSON.stringify(a.queries), 'the queries', connectionsUrl());
@@ -360,6 +362,8 @@ export async function publishAutomation(p: Principal, keyOrId: string) {
   const a = await loadAutomation(keyOrId);
   if (!a.draft_source?.trim()) throw badRequest('the draft has no code to publish');
   compileAutomation(a.draft_source);
+  // a package's draft was never saved through here
+  checkSandboxAutomation(await getRegistry(), a.draft_source, a.draft_config.scopes);
   const scopes = a.draft_config.scopes.map(parseScope);
   for (const t of a.draft_config.triggers) {
     if (t.type === 'webhook' && !a.draft_config.scopes.includes(`webhook_source:${t.source}`)) {
@@ -394,6 +398,7 @@ export async function setAutomationState(p: Principal, keyOrId: string, on: bool
   const a = await loadAutomation(keyOrId);
   if (on) {
     if (!a.source || !a.published_config) throw badRequest('publish the automation before turning it on');
+    checkSandboxAutomation(await getRegistry(), a.source, a.published_config.scopes);
     await requireCoverage(p, a.published_config.scopes.map(parseScope), 'turn this automation on');
   }
   await withTx({ principal: p, source: source(p) }, (c) =>

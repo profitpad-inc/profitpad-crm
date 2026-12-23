@@ -171,6 +171,9 @@ function tokenize(src: string): Tok[] {
   return out;
 }
 
+// Every name the code uses (comments and strings left out)
+export const namesIn = (source: string): Set<string> => new Set(tokenize(source).filter((t) => t.t === 'id').map((t) => t.v));
+
 const OPEN: Record<string, string> = { '(': ')', '{': '}', '[': ']' };
 
 // index of the token closing the bracket opened at tokens[at]

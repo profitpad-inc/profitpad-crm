@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import type pg from 'pg';
 import { pool, quoteIdent, withTx } from './db.js';
 import { ApiError, badRequest, forbidden, notFound } from './errors.js';
+import { requireNotSandboxAutomation } from './sandbox-mode.js';
 import { recordFilter, requireObjectPermission, requireScope, type Principal } from './auth.js';
 import { getObject, type ObjectDef } from './registry.js';
 import { agreedToTexts, recordSmsConsent } from './sms/consent.js';
@@ -841,6 +842,7 @@ export async function staffDocument(p: Principal, id: string): Promise<{ html: s
 }
 
 export async function approve(p: Principal, id: string): Promise<void> {
+  requireNotSandboxAutomation(p, 'automation_emails');
   const r = await editableRequest(p, id);
   if (r.status !== 'awaiting_review') throw new ApiError(409, 'this request is not waiting for review', 'conflict');
   const cfg = requestConfig(r);
@@ -1095,6 +1097,7 @@ export async function prepareSend(p: Principal, flowId: string, object: string, 
 }
 
 export async function sendRequest(p: Principal, b: SendInput): Promise<{ id: string; signers: { role: string; name: string | null; email: string | null; link: string | null }[] }> {
+  requireNotSandboxAutomation(p, 'automation_emails');
   requireScope(p, 'write');
   const flow = await loadFlow(p, typeof b.flow_id === 'string' ? b.flow_id : '');
   if (flow.state !== 'on') throw badRequest('This signing flow is turned off.');

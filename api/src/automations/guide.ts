@@ -2,6 +2,7 @@
 // that builds automations: what they are, the workflow, the code kit, the
 // settings format, scopes, testing and examples.
 
+import { SANDBOX_MODE } from '../sandbox-mode.js';
 import { HANDOFF_TEMPLATE } from './compile.js';
 
 export const AUTOMATION_GUIDE_TOPICS = ['overview', 'code', 'settings', 'scopes', 'testing', 'credentials', 'examples'] as const;
@@ -299,7 +300,16 @@ In the view: const r = await runAutomation('summarize', { text }); r.output is t
 config: {"callable": {"from_views": true, "audience": "everyone", "read_only": true, "interactive": true}, "scopes": ["connection:google-maps"]}
 Code: one fetch GET to the places API with the connection, returning a short list of {label, place_id}. In the view: debounce the input, then runAutomation('address-suggest', { q }) and show r.output.`;
 
+// In front of every topic on the public sandbox (demo-rules.ts)
+const SANDBOX_NOTE = `> This CRM is the public sandbox. Automations here cannot send text messages (sendText) or email anyone but CRM users: sendEmail, mailbox:send scopes, sms_messages:create and sending signature requests are refused when the draft is saved. Use notify() to email a CRM user, which arrives only at an address someone signed in to the sandbox with. If the user asks for a text or an email to a contact, tell them the sandbox does not allow it and offer a notification to them or a task instead.
+
+`;
+
 export function automationGuide(topic: AutomationGuideTopic = 'overview'): string {
+  return (SANDBOX_MODE ? SANDBOX_NOTE : '') + topicText(topic);
+}
+
+function topicText(topic: AutomationGuideTopic): string {
   switch (topic) {
     case 'overview': return OVERVIEW;
     case 'code': return CODE;

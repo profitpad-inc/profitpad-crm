@@ -6,7 +6,7 @@ import { mediaToText, textMediaLink } from '../files.js';
 import { entriesOf } from '../multi-values.js';
 import { assertAccessible, objectForWrite, visibleProperties } from '../records.js';
 import { getObject } from '../registry.js';
-import { SANDBOX_MODE, sandboxText } from '../sandbox-mode.js';
+import { requireNotSandboxAutomation, SANDBOX_MODE, sandboxText } from '../sandbox-mode.js';
 import { requireVendor } from '../strict-mode.js';
 import { accountOf, loadSmsSettings, missingSettings, northAmerican, smsBaseUrl, smsReady, STATUS_PATH } from './settings.js';
 import { reasonFor, sendMessage, TwilioError } from './twilio.js';
@@ -298,6 +298,8 @@ export const UNSURE_IF_SENT = 'Twilio did not answer in time, so this text may o
 export async function sendText(input: { principal: Principal; contactId: string; body: string; files?: unknown; to?: string; ownerId?: string | null; source: string }): Promise<SmsMessage> {
   const p = input.principal;
   requireScope(p, 'write');
+  // also when its code calls the contact page's own route
+  requireNotSandboxAutomation(p, 'automation_texts');
   requireObjectPermission(p, await getObject('sms_messages'), 'create');
   const body = typeof input.body === 'string' ? input.body.trim() : '';
   const files = input.files ?? [];
