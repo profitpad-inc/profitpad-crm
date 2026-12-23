@@ -6,6 +6,7 @@ import { formatBytes, uploadFile } from '../lib/files';
 import { loadSenders, type SendResult, type Sender } from '../lib/mailbox';
 import { RichTextEditor, type RichTextHandle } from './RichTextEditor';
 import { DatePicker } from './DatePicker';
+import { laterPresets, localStamp } from '../lib/send-later';
 import { Select } from './Select';
 import { confirmDialog } from './confirm';
 import './email-composer.css';
@@ -121,30 +122,6 @@ function endsWithSignOff(html: string): boolean {
 }
 
 // ---- send later ---------------------------------------------------------------
-
-// a local "YYYY-MM-DDTHH:MM", the value the date picker takes
-function localStamp(d: Date): string {
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-}
-
-// The quick choices under "Send at": in an hour, tomorrow at 9, next Monday at 9.
-function laterPresets(): { label: string; value: string }[] {
-  const hour = new Date(Date.now() + 60 * 60_000);
-  hour.setSeconds(0, 0);
-  const tomorrow = new Date();
-  tomorrow.setDate(tomorrow.getDate() + 1);
-  tomorrow.setHours(9, 0, 0, 0);
-  const monday = new Date();
-  // next Monday, a week out when today is Monday
-  monday.setDate(monday.getDate() + (((8 - monday.getDay()) % 7) || 7));
-  monday.setHours(9, 0, 0, 0);
-  return [
-    { label: 'In 1 hour', value: localStamp(hour) },
-    { label: 'Tomorrow, 9:00 AM', value: localStamp(tomorrow) },
-    { label: 'Monday, 9:00 AM', value: localStamp(monday) }
-  ];
-}
 
 // The viewer's time zone, named: "Toronto, GMT-5" (the IANA name on hover).
 const zoneName = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone; } catch { return ''; } })();

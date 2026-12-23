@@ -8,12 +8,15 @@ import { gifInfo, loopGif, shrinkGif, toJpeg } from '../image-convert.js';
 import { getObject } from '../registry.js';
 import { requireVendor } from '../strict-mode.js';
 import { contactsToText, contactThread, convertedType, handleInbound, handleStatus, MAX_MEDIA_BYTES, messageMedia, saveHistory, sendText } from './send.js';
+import { cancelScheduled, changeScheduled, scheduledFor, scheduleText, sendScheduledNow } from './scheduled.js';
 import { accountOf, connectNumber, INBOUND_PATH, loadSmsSettings, saveSmsSettings, settingsOutWithStatus, smsBaseUrl, STATUS_PATH } from './settings.js';
 import { fetchMedia, signatureOk } from './twilio.js';
 
 // Texting contacts (docs/sms.md):
 //   a GIF made to fit    POST /v1/sms/gif
 //   the SMS tab          GET/POST /v1/contacts/:id/sms, GET /v1/sms/messages/:id/media/:index
+//   sent later           POST /v1/contacts/:id/sms/scheduled, PATCH/DELETE /v1/sms/scheduled/:id,
+//                        POST /v1/sms/scheduled/:id/send
 //   on other records     GET /v1/objects/:object/:id/sms-contacts (whose texts to show)
 //   past texts           POST /v1/sms/history (admin keys; saved, never sent)
 //   Settings             GET/PUT /v1/sms/settings, POST /v1/sms/settings/webhook
@@ -74,14 +77,30 @@ export async function smsRoutes(app: FastifyInstance) {
     return reply.header('content-type', 'image/gif').header('content-security-policy', "default-src 'none'; sandbox").header('cache-control', 'no-store').send(small);
   });
 
-  app.get<{ Params: { id: string }; Querystring: { limit?: string; before?: string } }>('/v1/contacts/:id/sms', async (req) =>
-    contactThread(req.principal!, req.params.id, { limit: req.query.limit ? Number(req.query.limit) : undefined, before: req.query.before || undefined }));
+  app.get<{ Params: { id: string }; Querystring: { limit?: string; before?: string } }>('/v1/contacts/:id/sms', async (req) => {
+    const thread = await contactThread(req.principal!, req.params.id, { limit: req.query.limit ? Number(req.query.limit) : undefined, before: req.query.before || undefined });
+    // with the newest page only; contactThread checked that they may read this contact's texts
+    return req.query.before ? thread : { ...thread, scheduled: await scheduledFor(req.principal!, req.params.id) };
+  });
 
   app.get<{ Params: { object: string; id: string }; Querystring: { q?: string; contact?: string } }>('/v1/objects/:object/:id/sms-contacts', async (req) =>
     contactsToText(req.principal!, req.params.object, req.params.id, { q: req.query.q, contact: req.query.contact }));
 
   app.post<{ Params: { id: string }; Body: { body?: string; to?: string; files?: string[] } }>('/v1/contacts/:id/sms', { bodyLimit: 32 * 1024 }, async (req) =>
     sendText({ principal: req.principal!, contactId: req.params.id, body: req.body?.body ?? '', to: req.body?.to, files: req.body?.files, source: 'sms' }));
+
+  app.post<{ Params: { id: string }; Body: { body?: string; to?: string; files?: string[]; send_at?: string } }>('/v1/contacts/:id/sms/scheduled', { bodyLimit: 32 * 1024 }, async (req) =>
+    scheduleText({ principal: req.principal!, contactId: req.params.id, body: req.body?.body ?? '', to: req.body?.to, files: req.body?.files, sendAt: req.body?.send_at }));
+
+  app.patch<{ Params: { id: string }; Body: { body?: string; send_at?: string } }>('/v1/sms/scheduled/:id', { bodyLimit: 32 * 1024 }, async (req) =>
+    changeScheduled(req.principal!, req.params.id, { body: req.body?.body, sendAt: req.body?.send_at }));
+
+  app.post<{ Params: { id: string } }>('/v1/sms/scheduled/:id/send', async (req) => sendScheduledNow(req.principal!, req.params.id));
+
+  app.delete<{ Params: { id: string } }>('/v1/sms/scheduled/:id', async (req, reply) => {
+    await cancelScheduled(req.principal!, req.params.id);
+    return reply.code(204).send();
+  });
 
   app.post<{ Body: { messages?: unknown } }>('/v1/sms/history', async (req) => saveHistory(req.principal!, req.body?.messages));
 

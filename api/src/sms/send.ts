@@ -2,11 +2,11 @@ import type pg from 'pg';
 import { pool, withTx, type Db } from '../db.js';
 import { ApiError, badRequest } from '../errors.js';
 import { recordFilter, requireObjectPermission, requireScope, type Principal } from '../auth.js';
-import { mediaToText, textMediaLink } from '../files.js';
+import { makeFilePublic, mediaToText, pdfsToText, textMediaLink, withPdfLinks } from '../files.js';
 import { entriesOf } from '../multi-values.js';
 import { assertAccessible, objectForWrite, visibleProperties } from '../records.js';
 import { getObject } from '../registry.js';
-import { requireNotSandboxAutomation, SANDBOX_MODE, sandboxText } from '../sandbox-mode.js';
+import { requireNotSandboxAutomation, SANDBOX_MODE, sandboxText, sandboxTextRules } from '../sandbox-mode.js';
 import { requireVendor } from '../strict-mode.js';
 import { accountOf, loadSmsSettings, missingSettings, northAmerican, smsBaseUrl, smsReady, STATUS_PATH } from './settings.js';
 import { reasonFor, sendMessage, TwilioError } from './twilio.js';
@@ -84,7 +84,7 @@ async function readMessage(db: Db, id: string): Promise<SmsMessage> {
 // Tells open pages of the contacts, and of the others with this number (they
 // show the same texts), to read them again (live.ts). Sent when the
 // transaction commits. At most 100: a notice holds 8000 bytes.
-async function notifyContacts(c: Db, ids: string[], number: string | null, actor: string): Promise<void> {
+export async function notifyContacts(c: Db, ids: string[], number: string | null, actor: string): Promise<void> {
   const contactIds = [...new Set([...ids, ...(number ? (await contactsWithNumber(c, number)).map((x) => x.id) : [])])].slice(0, 100);
   if (contactIds.length) await c.query("select pg_notify('record_changes', $1)", [JSON.stringify({ c: contactIds.map((id) => [CONTACTS, id, actor]) })]);
 }
@@ -123,9 +123,9 @@ function decodeCursor(s: string): [string, string] {
   throw badRequest('invalid "before" cursor');
 }
 
-const mayCreate = (p: Principal) => (p.scopes.has('admin') || p.scopes.has('write')) && (!p.permissions || p.permissions.objects.get(TEXTS)?.create === true);
+export const mayCreate = (p: Principal) => (p.scopes.has('admin') || p.scopes.has('write')) && (!p.permissions || p.permissions.objects.get(TEXTS)?.create === true);
 
-async function contactRow(p: Principal, id: string) {
+export async function contactRow(p: Principal, id: string) {
   const contacts = await getObject('contacts');
   requireObjectPermission(p, contacts, 'read');
   await assertAccessible(pool, contacts, p, [id]);
@@ -293,9 +293,9 @@ export const UNSURE_IF_SENT = 'Twilio did not answer in time, so this text may o
 
 // ---- sending --------------------------------------------------------------------------
 
-// Texts one contact. The record is saved before Twilio is called, so nothing
-// goes out without a trace; when Twilio refuses, the record says why.
-export async function sendText(input: { principal: Principal; contactId: string; body: string; files?: unknown; to?: string; ownerId?: string | null; source: string }): Promise<SmsMessage> {
+// Everything that can be wrong with a text before it goes out: checked when it
+// is sent, and when it is scheduled (scheduled.ts).
+export async function checkText(input: { principal: Principal; contactId: string; body: string; files?: unknown; to?: string }) {
   const p = input.principal;
   requireScope(p, 'write');
   // also when its code calls the contact page's own route
@@ -327,23 +327,42 @@ export async function sendText(input: { principal: Principal; contactId: string;
   const account = accountOf(s);
   if (!smsReady(s) || !account) throw new ApiError(503, `Text messages are not set up yet. They need ${missingSettings(s).join(', ')} (Settings > Text messages).`, 'sms_not_configured');
   await requireVendor('twilio');
-  const attachments = fileIds.length ? await mediaToText(p, fileIds, MAX_MEDIA_BYTES) : [];
+  // PDFs go as links in the words, the rest as attachments
+  const pdfs = fileIds.length ? await pdfsToText(p, fileIds) : [];
+  if (pdfs.length && !smsBaseUrl().startsWith('https://')) throw new ApiError(503, 'PDFs are sent as a link, which needs a CRM with a public https address.', 'sms_not_configured');
+  // the length with links as long as the real ones, which are made when it is sent
+  const length = withPdfLinks(body, pdfs.map((f) => ({ token: 'x'.repeat(22), name: f.name }))).length;
+  if (length > MAX_BODY) throw badRequest(`A text can have at most ${MAX_BODY} characters (this one has ${length} with its links).`);
+  const media = fileIds.filter((id) => !pdfs.some((f) => f.id === id));
+  const attachments = media.length ? await mediaToText(p, media, MAX_MEDIA_BYTES) : [];
   const mediaUrls = attachments.map((x) => textMediaLink(x.id, x.phi)).filter((x): x is string => !!x);
   if (mediaUrls.length !== attachments.length) throw new ApiError(503, 'Attachments cannot be sent: Twilio can only read them from a CRM with a public https address.', 'sms_not_configured');
+  return { body, to, pdfs, attachments, mediaUrls, settings: s, account };
+}
+
+// Texts one contact. The record is saved before Twilio is called, so nothing
+// goes out without a trace; when Twilio refuses, the record says why.
+export async function sendText(input: { principal: Principal; contactId: string; body: string; files?: unknown; to?: string; ownerId?: string | null; source: string }): Promise<SmsMessage> {
+  const p = input.principal;
+  const { body: typed, to, pdfs, attachments, mediaUrls, settings: s, account } = await checkText(input);
 
   // the sandbox puts what it is in front, and refuses what it should not send
-  const words = sandboxText({ userId: p.userId, source: input.source, to, body, files: fileIds.length });
+  sandboxTextRules({ userId: p.userId, source: input.source, body: typed, files: pdfs.length });
+  const links = [];
+  for (const f of pdfs) links.push({ token: await makeFilePublic(p, f.id), name: f.name });
+  const body = withPdfLinks(typed, links);
+  const words = sandboxText({ userId: p.userId, source: input.source, to, body, files: attachments.length });
   const owner = input.ownerId === undefined ? p.userId : input.ownerId;
   const id = await withTx({ principal: p, source: input.source }, async (c) => {
     const { rows } = await c.query(
       `insert into crm.pc_0069 (name, body, direction, status, from_number, to_number, sent_at, owner, media)
        values ($1, $2, '{outbound}', '{queued}', $3, $4, now(), $5, $6) returning pc_0069_id as id`,
-      [body ? shortName(body) : attachments.every((x) => x.content_type === 'audio/mpeg') ? 'Voice note' : 'Picture', body, s.from_number, to, owner ? [owner] : null,
+      [typed ? shortName(typed) : pdfs.length ? 'PDF' : attachments.every((x) => x.content_type === 'audio/mpeg') ? 'Voice note' : 'Picture', body, s.from_number, to, owner ? [owner] : null,
         attachments.length ? JSON.stringify(attachments.map((x) => ({ file_id: x.id, content_type: x.content_type }))) : null]
     );
     await c.query('select meta.associate($1, $2, $3, $4)', [TEXTS, rows[0].id, CONTACTS, input.contactId]);
     // on the contact's files too, so erasing the contact finds them
-    for (const x of attachments) await c.query('select meta.associate($1, $2, $3, $4)', [FILES, x.id, CONTACTS, input.contactId]);
+    for (const x of [...attachments, ...pdfs]) await c.query('select meta.associate($1, $2, $3, $4)', [FILES, x.id, CONTACTS, input.contactId]);
     await notifyContacts(c, [input.contactId], to, p.actor);
     return rows[0].id as string;
   });

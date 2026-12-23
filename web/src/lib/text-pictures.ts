@@ -5,10 +5,11 @@ import { uploadFile } from './files';
 // all in one text (api/src/sms/send.ts), so bigger pictures and other kinds
 // (a phone's HEIC, WebP) are redrawn as a smaller JPEG first. That also drops
 // the place a photo was taken from the ones it redraws.
+// PDFs go along too, but the text carries a link to each instead of the file.
 
 export interface TextPicture {
   key: string;
-  kind: 'image' | 'audio';
+  kind: 'image' | 'audio' | 'pdf';
   // to show it
   url: string;
   file?: File;
@@ -22,6 +23,7 @@ export interface TextPicture {
 export const MAX_PICTURES = 10;
 export const MAX_PICTURE_BYTES = 4_900_000;
 // ten of these fit in one text
+export const MAX_PDF_BYTES = 25_000_000;
 const EACH_BYTES = 480_000;
 const MAX_EDGE = 1600;
 
@@ -84,14 +86,20 @@ async function shrink(file: File): Promise<File> {
 }
 
 let keys = 0;
+export const isPdf = (file: File) => file.type === 'application/pdf';
 export async function preparePicture(file: File): Promise<TextPicture> {
+  if (isPdf(file)) {
+    if (file.size > MAX_PDF_BYTES) throw new Error(`${file.name || 'This PDF'} is too big: a PDF can be up to 25 MB.`);
+    return { key: `pdf-${++keys}`, kind: 'pdf', file, url: URL.createObjectURL(file) };
+  }
   const small = await shrink(file);
   return { key: `picture-${++keys}`, kind: 'image', file: small, url: URL.createObjectURL(small) };
 }
 
 export const voiceNote = (file: File): TextPicture => ({ key: `voice-${++keys}`, kind: 'audio', file, url: URL.createObjectURL(file) });
 
-export const sizeOf = (list: TextPicture[]) => list.reduce((n, p) => n + (p.file?.size ?? 0), 0);
+// what counts for the text's 5 MB: a PDF is only a link
+export const sizeOf = (list: TextPicture[]) => list.reduce((n, p) => n + (p.kind === 'pdf' ? 0 : p.file?.size ?? 0), 0);
 
 // Frees a picture that is no longer shown (only ones made here hold memory)
 export function dropPicture(p: TextPicture): void {

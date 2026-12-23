@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowUp, ChevronDown, ImagePlus, MessageCircle, Mic, Paperclip, Square, X, Smile } from 'lucide-react';
+import { ArrowUp, ChevronDown, Clock, FileText, ImagePlus, MessageCircle, Mic, Paperclip, Square, X, Smile } from 'lucide-react';
 import { API_BASE, api, can } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { useLiveStamp } from '../lib/live';
@@ -11,13 +11,15 @@ import { labelText } from '../lib/multi-values';
 import { useSandbox } from '../lib/sandbox';
 import { alertDialog } from './confirm';
 import { TextArea } from '../lib/snippets';
-import { dropPicture, MAX_PICTURE_BYTES, MAX_PICTURES, preparePicture, sizeOf, uploadPictures, type TextPicture, voiceNote } from '../lib/text-pictures';
+import { dropPicture, isPdf, MAX_PICTURE_BYTES, MAX_PICTURES, preparePicture, sizeOf, uploadPictures, type TextPicture, voiceNote } from '../lib/text-pictures';
 import { canRecord, MAX_SECONDS, startRecording, type Recording } from '../lib/voice-note';
 import { useMediaQuery } from '../lib/use-mobile';
 import { Loading } from './Loading';
 import { EmojiPicker } from './EmojiPicker';
 import { PhotoViewer } from './PhotoViewer';
 import { SmsAddNumber } from './SmsAddNumber';
+import { type ScheduledText, SendAt, SmsScheduled } from './SmsScheduled';
+import { laterOk, localStamp } from '../lib/send-later';
 import { Select } from './Select';
 import { clock, RecordingWave, VoiceNote } from './VoiceNote';
 import { EmptyState } from './settings';
@@ -51,6 +53,8 @@ interface SmsPage {
   can_send: boolean;
   can_send_pictures: boolean;
   from: string | null;
+  // texts that wait for their time; with the newest page only
+  scheduled?: ScheduledText[];
 }
 // A text on its way to the API, or one the API never took (error).
 // known: the texts on screen when it was sent, so its own record is recognised
@@ -208,6 +212,9 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
   const [preparing, setPreparing] = useState(0);
   const [pictureError, setPictureError] = useState<string | null>(null);
   const [to, setTo] = useState('');
+  // when to send what is in the message box; null: now
+  const [later, setLater] = useState<string | null>(null);
+  const [scheduling, setScheduling] = useState(false);
   const setText = (v: string) => {
     setTextState(v);
     if (v) drafts.set(contactId, v);
@@ -495,7 +502,7 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
     setPreparing((n) => n + 1);
     try {
       for (const file of files) {
-        if (picturesRef.current.length >= MAX_PICTURES) throw new Error(`A text can have at most ${MAX_PICTURES} pictures.`);
+        if (picturesRef.current.length >= MAX_PICTURES) throw new Error(`A text can have at most ${MAX_PICTURES} attachments.`);
         const p = await preparePicture(file);
         if (sizeOf([...picturesRef.current, p]) > MAX_PICTURE_BYTES) {
           dropPicture(p);
@@ -518,7 +525,7 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
     input.current?.focus();
   }
 
-  const imagesIn = (d: DataTransfer | null) => [...(d?.files ?? [])].filter((f) => f.type.startsWith('image/'));
+  const imagesIn = (d: DataTransfer | null) => [...(d?.files ?? [])].filter((f) => f.type.startsWith('image/') || isPdf(f));
   function onPaste(e: ClipboardEvent<HTMLTextAreaElement>) {
     const files = imagesIn(e.clipboardData);
     if (!files.length || !page?.can_send_pictures) return;
@@ -795,7 +802,7 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
     if (!canPicture) return;
     const files = imagesIn(e.dataTransfer);
     if (files.length) void addPictures(files);
-    else setPictureError('Only pictures and GIFs can be dropped here.');
+    else setPictureError('Only pictures, GIFs and PDFs can be dropped here.');
   }
 
   const [emojis, setEmojis] = useState(false);
@@ -829,7 +836,7 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
       const files = await uploadPictures(pics, contactId);
       const sent = await api<SmsMessage>('POST', url, { body, to: number, ...(files.length ? { files } : {}) });
       sentKeys.current.set(sent.id, `pending-${item.key}`);
-      sentPictures.current.set(sent.id, pics); // dropped when the tab closes
+      sentPictures.current.set(sent.id, pics.filter((x) => x.kind !== 'pdf')); // dropped when the tab closes
       setPending((l) => l.filter((x) => x.key !== item.key));
       // live updates may have brought it already, perhaps with a newer status
       setMessages((old) => (old.some((m) => m.id === sent.id) ? old : [...old, sent]));
@@ -845,15 +852,45 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
   const body = text.trim();
   const tooLong = body.length > MAX_CHARS;
   const blocked = !page || archived || page.opted_out || !page.ready || !page.can_send || usable.length === 0;
-  const ready = !blocked && (!!body || pictures.length > 0) && !preparing && !tooLong && !!target;
+  const ready = !blocked && (!!body || pictures.length > 0) && !preparing && !tooLong && !!target && !scheduling && (later === null || laterOk(later));
   // a voice note on its own takes the place of the message box, as in Messages
   const voice = pictures.length === 1 && pictures[0]!.kind === 'audio' && !text && !preparing ? pictures[0]! : null;
   const canPicture = !blocked && !!page?.can_send_pictures;
 
   // on its way to the end, before the text leaves the message box
   const gliding = useRef(false);
+  // It waits on the server; the message box keeps it when that fails.
+  async function schedule(at: string) {
+    const pics = pictures;
+    setScheduling(true);
+    setPictureError(null);
+    try {
+      const files = await uploadPictures(pics, contactId);
+      await api('POST', `${url}/scheduled`, { body, to: target, send_at: new Date(at).toISOString(), ...(files.length ? { files } : {}) });
+      const now = drafts.get(contactId) ?? '';
+      if (gone.current) { // left the tab meanwhile: only its draft is left to clear
+        if (now === text) drafts.delete(contactId);
+        pictureDrafts.delete(contactId);
+        return;
+      }
+      setText(now.startsWith(text) ? now.slice(text.length) : now);
+      setPictures(picturesRef.current.filter((p) => !pics.includes(p)));
+      pics.forEach(dropPicture);
+      setLater(null);
+      holding.current = null;
+      atBottom.current = true;
+      setReadAgain((n) => n + 1);
+    } catch (err) {
+      setPictureError((err as Error).message);
+    } finally {
+      setScheduling(false);
+      input.current?.focus({ preventScroll: true });
+    }
+  }
+
   async function submit() {
     if (!ready || gliding.current) return;
+    if (later !== null) return schedule(later);
     const el = box.current;
     // now, not after the scroll: a phone opens its keyboard only for a tap
     input.current?.focus({ preventScroll: true });
@@ -887,12 +924,15 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
   }
 
   // the record the API made for a text still being sent can arrive first: one bubble, not two
+  const inBubble = (list: TextPicture[]) => list.filter((x) => x.kind !== 'pdf');
   const shownPending = pending.filter((p) => {
     if (p.error) return true;
-    const made = messages.find((m) => m.direction === 'outbound' && (m.body ?? '') === p.body && m.media.length === p.pictures.length && !p.known.has(m.id));
+    const made = messages.find((m) => m.direction === 'outbound' && !p.known.has(m.id) && m.media.length === inBubble(p.pictures).length
+      // a PDF is a link under the words by then
+      && (p.pictures.some((x) => x.kind === 'pdf') ? (m.body ?? '').startsWith(p.body) && (m.body ?? '').includes('/files/') : (m.body ?? '') === p.body));
     if (made && !sentKeys.current.has(made.id) && ![...sentKeys.current.values()].includes(`pending-${p.key}`)) {
       sentKeys.current.set(made.id, `pending-${p.key}`);
-      sentPictures.current.set(made.id, p.pictures);
+      sentPictures.current.set(made.id, inBubble(p.pictures));
     }
     return !made;
   });
@@ -920,6 +960,15 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
       : `No number here can get texts. ${page.numbers.map((n) => `${displayPhone(n.value)}: ${n.reason ?? 'not usable'}`).join('. ')}`)
     : null;
 
+  const laterButton = (
+    <button type="button" className={`sms-attach${later === null ? '' : ' on'}`} aria-pressed={later !== null} aria-label={later === null ? 'Send later' : 'Send now instead'} title={later === null ? 'Send later' : 'Send now instead'}
+      onMouseDown={(e) => e.preventDefault() /* the message box keeps the focus, and a phone its keyboard */}
+      onClick={() => {
+        if (later !== null) return setLater(null);
+        setLater(localStamp(new Date(Date.now() + 60 * 60_000)));
+      }}><Clock size={18} aria-hidden /></button>
+  );
+
   // why is then the form that adds one
   const noNumber = !archived && page.ready && !page.opted_out && page.can_send && page.numbers.length === 0;
 
@@ -932,7 +981,7 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
         {olderError && <div className="sms-older-error"><span className="error">{olderError}</span> <button type="button" className="btn small" onClick={() => void loadOlder()}>Try again</button></div>}
         {/* a short thread cannot be scrolled up, so older texts need a button */}
         {next && !showOlderSpinner && !olderError && <div className="sms-older"><button type="button" className="btn small ghost" onClick={() => void loadOlder()}>Show older messages</button></div>}
-        {rows.length === 0 ? (
+        {rows.length === 0 && page.scheduled?.length ? null : rows.length === 0 ? (
           <EmptyState icon={<MessageCircle size={18} />} title="No text messages yet">
             {why ? 'Texts with this contact show here.' : `Write the first text to ${first} below.`}
           </EmptyState>
@@ -961,11 +1010,14 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
                 className={`sms-row ${r.out ? 'out' : 'in'}${starts ? ' starts' : ''}${ends ? ' ends' : ''}${m && m.id === highlight ? ' marked' : ''}`}>
                 {named && <div className="sms-sender">{senderName(r)}</div>}
                 <span className="sr-only">{senderName(r)}, {timeFmt.format(at)}: </span>
-                {(m ? m.media : r.pending!.pictures).length > 0 && (
-                  <Media onLoad={onMedia} sending={!!r.pending && !failed} mine={r.pending?.pictures ?? sentPictures.current.get(m!.id)}
-                    message={m ?? { id: null, media: r.pending!.pictures.map((x, index) => ({ index, content_type: x.kind === 'audio' ? 'audio/mpeg' : 'image/jpeg' })) }} />
+                {(m ? m.media : inBubble(r.pending!.pictures)).length > 0 && (
+                  <Media onLoad={onMedia} sending={!!r.pending && !failed} mine={(r.pending && inBubble(r.pending.pictures)) ?? sentPictures.current.get(m!.id)}
+                    message={m ?? { id: null, media: inBubble(r.pending!.pictures).map((x, index) => ({ index, content_type: x.kind === 'audio' ? 'audio/mpeg' : 'image/jpeg' })) }} />
                 )}
                 <span className="sms-time" aria-hidden>{timeFmt.format(at)}</span>
+                {r.pending?.pictures.filter((x) => x.kind === 'pdf').map((x) => (
+                  <span key={x.key} className={`sms-file${failed ? '' : ' sending'}`}><FileText size={14} aria-hidden /> {x.file?.name ?? 'PDF'}</span>
+                ))}
                 {(words || !(m?.media.length || r.pending?.pictures.length)) && (
                   <div className={`sms-bubble${emojiClass(words)}${failed ? ' failed' : ''}${status === 'queued' && r.pending ? ' sending' : ''}`} title={`${senderName(r)}, ${timeFmt.format(at)}`}>
                     <span className="sms-words">{words ? <TextWithLinks text={words} /> : 'Empty message'}</span>
@@ -997,6 +1049,10 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
             </div>
           );
         })}
+        {!!page.scheduled?.length && (
+          <SmsScheduled texts={page.scheduled} meId={me.user?.id ?? null} canChange={page.can_send && page.ready} maxChars={MAX_CHARS}
+            onChanged={() => { setReadAgain((n) => n + 1); onSent?.(); }} />
+        )}
         </div>
       </div>
       {rows.length > 0 && (
@@ -1024,15 +1080,19 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
           {(pictures.length > 0 || preparing > 0) && !voice && (
             <ul className="sms-pictures" aria-label="Attachments to send">
               {pictures.map((x, i) => (
-                <li key={x.key} className={x.kind === 'audio' ? 'voice' : undefined}>
-                  {x.kind === 'audio' ? <VoiceNote src={x.url} file={x.file} label="Voice note to send" /> : <img src={x.url} alt={`Picture ${i + 1} to send`} />}
-                  <button type="button" onClick={() => removePicture(x)} aria-label={x.kind === 'audio' ? 'Remove the voice note' : `Remove picture ${i + 1}`} title="Remove"><X size={13} strokeWidth={2.75} aria-hidden /></button>
+                <li key={x.key} className={x.kind === 'image' ? undefined : x.kind === 'audio' ? 'voice' : 'pdf'}>
+                  {x.kind === 'audio' ? <VoiceNote src={x.url} file={x.file} label="Voice note to send" />
+                    : x.kind === 'pdf' ? <span className="sms-pdf" title={`${x.file?.name ?? 'PDF'}, sent as a link`}><FileText size={16} aria-hidden /> <span>{x.file?.name ?? 'PDF'}</span></span>
+                    : <img src={x.url} alt={`Picture ${i + 1} to send`} />}
+                  <button type="button" onClick={() => removePicture(x)} aria-label={x.kind === 'audio' ? 'Remove the voice note' : x.kind === 'pdf' ? `Remove ${x.file?.name ?? 'the PDF'}` : `Remove picture ${i + 1}`} title="Remove"><X size={13} strokeWidth={2.75} aria-hidden /></button>
                 </li>
               ))}
               {preparing > 0 && <li className="wait"><Loading inline label="Preparing the attachment" /></li>}
             </ul>
           )}
+          {pictures.some((x) => x.kind === 'pdf') && <div className="sms-shared">PDFs are sent as a link. Anyone with the link can open it.</div>}
           {pictureError && <div className="error sms-picture-error" role="alert">{pictureError}</div>}
+          {later !== null && !recording && <SendAt value={later} onChange={setLater} />}
           {recording ? (
             <div className="sms-voice" role="group" aria-label="Recording a voice note">
               <button type="button" className="sms-discard" onClick={cancelRecording} disabled={recording === 'starting'} aria-label="Cancel the voice note" title="Cancel"><X size={18} aria-hidden /></button>
@@ -1050,18 +1110,19 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
               <button type="button" className="sms-discard" onClick={() => removePicture(voice)} aria-label="Remove the voice note" title="Remove"><X size={18} aria-hidden /></button>
               <div className="sms-input">
                 <VoiceNote key={voice.key} src={voice.url} file={voice.file} label="Voice note" />
-                <button type="button" className="sms-send" autoFocus onClick={() => void submit()} disabled={!ready} aria-label="Send voice note" title="Send"><ArrowUp size={17} strokeWidth={2.75} aria-hidden /></button>
+                {laterButton}
+                <button type="button" className="sms-send" autoFocus onClick={() => void submit()} disabled={!ready} aria-label={later === null ? 'Send voice note' : 'Schedule voice note'} title={later === null ? 'Send' : 'Schedule'}>{later === null ? <ArrowUp size={17} strokeWidth={2.75} aria-hidden /> : <Clock size={16} strokeWidth={2.5} aria-hidden />}</button>
               </div>
             </div>
           ) : <div className="sms-input">
             {page.can_send_pictures && (
               <>
-                <input ref={picker} type="file" accept="image/*" multiple hidden tabIndex={-1} onChange={(e) => {
+                <input ref={picker} type="file" accept="image/*,application/pdf" multiple hidden tabIndex={-1} onChange={(e) => {
                   const files = [...(e.target.files ?? [])];
                   e.target.value = ''; // so the same picture can be picked again
                   if (files.length) void addPictures(files);
                 }} />
-                <button type="button" className="sms-attach" onClick={() => picker.current?.click()} disabled={pictures.length >= MAX_PICTURES} aria-label="Add pictures or GIFs" title="Add pictures or GIFs">
+                <button type="button" className="sms-attach" onClick={() => picker.current?.click()} disabled={pictures.length >= MAX_PICTURES} aria-label="Add pictures, GIFs or PDFs" title="Add pictures, GIFs or PDFs">
                   <ImagePlus size={18} aria-hidden />
                 </button>
               </>
@@ -1090,9 +1151,12 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
                 <Mic size={18} aria-hidden />
               </button>
             ) : (
-              <button type="button" className="sms-send" onClick={() => void submit()} disabled={!ready} aria-label="Send text message" title="Send">
-                <ArrowUp size={17} strokeWidth={2.75} aria-hidden />
-              </button>
+              <>
+                {laterButton}
+                <button type="button" className="sms-send" onClick={() => void submit()} disabled={!ready} aria-label={later === null ? 'Send text message' : 'Schedule text message'} title={later === null ? 'Send' : 'Schedule'}>
+                  {later === null ? <ArrowUp size={17} strokeWidth={2.75} aria-hidden /> : <Clock size={16} strokeWidth={2.5} aria-hidden />}
+                </button>
+              </>
             )}
           </div>}
           {body.length >= COUNT_FROM && (

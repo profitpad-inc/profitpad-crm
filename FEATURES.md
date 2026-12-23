@@ -97,6 +97,8 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Delivery status on each text, and the reason when one fails
 - Pictures both ways: send up to 10 in a text (button, paste or drag), and the ones contacts send show in the conversation
 - GIFs, sent like pictures
+- PDFs, sent as a link in the text, since some networks drop attached ones
+- Send later: pick a time for a text (with quick choices), then edit, cancel or send it now while it waits under the conversation
 - Voice notes: record up to two minutes on the SMS tab, listen, then send; sound that contacts send plays in the conversation when the browser can
 - Pull the conversation to the left to see when each text was sent
 - Voice notes both ways, drawn with their sound wave; ones from phones (AMR) play in the browser

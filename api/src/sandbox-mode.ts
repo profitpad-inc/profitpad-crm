@@ -197,13 +197,19 @@ const LINK = /https?:|www\.|[a-z0-9-]\.[a-z]{2,}(?![a-z])/i;
 let textDay = '';
 const textsTo = new Map<string, number>();
 
-export function sandboxText(t: { userId: string | null; source: string; to: string; body: string; files: number }): string {
-  if (!SANDBOX_MODE) return t.body;
+// What such a text may not be, whenever it goes out (also asked when one is scheduled)
+export function sandboxTextRules(t: { userId: string | null; source: string; body: string; files: number }): void {
+  if (!SANDBOX_MODE) return;
   const no = (message: string) => new ApiError(403, message, 'sandbox_locked', { lock: 'sms' });
   if (!t.userId || t.source !== 'sms') throw no('In the sandbox, texts can only be sent by hand from the SMS tab.');
   if (t.files) throw no('Pictures and voice notes cannot be texted from the sandbox.');
   if (LINK.test(t.body)) throw no('Links cannot be texted from the sandbox.');
   if (t.body.length > SANDBOX_TEXT_MAX) throw no(`A text from the sandbox can have at most ${SANDBOX_TEXT_MAX} characters.`);
+}
+
+export function sandboxText(t: { userId: string | null; source: string; to: string; body: string; files: number }): string {
+  if (!SANDBOX_MODE) return t.body;
+  sandboxTextRules(t);
   const today = new Date().toISOString().slice(0, 10);
   if (today !== textDay) { textDay = today; textsTo.clear(); }
   const n = textsTo.get(t.to) ?? 0;

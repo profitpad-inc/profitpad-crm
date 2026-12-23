@@ -225,6 +225,31 @@ export async function mediaToText(p: Principal, ids: string[], maxBytes: number)
   return out;
 }
 
+// PDFs go by text as a link: some US and Canadian networks drop a PDF that is
+// attached (Twilio's help page on PDFs in MMS). It is the file's public link,
+// turned on as the text is sent (makeFilePublic), so the caller needs what
+// turning it on needs, and never a PHI file.
+const MAX_TEXT_PDF_BYTES = 25_000_000;
+export interface PdfToText { id: string; name: string | null }
+export async function pdfsToText(p: Principal, ids: string[]): Promise<PdfToText[]> {
+  const out: PdfToText[] = [];
+  for (const id of ids) {
+    const f = await fileFor(pool, p, id);
+    if (f.mime_type !== 'application/pdf') continue;
+    if (!isReady(f) || !f.storage_key || f.record_status !== 'active') throw new ApiError(409, 'An attachment has not finished uploading.', 'conflict');
+    await fileFor(pool, p, id, 'edit');
+    if (isPhi(f)) throw new ApiError(409, 'This PDF is marked as PHI, so it cannot be texted: anyone with the link could open it.', 'conflict');
+    const { bytes } = await readFileBytes(pool, p, id, MAX_TEXT_PDF_BYTES);
+    if (bytes.subarray(0, 5).toString('latin1') !== '%PDF-') throw badRequest(`${f.name ?? 'This file'} is not a PDF.`);
+    out.push({ id: f.id, name: f.name });
+  }
+  return out;
+}
+
+// The words of a text with the links of its PDFs under them
+export const withPdfLinks = (body: string, pdfs: { token: string; name: string | null }[]): string =>
+  [body, ...pdfs.map((f) => `${publicApiUrl}${publicFilePath(f.token, f.name)}`)].filter(Boolean).join('\n');
+
 // The link Twilio reads such a file from while it takes the text. Null
 // when the CRM has no public https address.
 const TEXT_LINK_SECONDS = HOUR;
