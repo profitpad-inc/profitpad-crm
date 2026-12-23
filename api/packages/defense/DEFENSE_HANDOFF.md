@@ -27,7 +27,7 @@ Rewritten 2026-11-22 from the manifest, the view sources, `HANDOFF.md` and the c
 | Views | 19 built, all published on the defense CRM; 18 in the default menu (all but `defense-velocity`, which the Pipeline links to) |
 | AI features | 4 built as package automations the views call with `runAutomation`: Opportunity Evaluator, Reports, BOM reader, RFP Generator (since 2026-11-30, package 0.3.0; see AI features). Live on the defense CRM since 2026-11-30 (connection `anthropic` added, all four published and on; first runs of the evaluator and RFP generator succeeded, no report or BOM runs logged when checked) The card scanner calls Claude natively. The rest (follow-up drafts, lead extraction from email, intel feed, out-of-office email, receipt reading) are not built |
 | Package installer | Install only. No upgrade and no uninstall. Sets the default menu only on the first install. Installs the four AI automations as drafts that are off |
-| Defense CRM | Running release v0.3.7 (deployed 2026-12-01, see `HANDOFF.md`). Package installed 2026-11-22 (0.1.0) and seeded with demo data; later package changes (through 0.3.1) were made there by hand through the MCP connector and `PUT /v1/ui/nav/default`, as the installer has no upgrade |
+| Defense CRM | Running release v0.3.7 (deployed 2026-12-01, see `docs/history.md`; newer: see `HANDOFF.md`). Package installed 2026-11-22 (0.1.0) and seeded with demo data; later package changes (through 0.3.1) were made there by hand through the MCP connector and `PUT /v1/ui/nav/default`, as the installer has no upgrade |
 
 ## How to work on it
 
@@ -201,7 +201,7 @@ All built and on main. Listed so nobody rebuilds them.
 
 ## Still to do
 
-From Matt's app: everything on the 2026-12-01 gap list was built that day (package 0.4.0, see the HANDOFF.md entry of that day and "Built 2026-12-01" below), in the repo only. To reach the defense CRM it needs a release and deploy (the new view calls live in the CRM itself), then the package installer re-run there (it adds the six new automations as drafts that are off, the four new properties and the card scanner fields), then an admin publishes the six automations, and the eight changed views are saved and published there (the installer never changes an existing view). Not tried against Claude or in a browser.
+From Matt's app: everything on the 2026-12-01 gap list was built that day (package 0.4.0, see the `docs/history.md` entry of that day and "Built 2026-12-01" below), in the repo only. To reach the defense CRM it needs a release and deploy (the new view calls live in the CRM itself), then the package installer re-run there (it adds the six new automations as drafts that are off, the four new properties and the card scanner fields), then an admin publishes the six automations, and the eight changed views are saved and published there (the installer never changes an existing view). Not tried against Claude or in a browser.
 
 ### Built 2026-12-01 (package 0.4.0, repo only)
 

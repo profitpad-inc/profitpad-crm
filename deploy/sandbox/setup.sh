@@ -2,7 +2,7 @@
 # First-time setup of the public sandbox CRM (sandbox.profitpad.com) on
 # ProfitPad's own server, beside the live, defense and health installs, in
 # its own folder, containers (pc-sandbox-*), volumes (pcrm_sandbox_*) and
-# database. See HANDOFF.md, "Sandbox"; the server's values are in LOCAL.md.
+# database. See docs/sandbox.md; the server's values are in LOCAL.md.
 #
 # Run on the server as root from a folder holding this file and the rest of
 # deploy/sandbox/, plus scripts/generate_sample_data.py and
@@ -137,7 +137,7 @@ rand_b64() { openssl rand -base64 32; }
 umask 077
 echo "POSTGRES_PASSWORD=$(rand_hex)" > "$dir/db.env"
 cat > "$dir/.env" <<EOF
-# The public sandbox CRM (deploy/sandbox/setup.sh; HANDOFF.md, "Sandbox").
+# The public sandbox CRM (deploy/sandbox/setup.sh; docs/sandbox.md).
 # Wiped every Sunday 00:00 UTC by reset.sh (profitpad-sandbox-reset.timer).
 
 PCRM_URL=https://$domain

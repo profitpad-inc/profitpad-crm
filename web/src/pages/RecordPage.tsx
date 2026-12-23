@@ -3160,8 +3160,8 @@ async function filesOf(emailId: string): Promise<{ files: NonNullable<ComposeSta
 
 // An email's own screen, like the Gmail app: back, the subject, then the
 // thread's emails oldest at the top, the newest (or the one a link opened)
-// expanded, the others one line each. More than four: the first, an "N older
-// messages" bar, the last two. Every email of the thread the user may read
+// expanded, the others one line each. More than four: the first, how many
+// are hidden in a circle on a double line (a click shows them), the last two. Every email of the thread the user may read
 // is here, also ones the list's search left out or that are associated with other records only.
 function EmailScreen({ threadId, opened, loaded, refresh, onBack, onRead, cards, highlightComment, onComments, onReply }: {
   threadId: string; opened: ThreadRow; loaded: ThreadRow[]; refresh: string; onBack: () => void; onRead: (ids: string[]) => void; cards: ThreadCardProps;
@@ -3258,8 +3258,9 @@ function EmailScreen({ threadId, opened, loaded, refresh, onBack, onRead, cards,
       <h2 className="email-screen-subject">{subject}</h2>
       <div className="mail-list">
         {shown.map((x) => (x === 'fold' ? (
-          <button key="fold" type="button" className="email-thread-fold" onClick={() => setUnfolded(true)}>
-            <span>{rows.length - 3} older messages</span>
+          <button key="fold" type="button" className="email-thread-fold" onClick={() => setUnfolded(true)}
+            aria-label={`Show ${rows.length - 3} older messages`} title={`Show ${rows.length - 3} older messages`}>
+            <span>{rows.length - 3}</span>
           </button>
         ) : (
           <EmailCard key={x.record.id} record={x.record} at={x.at} userId={x.from_user_id} expanded={expanded.has(x.record.id)} detailsOpen={details.has(x.record.id)}

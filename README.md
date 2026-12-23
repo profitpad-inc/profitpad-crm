@@ -238,6 +238,7 @@ To try local changes in the full setup, build the images yourself (`docker build
 - [docs/architecture.md](docs/architecture.md): schemas, base columns, object codes, associations, database roles, API layout, sign-in, OAuth and MCP
 - [docs/RULES.md](docs/RULES.md): rules for changing a tenant (naming, codes, calculations, reporting, destructive actions)
 - [docs/property-types.md](docs/property-types.md): property types and their options
+- [docs/history.md](docs/history.md): dated log of releases and decisions, to search rather than read
 - [HANDOFF.md](HANDOFF.md): current state and what's next, written for whoever picks up the work next, human or AI
 - [CREDITS.md](CREDITS.md): the people (and the AI) who helped build ProfitPad CRM
 

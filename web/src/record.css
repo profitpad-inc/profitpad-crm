@@ -1179,16 +1179,20 @@ span.email-card-from { cursor: auto; }
 .email-card-people dt { color: var(--muted-text); }
 .email-card-people dd { margin: 0; display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 .email-person strong { color: var(--text); font-weight: 600; }
-/* "N older messages": a pill on a dashed line across the thread */
+/* the folded emails of a long thread, like Gmail: their count in a circle under the avatars, on a double line */
 .email-thread-fold {
-  position: relative; display: flex; justify-content: center; padding: 4px 0; border: 0; background: none; font: inherit; cursor: pointer;
+  position: relative; display: flex; width: 100%; padding: 6px 14px; border: 0; border-radius: 4px;
+  background: var(--surface); font: inherit; cursor: pointer;
 }
-.email-thread-fold::before { content: ''; position: absolute; left: 0; right: 0; top: 50%; border-top: 1px dashed var(--border); }
+.email-thread-fold::before {
+  content: ''; position: absolute; left: 0; right: 0; top: 50%; height: 6px; transform: translateY(-50%);
+  border: solid var(--border); border-width: 1px 0;
+}
 .email-thread-fold > span {
-  position: relative; padding: 3px 12px; border: 1px solid var(--border); border-radius: 999px;
-  background: var(--page-background); color: var(--primary); font-size: 12.5px; font-weight: 500;
+  position: relative; display: grid; place-items: center; width: 40px; height: 40px; border: 1px solid var(--border); border-radius: 999px;
+  background: var(--surface); color: var(--muted-text); font-size: 13px; font-weight: 600;
 }
-.email-thread-fold:hover > span { background: var(--primary-soft); }
+@media (hover: hover) { .email-thread-fold:hover > span { background: var(--primary-soft); color: var(--primary); } }
 /* Gmail's "show trimmed content" under an email's body */
 .email-quote-toggle {
   align-self: flex-start; display: inline-grid; place-items: center; width: 30px; height: 20px; margin-top: -6px; padding: 0;

@@ -12,6 +12,7 @@ begin
   select * into v from crm.pc_0055 where slug = 'prospecting-lead-stages' and record_status = 'active';
   if not found then raise exception 'the prospecting view is there on a new CRM'; end if;
   if v.status <> '{published}' or v.audience <> '{everyone}' then raise exception 'published for everyone'; end if;
+  if v.icon is distinct from 'user-search' then raise exception 'its icon is %', v.icon; end if;
   if v.source is distinct from v.draft_source or v.queries is distinct from v.draft_queries then raise exception 'the draft is the published version'; end if;
 
   -- every query passes the check a saved view goes through; a null stands in for each :param

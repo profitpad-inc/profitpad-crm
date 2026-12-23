@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Wipes the public sandbox CRM (sandbox.profitpad.com, PCRM_SANDBOX_MODE) and
 # sets it up again from nothing. Lives in the sandbox install's folder on
-# ProfitPad's server (see HANDOFF.md, "Sandbox"; server values in LOCAL.md).
+# ProfitPad's server (see docs/sandbox.md; server values in LOCAL.md).
 #
 #   every Sunday 00:00 UTC   profitpad-sandbox-reset.timer
 #   by hand, any time        sudo systemctl start profitpad-sandbox-reset

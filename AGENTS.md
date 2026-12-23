@@ -1,4 +1,6 @@
 - Read `HANDOFF.md` before starting any task.
+- `HANDOFF.md` is a snapshot, not a log: what the project is, its structure, where we're at, what's next. When something changes, replace the old text and delete what is done. Never add dated entries, and keep it under about 150 lines. How a feature works goes in `FEATURES.md` and `docs/`; decisions the code does not explain go in `docs/history.md`, in a sentence or two.
+- Never read `docs/history.md` whole (about 900 KB); grep it.
 - Read `LOCAL.md` too if it exists. It is gitignored and holds this machine's own setup: how to reach the server and the database, and which tools to use. Never copy its values (addresses, SSH aliases, ports, local paths) into tracked files; write "see LOCAL.md" instead.
 - Do not run the preview or verify changes in the browser unless the user explicitly asks.
 
@@ -20,11 +22,11 @@ Follow these steps in order whenever the user asks to commit, push, release or d
 7. **Destructive migrations** (retyping columns, deleting data or properties): ask the user before deploying, then back up both databases with the commands in `LOCAL.md` (Backups), and check that each dump has data.
 8. **Deploy.** `./scripts/deploy.sh` deploys origin/main to the live CRM (crm.profitpad.com). `./scripts/deploy.sh defense` deploys the newest release to the defense CRM (crm.defense.profitpad.com). `./scripts/deploy.sh health` does the same for the health CRM (crm.health.profitpad.com, Strict mode on). `./scripts/deploy.sh sandbox` does the same for the public sandbox CRM (sandbox.profitpad.com), and also copies its reset script, timer and sample data script from the release's commit; its first install is `./scripts/deploy.sh sandbox --setup` (once only). `./scripts/deploy.sh sandbox --main` deploys origin/main to it without a release (the next one without `--main` goes back to the newest release), and `--keys` copies the live CRM's keys to it again. Each one waits for CI and Images and stops if either failed. The live deploy also waits on the tag's Images run when main and the tag are on the same commit, so do step 6 first. Run each in the foreground with a 10 minute timeout.
 9. **Verify.** Each deploy ends with `done: <target> runs <commit>`. Check that the new migrations ran on both databases (the `meta.migrations` queries in `LOCAL.md`). Check that both sites return 200 (`curl -s -o /dev/null -w '%{http_code}' <url>`).
-10. **Record it** in `HANDOFF.md` under "Where we're at": the version, the commits, the backups and what was verified.
+10. **Record it.** In `HANDOFF.md`, "Where we're at", update the table of what each CRM runs and remove what is no longer uncommitted (replace, do not append). At the top of the log in `docs/history.md`, add one short entry: the version, the commits, the backups and what was verified.
 
 ## Sandbox CRM
 
-- sandbox.profitpad.com is a public demo install on the live server, in its own folder, containers (`pc-sandbox-*`), volumes (`pcrm_sandbox_*`) and database. Anyone who signs in is an admin. Never point it at, or copy data from, the live, defense or health databases. Details in `HANDOFF.md`, "Sandbox"; server values in `LOCAL.md`.
+- sandbox.profitpad.com is a public demo install on the live server, in its own folder, containers (`pc-sandbox-*`), volumes (`pcrm_sandbox_*`) and database. Anyone who signs in is an admin. Never point it at, or copy data from, the live, defense or health databases. Details in `docs/sandbox.md`; server values in `LOCAL.md`.
 - Wipe and refill it now (asks nothing, deletes everything in the sandbox only): `ssh <host from LOCAL.md> sudo systemctl start profitpad-sandbox-reset`, log with `journalctl -u profitpad-sandbox-reset`. The timer `profitpad-sandbox-reset.timer` does it every Sunday at 00:00 UTC.
 - Its locks are in `api/src/sandbox-mode.ts` (`requireNotSandbox`) and are tested in `api/src/sandbox-mode.test.ts`. A new setting that holds a provider key, connects an account or payments, or adds a connection needs a `requireNotSandbox` call and a test there.
 
