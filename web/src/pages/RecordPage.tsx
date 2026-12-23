@@ -62,7 +62,7 @@ import { EmptyState, EmptyValue, StatusPill, TableSkeleton, type Tone } from '..
 import { Select } from '../components/Select';
 import { ShowMore } from '../components/ShowMore';
 import '../record.css';
-import { confirmDialog, alertDialog } from '../components/confirm';
+import { chooseDialog, confirmDialog, alertDialog } from '../components/confirm';
 import { LiveContext, bumpVersions, useLiveRecords, useLiveStamp, useLiveVersion, type LiveEvents } from '../lib/live';
 import { useUrlSearch } from '../lib/use-url-search';
 import { useIsMobile, useMediaQuery } from '../lib/use-mobile';
@@ -2634,7 +2634,7 @@ function ActivityStream({ preview, object, id, record, associated, onChanged, on
             {(o === 'emails' || o === 'sms_messages') && <EmailDirection value={p.direction} />}
             {open ? (
               <span className="activity-actions push-right">
-                {o === 'emails' && p.logged_via === 'autolog' && (threadSizes.get(threadOf(r)) ?? 0) <= 1 && <ThreadIgnoreButton threadId={threadOf(r)} />}
+                {o === 'emails' && p.logged_via === 'autolog' && (threadSizes.get(threadOf(r)) ?? 0) <= 1 && <ThreadIgnoreButton threadId={threadOf(r)} onArchived={() => void changed()} />}
                 <button className="btn small" onClick={() => copyLink(o, r.id)} aria-label="Copy link" title="Copy link"><Link2 size={14} /><span className="btn-label"> Copy link</span></button>
                 <Link className="btn small" to={`/objects/${o}/${r.id}`} aria-label={`Open ${(objectByName.get(o)?.label_singular ?? o).toLowerCase()}`}>
                   <span className="btn-label">Open</span> <ArrowRight size={14} />
@@ -2946,8 +2946,9 @@ const threadRow = ({ id, unread, from_user_id, attachments, ...p }: ThreadEmail)
 
 // "Stop logging this thread": new emails of the thread are no longer logged
 // automatically, from any mailbox (auth.email_thread_ignores). Emails
-// already logged stay.
-function ThreadIgnoreButton({ threadId, ignored: known, onChange }: { threadId: string; ignored?: boolean; onChange?: (ignored: boolean) => void }) {
+// already logged stay, or are archived with it for those who may archive emails.
+// onArchived: after they were, and after Undo brought them back.
+function ThreadIgnoreButton({ threadId, ignored: known, onChange, onArchived }: { threadId: string; ignored?: boolean; onChange?: (ignored: boolean) => void; onArchived: (undone: boolean) => void }) {
   const { toast } = useApp();
   const [ignored, setIgnored] = useState<boolean | null>(known ?? null);
   const [busy, setBusy] = useState(false);
@@ -2965,10 +2966,38 @@ function ThreadIgnoreButton({ threadId, ignored: known, onChange }: { threadId: 
   if (ignored === null) return null;
   async function flip(e: React.MouseEvent) {
     e.stopPropagation();
-    if (!ignored && !(await confirmDialog('Stop logging this thread? New emails in it are no longer logged from anyone\'s mailbox. Emails already logged stay.', { confirmLabel: 'Stop logging' }))) return;
+    let archive = false;
+    if (!ignored) {
+      const canArchive = await getSchema('emails').then((s) => s.permissions.delete, () => false);
+      const stop = 'New emails in it are no longer logged from anyone\'s mailbox.';
+      const opts = { title: 'Stop logging this thread?', confirmLabel: 'Stop logging' };
+      const answer = canArchive
+        ? await chooseDialog(`${stop} Emails already logged stay, unless you archive them too. Archived emails can be restored.`, { ...opts, other: 'Stop logging & archive thread' })
+        : await confirmDialog(`${stop} Emails already logged stay.`, opts);
+      if (!answer) return;
+      archive = answer === 'other';
+    }
     setBusy(true);
     try {
-      const r = await api<{ ignored: boolean }>(ignored ? 'DELETE' : 'POST', `/v1/emails/threads/${threadId}/ignore`);
+      const r = await api<{ ignored: boolean; archived?: string[] }>(ignored ? 'DELETE' : 'POST', `/v1/emails/threads/${threadId}/ignore`, archive ? { archive } : undefined);
+      if (archive) {
+        const ids = r.archived ?? [];
+        onArchived(false);
+        toast('Thread archived and no longer logged', {
+          action: {
+            label: 'Undo',
+            run: () => {
+              (async () => {
+                for (let i = 0; i < ids.length; i += 500) await api('POST', '/v1/objects/emails/bulk/restore', { ids: ids.slice(i, i + 500) });
+                await api('DELETE', `/v1/emails/threads/${threadId}/ignore`);
+                toast('Restored');
+                onArchived(true);
+              })().catch((err) => alertDialog((err as Error).message, { title: 'Could not restore this thread' }));
+            }
+          }
+        });
+        return;
+      }
       setIgnored(r.ignored);
       onChange?.(r.ignored);
       toast(r.ignored ? 'This thread is no longer logged.' : 'This thread is logged again.');
@@ -3105,6 +3134,23 @@ function EmailScreen({ threadId, opened, loaded, refresh, onBack, onRead, cards,
   const unread = (thread?.rows ?? []).filter((x) => x.unread).map((x) => x.record.id).join(',');
   useEffect(() => { if (unread) onRead(unread.split(',')); }, [unread, onRead]);
 
+  // The emails show once everything that gives them their height is there (the
+  // message, its files, its associations), so nothing moves as the screen opens.
+  // Those parts carry data-settling until then. Never waits longer than 0.4 s.
+  const screen = useRef<HTMLDivElement>(null);
+  const [settling, setSettling] = useState(true);
+  useEffect(() => {
+    const start = performance.now();
+    let frame = 0;
+    const look = () => {
+      const el = screen.current;
+      if (el && performance.now() - start < 400 && (el.matches('[data-settling]') || el.querySelector('[data-settling]'))) frame = requestAnimationFrame(look);
+      else setSettling(false);
+    };
+    frame = requestAnimationFrame(look);
+    return () => cancelAnimationFrame(frame);
+  }, []);
+
   const last = rows[rows.length - 1]!.record.id;
   const subject = stripReplyPrefix(String(rows[0]!.record.properties.subject || opened.record.properties.subject || '')) || 'No subject';
   const { openedId } = cards;
@@ -3149,11 +3195,12 @@ function EmailScreen({ threadId, opened, loaded, refresh, onBack, onRead, cards,
   const shown: (ThreadRow | 'fold')[] = folded ? [rows[0]!, 'fold', ...rows.slice(-2)] : rows;
   return (
     <>
-    <div className="email-screen">
+    <div className={`email-screen${settling ? ' settling' : ''}`} ref={screen} data-settling={ready ? undefined : ''}>
       <div className="email-screen-bar">
         <button type="button" className="email-screen-back" onClick={onBack} aria-label="Back to emails" title="Back to emails"><ChevronLeft size={20} /></button>
         {thread && rows.some((x) => firstOf(x.record.properties.logged_via) === 'autolog') && (
-          <ThreadIgnoreButton threadId={threadId} ignored={thread.ignored} onChange={(ignored) => setThread((t) => (t ? { ...t, ignored } : t))} />
+          <ThreadIgnoreButton threadId={threadId} ignored={thread.ignored} onChange={(ignored) => setThread((t) => (t ? { ...t, ignored } : t))}
+            onArchived={(undone) => { if (!undone) onBack(); void cards.onChanged(); }} />
         )}
       </div>
       <h2 className="email-screen-subject">{subject}</h2>
@@ -3463,6 +3510,7 @@ function useDarkMode(): boolean {
 function HtmlBody({ html, email = false, seamless = false }: { html: string; email?: boolean; seamless?: boolean }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(80);
+  const [fitted, setFitted] = useState(false);
   const dark = useDarkMode();
   // an email's quoted reply is hidden behind "•••", as in Gmail
   const read = useMemo(() => (email ? readEmailHtml(html) : null), [email, html]);
@@ -3479,8 +3527,21 @@ function HtmlBody({ html, email = false, seamless = false }: { html: string; ema
     const content = Math.ceil(body.getBoundingClientRect().bottom + (parseFloat(doc.defaultView?.getComputedStyle(body).marginBottom ?? '0') || 0));
     setHeight(Math.min(seamless ? 20000 : 500, Math.max(seamless ? 20 : 40, content)));
   };
+  // as soon as the message is in, without waiting for its pictures
+  useEffect(() => {
+    let at = 0;
+    const look = () => {
+      const doc = frame.current?.contentDocument;
+      if (doc?.URL === 'about:srcdoc' && doc.readyState !== 'loading') fit();
+      else at = requestAnimationFrame(look);
+    };
+    look();
+    return () => cancelAnimationFrame(at);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   const loaded = () => {
     fit();
+    setFitted(true);
     // pictures load after the frame does: fit again as each one arrives
     frame.current?.contentDocument?.querySelectorAll('img').forEach((img) => { if (!img.complete) img.addEventListener('load', fit, { once: true }); });
   };
@@ -3512,12 +3573,12 @@ function HtmlBody({ html, email = false, seamless = false }: { html: string; ema
         // "•••" sits inside the message's white box, under the text, as in Gmail
         <div className={`activity-html activity-html-box${seamless ? ' seamless' : ''}${blend ? ' blend' : ''}`}>
           <iframe ref={frame} title="Message body" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
-            srcDoc={doc} style={{ height }} onLoad={loaded} />
+            srcDoc={doc} style={{ height }} onLoad={loaded} data-settling={fitted ? undefined : ''} />
           <QuoteToggle open={showQuote} onToggle={() => setShowQuote((v) => !v)} />
         </div>
       ) : (
         <iframe ref={frame} className={`activity-html${seamless ? ' seamless' : ''}${blend ? ' blend' : ''}`} title="Message body" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox"
-          srcDoc={doc} style={{ height }} onLoad={loaded} />
+          srcDoc={doc} style={{ height }} onLoad={loaded} data-settling={fitted ? undefined : ''} />
       )}
     </>
   );
@@ -3691,6 +3752,7 @@ interface MailboxSource {
 function LoggedAttachments({ emailId, onFetched }: { emailId: string; onFetched: () => Promise<void> }) {
   const { toast } = useApp();
   const [source, setSource] = useState<MailboxSource | null>(null);
+  const [read, setRead] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   // the file shown in the popup
@@ -3699,9 +3761,11 @@ function LoggedAttachments({ emailId, onFetched }: { emailId: string; onFetched:
     let cancelled = false;
     api<{ source: MailboxSource | null }>('GET', `/v1/emails/${emailId}/mailbox-source`)
       .then((r) => { if (!cancelled) setSource(r.source); })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => { if (!cancelled) setRead(true); });
     return () => { cancelled = true; };
   }, [emailId]);
+  if (!read) return <span hidden data-settling="" />;
   if (!source || (!source.attachments.length && !source.fetched_at)) return null;
 
   async function fetchAndOpen(name: string) {
@@ -3759,6 +3823,7 @@ function LoggedAttachments({ emailId, onFetched }: { emailId: string; onFetched:
 // CRM associates its attachments with itself), as the same tiles under the body.
 function EmailFiles({ emailId, reloadKey }: { emailId: string; reloadKey: number }) {
   const [files, setFiles] = useState<{ id: string; name: string | null; size: number | null }[]>([]);
+  const [read, setRead] = useState(false);
   const [preview, setPreview] = useState<string | null>(null);
   const version = useLiveVersion('emails', emailId);
   useEffect(() => {
@@ -3772,9 +3837,11 @@ function EmailFiles({ emailId, reloadKey }: { emailId: string; reloadKey: number
           size: typeof f.properties?.size_bytes === 'number' ? f.properties.size_bytes : f.properties?.size_bytes != null ? Number(f.properties.size_bytes) : null
         })));
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => { if (!cancelled) setRead(true); });
     return () => { cancelled = true; };
   }, [emailId, reloadKey, version]);
+  if (!read) return <span hidden data-settling="" />;
   if (!files.length) return null;
   return (
     <div className="email-attachments">
@@ -3943,7 +4010,7 @@ function ActivityAssociations({ object, id, page, onPageAssociationChanged }: { 
     }
   }
 
-  if (groups === null) return <Loading inline className="muted small" label="Loading associations…" />;
+  if (groups === null) return <span data-settling=""><Loading inline className="muted small" label="Loading associations…" /></span>;
   return (
     <div className="activity-associations" ref={ref}>
       <button className="activity-associations-trigger" aria-expanded={open} onClick={() => {

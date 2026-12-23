@@ -19,8 +19,8 @@ export interface ConfirmOptions {
   details?: ReactNode;
 }
 
-function ConfirmModal({ message, title, confirmLabel, cancelLabel, danger, details, alertOnly, done }: ConfirmOptions & {
-  message: string; alertOnly?: boolean; done: (ok: boolean) => void;
+function ConfirmModal({ message, title, confirmLabel, cancelLabel, danger, details, alertOnly, other, done }: ConfirmOptions & {
+  message: string; alertOnly?: boolean; other?: string; done: (ok: boolean | 'other') => void;
 }) {
   // focus starts on the safe choice: Cancel for a risky (danger) action,
   // otherwise the confirm button, so Enter does the expected thing
@@ -30,11 +30,12 @@ function ConfirmModal({ message, title, confirmLabel, cancelLabel, danger, detai
   return (
     <Modal
       title={title ?? (alertOnly ? 'Notice' : 'Are you sure?')}
-      className="discard-confirm"
+      className={`discard-confirm${other ? ' three' : ''}`}
       onClose={() => done(false)}
       footer={
         <>
           {!alertOnly && <button ref={cancelRef} className="btn" onClick={() => done(false)}>{cancelLabel ?? 'Cancel'}</button>}
+          {other && <button className="btn danger" onClick={() => done('other')}>{other}</button>}
           <button ref={okRef} className={`btn ${danger ? 'danger' : 'primary'}`} onClick={() => done(true)}>
             {confirmLabel ?? 'OK'}
           </button>
@@ -47,13 +48,13 @@ function ConfirmModal({ message, title, confirmLabel, cancelLabel, danger, detai
   );
 }
 
-function show(message: string, opts: ConfirmOptions, alertOnly: boolean): Promise<boolean> {
+function show(message: string, opts: ConfirmOptions & { other?: string }, alertOnly: boolean): Promise<boolean | 'other'> {
   return new Promise((resolve) => {
     const host = document.createElement('div');
     document.body.appendChild(host);
     const root = createRoot(host);
     let settled = false;
-    const done = (ok: boolean) => {
+    const done = (ok: boolean | 'other') => {
       if (settled) return;
       settled = true;
       root.unmount();
@@ -65,6 +66,12 @@ function show(message: string, opts: ConfirmOptions, alertOnly: boolean): Promis
 }
 
 export function confirmDialog(message: string, opts: ConfirmOptions = {}): Promise<boolean> {
+  return show(message, opts, false).then((x) => x === true);
+}
+
+// A confirm with a second, red way to go ahead, between Cancel and the confirm
+// button. Resolves with 'other' for it.
+export function chooseDialog(message: string, opts: ConfirmOptions & { other: string }): Promise<boolean | 'other'> {
   return show(message, opts, false);
 }
 

@@ -1104,6 +1104,9 @@ a.comment-author:hover { color: var(--primary); }
 
 /* An email's own screen (EmailScreen in RecordPage.tsx), like the Gmail app: back, subject, the thread as tiles */
 .email-screen { min-width: 0; }
+/* the emails and what is under them fade in together once their heights are known (settling, EmailScreen) */
+.email-screen > :is(.mail-list, .email-screen-reply), .email-screen-bar > :not(.email-screen-back), .email-screen + .email-thread-comments { transition: opacity 0.12s; }
+.email-screen.settling > :is(.mail-list, .email-screen-reply), .email-screen.settling > .email-screen-bar > :not(.email-screen-back), .email-screen.settling + .email-thread-comments { opacity: 0; pointer-events: none; }
 .email-screen-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 36px; margin-top: 4px; }
 .email-screen-back {
   display: grid; place-items: center; width: 36px; height: 36px; padding: 0 2px 0 0; border: 1px solid var(--border); border-radius: 999px;

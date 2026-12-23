@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { applyBulk } from '../bulk-jobs.js';
 import { pool, quoteIdent, withTx } from '../db.js';
 import { ApiError, badRequest, forbidden, notFound } from '../errors.js';
 import { requireNotSandbox } from '../sandbox-mode.js';
@@ -495,17 +496,31 @@ export async function mailboxRoutes(app: FastifyInstance) {
   });
 
   // Stop (or start again) logging new emails of a thread, for every mailbox.
-  // Emails already logged stay.
+  // Emails already logged stay, unless archive is true: then the thread's
+  // emails the caller can see are archived first, all or none.
   const threadIgnore = async (p: Principal, threadId: string) => {
     requireScope(p, 'write');
     if (!/^[0-9a-f]{10}$/.test(threadId)) throw notFound('thread not found');
     await assertAccessible(pool, await getObject('emails'), p, [threadId]);
   };
-  app.post<{ Params: { threadId: string } }>('/v1/emails/threads/:threadId/ignore', async (req) => {
+  app.post<{ Params: { threadId: string }; Body: { archive?: unknown } | undefined }>('/v1/emails/threads/:threadId/ignore', async (req) => {
     const p = req.principal!;
+    const archive = req.body?.archive ?? false;
+    if (typeof archive !== 'boolean') throw badRequest('archive must be true or false', { property: 'archive' });
     await threadIgnore(p, req.params.threadId);
+    let archived: string[] = [];
+    if (archive) {
+      const emails = await getObject('emails');
+      const params: unknown[] = [req.params.threadId];
+      const access = recordFilter(p, emails, params, 't', 'read');
+      const { rows } = await pool.query<{ id: string }>(
+        `select t.pc_0031_id as id from crm.pc_0031 t
+         where (t.thread_id = $1 or t.pc_0031_id = $1) and t.record_status = 'active' and ${access}`, params);
+      archived = rows.map((r) => r.id);
+      if (archived.length) await applyBulk(emails, p, 'archive', archived, {});
+    }
     await pool.query('insert into auth.email_thread_ignores (thread_id, created_by) values ($1, $2) on conflict do nothing', [req.params.threadId, p.actor]);
-    return { thread_id: req.params.threadId, ignored: true };
+    return { thread_id: req.params.threadId, ignored: true, archived };
   });
   app.delete<{ Params: { threadId: string } }>('/v1/emails/threads/:threadId/ignore', async (req) => {
     const p = req.principal!;
