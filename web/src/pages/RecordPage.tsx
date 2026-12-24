@@ -3658,6 +3658,22 @@ function PlainEmailText({ text, editable, onEdit }: { text: string; editable: bo
 const CALL_TONES: Record<string, Tone> = { in_progress: 'info', missed: 'failed', voicemail: 'info', no_answer: 'off', busy: 'off', failed: 'failed' };
 const CALL_WORDS: Record<string, string> = { in_progress: 'In progress', missed: 'Missed', voicemail: 'Voicemail', no_answer: 'No answer', busy: 'Busy', failed: 'Failed' };
 
+// Fields of an opened call that are changed right there
+const CALL_CHOICES = new Set(['call_outcome', 'status']);
+
+// A field of an opened activity as a dropdown that looks like its value
+function ChoiceField({ property, value, onSave }: { property: Property; value: string; onSave: (v: string) => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  // In progress is for the CRM to say
+  const options = (property.dropdown_options ?? []).filter((o) => o.api_value === value || (o.record_status === 'active' && o.api_value !== 'in_progress'))
+    .sort((a, b) => a.display_order - b.display_order).map((o) => ({ value: o.api_value, label: o.label }));
+  return (
+    <Select className="activity-choice" value={value} options={options} disabled={busy} aria-label={property.label} title={`Change ${property.label.toLowerCase()}`}
+      face={value ? displayValue(property, [value]) : <EmptyValue />}
+      onChange={(v) => { setBusy(true); void onSave(v).finally(() => setBusy(false)); }} />
+  );
+}
+
 // An activity opened in place in the stream: the whole body, its fields and
 // what it is associated with.
 function ActivityExpanded({ object, id, initial, page, onPageAssociationChanged, onCommentCount, highlightComment, restricted = false, card }: {
@@ -3726,12 +3742,27 @@ function ActivityExpanded({ object, id, initial, page, onPageAssociationChanged,
     await onPageAssociationChanged();
   }
 
+  async function saveChoice(name: string, value: string) {
+    setError(null);
+    try {
+      const r = await api<CrmRecord>('PATCH', `/v1/objects/${object}/${id}`, { properties: { [name]: value } });
+      setRecord((old) => ({ ...old, ...r, properties: { ...old.properties, ...r.properties } }));
+      // the row's own copy of the outcome
+      await onPageAssociationChanged();
+    } catch (err) {
+      setError((err as Error).message);
+    }
+  }
+  // not while the call goes on: how it ends is written over it
+  const choosable = (f: Property) => object === 'calls' && CALL_CHOICES.has(f.api_name) && canEdit && isEditable(f) && firstOf(p.call_outcome) !== 'in_progress';
+
   const fieldList = fields.length > 0 && (
     <dl className="activity-fields">
       {fields.filter((f) => !(HIDE_WHEN_EMPTY.has(f.api_name) && empty(p[f.api_name])) && !(boxed && empty(p[f.api_name]))).map((f) => (
         <div key={f.api_name}>
           <dt>{f.label}</dt>
-          <dd>{empty(p[f.api_name]) ? <EmptyValue />
+          <dd>{choosable(f) ? <ChoiceField property={f} value={String(firstOf(p[f.api_name]) ?? '')} onSave={(v) => saveChoice(f.api_name, v)} />
+            : empty(p[f.api_name]) ? <EmptyValue />
             : f.api_name === 'routed_booking_page_id' && typeof p[f.api_name] === 'string' ? <BookingPageLink id={p[f.api_name] as string} />
             : isNumberText(object, f.api_name) ? displayPhone(String(p[f.api_name]))
             : displayValue(f, p[f.api_name])}</dd>

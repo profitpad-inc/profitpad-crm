@@ -25,8 +25,11 @@ export function reachedVoicemail(us: Said[], them: Said[]): boolean {
   return GREETING.some((re) => re.test(plain(them))) || MESSAGE.test(plain(us));
 }
 
-// Marks the call. Only one that counts as answered, never a call in.
+// Marks the call. Only one that counts as answered, never a call in, and never
+// over an outcome someone picked themself.
 export async function markVoicemail(c: Db, callId: string): Promise<void> {
   await c.query(
-    `update crm.pc_0030 set call_outcome = '{voicemail}' where pc_0030_id = $1 and direction[1] = 'outbound' and call_outcome[1] in ('answered', 'in_progress')`, [callId]);
+    `update crm.pc_0030 set call_outcome = '{voicemail}' where pc_0030_id = $1 and direction[1] = 'outbound' and call_outcome[1] in ('answered', 'in_progress')
+       and not exists (select 1 from meta.record_history h where h.object_type_id = 'pc_0030' and h.record_id = $1 and h.property = 'call_outcome'
+         and h.old_value is not null and h.changed_by not like 'system:%')`, [callId]);
 }

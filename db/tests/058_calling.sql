@@ -11,8 +11,12 @@ declare
   v_ok boolean;
 begin
   if (select count(*) from meta.pc_0002 where object_type_id = 'pc_0030' and read_only
-      and api_name in ('call_outcome', 'from_number', 'to_number', 'twilio_sid', 'recording_sid')) <> 5 then
+      and api_name in ('from_number', 'to_number', 'twilio_sid', 'recording_sid')) <> 4 then
     raise exception 'the call properties are missing or editable';
+  end if;
+  -- people correct it (0226)
+  if not exists (select 1 from meta.pc_0002 where object_type_id = 'pc_0030' and api_name = 'call_outcome' and not read_only) then
+    raise exception 'the outcome cannot be changed';
   end if;
   if (select count(*) from auth.call_settings where not enabled and not recording and incoming ->> 'type' = 'owner') <> 1 then
     raise exception 'calling or recording starts on, or the settings row is missing';
