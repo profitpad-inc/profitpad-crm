@@ -39,7 +39,7 @@ Newest release: v0.3.51. Highest migration in the repo: 0225.
 
 | CRM | Address | Runs |
 |---|---|---|
-| Live | crm.profitpad.com | 21245b8, from main |
+| Live | crm.profitpad.com | 9aeca1d, from main |
 | Sandbox | sandbox.profitpad.com | v0.3.51. Wiped every Sunday 00:00 UTC |
 | Defense | crm.defense.profitpad.com | v0.3.49 |
 | Health | crm.health.profitpad.com (Strict mode) | v0.3.7 of 2026-12-01 is the last deploy in the log; not checked on the server |
@@ -48,12 +48,10 @@ On live only, not released (the sandbox, defense and health get it with the next
 - Survey links in texts, and signing reminders by email and text (migration 0220). No flow on live has reminders on yet
 - Activities have no Activity tab and are not associated with each other (migration 0221, destructive: ask and back up before deploying it anywhere else)
 - Call transcripts on by default, with the speech model downloading by itself when the CRM is idle (migration 0222; the download not checked on the server), Logged via and Recording URL on phone calls (migration 0223), a Call button on the Calls tab, and transcripts on the sample data's phone calls
+- The call box opens before a call and its Call button dials, opened/clicked on the Emails tab's rows, and AI summaries of calls (migration 0224, off until turned on in Settings > Calling)
+- "Reply STOP to opt out." on the first text to a number, and replies that ask to stop in other words pause automated texts to that contact until someone decides (migration 0225)
 
-None of it was tried in a browser, with a real mailbox or with Twilio.
-
-Also on main since 21245b8, not released: the call box opens before a call and its Call button dials, opened/clicked on the Emails tab's rows, small wording and style fixes, and AI summaries of calls (migration 0224, off until turned on in Settings > Calling). Tried in a browser on a local copy with a stand-in for Twilio and for the AI; no real call and no real summary yet.
-
-Same for: "Reply STOP to opt out." on the first text to a number, and marking replies that ask to stop in other words, which pauses automated texts to that contact until someone decides (migration 0225). Tested with a stand-in for Twilio; not tried in a browser or with a real text.
+None of it was tried with a real mailbox, Twilio or a real AI summary. The call box, the Emails tab and the summaries were tried in a browser on a local copy with stand-ins; the rest was not.
 
 ## Running it locally
 
