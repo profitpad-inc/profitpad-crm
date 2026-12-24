@@ -39,7 +39,7 @@ Newest release: v0.3.51. Highest migration in the repo: 0225.
 
 | CRM | Address | Runs |
 |---|---|---|
-| Live | crm.profitpad.com | 7ae838d, from main |
+| Live | crm.profitpad.com | a6464b4, from main |
 | Sandbox | sandbox.profitpad.com | v0.3.51. Wiped every Sunday 00:00 UTC |
 | Defense | crm.defense.profitpad.com | v0.3.49 |
 | Health | crm.health.profitpad.com (Strict mode) | v0.3.7 of 2026-12-01 is the last deploy in the log; not checked on the server |
