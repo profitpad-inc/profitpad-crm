@@ -35,16 +35,16 @@ ProfitPad CRM (working name): an object-based, AI-customizable CRM in the spirit
 
 ## Where we're at (2026-12-24)
 
-Newest release: v0.3.51. Highest migration in the repo: 0226.
+Newest release: v0.3.52. Highest migration in the repo: 0226.
 
 | CRM | Address | Runs |
 |---|---|---|
-| Live | crm.profitpad.com | a6464b4, from main |
-| Sandbox | sandbox.profitpad.com | v0.3.51. Wiped every Sunday 00:00 UTC |
-| Defense | crm.defense.profitpad.com | v0.3.49 |
+| Live | crm.profitpad.com | v0.3.52 |
+| Sandbox | sandbox.profitpad.com | v0.3.52. Wiped every Sunday 00:00 UTC |
+| Defense | crm.defense.profitpad.com | v0.3.52 |
 | Health | crm.health.profitpad.com (Strict mode) | v0.3.7 of 2026-12-01 is the last deploy in the log; not checked on the server |
 
-On live only, not released (the sandbox, defense and health get it with the next release):
+New in v0.3.52 (health does not have it yet):
 - Survey links in texts, and signing reminders by email and text (migration 0220). No flow on live has reminders on yet
 - Activities have no Activity tab and are not associated with each other (migration 0221, destructive: ask and back up before deploying it anywhere else)
 - Call transcripts on by default, with the speech model downloading by itself when the CRM is idle (migration 0222; the download not checked on the server), Logged via and Recording URL on phone calls (migration 0223), a Call button on the Calls tab, and transcripts on the sample data's phone calls
@@ -76,7 +76,7 @@ Safe playground: `.claude/launch.json` has `api-local-copy` (:3001, on the local
 - Recent phone, text and email UI changes marked "not tried in a browser" in `docs/history.md`
 
 **Open**
-- ProfitPad CRM v4 landing page (`profitpad-crm-v4`, cloned from the v3 draft) has the new pricing in its draft: Managed at $100 a month plus listed "hidden fees", Self-hosted, Custom. Not published, not looked at in a browser. Managed is a blank CRM installed on the server; processes, views and data moves are Custom only (the user, 2026-12-24). Open: what support $100 includes, whether the first month is free, Twilio's campaign fee
+- ProfitPad CRM v4 landing page (`profitpad-crm-v4`, cloned from the v3 draft) has the new pricing in its draft: Managed at $100 a month plus listed "hidden fees", Self-hosted, Custom. Not published, not looked at in a browser. Managed is a blank CRM installed on the server; processes, views and data moves are Custom only (the user, 2026-12-24). Managed support: hosting problems fixed and questions answered by email, no response time promised. Open: whether we back up Managed clients, whether the first month is free, whether Twilio charges a monthly campaign fee, and "the only part we charge for" in "Why it's free"
 - Main CRM: what lived in the old database before the 2026-11-08 reinstall (users, theme, embed domains, calendars, n8n keys); not checked which were set up again
 - Defense package: "Still to do" in DEFENSE_HANDOFF.md
 - What the sandbox's knowledge base starts with
