@@ -22,7 +22,7 @@ export const VENDORS = {
   google_workspace: { name: 'Google Workspace', usedFor: 'Gmail mailboxes, Google Calendar, Meet recordings' },
   microsoft_365: { name: 'Microsoft 365', usedFor: 'Outlook mailboxes, Outlook Calendar, Teams recordings' },
   zoom: { name: 'Zoom', usedFor: 'Zoom meetings and recordings' },
-  anthropic: { name: 'Anthropic', usedFor: 'Card scanner with Claude, ai() in automations' },
+  anthropic: { name: 'Anthropic', usedFor: 'Card scanner with Claude, ai() in automations, call summaries' },
   google_maps: { name: 'Google Maps Platform', usedFor: 'Address autocomplete' },
   stripe: { name: 'Stripe', usedFor: 'Payments on quotes and forms' },
   twilio: { name: 'Twilio', usedFor: 'Text messages and phone calls with contacts' }

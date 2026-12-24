@@ -2,21 +2,67 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { Grid3x3, Mic, MicOff, Phone, PhoneIncoming, PhoneOff, X } from 'lucide-react';
 import { api } from '../lib/api';
-import { useCalling, type ActiveCall } from '../lib/calling';
+import { useCalling, type ActiveCall, type Dial } from '../lib/calling';
 import { displayPhone } from '../lib/phone-display';
 import { useNumberCheck } from '../lib/number-check';
 import { clock } from './VoiceNote';
 import './call-dock.css';
 
 // The card in the corner for the call going on (lib/calling.tsx): answer,
-// mute, keypad, hang up, and notes that are saved on the call. Also the box to
-// type a number into.
+// mute, keypad, hang up, and notes that are saved on the call. Before a call it
+// shows who is about to be called, with the Call button that dials. Also the
+// box to type a number into.
 
 const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'];
 
 export function CallDock() {
-  const { call } = useCalling()!;
-  return call ? <CallCard key={call.id} call={call} /> : <Dialer />;
+  const { call, ready } = useCalling()!;
+  if (!call && !ready) return <Dialer />;
+  // one shows at a time; the other stays, hidden, so notes typed in it are kept
+  const calling = !!call && (call.state !== 'ended' || !ready);
+  return (
+    <>
+      {call && <div key={call.id} hidden={!calling}><CallCard call={call} /></div>}
+      {ready && <div key={`ready-${ready.to}-${ready.id ?? ready.contact_id ?? ''}`} hidden={calling}><ReadyCard to={ready} /></div>}
+    </>
+  );
+}
+
+// Before the call: nothing rings until Call is pressed
+function ReadyCard({ to }: { to: Dial }) {
+  const c = useCalling()!;
+  const [notes, setNotes] = useState('');
+  const [name, setName] = useState(to.name ?? null);
+  const go = useRef<HTMLButtonElement>(null);
+  useEffect(() => go.current?.focus(), []);
+  // a number clicked on a contact or company: whose it is
+  useEffect(() => {
+    if (to.name || !to.id || (to.object !== 'contacts' && to.object !== 'companies')) return;
+    let live = true;
+    api<{ properties: { name?: unknown } }>('GET', `/v1/objects/${to.object}/${to.id}?properties=name`)
+      .then((r) => { if (live && typeof r.properties.name === 'string') setName(r.properties.name); })
+      .catch(() => undefined);
+    return () => { live = false; };
+  }, [to]);
+  const number = to.hidden ? 'Hidden number' : displayPhone(to.to);
+  const title = name || number;
+  return (
+    <section className="call-dock" role="dialog" aria-label={`Call ${title}`} onKeyDown={(e) => { if (e.key === 'Escape' && !c.dialing) c.cancel(); }}>
+      <header>
+        <span className="call-dock-icon"><Phone size={16} aria-hidden /></span>
+        <div className="call-dock-who">
+          <strong>{title}</strong>
+          {title !== number && <span>{number}</span>}
+        </div>
+        <button type="button" className="call-dock-x" disabled={c.dialing} onClick={c.cancel} aria-label="Close without calling" title="Close"><X size={16} /></button>
+      </header>
+      <p className="call-dock-status" role="status">{c.dialing ? 'Connecting…' : 'Ready to call'}{c.me?.recording ? ' · Will be recorded' : ''}</p>
+      <textarea rows={3} value={notes} placeholder="Call notes…" aria-label="Call notes" onChange={(e) => setNotes(e.target.value)} />
+      <div className="call-dock-actions">
+        <button ref={go} type="button" className="btn call-answer" disabled={c.dialing} onClick={() => void c.place({ ...to, name }, notes)}><Phone size={15} aria-hidden /> Call</button>
+      </div>
+    </section>
+  );
 }
 
 const STATES: Record<ActiveCall['state'], string> = { ringing_you: 'Incoming call', connecting: 'Connecting…', ringing: 'Ringing…', live: 'On the call', ended: 'Call ended' };
@@ -26,7 +72,7 @@ function CallCard({ call }: { call: ActiveCall }) {
   const [keys, setKeys] = useState(false);
   const [pressed, setPressed] = useState('');
   const [seconds, setSeconds] = useState(0);
-  const [notes, setNotes] = useState('');
+  const [notes, setNotes] = useState(call.notes ?? '');
   const saved = useRef('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -62,6 +108,11 @@ function CallCard({ call }: { call: ActiveCall }) {
       setBusy(false);
     }
   }
+  // once the call is over, saving closes the box too
+  const submit = () => {
+    if (!dirty || busy) return;
+    void save().then((ok) => { if (ok && ended) c.close(); });
+  };
 
   return (
     <section className={`call-dock ${call.state}`} role={call.state === 'ringing_you' ? 'alertdialog' : 'region'} aria-label={call.state === 'ringing_you' ? `Incoming call from ${title}` : `Call with ${title}`}>
@@ -100,16 +151,17 @@ function CallCard({ call }: { call: ActiveCall }) {
               {KEYS.map((k) => <button key={k} type="button" onClick={() => { c.press(k); setPressed((p) => (p + k).slice(-20)); }}>{k}</button>)}
             </div>
           )}
-          <textarea rows={3} value={notes} placeholder="Call notes…" aria-label="Call notes" onChange={(e) => setNotes(e.target.value)} />
+          <textarea rows={3} value={notes} placeholder="Call notes…" aria-label="Call notes" onChange={(e) => setNotes(e.target.value)}
+            onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); } }} />
           {error && <p className="error" role="alert">{error}</p>}
           <div className="call-dock-foot">
             <Link to={`/objects/calls/${call.id}`}>Open the call</Link>
             {ended ? (
               <span>
                 {dirty && <button type="button" className="btn small" disabled={busy} onClick={c.close}>Discard</button>}
-                <button type="button" className="btn small primary" disabled={!dirty || busy} onClick={() => void save().then((ok) => { if (ok) c.close(); })}>{busy ? 'Saving…' : 'Save notes'}</button>
+                <button type="button" className="btn small primary" disabled={!dirty || busy} onClick={submit}>{busy ? 'Saving…' : 'Save notes'}</button>
               </span>
-            ) : <button type="button" className="btn small" disabled={!dirty || busy} onClick={() => void save()}>{busy ? 'Saving…' : 'Save notes'}</button>}
+            ) : <button type="button" className="btn small" disabled={!dirty || busy} onClick={submit}>{busy ? 'Saving…' : 'Save notes'}</button>}
           </div>
         </>
       )}
@@ -123,7 +175,7 @@ function Dialer() {
   const check = useNumberCheck(number, '');
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (check.display && !c.dialing) void c.start({ to: check.display });
+    if (check.display && !c.dialing) void c.place({ to: check.display });
   };
   return (
     <section className="call-dock" role="dialog" aria-label="Call a number" onKeyDown={(e) => { if (e.key === 'Escape') c.setDialer(false); }}>

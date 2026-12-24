@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { contactNumbers, convertedType, inboundMedia, mediaOf, movesOn, optOutWord, pastText, statusFor } from './send.js';
+import { asksToStop, saysHowToStop, withStopLine } from './opt-out.js';
 import { textMediaType } from '../files.js';
 import { byteRange } from './routes.js';
 import { northAmerican } from './settings.js';
@@ -44,6 +45,22 @@ test('STOP and START words, and Twilio\'s own marking', () => {
   assert.equal(optOutWord({ Body: 'Yes' }), null);
   assert.equal(optOutWord({ Body: 'Start' }), 'start');
   assert.equal(optOutWord({ Body: 'arret', OptOutType: 'STOP' }), 'stop');
+});
+
+test('replies that ask for no more texts in their own words', () => {
+  for (const t of ['Please stop texting me', 'stop.', 'Wrong person. Stop!', 'Stop sending me these', 'stop all messages', 'Don\u2019t text me again', 'do not contact this number',
+    'I no longer wish to receive these texts', 'I don\'t want any more messages', 'No more texts please', 'take me off your list', 'Remove me', 'please remove my number from your system',
+    'unsubscribe me please', 'I want to opt out', 'Leave me alone']) assert.equal(asksToStop(t), true, t);
+  for (const t of ['Please stop by at 5', 'Can you stop at the store?', 'Is there a bus stop nearby', 'I don\'t want the blue one', 'Don\'t forget to text me the address', 'Remove the old unit',
+    'Can you take me off hold', 'No more snow!', 'I got your message', 'Text me when you are here', '']) assert.equal(asksToStop(t), false, t);
+});
+
+test('how to opt out is added once, on a line of its own', () => {
+  assert.equal(withStopLine('Hi Ana'), 'Hi Ana\nReply STOP to opt out.');
+  assert.equal(withStopLine(''), 'Reply STOP to opt out.', 'a picture without words');
+  assert.equal(saysHowToStop(withStopLine('Hi')), true, 'one sent again does not get it twice');
+  assert.equal(saysHowToStop('Text "STOP" to end'), true);
+  assert.equal(saysHowToStop('Please stop by at 5'), false);
 });
 
 test('pictures are kept, and only ever fetched from Twilio', () => {

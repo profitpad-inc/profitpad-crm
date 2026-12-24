@@ -17,7 +17,7 @@ export function EmailTracking({ p }: { p: Record<string, unknown> }) {
     if (stream !== 'one_to_one' && first(p.logged_via) !== 'composer') return null;
     if (p.first_opened_at) pills.push(['info', Number(p.open_count) > 1 ? `Opened ${Number(p.open_count)}×` : 'Opened']);
     if (p.first_clicked_at) pills.push(['info', Number(p.click_count) > 1 ? `Clicked ${Number(p.click_count)}×` : 'Clicked']);
-    return pills.length ? <div className="email-track">{pills.map(([tone, label]) => <StatusPill key={label} tone={tone}>{label}</StatusPill>)}</div> : null;
+    return pills.length ? <span className="email-track">{pills.map(([tone, label]) => <StatusPill key={label} tone={tone}>{label}</StatusPill>)}</span> : null;
   }
   const status = first(p.status);
   if (status === 'queued') pills.push(['pending', 'Sending']);
@@ -30,8 +30,8 @@ export function EmailTracking({ p }: { p: Record<string, unknown> }) {
   if (p.replied_at) pills.push(['on', 'Replied']);
   if (!pills.length) return null;
   return (
-    <div className="email-track">
+    <span className="email-track">
       {pills.map(([tone, label]) => <StatusPill key={label} tone={tone}>{label}</StatusPill>)}
-    </div>
+    </span>
   );
 }

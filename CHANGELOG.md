@@ -11,9 +11,17 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 - Calls, emails, texts, notes, tasks, signing requests and form submissions no longer have an Activity tab on their own pages, and are no longer associated with each other; associations between them made before are removed. A booked meeting and its form answers both stay on the contact and the booking page
 - Email link on a signing request's page opens the email again
 - The Calls tab has a Call button beside Log call, on records with a phone number
+- Clicking a phone number, its call icon or a Call button opens the call box first, with room for notes; nothing rings until you press Call in it
+- Cmd+Enter (Ctrl+Enter on Windows) in the call box saves the notes
+- The Open button on an opened activity is just an arrow, on computers too
+- AI summaries of phone calls and voicemails: a sentence or two on what was said and who agreed to do what, on the call and in the contact's activity. Off until an admin turns it on in Settings > Calling; it uses the CRM's own Anthropic or Gemini key and counts toward the monthly AI cap. Earlier calls with a transcript get a Summarize button
+- Colored options in the Changes list no longer have a grey box around them
+- The Emails tab shows Opened and Clicked at the bottom right of each email, and on threads for the last email sent, also after someone answered
 - Call transcripts are on by default, also in CRMs that have calling already; turn them off in Settings > Calling. They still need Record calls on, or a voicemail. The speech model (490 MB) downloads by itself when nobody is using the CRM
 - Phone calls made or taken in the CRM say "CRM phone call" in Logged via, and their Recording URL opens the recording in the CRM, also on calls already made
 - The sample data's phone calls have transcripts
+- The first text to a phone number ends with "Reply STOP to opt out.", unless the text already says it
+- A reply that asks to stop without being the word STOP, like "please stop texting me", marks the contact ("May want texts to stop"), and the SMS tab asks whether to opt them out or keep texting. Until someone answers, texts from automations, reminders and scheduled texts to them are paused
 
 ## v0.3.51 (2026-12-23)
 

@@ -23,19 +23,21 @@ interface Group { id: string; name: string; user_ids: string[] }
 interface PhoneMenu { id: string; name: string; greeting: string; options: { digit: string; action: Action }[]; fallback: Action }
 type Hours = Record<string, [string, string]>;
 interface Fields {
-  enabled: boolean; main_number: string | null; ring_seconds: number; recording: boolean; transcripts: boolean; recording_notice: string; voicemail_greeting: string;
+  enabled: boolean; main_number: string | null; ring_seconds: number; recording: boolean; transcripts: boolean; summaries: boolean; recording_notice: string; voicemail_greeting: string;
   groups: Group[]; menus: PhoneMenu[]; main_group: string | null; incoming: Action; hours: Hours | null; time_zone: string; after_hours: Action;
 }
 interface Transcription { available: boolean; model: { state: 'ready' | 'downloading' | 'failed' | 'none'; percent: number; error: string | null }; waiting: number; low_memory: boolean }
 interface State extends Fields {
   transcription: Transcription;
+  // whose key summaries would use; null when there is none
+  summary_ai: 'anthropic' | 'gemini' | null;
   has_account: boolean; set_up: boolean; ready: boolean; text_number: string | null; incoming_url: string;
   numbers: Record<string, string>; number_states: Record<string, 'ok' | 'missing' | 'not_found' | 'no_voice'>;
 }
 interface Draft extends Fields { main_number: string; people: { user_id: string; number: string }[] }
 
 const draftOf = (s: State): Draft => ({
-  enabled: s.enabled, main_number: s.main_number ? displayPhone(s.main_number) : '', ring_seconds: s.ring_seconds, recording: s.recording, transcripts: s.transcripts,
+  enabled: s.enabled, main_number: s.main_number ? displayPhone(s.main_number) : '', ring_seconds: s.ring_seconds, recording: s.recording, transcripts: s.transcripts, summaries: s.summaries,
   recording_notice: s.recording_notice, voicemail_greeting: s.voicemail_greeting, groups: s.groups, menus: s.menus, main_group: s.main_group, incoming: s.incoming,
   hours: s.hours, time_zone: s.time_zone, after_hours: s.after_hours, people: Object.entries(s.numbers).map(([user_id, n]) => ({ user_id, number: displayPhone(n) }))
 });
@@ -266,6 +268,12 @@ export function CallingSettings() {
         <SettingRow label="Transcripts" htmlFor="calling-transcripts" hint="Writes what was said on new recordings and voicemails. Made on this server, so the sound goes to no other company. Needs 2 GB of free memory while it works.">
           <label className="toggle"><input id="calling-transcripts" type="checkbox" role="switch" checked={draft.transcripts} disabled={off || (!draft.transcripts && !state.transcription.available)} onChange={(e) => set({ transcripts: e.target.checked })} /> {draft.transcripts ? 'On' : 'Off'}</label>
           {!state.transcription.available ? <p className="muted small">This server cannot make transcripts yet. Update the CRM first.</p> : !locked && state.transcripts && draft.transcripts && <TranscriptsNow initial={state.transcription} />}
+        </SettingRow>
+        <SettingRow label="AI summaries" htmlFor="calling-summaries" hint="A sentence or two on each new transcript: what the call was about and who agreed to do what. The transcript's text, never the sound, goes to the AI company whose key is in Settings > Connections, and its cost counts toward the monthly cap in Settings > Automations.">
+          <label className="toggle"><input id="calling-summaries" type="checkbox" role="switch" checked={draft.summaries} disabled={off || (!draft.summaries && (!state.summary_ai || !draft.transcripts))} onChange={(e) => set({ summaries: e.target.checked })} /> {draft.summaries ? 'On' : 'Off'}</label>
+          {!state.summary_ai ? <p className="muted small">Add an Anthropic or Gemini key in <Link to="/settings/connections">Settings &gt; Connections</Link> first.</p>
+            : !draft.transcripts ? <p className="muted small">Summaries are made from transcripts, which are off.</p>
+              : <p className="muted small">Uses your {state.summary_ai === 'anthropic' ? 'Anthropic (Claude)' : 'Google Gemini'} key.</p>}
         </SettingRow>
       </SettingsSection>
 

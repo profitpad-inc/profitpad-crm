@@ -120,14 +120,14 @@ function textProblem(t: Turn): string | null {
   return null;
 }
 
-async function textReminder(t: Turn, from: string | null, send: typeof sendText): Promise<string> {
+async function textReminder(t: Turn, from: string | null, by: Principal | null, send: typeof sendText): Promise<string> {
   const problem = textProblem(t);
   if (problem) throw badRequest(problem);
   const link = publicLink(t.public_key);
   if (!link) throw badRequest('This signer has no link.');
   const { business_name: business } = await loadSmsConsentSettings();
   const m = await send({
-    principal: TEXT_PRINCIPAL, contactId: t.contact_id!, body: reminderText(settingsOf(t), link, t.name ?? 'the document', business), ownerId: from, source: 'signing'
+    principal: TEXT_PRINCIPAL, contactId: t.contact_id!, body: reminderText(settingsOf(t), link, t.name ?? 'the document', business), ownerId: from, source: 'signing', automatic: !by || !!by.automation
   });
   if (m.status === 'failed') throw new ApiError(502, m.error ?? 'The text could not be sent.', 'sms_failed');
   return m.id;
@@ -138,7 +138,7 @@ const end = (id: string, status: 'sent' | 'skipped' | 'failed', reason: string |
 
 async function deliver(id: string, t: Turn, channel: Channel, from: string | null, by: Principal | null, send: typeof sendText): Promise<string | null> {
   try {
-    await end(id, 'sent', null, channel === 'email' ? await emailReminder(t, from, by) : await textReminder(t, from, send));
+    await end(id, 'sent', null, channel === 'email' ? await emailReminder(t, from, by) : await textReminder(t, from, by, send));
     return null;
   } catch (err) {
     // refused before it went out (no mailbox, no consent), or an error on the way

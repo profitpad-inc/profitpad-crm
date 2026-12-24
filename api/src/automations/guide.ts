@@ -89,7 +89,7 @@ export default async function run(ctx) {
 - sendEmail({as, to, cc, bcc, subject, html, record: {object, id}}): an email from someone's Gmail or Outlook mailbox, logged on the record. as: "self" (the person running it), "record_owner", or a user id. Needs scope mailbox:send:self|record_owner|any_user|<user id>; anything but self needs a Super Admin to publish. Automations never send through Postmark: to email many contacts, create an email campaign (api.post on email campaigns) and notify an admin to send it.
   - Within one step, the same recipients on the same record get each sendEmail (and notify) once, also when the step or the run is retried within 24 hours: the retry gets the first answer back. So do not put a delay longer than that inside a step after sending; end the step first. A new run, or replaying a run with dry_run false, sends again.
   - When a send breaks off with no clear answer, it is not repeated: it throws, and the run says to check the Sent folder (for notify, the log in Settings > Notification emails). When the provider clearly refuses, nothing went out and sendEmail returns {status: 'failed', error}: check status, and throw to have the step tried again.
-- sendText({contact, body, to}): a text message to one contact from the CRM's Twilio number, saved on the contact's text messages. contact: one contact id (never a list). body: up to 1600 characters. to: one of the contact's phone numbers; leave it out for the usual one. Canada and US numbers only, no attachments. Returns {id, status, from_number, to_number, sent_at}. Needs scopes contacts:read and sms_messages:create.
+- sendText({contact, body, to}): a text message to one contact from the CRM's Twilio number, saved on the contact's text messages. contact: one contact id (never a list). body: up to 1600 characters. to: one of the contact's phone numbers; leave it out for the usual one. Canada and US numbers only, no attachments. Returns {id, status, from_number, to_number, sent_at}. Throws with code sms_opted_out when they opted out, and sms_paused when a reply seems to ask for no more texts and nobody has decided yet: catch both and skip. Needs scopes contacts:read and sms_messages:create.
   - For one contact at a time and transactional messages only: a reminder, a confirmation, an answer. Not for marketing, and never in a loop over a list, a query or search results. Say who is writing.
   - It throws, with the reason in e.message, when the contact opted out of text messages, has no number that can get texts, texting is not set up, or Twilio refused it. Do not work around an opt-out. Refusals are not retried by themselves.
   - Within a run the same words to the same contact go out once, even when the step or the run is retried. So make the body from saved data: not from the current time, and ai() text from an earlier step. When a send breaks off with no answer, it is not repeated and the run says to check the contact. A new run, or replaying a run with dry_run false, sends again.
@@ -259,8 +259,8 @@ export default async function run(ctx) {
     try {
       return await sendText({ contact: visit.contact.id, body: 'Hi' + (name ? ' ' + name : '') + ', this is Acme. A reminder of your appointment on ' + when + '. Reply here if you need to change it.' });
     } catch (e) {
-      // not a failure: they asked not to be texted
-      if (e.code === 'sms_opted_out') return { skipped: e.message };
+      // not a failure: they asked not to be texted, or may have (paused until someone decides)
+      if (e.code === 'sms_opted_out' || e.code === 'sms_paused') return { skipped: e.message };
       throw e;
     }
   });

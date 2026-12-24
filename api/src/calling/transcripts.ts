@@ -13,6 +13,7 @@ import { mediaStream, type TwilioAccount } from '../sms/twilio.js';
 import { vendorAllowed } from '../strict-mode.js';
 import { notify, recordingOf, SYSTEM } from './calls.js';
 import { loadCallSettings } from './settings.js';
+import { queueSummary } from './summaries.js';
 import { audioInfo, downloadNow, engineHere, ensureModel, freeMemoryMb, listen, MEMORY_NEEDED_MB, modelFailedAt, modelHere, modelState, type Said } from './speech.js';
 
 // Transcripts of recorded calls and voicemails (Settings > Calling, on
@@ -107,7 +108,10 @@ async function transcribe(callId: string, account: TwilioAccount): Promise<void>
   }
   await withTx(SYSTEM, async (c) => {
     // not over one written meanwhile, nor for a recording deleted meanwhile
-    if (text) await c.query('update crm.pc_0030 set transcript = $2 where pc_0030_id = $1 and transcript is null and recording_sid = $3', [callId, text, call.sid]);
+    if (text) {
+      const saved = await c.query('update crm.pc_0030 set transcript = $2 where pc_0030_id = $1 and transcript is null and recording_sid = $3', [callId, text, call.sid]);
+      if (saved.rowCount && (await loadCallSettings()).summaries) await queueSummary(c, callId);
+    }
     await notify(c, { call_id: callId, contact_id: call.contact_id });
   });
 }

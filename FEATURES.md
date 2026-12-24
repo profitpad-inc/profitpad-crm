@@ -80,6 +80,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - The Emails tab looks like the Gmail app's inbox: sender avatar (a CRM user's profile photo), sender, subject and one line of text, the time or day, attachment names, the Incoming or Outgoing tag, and a blue dot and bold text until you open an incoming email (each user has their own)
 - Reply, Reply all and Forward from an email's screen: the reply goes out from the address the email came to, stays in the same conversation in Gmail and other mail apps, and always carries the earlier email under it; a forward brings the attachments
 - Comments on an email are shared by its whole thread, in one place under it
+- The Emails tab shows whether a sent email was opened or clicked, and how often, at the bottom right of its row; a thread shows it for the last email sent
 - Clicking an email opens it on its own screen, like the Gmail app: a back button, the subject, and the whole thread oldest to newest with the newest open, the middle of a thread of more than four folded behind a circle with their count, a "to ... ⌄" box with From, To, Cc and Date, and quoted replies hidden behind "•••"
 - Email signatures
 - Email templates
@@ -112,6 +113,8 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Pictures, videos and voice notes contacts text in are saved to the contact's Files
 - Incoming HEIC and WebP pictures show as JPEG, and incoming GIFs keep playing
 - A contact who replies STOP is opted out and can no longer be texted
+- The first text to a number ends with how to opt out
+- A reply that asks to stop in other words marks the contact, and the SMS tab asks whether to opt them out or keep texting; automated and scheduled texts wait for the answer
 - Automations can send transactional texts
 - Survey links in texts: a button in the message box adds the contact's own link to a published NPS or CSAT survey, and `{{ survey.<form>.url }}` is filled in when a text is sent
 - Setup checklist in Settings > Text messages that checks each step, with Twilio too
@@ -120,6 +123,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 
 - Call contacts and companies from their page, or any US or Canada number from the sidebar, through your own Twilio account
 - On computers, a call icon beside phone numbers on records and form answers, and in tables while you point at the number
+- Clicking a number, a call icon or a Call button opens the call box; nothing rings until Call is pressed in it, and notes can be started before the call
 - Talk in the browser (mute, keypad, notes during the call) or on your own phone, each person's choice
 - Incoming calls ring the contact's owner, then a group, in the CRM and on their own phones
 - Phone menus (press 1 for sales), menus inside menus, business hours and an after-hours choice
@@ -127,6 +131,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Voicemail that plays on the call, with an email to the people who missed it
 - Optional call recording, off to begin with, announced to both sides
 - Transcripts of recorded calls and voicemails, on unless turned off, showing who said what, written on your own server with no per-minute cost
+- AI summaries of transcribed calls and voicemails, off to begin with, with your own Anthropic or Gemini key; a Summarize button on earlier calls
 - Every call is logged on the contact with its outcome, length and notes
 
 ## Meetings and calendars

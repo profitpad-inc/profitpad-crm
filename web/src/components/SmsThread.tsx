@@ -45,12 +45,15 @@ interface SmsMessage {
   sender: { id: string; name: string | null } | null;
   media: { index: number; content_type: string; file_id?: string }[];
 }
-interface SmsNumber { value: string; label: string | null; ok: boolean; reason: string | null; shared_with?: { id: string; name: string | null }[] }
+interface SmsNumber { value: string; label: string | null; ok: boolean; reason: string | null; shared_with?: { id: string; name: string | null }[]; first_text?: boolean }
 interface SmsPage {
   results: SmsMessage[]; // oldest first; the first page is the newest messages
   next: string | null;
   numbers: SmsNumber[];
   opted_out: boolean;
+  // a reply seems to ask for no more texts, and whether this person may decide
+  stop_asked: boolean;
+  can_decide: boolean;
   ready: boolean;
   can_send: boolean;
   can_send_pictures: boolean;
@@ -65,6 +68,10 @@ interface Pending { key: number; body: string; pictures: TextPicture[]; to: stri
 const PAGE = 50;
 const MAX_CHARS = 1600;
 const COUNT_FROM = 1400;
+// what the API ends the first text to someone with (api/src/sms/opt-out.ts)
+const STOP_LINE = 'Reply STOP to opt out.';
+const saysHowToStop = (body: string) => /\b(reply|text|send|txt)\W{1,3}STOP\b/i.test(body);
+const withStopLine = (body: string) => (body ? `${body}\n${STOP_LINE}` : STOP_LINE);
 // how far the conversation moves to show the times (px)
 const TIME_PULL = 72;
 // they move a third as far as the fingers; sms-thread.css has the same for trackpads
@@ -868,7 +875,10 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
   const shared = usable.find((n) => n.value === target)?.shared_with ?? [];
 
   const body = text.trim();
-  const tooLong = body.length > MAX_CHARS;
+  // the first text to a number gets a line on how to opt out
+  const addsStop = !!usable.find((n) => n.value === target)?.first_text && !saysHowToStop(body);
+  const maxChars = addsStop ? MAX_CHARS - STOP_LINE.length - 1 : MAX_CHARS;
+  const tooLong = body.length > maxChars;
   const blocked = !page || archived || page.opted_out || !page.ready || !page.can_send || usable.length === 0;
   const ready = !blocked && (!!body || pictures.length > 0) && !preparing && !tooLong && !!target && !scheduling && (later === null || laterOk(later));
   // a voice note on its own takes the place of the message box, as in Messages
@@ -930,6 +940,20 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
     input.current?.focus({ preventScroll: true });
   }
 
+  const [deciding, setDeciding] = useState(false);
+  async function decide(optOut: boolean) {
+    setDeciding(true);
+    try {
+      await api('POST', `${url}/stop-asked`, { opt_out: optOut });
+      setError(null);
+      setReadAgain((n) => n + 1);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setDeciding(false);
+    }
+  }
+
   function onKeyDown(e: KeyboardEvent<HTMLTextAreaElement>) {
     if (e.key !== 'Enter' || e.defaultPrevented || e.nativeEvent.isComposing) return;
     if (e.shiftKey || (touch && !e.metaKey && !e.ctrlKey)) return;
@@ -947,7 +971,7 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
     if (p.error) return true;
     const made = messages.find((m) => m.direction === 'outbound' && !p.known.has(m.id) && m.media.length === inBubble(p.pictures).length
       // a PDF is a link under the words by then
-      && (p.pictures.some((x) => x.kind === 'pdf') ? (m.body ?? '').startsWith(p.body) && (m.body ?? '').includes('/files/') : (m.body ?? '') === p.body));
+      && (p.pictures.some((x) => x.kind === 'pdf') ? (m.body ?? '').startsWith(p.body) && (m.body ?? '').includes('/files/') : (m.body ?? '') === p.body || (m.body ?? '') === withStopLine(p.body)));
     if (made && !sentKeys.current.has(made.id) && ![...sentKeys.current.values()].includes(`pending-${p.key}`)) {
       sentKeys.current.set(made.id, `pending-${p.key}`);
       sentPictures.current.set(made.id, inBubble(p.pictures));
@@ -1078,6 +1102,15 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
           onMouseDown={(e) => e.preventDefault() /* or the box loses focus, and a phone closes its keyboard */} aria-label="Go to the newest texts" title="Newest texts"><ChevronDown size={20} aria-hidden /></button></div>
       )}
       {error && <div className="error sms-note">{error}</div>}
+      {page.stop_asked && !archived && (
+        <div className="sms-note sms-asked" role="note">
+          <span>{first} may have asked to stop getting texts. Automated and scheduled texts are paused.{page.can_decide ? '' : ' Ask someone who can edit this contact to check.'}</span>
+          {page.can_decide && <>
+            <button type="button" className="btn small" disabled={deciding} onClick={() => void decide(true)}>Opt out</button>
+            <button type="button" className="btn small ghost" disabled={deciding} onClick={() => void decide(false)}>Keep texting</button>
+          </>}
+        </div>
+      )}
       {why ? (noNumber ? why : <div className="sms-note" role="note">{why}</div>) : (
         <div className="sms-compose" ref={setCompose}>
           {emojis && !touch && !recording && <EmojiPicker onPick={addEmoji} onClose={closeEmojis} />}
@@ -1094,6 +1127,7 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
               {shared.length > 2 ? 'Other contacts have' : <>{shared.map((c, i) => <span key={c.id}>{i > 0 && ' and '}<Link to={`/objects/contacts/${c.id}`}>{c.name ?? 'another contact'}</Link></span>)} {shared.length > 1 ? 'have' : 'has'}</>} this number too, so texts with it show there as well.
             </div>
           )}
+          {addsStop && <div className="sms-shared">Your first text to this number will end with “{STOP_LINE}”</div>}
           {sandbox && <div className="sms-shared">Text your own phone. The sandbox allows a few short texts a day, without links or pictures, and replies don’t show here.</div>}
           {(pictures.length > 0 || preparing > 0) && !voice && (
             <ul className="sms-pictures" aria-label="Attachments to send">
@@ -1180,7 +1214,7 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
           </div>}
           {body.length >= COUNT_FROM && (
             <div id="sms-count" className={`sms-count${tooLong ? ' over' : ''}`}>
-              {body.length.toLocaleString()} of {MAX_CHARS.toLocaleString()} characters{tooLong ? '. Shorten it to send.' : ''}
+              {body.length.toLocaleString()} of {maxChars.toLocaleString()} characters{tooLong ? '. Shorten it to send.' : ''}
             </div>
           )}
         </div>

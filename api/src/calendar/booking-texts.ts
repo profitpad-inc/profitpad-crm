@@ -149,7 +149,7 @@ export async function sendDueBookingTexts(send: typeof sendText = sendText): Pro
     if (!r.contact_id) { await end(r.id, 'skipped', 'The meeting has no active contact.'); continue; }
     if (!r.agreed) { await end(r.id, 'skipped', 'The contact has not agreed to text messages.'); continue; }
     try {
-      const m = await send({ principal: TEXT_PRINCIPAL, contactId: r.contact_id, body: r.body, to: r.to_number, ownerId: r.owner_id, source: 'booking_page' });
+      const m = await send({ principal: TEXT_PRINCIPAL, contactId: r.contact_id, body: r.body, to: r.to_number, ownerId: r.owner_id, source: 'booking_page', automatic: true });
       if (m.status === 'failed') await end(r.id, 'failed', m.error, m.id);
       else { await end(r.id, 'sent', null, m.id); sent++; }
     } catch (err) {

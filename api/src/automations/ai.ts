@@ -83,10 +83,13 @@ async function aiConnection(named: unknown): Promise<{ provider: AiProvider; key
   return { provider: c.type as AiProvider, key: c.secret, name };
 }
 
-// Spent this calendar month (UTC) across all automations, from run totals.
+// Spent this calendar month (UTC) across all automations, from run totals, and
+// on call summaries.
 export async function monthSpend(): Promise<number> {
   const { rows } = await pool.query(
-    "select coalesce(sum(ai_cost_usd), 0)::float as spent from auth.automation_runs where created_at >= date_trunc('month', now() at time zone 'utc') at time zone 'utc'"
+    `select ((select coalesce(sum(ai_cost_usd), 0) from auth.automation_runs where created_at >= m.start)
+       + (select coalesce(sum(cost_usd), 0) from auth.call_summaries where updated_at >= m.start))::float as spent
+     from (select date_trunc('month', now() at time zone 'utc') at time zone 'utc' as start) m`
   );
   return rows[0].spent;
 }
@@ -96,7 +99,7 @@ async function checkCap(): Promise<void> {
   const cap = rows[0]?.cap;
   if (cap === null || cap === undefined) return;
   const spent = await monthSpend();
-  if (spent >= cap) throw new ApiError(429, `automations reached this month's AI spending cap ($${cap}, Settings > Automations)`, 'ai_cap_reached');
+  if (spent >= cap) throw new ApiError(429, `the CRM reached this month's AI spending cap ($${cap}, Settings > Automations)`, 'ai_cap_reached');
 }
 
 export function estimateCost(model: string, u: Usage): number | null {

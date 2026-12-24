@@ -8,7 +8,7 @@ import { toMp4 } from '../video-convert.js';
 import { gifInfo, loopGif, shrinkGif, toJpeg } from '../image-convert.js';
 import { getObject } from '../registry.js';
 import { requireVendor } from '../strict-mode.js';
-import { contactsToText, contactThread, convertedType, handleInbound, handleStatus, messageMedia, saveHistory, sendText } from './send.js';
+import { contactsToText, contactThread, convertedType, decideStop, handleInbound, handleStatus, messageMedia, saveHistory, sendText } from './send.js';
 import { saveMediaSoon } from './save-media.js';
 import { cancelScheduled, changeScheduled, scheduledFor, scheduleText, sendScheduledNow } from './scheduled.js';
 import { accountOf, connectNumber, INBOUND_PATH, loadSmsSettings, saveSmsSettings, settingsOutWithStatus, smsBaseUrl, STATUS_PATH } from './settings.js';
@@ -19,6 +19,7 @@ import { fetchMedia, signatureOk } from './twilio.js';
 //   the SMS tab          GET/POST /v1/contacts/:id/sms, GET /v1/sms/messages/:id/media/:index
 //   sent later           POST /v1/contacts/:id/sms/scheduled, PATCH/DELETE /v1/sms/scheduled/:id,
 //                        POST /v1/sms/scheduled/:id/send
+//   asked to stop        POST /v1/contacts/:id/sms/stop-asked (opt them out, or keep texting)
 //   on other records     GET /v1/objects/:object/:id/sms-contacts (whose texts to show)
 //   past texts           POST /v1/sms/history (admin keys; saved, never sent)
 //   Settings             GET/PUT /v1/sms/settings, POST /v1/sms/settings/webhook
@@ -115,6 +116,11 @@ export async function smsRoutes(app: FastifyInstance) {
 
   app.post<{ Params: { id: string }; Body: { body?: string; to?: string; files?: string[]; send_at?: string } }>('/v1/contacts/:id/sms/scheduled', { bodyLimit: 32 * 1024 }, async (req) =>
     scheduleText({ principal: req.principal!, contactId: req.params.id, body: req.body?.body ?? '', to: req.body?.to, files: req.body?.files, sendAt: req.body?.send_at }));
+
+  app.post<{ Params: { id: string }; Body: { opt_out?: unknown } }>('/v1/contacts/:id/sms/stop-asked', async (req, reply) => {
+    await decideStop(req.principal!, req.params.id, req.body?.opt_out);
+    return reply.code(204).send();
+  });
 
   app.patch<{ Params: { id: string }; Body: { body?: string; send_at?: string } }>('/v1/sms/scheduled/:id', { bodyLimit: 32 * 1024 }, async (req) =>
     changeScheduled(req.principal!, req.params.id, { body: req.body?.body, sendAt: req.body?.send_at }));

@@ -5,9 +5,9 @@ import { useIsMobile } from '../lib/use-mobile';
 import { displayPhone } from '../lib/phone-display';
 import './call-dock.css';
 
-// The phone to the right of a number on computers: a click calls it from the
-// CRM (lib/calling.tsx). Nothing where calling is not set up, for numbers the
-// CRM cannot call (outside the US and Canada) and for the CRM's own numbers.
+// The phone to the right of a number on computers: a click opens the
+// call box (CallDock.tsx), whose Call button dials. Nothing where calling is
+// not set up, for numbers the CRM cannot call (outside the US and Canada) and for the CRM's own numbers.
 // Phones have none: there the number itself is the link. In tables it shows
 // while the pointer is on the cell (call-dock.css).
 export function CallIcon({ value, object, id, hidden }: {
@@ -29,7 +29,7 @@ export function CallIcon({ value, object, id, hidden }: {
   return (
     <button type="button" className="call-icon" aria-label={label} title={label} disabled={calling.dialing}
       onPointerDown={keep} onMouseDown={keep} onDoubleClick={keep} onKeyDown={keep}
-      onClick={(e) => { e.preventDefault(); e.stopPropagation(); void calling.start({ to, ...(object && id ? { object, id } : {}) }); }}>
+      onClick={(e) => { e.preventDefault(); e.stopPropagation(); calling.start({ to, hidden, ...(object && id ? { object, id } : {}) }); }}>
       <Phone size={13} strokeWidth={2} aria-hidden />
     </button>
   );

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Captions, Trash2 } from 'lucide-react';
+import { Captions, Sparkles, Trash2 } from 'lucide-react';
 import { api, API_BASE } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { confirmDialog } from './confirm';
@@ -8,14 +8,15 @@ import './sms-thread.css';
 import './call-dock.css';
 
 // The recording or voicemail of a call, played from Twilio through the API,
-// and what was said on it
-export function CallRecording({ id, recordingSid, voicemail, canDelete, transcript }: { id: string; recordingSid: unknown; voicemail: boolean; canDelete: boolean; transcript: unknown }) {
+// what was said on it, and what AI made of that
+export function CallRecording({ id, recordingSid, voicemail, canDelete, transcript, summary }: { id: string; recordingSid: unknown; voicemail: boolean; canDelete: boolean; transcript: unknown; summary: unknown }) {
   const { toast } = useApp();
   const [gone, setGone] = useState(false);
   const [broken, setBroken] = useState(false);
   const has = typeof recordingSid === 'string' && !!recordingSid && !gone;
   const text = typeof transcript === 'string' ? transcript : '';
-  if (!has && !text) return null;
+  const about = typeof summary === 'string' ? summary.trim() : '';
+  if (!has && !text && !about) return null;
   const what = voicemail ? 'voicemail' : 'recording';
 
   async function remove() {
@@ -37,7 +38,13 @@ export function CallRecording({ id, recordingSid, voicemail, canDelete, transcri
           {canDelete && <button type="button" className="btn small" onClick={() => void remove()} aria-label={`Delete the ${what}`} title={`Delete the ${what}`}><Trash2 size={14} aria-hidden /></button>}
         </div>
       )}
-      {text ? <Transcript text={text} /> : has && <TranscriptStatus id={id} />}
+      {about ? (
+        <div className="call-summary">
+          <span className="muted small"><Sparkles size={13} aria-hidden /> AI summary</span>
+          <p>{about}</p>
+        </div>
+      ) : text && <MakeStatus id={id} what="summary" />}
+      {text ? <Transcript text={text} /> : has && <MakeStatus id={id} what="transcript" />}
     </div>
   );
 }
@@ -59,7 +66,8 @@ function Transcript({ text }: { text: string }) {
 }
 
 type State = 'none' | 'waiting' | 'working' | 'done' | 'failed';
-function TranscriptStatus({ id }: { id: string }) {
+// How the transcript or the summary is coming along, or a button to start it
+function MakeStatus({ id, what }: { id: string; what: 'transcript' | 'summary' }) {
   const { toast } = useApp();
   const [at, setAt] = useState<{ state: State; can_start: boolean } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -67,16 +75,16 @@ function TranscriptStatus({ id }: { id: string }) {
   // the text itself comes with the record, which reloads when it is written
   useEffect(() => {
     let on = true;
-    const load = () => api<{ state: State; can_start: boolean }>('GET', `/v1/calls/${id}/transcript`).then((r) => { if (on) setAt(r); }).catch(() => undefined);
+    const load = () => api<{ state: State; can_start: boolean }>('GET', `/v1/calls/${id}/${what}`).then((r) => { if (on) setAt(r); }).catch(() => undefined);
     if (!going) void load();
     const every = going ? window.setInterval(load, 5000) : undefined;
     return () => { on = false; window.clearInterval(every); };
-  }, [id, going]);
+  }, [id, what, going]);
 
   async function start() {
     setBusy(true);
     try {
-      await api('POST', `/v1/calls/${id}/transcript`);
+      await api('POST', `/v1/calls/${id}/${what}`);
       setAt((a) => a && { ...a, state: 'waiting' });
     } catch (err) {
       toast((err as Error).message);
@@ -85,13 +93,14 @@ function TranscriptStatus({ id }: { id: string }) {
     }
   }
   if (!at) return null;
-  if (going) return <p className="muted small" role="status">{at.state === 'working' ? 'Writing the transcript…' : 'Waiting to write the transcript…'}</p>;
-  if (at.state === 'done') return <p className="muted small">No speech was found for a transcript.</p>;
-  if (!at.can_start) return at.state === 'failed' ? <p className="muted small">The transcript could not be written.</p> : null;
+  if (going) return <p className="muted small" role="status">{at.state === 'working' ? `Generating ${what}…` : `Waiting to generate ${what}…`}</p>;
+  // a summary that was deleted by hand can be made again
+  if (at.state === 'done' && what === 'transcript') return <p className="muted small">No speech was found for a transcript.</p>;
+  if (!at.can_start) return at.state === 'failed' ? <p className="muted small">The {what} could not be generated.</p> : null;
   return (
     <p className="call-transcribe">
-      {at.state === 'failed' && <span className="muted small">The transcript could not be written.</span>}
-      <button type="button" className="btn small" disabled={busy} onClick={() => void start()}><Captions size={14} aria-hidden /> {at.state === 'failed' ? 'Try again' : 'Transcribe'}</button>
+      {at.state === 'failed' && <span className="muted small">The {what} could not be generated.</span>}
+      <button type="button" className="btn small" disabled={busy} onClick={() => void start()}>{what === 'summary' ? <Sparkles size={14} aria-hidden /> : <Captions size={14} aria-hidden />} {at.state === 'failed' ? 'Try again' : what === 'summary' ? 'Summarize' : 'Transcribe'}</button>
     </p>
   );
 }

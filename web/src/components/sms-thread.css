@@ -176,6 +176,7 @@
 .sms-retry:hover { text-decoration: underline; }
 
 .sms-note { margin: 0; padding: 12px 16px; border-top: 1px solid var(--hairline); font-size: 13px; color: var(--muted-text); text-align: center; }
+.sms-thread .sms-scroll ~ .sms-asked { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 8px; color: var(--text); background: color-mix(in srgb, var(--warn) 12%, var(--page-background)); }
 .sms-add-number { padding: 12px 16px 14px; border-top: 1px solid var(--hairline); text-align: center; }
 .sms-add-number p { margin: 0 0 8px; font-size: 13px; color: var(--muted-text); }
 /* one box around the country, number, label and Save, like the Phone property

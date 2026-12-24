@@ -1014,6 +1014,8 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
 .view-record-tabs.narrow .mail-row { gap: 12px; padding: 10px 12px 10px 10px; }
 .view-record-tabs.narrow .mail-row-side .email-direction { display: none; }
 .view-record-tabs.narrow .mail-row-tag { display: inline-flex; flex: none; }
+.view-record-tabs.narrow .mail-row-line { flex-wrap: wrap; }
+.view-record-tabs.narrow .mail-row-line .email-track { flex: 1 0 100%; flex-wrap: wrap; justify-content: flex-end; margin: 4px 0 0; }
 .view-record-tabs.narrow .email-screen-reply button.wide { flex: 1; padding-inline: 10px; }
 .view-record-tabs.narrow :is(.email-card-row, .email-card.open) { padding: 12px 12px 12px 10px; }
 .view-record-tabs.narrow .email-composer .ec-row { flex-wrap: wrap; }

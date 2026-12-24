@@ -270,6 +270,7 @@ export async function connectionUsage(name: string): Promise<string[]> {
   }
   const s = await pool.query<{ ai_connection: string | null; export_connection: string | null }>('select ai_connection, export_connection from auth.automation_settings');
   if (s.rows[0]?.ai_connection === name) used.push('the default AI connection (Settings > Automations)');
+  if ((await pool.query('select summaries from auth.call_settings')).rows[0]?.summaries && (await summaryConnection())?.name === name) used.push('call summaries (Settings > Calling)');
   if (s.rows[0]?.export_connection === name) used.push('the history export (Settings > Automations)');
   return used;
 }
@@ -293,6 +294,16 @@ export async function deleteConnection(p: Principal, name: string, req?: Fastify
   const c = await load(name);
   await pool.query('delete from auth.automation_connections where name = $1', [name]);
   await auditEvent(p, 'connection.deleted', { type: 'connection', id: c.id }, { name }, req);
+}
+
+// The key call summaries use (calling/summaries.ts): the default AI connection
+// when it is one they can use, else the first Anthropic, then Gemini one.
+export async function summaryConnection(): Promise<{ name: string; type: 'anthropic' | 'gemini' } | null> {
+  const { rows } = await pool.query(
+    `select c.name, c.type from auth.automation_connections c cross join auth.automation_settings s
+     where c.type in ('anthropic', 'gemini') and c.secret is not null
+     order by (c.name = s.ai_connection) desc nulls last, c.type, c.id limit 1`);
+  return rows[0] ?? null;
 }
 
 // For the runtime: the connection with its secret opened.

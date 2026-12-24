@@ -35,7 +35,7 @@ ProfitPad CRM (working name): an object-based, AI-customizable CRM in the spirit
 
 ## Where we're at (2026-12-24)
 
-Newest release: v0.3.51. Highest migration in the repo: 0223.
+Newest release: v0.3.51. Highest migration in the repo: 0225.
 
 | CRM | Address | Runs |
 |---|---|---|
@@ -50,6 +50,10 @@ On live only, not released (the sandbox, defense and health get it with the next
 - Call transcripts on by default, with the speech model downloading by itself when the CRM is idle (migration 0222; the download not checked on the server), Logged via and Recording URL on phone calls (migration 0223), a Call button on the Calls tab, and transcripts on the sample data's phone calls
 
 None of it was tried in a browser, with a real mailbox or with Twilio.
+
+Also on main since 21245b8, not released: the call box opens before a call and its Call button dials, opened/clicked on the Emails tab's rows, small wording and style fixes, and AI summaries of calls (migration 0224, off until turned on in Settings > Calling). Tried in a browser on a local copy with a stand-in for Twilio and for the AI; no real call and no real summary yet.
+
+Same for: "Reply STOP to opt out." on the first text to a number, and marking replies that ask to stop in other words, which pauses automated texts to that contact until someone decides (migration 0225). Tested with a stand-in for Twilio; not tried in a browser or with a real text.
 
 ## Running it locally
 

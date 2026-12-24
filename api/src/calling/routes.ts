@@ -12,13 +12,14 @@ import {
   deleteRecording, dial, hangUp, liveCall, onBridge, onDone, onEnded, onIncoming, onLeg, onMenu, onNext, onNotice, onOutgoing, onRecording, onScreen, recordingOf
 } from './calls.js';
 import { callSettingsOut, callsReady, connectCalling, loadCallSettings, loadPrefs, saveCallSettings, savePrefs, VOICE_PATH } from './settings.js';
+import { startSummary, summaryState } from './summaries.js';
 import { startTranscript, transcriptsOut, transcriptState } from './transcripts.js';
 import { recordingUrl, response, TOKEN_SECONDS, voiceToken } from './twiml.js';
 
 // Phone calls (docs/calling.md):
 //   the caller's own     GET/PUT /v1/calls/me, POST /v1/calls/token, POST /v1/calls/dial
 //   one call             GET /v1/calls/:id/live, POST /v1/calls/:id/hangup, GET/DELETE /v1/calls/:id/recording,
-//                        GET/POST /v1/calls/:id/transcript (how it is going, start one)
+//                        GET/POST /v1/calls/:id/transcript and /summary (how it is going, start one)
 //   Settings             GET/PUT /v1/calls/settings, POST /v1/calls/settings/connect, GET /v1/calls/settings/transcripts
 //   Twilio's requests    POST /v1/twilio/voice/... (signed, no session)
 
@@ -85,6 +86,13 @@ export async function callingRoutes(app: FastifyInstance) {
 
   app.post<{ Params: { id: string } }>('/v1/calls/:id/transcript', async (req) => {
     await startTranscript(req.principal!, req.params.id);
+    return { state: 'waiting' };
+  });
+
+  app.get<{ Params: { id: string } }>('/v1/calls/:id/summary', async (req) => summaryState(req.principal!, req.params.id));
+
+  app.post<{ Params: { id: string } }>('/v1/calls/:id/summary', async (req) => {
+    await startSummary(req.principal!, req.params.id);
     return { state: 'waiting' };
   });
 

@@ -32,6 +32,9 @@
 }
 .call-recording { display: flex; align-items: center; gap: 8px; margin: 8px 0; }
 .call-recording .voice-note { flex: 1; color: var(--text); }
+.call-summary { margin: 8px 0; }
+.call-summary > span { display: flex; align-items: center; gap: 5px; }
+.call-summary p { margin: 3px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .call-transcript { margin: 8px 0 12px; border: 1px solid var(--border); border-radius: var(--radius); }
 .call-transcript summary { padding: 6px 10px; font-weight: 500; cursor: pointer; }
 .call-transcript > div { max-height: 360px; overflow-y: auto; padding: 0 10px 4px; border-top: 1px solid var(--border); }

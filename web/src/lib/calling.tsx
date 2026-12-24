@@ -11,7 +11,11 @@ import { useApp } from './app-context';
 
 export interface CallPrefs { ring_browser: boolean; ring_phone: boolean; own_phone: string | null; call_with: 'browser' | 'phone'; number: string | null }
 export interface CallsMe { ready: boolean; can_call: boolean; recording: boolean; from: string | null; own_numbers: string[]; prefs: CallPrefs }
-export interface Dial { to: string; name?: string | null; contact_id?: string; object?: string; id?: string }
+export interface Dial {
+  to: string; name?: string | null; contact_id?: string; object?: string; id?: string;
+  // health information: the box before the call does not show the number
+  hidden?: boolean;
+}
 
 export interface ActiveCall {
   id: string;
@@ -26,6 +30,8 @@ export interface ActiveCall {
   since: number | null;
   muted: boolean;
   problem: string | null;
+  // typed before the call, not saved yet
+  notes?: string;
 }
 
 interface Calling {
@@ -36,7 +42,11 @@ interface Calling {
   dialing: boolean;
   dialer: boolean;
   setDialer: (open: boolean) => void;
-  start: (d: Dial) => Promise<void>;
+  // opens the box in the corner for a call; its Call button places it
+  start: (d: Dial) => void;
+  ready: Dial | null;
+  cancel: () => void;
+  place: (d: Dial, notes?: string) => Promise<void>;
   answer: () => void;
   decline: () => void;
   hangUp: () => void;
@@ -69,7 +79,12 @@ export function CallingProvider({ children }: { children: ReactNode }) {
   const [me, setMe] = useState<CallsMe | null>(null);
   const [call, setCall] = useState<ActiveCall | null>(null);
   const [dialing, setDialing] = useState(false);
-  const [dialer, setDialer] = useState(false);
+  const [dialer, showDialer] = useState(false);
+  const [ready, setReady] = useState<Dial | null>(null);
+  const setDialer = useCallback((open: boolean) => {
+    if (open) setReady(null);
+    showDialer(open);
+  }, []);
   const device = useRef<Device | null>(null);
   const line = useRef<Call | null>(null);
   const starting = useRef(false);
@@ -214,12 +229,19 @@ export function CallingProvider({ children }: { children: ReactNode }) {
     return () => window.clearInterval(t);
   }, [id, watching, change]);
 
-  const start = useCallback(async (d: Dial) => {
+  const start = useCallback((d: Dial) => {
+    if (starting.current) return;
+    if (now.current && now.current.state !== 'ended') return toast('Finish the call you are on first.');
+    showDialer(false);
+    setReady(d);
+  }, [toast]);
+
+  const place = useCallback(async (d: Dial, notes?: string) => {
     if (starting.current) return;
     if (now.current && now.current.state !== 'ended') return toast('Finish the call you are on first.');
     starting.current = true;
     setDialing(true);
-    setDialer(false);
+    showDialer(false);
     let callId: string | null = null;
     try {
       // the microphone first, so nobody is rung by someone who cannot talk
@@ -233,8 +255,9 @@ export function CallingProvider({ children }: { children: ReactNode }) {
       callId = r.call_id;
       setCall({
         id: r.call_id, direction: 'outbound', via: r.via, state: 'connecting', number: r.to, contact: r.contact, name: r.contact?.name ?? r.name ?? d.name ?? null,
-        recorded: r.recorded, since: null, muted: false, problem: null
+        recorded: r.recorded, since: null, muted: false, problem: null, notes
       });
+      setReady(null);
       if (r.via === 'browser') follow(await (await connect()).connect({ params: { call_id: r.call_id } }), r.call_id);
     } catch (err) {
       if (callId) {
@@ -260,7 +283,7 @@ export function CallingProvider({ children }: { children: ReactNode }) {
       e.stopPropagation();
       // the record it is on, so the call is saved there too
       const at = /^\/objects\/([^/]+)\/([0-9a-f]{10})$/.exec(window.location.pathname);
-      void start({ to, ...(at ? { object: at[1], id: at[2] } : {}) });
+      start({ to, ...(at ? { object: at[1], id: at[2] } : {}) });
     };
     document.addEventListener('click', onClick, true);
     return () => document.removeEventListener('click', onClick, true);
@@ -286,12 +309,12 @@ export function CallingProvider({ children }: { children: ReactNode }) {
 
   return (
     <Ctx.Provider value={{
-      me, on, call, dialing, dialer, setDialer, start, answer, decline, hangUp, close: () => setCall((c) => (c?.state === 'ended' ? null : c)),
+      me, on, call, dialing, dialer, setDialer, start, ready, cancel: () => setReady(null), place, answer, decline, hangUp, close: () => setCall((c) => (c?.state === 'ended' ? null : c)),
       mute: () => line.current?.mute(!line.current.isMuted()), press: (digit) => line.current?.sendDigits(digit),
       setPrefs: (prefs) => setMe((m) => (m ? { ...m, prefs } : m))
     }}>
       {children}
-      {(call || dialer) && <Suspense fallback={null}><CallDock /></Suspense>}
+      {(call || dialer || ready) && <Suspense fallback={null}><CallDock /></Suspense>}
     </Ctx.Provider>
   );
 }

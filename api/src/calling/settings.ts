@@ -3,6 +3,8 @@ import { pool, withTx } from '../db.js';
 import { ApiError, badRequest } from '../errors.js';
 import type { Principal } from '../auth.js';
 import { checkPhone } from '../phone.js';
+import { requireAiAllowed } from '../automations/ai.js';
+import { summaryConnection } from '../automations/connections.js';
 import { requireNotSandbox, SANDBOX_MODE } from '../sandbox-mode.js';
 import { open, seal, secretBoxReady } from '../secret-box.js';
 import { requireVendor, vendorAllowed } from '../strict-mode.js';
@@ -24,6 +26,8 @@ export interface CallSettings {
   recording: boolean;
   // of recorded calls and voicemails (transcripts.ts)
   transcripts: boolean;
+  // by AI, from the transcripts (summaries.ts)
+  summaries: boolean;
   recording_notice: string;
   voicemail_greeting: string;
   groups: CallGroup[];
@@ -52,7 +56,7 @@ export async function loadCallSettings(): Promise<CallSettings> {
   }
   return {
     enabled: r.enabled === true, main_number: r.main_number ?? null, ring_seconds: r.ring_seconds ?? 20, recording: r.recording === true,
-    transcripts: r.transcripts === true,
+    transcripts: r.transcripts === true, summaries: r.summaries === true,
     recording_notice: r.recording_notice ?? '', voicemail_greeting: r.voicemail_greeting ?? '', groups: r.groups ?? [], menus: r.menus ?? [],
     main_group: r.main_group ?? null, incoming: r.incoming ?? { type: 'owner' }, hours: r.hours ?? null, time_zone: r.time_zone ?? 'America/Toronto',
     after_hours: r.after_hours ?? { type: 'voicemail' }, account,
@@ -194,7 +198,7 @@ export async function saveCallSettings(p: Principal, b: Record<string, unknown>)
   requireNotSandbox('calling');
   const cur = await loadCallSettings();
   const next = { ...cur };
-  const flag = (k: 'enabled' | 'recording' | 'transcripts') => {
+  const flag = (k: 'enabled' | 'recording' | 'transcripts' | 'summaries') => {
     if (b[k] === undefined) return;
     if (typeof b[k] !== 'boolean') throw badRequest(`${k} must be true or false`);
     next[k] = b[k];
@@ -203,6 +207,12 @@ export async function saveCallSettings(p: Principal, b: Record<string, unknown>)
   flag('recording');
   flag('transcripts');
   if (next.transcripts && !cur.transcripts) await checkCanTranscribe();
+  flag('summaries');
+  if (next.summaries && !cur.summaries) {
+    const ai = await summaryConnection();
+    if (!ai) throw badRequest('Call summaries need an Anthropic or Gemini key. Add one in Settings > Connections first.');
+    await requireAiAllowed(ai.type);
+  }
   if (b.main_number !== undefined) {
     const n = b.main_number ? callable(String(b.main_number)) : null;
     if (n && !n.ok) throw badRequest(`The main number: ${n.reason}`);
@@ -247,10 +257,10 @@ export async function saveCallSettings(p: Principal, b: Record<string, unknown>)
   await withTx({ principal: p, source: 'settings' }, async (c) => {
     await c.query(
       `update auth.call_settings set enabled = $1, main_number = $2, ring_seconds = $3, recording = $4, recording_notice = $5, voicemail_greeting = $6,
-         groups = $7, menus = $8, main_group = $9, incoming = $10, hours = $11, time_zone = $12, after_hours = $13, updated_by = $14, transcripts = $15, updated_at = now() where id`,
+         groups = $7, menus = $8, main_group = $9, incoming = $10, hours = $11, time_zone = $12, after_hours = $13, updated_by = $14, transcripts = $15, summaries = $16, updated_at = now() where id`,
       [next.enabled, next.main_number, next.ring_seconds, next.recording, next.recording_notice, next.voicemail_greeting, JSON.stringify(next.groups),
         JSON.stringify(next.menus), next.main_group, JSON.stringify(next.incoming), next.hours ? JSON.stringify(next.hours) : null, next.time_zone,
-        JSON.stringify(next.after_hours), p.actor, next.transcripts]
+        JSON.stringify(next.after_hours), p.actor, next.transcripts, next.summaries]
     );
     if (b.numbers === undefined) return;
     // cleared first, so two people can swap numbers
@@ -286,7 +296,7 @@ export async function callSettingsOut(req: FastifyRequest, s: CallSettings) {
   }
   const { account, key, ...rest } = s;
   return {
-    ...rest, transcription: await transcriptsOut(), has_account: !!account, set_up: !!key, ready: callsReady(s), missing: missingForCalls(s),
+    ...rest, transcription: await transcriptsOut(), summary_ai: (await summaryConnection())?.type ?? null, has_account: !!account, set_up: !!key, ready: callsReady(s), missing: missingForCalls(s),
     text_number: (await loadSmsSettings()).from_number, incoming_url: voiceUrl('incoming', {}, req),
     numbers: Object.fromEntries(rows.map((r) => [r.user_id as string, r.number as string])), number_states: states
   };

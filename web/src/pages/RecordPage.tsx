@@ -140,7 +140,7 @@ const DEFAULT_CARDS_FOR: Record<string, string[]> = {
   orders: [...DEFAULT_CARDS, 'lines']
 };
 const ACTIVITY_PROPS: Record<string, string[]> = {
-  calls: ['name', 'call_type', 'direction', 'status', 'call_outcome', 'started_at', 'duration_seconds', 'from_number', 'to_number', 'body', 'created_at', 'logged_via', 'recording_sid'],
+  calls: ['name', 'call_type', 'direction', 'status', 'call_outcome', 'started_at', 'duration_seconds', 'from_number', 'to_number', 'body', 'ai_summary', 'created_at', 'logged_via', 'recording_sid'],
   emails: ['name', 'subject', 'body', 'direction', 'status', 'from_address', 'to_addresses', 'cc_addresses', 'sent_at', 'scheduled_at', 'created_at',
     'stream', 'delivered_at', 'first_opened_at', 'open_count', 'first_clicked_at', 'click_count', 'replied_at', 'thread_id', 'logged_via'],
   // to suggest as recipients and attachments when writing an email
@@ -727,10 +727,10 @@ export function RecordPage() {
   const headerEmail = subtitle && subtitle === primaryValue(record.properties.email) ? mailtoHref(subtitle) : null;
   const headerPhoneValue = schema.properties.some((p) => p.api_name === 'phone' && p.type === 'phone') ? primaryValue(record.properties.phone) : null;
   const headerPhone = headerPhoneValue ? { text: displayPhone(headerPhoneValue), href: telHref(headerPhoneValue) } : null;
-  const callSound = object === 'calls' && <CallRecording key={record.id} id={record.id} recordingSid={record.properties.recording_sid} voicemail={firstOf(record.properties.call_outcome) === 'voicemail'} canDelete={schema.permissions.delete} transcript={record.properties.transcript} />;
+  const callSound = object === 'calls' && <CallRecording key={record.id} id={record.id} recordingSid={record.properties.recording_sid} voicemail={firstOf(record.properties.call_outcome) === 'voicemail'} canDelete={schema.permissions.delete} transcript={record.properties.transcript} summary={record.properties.ai_summary} />;
   // with calling set up (lib/calling.tsx), its numbers are called from the CRM
   const callable = calling?.on && headerPhone ? phoneValues(record.properties.phone) : [];
-  const callNumber = (to: string) => void calling?.start({ to, name, ...(object === 'contacts' ? { contact_id: record.id } : { object, id: record.id }) } satisfies Dial);
+  const callNumber = (to: string) => calling?.start({ to, name, ...(object === 'contacts' ? { contact_id: record.id } : { object, id: record.id }) } satisfies Dial);
   const associatesWith = objectByName.get(object)?.associates_with ?? [];
   // every object that can hold line items (custom ones too) shows the card
   const lineCard = object !== 'products' && object !== 'lines' && associatesWith.includes('lines') ? ['lines'] : [];
@@ -2623,7 +2623,7 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
       );
     }
     const title = o === 'emails' ? (p.subject as string) || 'Email' : o === 'sms_messages' ? smsTitle(p) : o === 'notes' ? 'Note' : displayName(p, r.id);
-    const body = o === 'emails' ? emailSnippet(p.body) : o === 'sms_messages' ? smsText(p) : plain(p.body);
+    const body = o === 'emails' ? emailSnippet(p.body) : o === 'sms_messages' ? smsText(p) : plain(p.body) || (o === 'calls' ? plain(p.ai_summary) : '');
     const key = `${o}-${r.id}`;
     const open = openedKey === key;
     // an email opens on its own screen, whichever tab it was clicked on
@@ -2632,9 +2632,8 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
       const from = fromOf(r);
       return (
         <EmailRow key={key} id={`activity-${key}`} avatar={from} userId={item.from_user_id} from={from} subject={title} snippet={body}
-          direction={p.direction} at={at} unread={isUnread(item)} attachments={item.attachments} comments={commentCounts[key] ?? 0} onOpen={toggle}>
+          direction={p.direction} at={at} unread={isUnread(item)} attachments={item.attachments} comments={commentCounts[key] ?? 0} tracked={p} onOpen={toggle}>
           {EMAIL_SEND_STATES.includes(String(p.status)) && <EmailSendState emailId={r.id} status={String(p.status)} scheduledAt={p.scheduled_at as string | null} onChanged={changed} />}
-          <EmailTracking p={p} />
         </EmailRow>
       );
     }
@@ -2670,8 +2669,8 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
               <span className="activity-actions push-right">
                 {o === 'emails' && p.logged_via === 'autolog' && (threadSizes.get(threadOf(r)) ?? 0) <= 1 && <ThreadIgnoreButton threadId={threadOf(r)} onArchived={() => void changed()} />}
                 <button className="btn small" onClick={() => copyLink(o, r.id)} aria-label="Copy link" title="Copy link"><Link2 size={14} /><span className="btn-label"> Copy link</span></button>
-                <Link className="btn small" to={`/objects/${o}/${r.id}`} aria-label={`Open ${(objectByName.get(o)?.label_singular ?? o).toLowerCase()}`}>
-                  <span className="btn-label">Open</span> <ArrowRight size={14} />
+                <Link className="btn small" to={`/objects/${o}/${r.id}`} aria-label={`Open ${(objectByName.get(o)?.label_singular ?? o).toLowerCase()}`} title={`Open ${(objectByName.get(o)?.label_singular ?? o).toLowerCase()}`}>
+                  <ArrowRight size={14} />
                 </Link>
               </span>
             ) : (
@@ -2927,9 +2926,11 @@ const mailTime = (iso: string) => {
 // inbox: avatar, then sender, subject and text on a line each, the time and a
 // dot (and bold) while unread, and chips for the attachments. The whole row
 // opens it. children: tags and states under the text.
-function EmailRow({ id, avatar, userId, from, count, subject, snippet, direction, at, unread, attachments = [], comments, onOpen, children }: {
+function EmailRow({ id, avatar, userId, from, count, subject, snippet, direction, at, unread, attachments = [], comments, tracked, onOpen, children }: {
   id: string; avatar: string; userId?: string; from: ReactNode; count?: number; subject: string; snippet: string; direction: unknown; at: string;
   unread: boolean; attachments?: string[]; comments: number; onOpen: () => void; children?: ReactNode;
+  // the sent email whose opens and clicks show at the bottom right
+  tracked?: Record<string, unknown>;
 }) {
   return (
     <div id={id} className={`mail-row${unread ? ' unread' : ''}`} onClick={() => { if (!window.getSelection()?.toString()) onOpen(); }}>
@@ -2955,6 +2956,7 @@ function EmailRow({ id, avatar, userId, from, count, subject, snippet, direction
             )}
             {/* phones: the tag sits here, where Gmail has its star, so the names keep their room */}
             <span className="mail-row-tag"><EmailDirection value={direction} /></span>
+            {tracked && <EmailTracking p={tracked} />}
           </span>
         </button>
         {attachments.length > 0 && (
@@ -3079,6 +3081,8 @@ function EmailThreadRow({ threadId, rows, myId, comments, onOpen, onChanged }: {
     else writers.push({ name, full, unread: !!x.unread });
   }
   const named = writers.length > 3 ? [writers[0]!, null, ...writers.slice(-2)] : writers;
+  // the newest email sent in it, also when an answer came after; not one still waiting to go out
+  const lastSent = rows.find((x) => firstOf(x.record.properties.direction) === 'outbound' && !EMAIL_SEND_STATES.includes(String(firstOf(x.record.properties.status))));
   // the face of the thread: the newest incoming email's sender, else the newest email's
   const face = rows.find((x) => firstOf(x.record.properties.direction) === 'inbound') ?? rows[0]!;
   return (
@@ -3086,11 +3090,10 @@ function EmailThreadRow({ threadId, rows, myId, comments, onOpen, onChanged }: {
       from={writers.length === 1 ? writers[0]!.full : named.map((w, i) => (w === null ? ' .. ' : (
         <Fragment key={i}>{i > 0 && named[i - 1] !== null && ', '}<span className={w.unread ? 'mail-row-new' : undefined}>{w.name}</span></Fragment>
       )))}
-      direction={latest.record.properties.direction} at={latest.at} unread={rows.some((x) => x.unread)} comments={comments} onOpen={onOpen}
+      direction={latest.record.properties.direction} at={latest.at} unread={rows.some((x) => x.unread)} comments={comments} tracked={lastSent?.record.properties} onOpen={onOpen}
       attachments={[...new Set(rows.flatMap((x) => x.attachments ?? []))]}>
       {EMAIL_SEND_STATES.includes(String(latest.record.properties.status)) && <EmailSendState emailId={latest.record.id} status={String(latest.record.properties.status)}
         scheduledAt={latest.record.properties.scheduled_at as string | null} onChanged={onChanged} />}
-      <EmailTracking p={latest.record.properties} />
     </EmailRow>
   );
 }
@@ -3508,7 +3511,7 @@ function EmailSendState({ emailId, status, scheduledAt, onChanged }: { emailId: 
   );
 }
 
-const DETAIL_SKIP = new Set(['name', 'subject', 'body', 'summary', 'submission_values', 'created_at', 'recording_sid']);
+const DETAIL_SKIP = new Set(['name', 'subject', 'body', 'summary', 'ai_summary', 'submission_values', 'created_at', 'recording_sid']);
 // an email card's header already shows these (EmailCard)
 const CARD_HEAD = new Set(['from_address', 'to_addresses', 'cc_addresses', 'sent_at', 'direction', 'thread_id']);
 // fields an activity card leaves out when they are empty (a form without routing)
@@ -3741,7 +3744,7 @@ function ActivityExpanded({ object, id, initial, page, onPageAssociationChanged,
       {ownHead && <EmailPeopleHead record={record} detailsOpen={peopleOpen} onDetails={() => setPeopleOpen((v) => !v)} />}
       {details && <div className="email-card-details" onClick={(e) => e.stopPropagation()}>{details}{fieldList}</div>}
       {error && <div className="error">{error}</div>}
-      {object === 'calls' && <CallRecording id={id} recordingSid={p.recording_sid} voicemail={firstOf(p.call_outcome) === 'voicemail'} canDelete={canDelete} transcript={p.transcript} />}
+      {object === 'calls' && <CallRecording id={id} recordingSid={p.recording_sid} voicemail={firstOf(p.call_outcome) === 'voicemail'} canDelete={canDelete} transcript={p.transcript} summary={p.ai_summary} />}
       {object === 'form_submissions' ? (
         <Answers record={record} />
       ) : editing ? (

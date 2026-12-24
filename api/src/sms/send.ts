@@ -4,11 +4,12 @@ import { ApiError, badRequest } from '../errors.js';
 import { recordFilter, requireObjectPermission, requireScope, type Principal } from '../auth.js';
 import { makeFilePublic, mediaToText, pdfsToText, textMediaLink, withPdfLinks } from '../files.js';
 import { entriesOf } from '../multi-values.js';
-import { assertAccessible, objectForWrite, visibleProperties } from '../records.js';
+import { assertAccessible, canEditRecord, objectForWrite, visibleProperties } from '../records.js';
 import { getObject } from '../registry.js';
 import { requireNotSandboxAutomation, SANDBOX_MODE, sandboxText, sandboxTextRules } from '../sandbox-mode.js';
 import { requireVendor } from '../strict-mode.js';
 import { fillSurveyLinks } from '../survey-links.js';
+import { asksToStop, saysHowToStop, STOP_LINE, withStopLine } from './opt-out.js';
 import { accountOf, loadSmsSettings, missingSettings, northAmerican, smsBaseUrl, smsReady, STATUS_PATH } from './settings.js';
 import { reasonFor, sendMessage, TwilioError } from './twilio.js';
 
@@ -101,8 +102,9 @@ const shortName = (body: string): string => {
   return !t ? 'Text message' : t.length > 60 ? `${t.slice(0, 59).trimEnd()}…` : t;
 };
 
-// shared_with: the other active contacts with this number that the reader may see
-export interface ContactNumber { value: string; label: string | null; ok: boolean; reason: string | null; shared_with?: { id: string; name: string | null }[] }
+// shared_with: the other active contacts with this number that the reader may see.
+// first_text: nothing was texted to it yet, so how to opt out is added (checkText)
+export interface ContactNumber { value: string; label: string | null; ok: boolean; reason: string | null; shared_with?: { id: string; name: string | null }[]; first_text?: boolean }
 export function contactNumbers(phone: unknown): ContactNumber[] {
   const out: ContactNumber[] = [];
   for (const e of entriesOf(phone)) {
@@ -132,8 +134,8 @@ export async function contactRow(p: Principal, id: string) {
   const contacts = await getObject('contacts');
   requireObjectPermission(p, contacts, 'read');
   await assertAccessible(pool, contacts, p, [id]);
-  const { rows } = await pool.query("select phone, coalesce(sms_opt_out[1] = 'true', false) as opted_out, record_status from crm.pc_0010 where pc_0010_id = $1", [id]);
-  return rows[0] as { phone: unknown; opted_out: boolean; record_status: string };
+  const { rows } = await pool.query("select phone, coalesce(sms_opt_out[1] = 'true', false) as opted_out, coalesce(sms_stop_asked[1] = 'true', false) as stop_asked, record_status from crm.pc_0010 where pc_0010_id = $1", [id]);
+  return rows[0] as { phone: unknown; opted_out: boolean; stop_asked: boolean; record_status: string };
 }
 
 // The texts with the numbers of the contacts in `people` (a query or CTE with
@@ -181,12 +183,18 @@ export async function contactThread(p: Principal, contactId: string, opts: { lim
   const last = page[page.length - 1];
   const s = await loadSmsSettings();
   const numbers = contactNumbers(contact.phone);
-  if (!opts.before) await addSharedWith(p, contactId, numbers);
+  if (!opts.before) {
+    await addSharedWith(p, contactId, numbers);
+    await Promise.all(numbers.filter((n) => n.ok).map(async (n) => { n.first_text = await isFirstText(n.value, s.from_number); }));
+  }
   return {
     results: page.map(messageOut).reverse(),
     next: rows.length > limit && last ? Buffer.from(JSON.stringify([last.at, last.id])).toString('base64url') : null,
     numbers,
     opted_out: contact.opted_out,
+    // a reply seems to ask for no more texts; can_decide: may opt them out or say otherwise
+    stop_asked: contact.stop_asked && !contact.opted_out,
+    can_decide: contact.stop_asked && await canEditRecord(pool, await getObject('contacts'), p, contactId),
     ready: smsReady(s),
     can_send: mayCreate(p) && contact.record_status === 'active',
     // new pictures and voice notes are uploaded as files
@@ -296,9 +304,22 @@ export const UNSURE_IF_SENT = 'Twilio did not answer in time, so this text may o
 
 // ---- sending --------------------------------------------------------------------------
 
+// Whether nobody was texted at this number from ours yet. One that failed did
+// not reach them, so it does not count.
+async function isFirstText(to: string, from: string | null): Promise<boolean> {
+  const { rows } = await pool.query(
+    `select 1 from crm.pc_0069 where to_number = $1 and direction[1] = 'outbound' and status[1] <> 'failed'
+       and ($2::text is null or from_number = $2) limit 1`,
+    [to, from]
+  );
+  return !rows[0];
+}
+
 // Everything that can be wrong with a text before it goes out: checked when it
-// is sent, and when it is scheduled (scheduled.ts).
-export async function checkText(input: { principal: Principal; contactId: string; body: string; files?: unknown; to?: string }) {
+// is sent, and when it is scheduled (scheduled.ts). automatic: nobody pressed
+// Send just now, so it waits while the contact may want texts to stop. Always so
+// for an automation, also when its code calls the contact page's own route.
+export async function checkText(input: { principal: Principal; contactId: string; body: string; files?: unknown; to?: string; automatic?: boolean }) {
   const p = input.principal;
   requireScope(p, 'write');
   // also when its code calls the contact page's own route
@@ -314,6 +335,9 @@ export async function checkText(input: { principal: Principal; contactId: string
   const contact = await contactRow(p, input.contactId);
   if (contact.record_status !== 'active') throw badRequest('This contact is archived, so it cannot be texted.');
   if (contact.opted_out) throw new ApiError(409, 'This contact opted out of text messages.', 'sms_opted_out');
+  if (contact.stop_asked && (input.automatic || p.automation)) {
+    throw new ApiError(409, 'This contact may have asked to stop getting texts. Automated texts to them are paused until someone picks Opt out or Keep texting on their SMS tab.', 'sms_paused');
+  }
   // {{ survey.<form>.url }}: this contact's own link, so the length is counted with it
   try {
     body = await fillSurveyLinks(body, input.contactId);
@@ -341,27 +365,35 @@ export async function checkText(input: { principal: Principal; contactId: string
   const pdfs = fileIds.length ? await pdfsToText(p, fileIds) : [];
   if (pdfs.length && !smsBaseUrl().startsWith('https://')) throw new ApiError(503, 'PDFs are sent as a link, which needs a CRM with a public https address.', 'sms_not_configured');
   // the length with links as long as the real ones, which are made when it is sent
-  const length = withPdfLinks(body, pdfs.map((f) => ({ token: 'x'.repeat(22), name: f.name }))).length;
-  if (length > MAX_BODY) throw badRequest(`A text can have at most ${MAX_BODY} characters (this one has ${length} with its links).`);
+  const linked = withPdfLinks(body, pdfs.map((f) => ({ token: 'x'.repeat(22), name: f.name })));
+  if (linked.length > MAX_BODY) throw badRequest(`A text can have at most ${MAX_BODY} characters (this one has ${linked.length} with its links).`);
+  // the first text to someone says how to opt out
+  const addStop = !saysHowToStop(body) && await isFirstText(to, s.from_number);
+  if (addStop && withStopLine(linked).length > MAX_BODY) {
+    throw badRequest(`The first text to someone ends with "${STOP_LINE}", which makes this one ${withStopLine(linked).length} characters. A text can have at most ${MAX_BODY}.`);
+  }
   const media = fileIds.filter((id) => !pdfs.some((f) => f.id === id));
   const attachments = media.length ? await mediaToText(p, media, MAX_MEDIA_BYTES) : [];
   const mediaUrls = attachments.map((x) => textMediaLink(x.id, x.phi)).filter((x): x is string => !!x);
   if (mediaUrls.length !== attachments.length) throw new ApiError(503, 'Attachments cannot be sent: Twilio can only read them from a CRM with a public https address.', 'sms_not_configured');
-  return { body, to, pdfs, attachments, mediaUrls, settings: s, account };
+  return { body, to, pdfs, attachments, mediaUrls, addStop, settings: s, account };
 }
 
 // Texts one contact. The record is saved before Twilio is called, so nothing
 // goes out without a trace; when Twilio refuses, the record says why.
-export async function sendText(input: { principal: Principal; contactId: string; body: string; files?: unknown; to?: string; ownerId?: string | null; source: string }): Promise<SmsMessage> {
+export async function sendText(input: { principal: Principal; contactId: string; body: string; files?: unknown; to?: string; ownerId?: string | null; source: string; automatic?: boolean }): Promise<SmsMessage> {
   const p = input.principal;
-  const { body: typed, to, pdfs, attachments, mediaUrls, settings: s, account } = await checkText(input);
+  const { body: typed, to, pdfs, attachments, mediaUrls, addStop, settings: s, account } = await checkText(input);
 
   // the sandbox puts what it is in front, and refuses what it should not send
   sandboxTextRules({ userId: p.userId, source: input.source, body: typed, files: pdfs.length });
   const links = [];
   for (const f of pdfs) links.push({ token: await makeFilePublic(p, f.id), name: f.name });
-  const body = withPdfLinks(typed, links);
-  const words = sandboxText({ userId: p.userId, source: input.source, to, body, files: attachments.length });
+  const linked = withPdfLinks(typed, links);
+  const body = addStop ? withStopLine(linked) : linked;
+  // the sandbox's own limits are on what was typed, not on the line added here
+  const checked = sandboxText({ userId: p.userId, source: input.source, to, body: linked, files: attachments.length });
+  const words = addStop ? withStopLine(checked) : checked;
   const owner = input.ownerId === undefined ? p.userId : input.ownerId;
   const id = await withTx({ principal: p, source: input.source }, async (c) => {
     const { rows } = await c.query(
@@ -578,10 +610,36 @@ export async function handleInbound(params: Record<string, string>): Promise<boo
     if (contact) await c.query('select meta.associate($1, $2, $3, $4)', [TEXTS, rows[0].id, CONTACTS, contact.id]);
     const word = optOutWord(params);
     if (word && contacts.length) {
-      await c.query(`update crm.pc_0010 set sms_opt_out = $2, sms_opt_out_at = $3${word === 'stop' ? ", sms_opt_in = case when sms_opt_in is null then null else '{false}'::text[] end" : ''} where pc_0010_id = any ($1)`,
+      await c.query(`update crm.pc_0010 set sms_opt_out = $2, sms_opt_out_at = $3${word === 'stop' ? ", sms_opt_in = case when sms_opt_in is null then null else '{false}'::text[] end" : ''},
+          sms_stop_asked = case when sms_stop_asked is null then null else '{false}'::text[] end where pc_0010_id = any ($1)`,
         [contacts.map((x) => x.id), [word === 'stop' ? 'true' : 'false'], word === 'stop' ? new Date() : null]);
+    } else if (contacts.length && asksToStop(body)) {
+      // in their own words: a person decides (decideStop)
+      await c.query("update crm.pc_0010 set sms_stop_asked = '{true}' where pc_0010_id = any ($1) and sms_opt_out[1] is distinct from 'true'", [contacts.map((x) => x.id)]);
     }
     if (contact) await notifyContacts(c, [contact.id], number, 'system:sms');
     return true;
+  });
+}
+
+// What a person decided about a reply that seems to ask for no more texts:
+// opt them out, as STOP does, or keep texting. It counts for every marked
+// contact with the number, since the reply was marked on all of them.
+export async function decideStop(p: Principal, contactId: string, optOut: unknown): Promise<void> {
+  requireScope(p, 'write');
+  if (typeof optOut !== 'boolean') throw badRequest('opt_out must be true or false');
+  const contact = await contactRow(p, contactId);
+  if (!(await canEditRecord(pool, await getObject('contacts'), p, contactId))) throw new ApiError(403, 'You cannot edit this contact.', 'forbidden');
+  if (!contact.stop_asked) throw new ApiError(409, 'Someone already decided this.', 'conflict');
+  const numbers = contactNumbers(contact.phone).filter((n) => n.ok).map((n) => n.value);
+  await withTx({ principal: p, source: 'sms' }, async (c) => {
+    const ids = new Set([contactId]);
+    for (const n of numbers) for (const x of await contactsWithNumber(c, n)) ids.add(x.id);
+    await c.query(
+      `update crm.pc_0010 set sms_stop_asked = '{false}'${optOut ? ", sms_opt_out = '{true}', sms_opt_out_at = now(), sms_opt_in = case when sms_opt_in is null then null else '{false}'::text[] end" : ''}
+       where pc_0010_id = any ($1) and sms_stop_asked[1] = 'true'`,
+      [[...ids]]
+    );
+    await notifyContacts(c, [...ids], null, p.actor);
   });
 }

@@ -178,7 +178,7 @@ export async function sendDueTexts(): Promise<number> {
     try {
       const principal = await senderOf(r.user_id);
       if (!principal) { await end(r, 'failed', 'The person who scheduled this can no longer use the CRM.'); continue; }
-      const m = await sendText({ principal, contactId: r.contact_id, body: r.body, to: r.to_number, files: r.media.map((x) => x.file_id), source: 'sms' });
+      const m = await sendText({ principal, contactId: r.contact_id, body: r.body, to: r.to_number, files: r.media.map((x) => x.file_id), source: 'sms', automatic: true });
       await end(r, 'sent', null, m.id);
       sent++;
     } catch (err) {

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { callable, checkAction, checkGroups, checkHours, checkMenus } from './settings.js';
 import { readSaid } from './speech.js';
+import { summaryPrompt } from './summaries.js';
 import { sidesOf, transcriptOf } from './transcripts.js';
 import { isTwilioMedia } from '../sms/twilio.js';
 import { isOpen, outcomeOf, recordingUrl, response, ring, ringPlan, say, userOfIdentity, voiceToken, wasBridged, type RingTarget } from './twiml.js';
@@ -104,4 +105,12 @@ test('groups, menus and actions are checked before they are saved', () => {
   assert.throws(() => checkMenus([{ ...menu, options: [{ digit: '12', action: { type: 'owner' } }] }], groups), /0 to 9/);
   assert.throws(() => checkAction({ type: 'menu', menu_id: 'gone' }, { groups, menus: new Set() }, 'Incoming calls'), /choose a menu/);
   assert.deepEqual(checkAction({ type: 'number', number: '416-967-1111', extra: 1 }, { groups, menus: new Set() }, 'x'), { type: 'number', number: '+14169671111' });
+});
+
+test('a summary is asked for with names kept apart from what was said', () => {
+  const ask = summaryPrompt({ voicemail: false, direction: 'outbound', transcript: '**Sam** (00:01): Hello', names: ['Jane  Doe', 'Jane Doe', ''] });
+  assert.match(ask, /^A phone call we made\./);
+  assert.match(ask, /Spelling list .*: Jane Doe\n/, 'each name once');
+  assert.match(ask, /<transcript>\n\*\*Sam\*\* \(00:01\): Hello\n<\/transcript>$/);
+  assert.doesNotMatch(summaryPrompt({ voicemail: true, direction: 'inbound', transcript: 'x', names: [] }), /Spelling list/);
 });
