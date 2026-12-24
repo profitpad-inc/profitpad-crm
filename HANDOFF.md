@@ -33,23 +33,23 @@ ProfitPad CRM (working name): an object-based, AI-customizable CRM in the spirit
 - `docs/self-hosting.md` and `SETUP_WITH_AI.md`: installing. Keep both in step with `install.sh` and the Settings pages they name
 - `docs/deploy.md`: diary of ProfitPad's own server. `docs/plans/`: designs not built or partly built
 
-## Where we're at (2026-12-23)
+## Where we're at (2026-12-24)
 
 Newest release: v0.3.51. Highest migration in the repo: 0223.
 
 | CRM | Address | Runs |
 |---|---|---|
-| Live | crm.profitpad.com | b0824c8, from main |
+| Live | crm.profitpad.com | 21245b8, from main |
 | Sandbox | sandbox.profitpad.com | v0.3.51. Wiped every Sunday 00:00 UTC |
 | Defense | crm.defense.profitpad.com | v0.3.49 |
 | Health | crm.health.profitpad.com (Strict mode) | v0.3.7 of 2026-12-01 is the last deploy in the log; not checked on the server |
 
-In v0.3.50 and v0.3.51, on the sandbox only (not on live, defense or health):
-- Prospecting's icon (migration 0219)
-- Long email threads fold like Gmail (`RecordPage.tsx`, `record.css`; not tried in a browser)
-- NPS surveys in the sample data, and the NPS surveys view (`scripts/sample-views/`), which the sample data script adds
+On live only, not released (the sandbox, defense and health get it with the next release):
+- Survey links in texts, and signing reminders by email and text (migration 0220). No flow on live has reminders on yet
+- Activities have no Activity tab and are not associated with each other (migration 0221, destructive: ask and back up before deploying it anywhere else)
+- Call transcripts on by default, with the speech model downloading by itself when the CRM is idle (migration 0222; the download not checked on the server), Logged via and Recording URL on phone calls (migration 0223), a Call button on the Calls tab, and transcripts on the sample data's phone calls
 
-Committed, not deployed: survey links in texts, and signing reminders by email and text (migration 0220), and activities without an Activity tab or associations to each other (migration 0221, destructive: it deletes the associations of those pairs made before; approved by the user 2026-12-24, back up before deploying). Also a Call button on the Calls tab, and call transcripts on by default with the speech model downloading by itself when the CRM is idle (migration 0222; the download not tried on a server), Logged via and Recording URL on phone calls (migration 0223), and transcripts on the sample data's phone calls (the sandbox gets them at its next wipe). Tested against a throwaway database with fake sending; not tried in a browser, with a real mailbox or with Twilio.
+None of it was tried in a browser, with a real mailbox or with Twilio.
 
 ## Running it locally
 
