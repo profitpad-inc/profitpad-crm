@@ -48,7 +48,7 @@ On live only, not released (the sandbox, defense and health get it with the next
 - Survey links in texts, and signing reminders by email and text (migration 0220). No flow on live has reminders on yet
 - Activities have no Activity tab and are not associated with each other (migration 0221, destructive: ask and back up before deploying it anywhere else)
 - Call transcripts on by default, with the speech model downloading by itself when the CRM is idle (migration 0222; the download not checked on the server), Logged via and Recording URL on phone calls (migration 0223), a Call button on the Calls tab, and transcripts on the sample data's phone calls
-- The call box opens before a call and its Call button dials, opened/clicked on the Emails tab's rows, and AI summaries of calls (migration 0224, off until turned on in Settings > Calling)
+- The call box opens before a call and its Call button dials, opened/clicked on the Emails tab's rows, and AI summaries of calls (migration 0224, off until turned on in Settings > Calling; they use the card scanner's Claude key when Settings > Connections has no Anthropic or Gemini key)
 - "Reply STOP to opt out." on the first text to a number, and replies that ask to stop in other words pause automated texts to that contact until someone decides (migration 0225)
 
 None of it was tried with a real mailbox, Twilio or a real AI summary. The call box, the Emails tab and the summaries were tried in a browser on a local copy with stand-ins; the rest was not.
@@ -75,6 +75,7 @@ Safe playground: `.claude/launch.json` has `api-local-copy` (:3001, on the local
 
 **Open**
 - The ProfitPad CRM v3 landing page had an unpublished draft on 2026-12-23
+- ProfitPad CRM v4 landing page (`profitpad-crm-v4`, a draft cloned from the v3 draft on 2026-12-24) is for the new pricing: Self-hosted, Managed at $100 a month plus listed "hidden fees", and Custom. Three layouts are mocked up; the user has not picked one, and v4 still shows v3's $450 pricing
 - Main CRM: what lived in the old database before the 2026-11-08 reinstall (users, theme, embed domains, calendars, n8n keys); not checked which were set up again
 - Defense package: "Still to do" in DEFENSE_HANDOFF.md
 - What the sandbox's knowledge base starts with

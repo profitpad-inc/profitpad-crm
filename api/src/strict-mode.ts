@@ -220,7 +220,8 @@ export async function vendorsInUse(): Promise<Set<Vendor>> {
          union all select 1 from auth.calendar_connections where provider = 'microsoft' and status = 'active'`),
     one('select 1 from auth.meeting_settings where zoom_enabled'),
     one(`select 1 from auth.card_scan_settings where reader = 'claude'
-         union all select 1 from auth.automation_connections where type = 'anthropic'`),
+         union all select 1 from auth.automation_connections where type = 'anthropic'
+         union all select 1 from auth.call_settings, auth.card_scan_settings where summaries and anthropic_key is not null`),
     one('select 1 from auth.address_settings where enabled and google_key is not null'),
     one('select 1 from auth.sms_settings where enabled union all select 1 from auth.call_settings where enabled')
   ]);

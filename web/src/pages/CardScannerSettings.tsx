@@ -71,7 +71,7 @@ export function CardScannerSettings() {
   }
 
   async function removeKey() {
-    if (await confirmDialog('Cards are read with Tesseract until a new key is saved. Remove the Anthropic API key?', { title: 'Remove key', confirmLabel: 'Remove key', danger: true })) put({ anthropic_key: null }, 'API key removed. Cards are read with Tesseract.');
+    if (await confirmDialog('Cards are read with Tesseract until a new key is saved, and AI call summaries stop unless Settings > Connections has a key for them. Remove the Anthropic API key?', { title: 'Remove key', confirmLabel: 'Remove key', danger: true })) put({ anthropic_key: null }, 'API key removed. Cards are read with Tesseract.');
   }
 
   const description = (
@@ -121,9 +121,9 @@ export function CardScannerSettings() {
         )}
       </SettingsSection>
 
-      <SettingsSection title="Claude Haiku 5.5" description="Optional. Cards are read with Anthropic's Claude Haiku 5.5 model, on your own Anthropic account: create a key at console.anthropic.com.">
+      <SettingsSection title="Claude Haiku 5.5" description="Optional. Reads cards, and writes AI call summaries when those are on in Settings > Calling (unless Settings > Connections has an Anthropic or Gemini key, which they use first). Both use Anthropic's Claude Haiku 5.5 model, on your own Anthropic account: create a key at console.anthropic.com.">
         <SettingRow
-          label="Anthropic API key"
+          label="Anthropic API key for card scanning and AI call summaries"
           htmlFor="anthropic-key"
           hint={locked ? SANDBOX_LOCKED : state.has_key ? 'Stored encrypted. It is never shown again, only its last four characters.' : 'Checked with Anthropic before it is saved, then stored encrypted.'}
         >

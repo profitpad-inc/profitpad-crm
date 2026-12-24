@@ -1,6 +1,5 @@
 import { requireObjectPermission, requireScope, type Principal } from '../auth.js';
 import { runAi } from '../automations/ai.js';
-import { summaryConnection } from '../automations/connections.js';
 import { pool, withTx, type Db } from '../db.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
 import { assertAccessible, visibleProperties } from '../records.js';
@@ -8,11 +7,12 @@ import { getObject } from '../registry.js';
 import { SANDBOX_MODE } from '../sandbox-mode.js';
 import { notify, SYSTEM } from './calls.js';
 import { loadCallSettings } from './settings.js';
+import { summaryKey } from './summary-key.js';
 
 // AI summaries of phone calls and voicemails (Settings > Calling, off to begin
 // with; docs/calling.md). A finished transcript is queued in
-// auth.call_summaries; one at a time is sent to the CRM's own Anthropic or
-// Gemini key (automations/ai.ts, so its monthly cap holds) and the answer goes
+// auth.call_summaries; one at a time is sent with the CRM's own Anthropic or
+// Gemini key (summary-key.ts, automations/ai.ts, so its monthly cap holds) and the answer goes
 // on the call's AI summary property. Only the text is sent, never the sound.
 
 const EVERY_MS = 5_000;
@@ -69,13 +69,13 @@ async function summarize(callId: string): Promise<number> {
      from crm.pc_0030 t where t.pc_0030_id = $1 and t.record_status in ('active', 'archived')`, [callId]);
   const call = rows[0];
   if (!call?.transcript || call.ai_summary) return 0;
-  const conn = await summaryConnection();
-  if (!conn) throw badRequest('There is no Anthropic or Gemini key (Settings > Connections).');
+  const ai = await summaryKey();
+  if (!ai) throw badRequest('There is no Anthropic or Gemini key (Settings > Card scanner or Settings > Connections).');
   const r = await runAi({
-    connection: conn.name, model: MODELS[conn.type], system: SYSTEM_PROMPT, schema: SCHEMA, max_tokens: 8000,
+    ...(ai.from === 'connection' ? { connection: ai.name } : {}), model: MODELS[ai.type], system: SYSTEM_PROMPT, schema: SCHEMA, max_tokens: 8000,
     prompt: summaryPrompt({ voicemail: call.voicemail === true, direction: call.direction, transcript: call.transcript, names: [...(call.contacts ?? []), ...(call.companies ?? [])].filter((n) => typeof n === 'string') }),
-    ...(conn.type === 'anthropic' ? { effort: 'low' } : {})
-  });
+    ...(ai.type === 'anthropic' ? { effort: 'low' } : {})
+  }, ai.from === 'card_scanner' ? ai.key : undefined);
   const said = (r.data as { summary?: unknown } | null)?.summary;
   const text = typeof said === 'string' ? said.trim().slice(0, MAX_SUMMARY) : '';
   await withTx(SYSTEM, async (c) => {

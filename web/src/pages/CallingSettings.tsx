@@ -31,6 +31,7 @@ interface State extends Fields {
   transcription: Transcription;
   // whose key summaries would use; null when there is none
   summary_ai: 'anthropic' | 'gemini' | null;
+  summary_ai_from: 'connection' | 'card_scanner' | null;
   has_account: boolean; set_up: boolean; ready: boolean; text_number: string | null; incoming_url: string;
   numbers: Record<string, string>; number_states: Record<string, 'ok' | 'missing' | 'not_found' | 'no_voice'>;
 }
@@ -269,11 +270,11 @@ export function CallingSettings() {
           <label className="toggle"><input id="calling-transcripts" type="checkbox" role="switch" checked={draft.transcripts} disabled={off || (!draft.transcripts && !state.transcription.available)} onChange={(e) => set({ transcripts: e.target.checked })} /> {draft.transcripts ? 'On' : 'Off'}</label>
           {!state.transcription.available ? <p className="muted small">This server cannot make transcripts yet. Update the CRM first.</p> : !locked && state.transcripts && draft.transcripts && <TranscriptsNow initial={state.transcription} />}
         </SettingRow>
-        <SettingRow label="AI summaries" htmlFor="calling-summaries" hint="A sentence or two on each new transcript: what the call was about and who agreed to do what. The transcript's text, never the sound, goes to the AI company whose key is in Settings > Connections, and its cost counts toward the monthly cap in Settings > Automations.">
+        <SettingRow label="AI summaries" htmlFor="calling-summaries" hint="A sentence or two on each new transcript: what the call was about and who agreed to do what. The transcript's text, never the sound, goes to the AI company whose key is used, and its cost counts toward the monthly cap in Settings > Automations.">
           <label className="toggle"><input id="calling-summaries" type="checkbox" role="switch" checked={draft.summaries} disabled={off || (!draft.summaries && (!state.summary_ai || !draft.transcripts))} onChange={(e) => set({ summaries: e.target.checked })} /> {draft.summaries ? 'On' : 'Off'}</label>
-          {!state.summary_ai ? <p className="muted small">Add an Anthropic or Gemini key in <Link to="/settings/connections">Settings &gt; Connections</Link> first.</p>
+          {!state.summary_ai ? <p className="muted small">Add an Anthropic key in <Link to="/settings/card-scanner">Settings &gt; Card scanner</Link>, or an Anthropic or Gemini key in <Link to="/settings/connections">Settings &gt; Connections</Link>, first.</p>
             : !draft.transcripts ? <p className="muted small">Summaries are made from transcripts, which are off.</p>
-              : <p className="muted small">Uses your {state.summary_ai === 'anthropic' ? 'Anthropic (Claude)' : 'Google Gemini'} key.</p>}
+              : <p className="muted small">Uses {state.summary_ai_from === 'card_scanner' ? 'the Anthropic (Claude) key in Settings > Card scanner' : state.summary_ai === 'anthropic' ? 'your Anthropic (Claude) key' : 'your Google Gemini key'}.</p>}
         </SettingRow>
       </SettingsSection>
 

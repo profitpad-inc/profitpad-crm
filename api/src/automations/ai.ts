@@ -158,7 +158,7 @@ function parseData(text: string, opts: Opts, usage: Usage, cost: number | null):
 
 // ---- Anthropic -----------------------------------------------------------------------
 
-async function runAnthropic(key: string, opts: Opts): Promise<AiResult> {
+async function runAnthropic(key: string, opts: Opts, keyPage = 'Connections'): Promise<AiResult> {
   const ai = anthropicClient(key);
   const messages: Anthropic.Beta.Messages.BetaMessageParam[] = [{ role: 'user', content: opts.prompt }];
   const usage: Usage = { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, web_searches: 0 };
@@ -180,7 +180,7 @@ async function runAnthropic(key: string, opts: Opts): Promise<AiResult> {
         ...(opts.model === 'claude-haiku-5-5' ? {} : { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const })
       } as Anthropic.Beta.Messages.MessageCreateParamsNonStreaming);
     } catch (err) {
-      if (err instanceof Anthropic.AuthenticationError) throw badRequest('Anthropic refused the key; enter it again in Settings > Connections');
+      if (err instanceof Anthropic.AuthenticationError) throw badRequest(`Anthropic refused the key; enter it again in Settings > ${keyPage}`);
       if (err instanceof Anthropic.RateLimitError) throw new ApiError(429, 'Anthropic rate limit reached; try again later', 'ai_rate_limited');
       if (err instanceof Anthropic.BadRequestError) throw badRequest(`the AI request was refused: ${err.message}`);
       if (err instanceof Anthropic.APIError) throw new ApiError(502, `the AI service failed: ${err.message}`, 'ai_failed');
@@ -282,12 +282,14 @@ export async function requireAiAllowed(provider: AiProvider): Promise<void> {
   return requireAllowedHost(provider === 'openai' ? OPENAI_URL : GEMINI_URL, 'ai');
 }
 
-export async function runAi(o: AiOptions): Promise<AiResult> {
-  const conn = await aiConnection(o.connection);
+// scannerKey: the card scanner's own Claude key, for call summaries
+// (calling/summary-key.ts). Not an option, so automation code cannot give one.
+export async function runAi(o: AiOptions, scannerKey?: string): Promise<AiResult> {
+  const conn = scannerKey ? { provider: 'anthropic' as const, key: scannerKey } : await aiConnection(o.connection);
   const opts = readOptions(o, conn.provider);
   await requireAiAllowed(conn.provider);
   await checkCap();
   if (conn.provider === 'openai') return runOpenAi(conn.key, opts);
   if (conn.provider === 'gemini') return runGemini(conn.key, opts);
-  return runAnthropic(conn.key, opts);
+  return runAnthropic(conn.key, opts, scannerKey ? 'Card scanner' : undefined);
 }

@@ -4,13 +4,13 @@ import { ApiError, badRequest } from '../errors.js';
 import type { Principal } from '../auth.js';
 import { checkPhone } from '../phone.js';
 import { requireAiAllowed } from '../automations/ai.js';
-import { summaryConnection } from '../automations/connections.js';
 import { requireNotSandbox, SANDBOX_MODE } from '../sandbox-mode.js';
 import { open, seal, secretBoxReady } from '../secret-box.js';
 import { requireVendor, vendorAllowed } from '../strict-mode.js';
 import { accountOf, loadSmsSettings, smsBaseUrl } from '../sms/settings.js';
 import { call, findNumber, setNumberVoice, type TwilioAccount } from '../sms/twilio.js';
 import { ensureModel } from './speech.js';
+import { summaryKey } from './summary-key.js';
 import { checkCanTranscribe, transcriptsOut } from './transcripts.js';
 import { ACTION_TYPES, type CallAction, type CallGroup, type CallMenu, type Hours } from './twiml.js';
 
@@ -209,8 +209,8 @@ export async function saveCallSettings(p: Principal, b: Record<string, unknown>)
   if (next.transcripts && !cur.transcripts) await checkCanTranscribe();
   flag('summaries');
   if (next.summaries && !cur.summaries) {
-    const ai = await summaryConnection();
-    if (!ai) throw badRequest('Call summaries need an Anthropic or Gemini key. Add one in Settings > Connections first.');
+    const ai = await summaryKey();
+    if (!ai) throw badRequest('Call summaries need an Anthropic or Gemini key. Add one in Settings > Card scanner or Settings > Connections first.');
     await requireAiAllowed(ai.type);
   }
   if (b.main_number !== undefined) {
@@ -295,8 +295,9 @@ export async function callSettingsOut(req: FastifyRequest, s: CallSettings) {
     }));
   }
   const { account, key, ...rest } = s;
+  const ai = await summaryKey();
   return {
-    ...rest, transcription: await transcriptsOut(), summary_ai: (await summaryConnection())?.type ?? null, has_account: !!account, set_up: !!key, ready: callsReady(s), missing: missingForCalls(s),
+    ...rest, transcription: await transcriptsOut(), summary_ai: ai?.type ?? null, summary_ai_from: ai?.from ?? null, has_account: !!account, set_up: !!key, ready: callsReady(s), missing: missingForCalls(s),
     text_number: (await loadSmsSettings()).from_number, incoming_url: voiceUrl('incoming', {}, req),
     numbers: Object.fromEntries(rows.map((r) => [r.user_id as string, r.number as string])), number_states: states
   };

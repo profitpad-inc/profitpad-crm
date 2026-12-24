@@ -28,7 +28,7 @@ The CRM needs a public https address. It cannot call 911 or other emergency numb
   - Calls recorded earlier have a Transcribe button. It never writes over a transcript that is there. Deleting a recording keeps its transcript.
   - A failed one is tried 3 times. Names, email addresses and unclear words can come out wrong.
 - **AI summaries** (Settings > Calling > AI summaries, off to begin with, migration 0224): `summaries.ts` queues each new transcript in `auth.call_summaries` and writes 1 to 3 sentences on the call's AI summary property, a property of its own so it never mixes with what someone typed in Notes. The transcript's text goes to the AI company, never the sound.
-  - The key is the default AI connection when that is Anthropic or Gemini, else the first of those (`summaryConnection`). Claude Haiku 5.5 or Gemini Flash-Lite, through `runAi` (`automations/ai.ts`), so Strict mode's agreements and the monthly cap hold. Only Claude calls are priced.
+  - The key is the default AI connection when that is Anthropic or Gemini, else the first of those, else the card scanner's own Claude key (`summary-key.ts`). Claude Haiku 5.5 or Gemini Flash-Lite, through `runAi` (`automations/ai.ts`), so Strict mode's agreements and the monthly cap hold. Only Claude calls are priced.
   - The prompt follows the voice notes of ProfitPad's completion forms: only what was said, and the names of the contact and company given as a spelling list, not as facts (given as facts, they turned up in summaries of notes that never mentioned them).
   - Calls with a transcript and no summary have a Summarize button. A summary is never written over; clear the property to make it again. Meetings are not summarized.
 

@@ -131,7 +131,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Voicemail that plays on the call, with an email to the people who missed it
 - Optional call recording, off to begin with, announced to both sides
 - Transcripts of recorded calls and voicemails, on unless turned off, showing who said what, written on your own server with no per-minute cost
-- AI summaries of transcribed calls and voicemails, off to begin with, with your own Anthropic or Gemini key; a Summarize button on earlier calls
+- AI summaries of transcribed calls and voicemails, off to begin with, with your own Anthropic or Gemini key (the card scanner's works too); a Summarize button on earlier calls
 - Every call is logged on the contact with its outcome, length and notes
 
 ## Meetings and calendars
