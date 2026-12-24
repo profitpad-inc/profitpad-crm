@@ -6,6 +6,15 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+- NPS and CSAT surveys by text: a button in the SMS message box puts the contact's own survey link in the text, and says so when they answered recently. `{{ survey.<form>.url }}` works in texts too, also in ones automations send
+- Reminders for documents waiting to be signed, by email, by text or both: each signing flow sets the days and the wording, and Remind on a request sends one right away. Flows you already have start with them off
+- Calls, emails, texts, notes, tasks, signing requests and form submissions no longer have an Activity tab on their own pages, and are no longer associated with each other; associations between them made before are removed. A booked meeting and its form answers both stay on the contact and the booking page
+- Email link on a signing request's page opens the email again
+- The Calls tab has a Call button beside Log call, on records with a phone number
+- Call transcripts are on by default, also in CRMs that have calling already; turn them off in Settings > Calling. They still need Record calls on, or a voicemail. The speech model (490 MB) downloads by itself when nobody is using the CRM
+- Phone calls made or taken in the CRM say "CRM phone call" in Logged via, and their Recording URL opens the recording in the CRM, also on calls already made
+- The sample data's phone calls have transcripts
+
 ## v0.3.51 (2026-12-23)
 
 - NPS surveys view: color legends beside the tabs instead of a sentence, a clearer note on the trend, and no lines between the numbers

@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { pool } from '../db.js';
 import { badRequest, notFound } from '../errors.js';
-import { requireObjectPermission, requireScope } from '../auth.js';
+import { recordFilter, requireObjectPermission, requireScope } from '../auth.js';
 import { getObject } from '../registry.js';
 import { assertAccessible } from '../records.js';
 import { findSurveyForm, surveyLinkFor, themePrimary } from '../survey-links.js';
@@ -10,6 +10,25 @@ import { PERIODS, surveyResults, type Period } from '../surveys.js';
 // NPS and CSAT surveys for signed-in staff, automations and views
 // (src/surveys.ts, src/survey-links.ts).
 export async function surveyRoutes(app: FastifyInstance) {
+  // The published CSAT and NPS forms the caller may read, for picking one to send.
+  app.get('/v1/surveys', async (req) => {
+    const p = req.principal!;
+    requireScope(p, 'read');
+    const forms = await getObject('forms');
+    requireObjectPermission(p, forms, 'read');
+    const params: unknown[] = [];
+    const { rows } = await pool.query(
+      `select t.pc_0052_id as id, t.name, t.definition from crm.pc_0052 t
+       where t.record_status = 'active' and t.status[1] = 'published' and nullif(t.slug, '') is not null
+         and t.definition like '%"survey"%' and ${recordFilter(p, forms, params, 't')} order by lower(t.name), t.pc_0052_id`,
+      params
+    );
+    const typeOf = (definition: string): unknown => {
+      try { return (JSON.parse(definition) as { survey?: { type?: unknown } }).survey?.type; } catch { return null; }
+    };
+    return { results: rows.map((r) => ({ id: r.id as string, name: r.name as string | null, type: typeOf(r.definition) })).filter((r) => r.type === 'nps' || r.type === 'csat') };
+  });
+
   // A survey form's Results card: the score, groups, distribution, trend and
   // latest comments. Needs read access to the form and to form submissions.
   app.get<{ Params: { id: string }; Querystring: { period?: string } }>('/v1/objects/forms/:id/survey-results', async (req) => {

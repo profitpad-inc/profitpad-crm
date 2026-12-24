@@ -18,6 +18,7 @@ import { Loading } from './Loading';
 import { EmojiPicker } from './EmojiPicker';
 import { PhotoViewer } from './PhotoViewer';
 import { SmsAddNumber } from './SmsAddNumber';
+import { SmsSurveyButton } from './SmsSurveyButton';
 import { SmsVideo } from './SmsVideo';
 import { type ScheduledText, SendAt, SmsScheduled } from './SmsScheduled';
 import { laterOk, localStamp } from '../lib/send-later';
@@ -187,9 +188,11 @@ export function Media({ message, onLoad, mine, sending }: { message: { id: strin
   );
 }
 
-export function SmsThread({ contactId, contactName, archived, highlight, highlightTop, onSent }: {
+export function SmsThread({ contactId, contactName, about, archived, highlight, highlightTop, onSent }: {
   contactId: string;
   contactName: string;
+  // the record this is the SMS tab of, when that is not the contact: a survey texted here is about it
+  about?: { object: string; id: string };
   archived: boolean;
   // a text opened from a link: scrolled to and marked, older texts loaded until it is there
   highlight?: string | null;
@@ -823,6 +826,14 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
     caret.current = from + emoji.length;
     if (!keepOpen) closeEmojis();
   }
+  // a survey's link, apart from the words before it
+  function addLink(url: string) {
+    const at = input.current?.selectionStart ?? text.length;
+    const link = `${at > 0 && !/\s/.test(text[at - 1]!) ? ' ' : ''}${url}`;
+    setText(text.slice(0, at) + link + text.slice(at));
+    caret.current = at + link.length;
+    input.current?.focus();
+  }
   function closeEmojis() {
     setEmojis(false);
     input.current?.focus();
@@ -1147,6 +1158,7 @@ export function SmsThread({ contactId, contactName, archived, highlight, highlig
                 <Smile size={18} aria-hidden />
               </button>
             )}
+            <SmsSurveyButton contactId={contactId} contactName={first} about={about} onPick={addLink} onError={setError} />
             <TextArea ref={input} grow rows={1} placeholder="Text message" aria-label={`Text message to ${first}`} aria-describedby={body.length >= COUNT_FROM ? 'sms-count' : undefined}
               aria-invalid={tooLong || undefined} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKeyDown} onPaste={onPaste} />
             {canPicture && !text && !pictures.length && !preparing && canRecord() ? (

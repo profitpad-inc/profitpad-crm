@@ -265,7 +265,7 @@ export function CallingSettings() {
         )}
         <SettingRow label="Transcripts" htmlFor="calling-transcripts" hint="Writes what was said on new recordings and voicemails. Made on this server, so the sound goes to no other company. Needs 2 GB of free memory while it works.">
           <label className="toggle"><input id="calling-transcripts" type="checkbox" role="switch" checked={draft.transcripts} disabled={off || (!draft.transcripts && !state.transcription.available)} onChange={(e) => set({ transcripts: e.target.checked })} /> {draft.transcripts ? 'On' : 'Off'}</label>
-          {!state.transcription.available ? <p className="muted small">This server cannot make transcripts yet. Update the CRM first.</p> : state.transcripts && draft.transcripts && <TranscriptsNow initial={state.transcription} />}
+          {!state.transcription.available ? <p className="muted small">This server cannot make transcripts yet. Update the CRM first.</p> : !locked && state.transcripts && draft.transcripts && <TranscriptsNow initial={state.transcription} />}
         </SettingRow>
       </SettingsSection>
 
@@ -285,7 +285,8 @@ function TranscriptsNow({ initial }: { initial: Transcription }) {
     return () => window.clearInterval(every);
   }, []);
   const { state, percent, error } = t.model;
-  if (state === 'failed') return <p className="small"><StatusPill tone="failed">Download failed</StatusPill> The speech model could not be downloaded: {error}. Turn transcripts off and on to try again.</p>;
+  if (state === 'failed') return <p className="small"><StatusPill tone="failed">Download failed</StatusPill> The speech model could not be downloaded: {error}. It is tried again within the hour, once nobody is using the CRM or a recording waits.</p>;
+  if (state === 'none') return <p className="small" role="status"><StatusPill tone="pending">Getting ready</StatusPill> The speech model (490 MB) downloads by itself once nobody has used the CRM for ten minutes, or as soon as there is a recording to write out.</p>;
   if (state !== 'ready') return <p className="small" role="status"><StatusPill tone="pending">Getting ready</StatusPill> Downloading the speech model (490 MB){percent ? `, ${percent}%` : ''}. Recordings wait until it is here.</p>;
   if (t.low_memory && t.waiting) return <p className="small"><StatusPill tone="pending">Waiting for memory</StatusPill> {t.waiting} waiting. The server has less than 2 GB of free memory.</p>;
   return <p className="small"><StatusPill tone="on">Ready</StatusPill>{t.waiting ? ` ${t.waiting} waiting` : ''}</p>;

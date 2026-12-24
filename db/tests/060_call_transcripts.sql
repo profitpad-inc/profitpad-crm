@@ -1,11 +1,11 @@
--- Call transcripts (0216): off to begin with, one row a call. Runs in a
+-- Call transcripts (0216, 0222): on to begin with, one row a call. Runs in a
 -- transaction that is rolled back.
 \set ON_ERROR_STOP 1
 begin;
 do $t$
 declare v_ok boolean := false;
 begin
-  if (select transcripts from auth.call_settings) then raise exception 'transcripts start on'; end if;
+  if not (select transcripts from auth.call_settings) then raise exception 'transcripts start off'; end if;
   insert into auth.call_transcripts (call_id) values ('00000000aa');
   if (select state from auth.call_transcripts where call_id = '00000000aa') <> 'waiting' then raise exception 'a new row does not wait'; end if;
   begin

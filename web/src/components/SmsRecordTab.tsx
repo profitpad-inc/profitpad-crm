@@ -146,7 +146,7 @@ export function SmsRecordTab({ object, id, label, archived, list, error, onSent,
     : [...list.results.map(optionOf), ...(canAdd ? [{ value: ADD, label: `Add a contact with ${displayPhone(number!)}` }] : [])];
   return (
     <>
-      <SmsThread key={contact.id} contactId={contact.id} contactName={nameOf(contact)} archived={false} onSent={onSent} />
+      <SmsThread key={contact.id} contactId={contact.id} contactName={nameOf(contact)} about={{ object, id }} archived={false} onSent={onSent} />
       <div className="sms-who">
         <Select value={contact.id} onChange={(v) => (v === ADD ? setCreating(true) : pick(v))} options={options} face={nameOf(contact)} aria-label="Contact to text"
           loading={!!q && found?.q !== q} onSearch={more ? setQuery : undefined} />

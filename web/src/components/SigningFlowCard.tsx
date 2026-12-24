@@ -197,6 +197,19 @@ export function SigningFlowCard({ record }: { record: CrmRecord }) {
       </div>
 
       <div className="card">
+        <div className="card-head"><h3>Reminders</h3></div>
+        {!c.reminders.email && !c.reminders.text ? <p className="muted small">Off. Signers are only reminded by hand, from the request's page.</p> : (
+          <dl className="signing-facts">
+            <dt>Sent by</dt><dd>{andList([...(c.reminders.email ? ['email'] : []), ...(c.reminders.text ? ['text message, to contacts who agreed to texts'] : [])])}</dd>
+            <dt>When</dt><dd>{andList([
+              ...c.reminders.after_days.filter((n): n is number => n !== null).map((n) => `${n} ${n === 1 ? 'day' : 'days'} after it is their turn`),
+              ...(c.reminders.before_expiry_days ? [`${c.reminders.before_expiry_days} ${c.reminders.before_expiry_days === 1 ? 'day' : 'days'} before the link expires`] : [])
+            ])}</dd>
+          </dl>
+        )}
+      </div>
+
+      <div className="card">
         <div className="card-head"><h3>Latest requests</h3></div>
         {o.recent.length === 0
           ? <p className="muted small">Nothing sent with this flow yet. Send one from a {andList(c.save_to.map((s) => SAVE_LABEL[s].one)) || 'contact'}: its Signing requests tab has Send for signature.</p>

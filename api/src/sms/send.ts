@@ -8,6 +8,7 @@ import { assertAccessible, objectForWrite, visibleProperties } from '../records.
 import { getObject } from '../registry.js';
 import { requireNotSandboxAutomation, SANDBOX_MODE, sandboxText, sandboxTextRules } from '../sandbox-mode.js';
 import { requireVendor } from '../strict-mode.js';
+import { fillSurveyLinks } from '../survey-links.js';
 import { accountOf, loadSmsSettings, missingSettings, northAmerican, smsBaseUrl, smsReady, STATUS_PATH } from './settings.js';
 import { reasonFor, sendMessage, TwilioError } from './twilio.js';
 
@@ -303,7 +304,7 @@ export async function checkText(input: { principal: Principal; contactId: string
   // also when its code calls the contact page's own route
   requireNotSandboxAutomation(p, 'automation_texts');
   requireObjectPermission(p, await getObject('sms_messages'), 'create');
-  const body = typeof input.body === 'string' ? input.body.trim() : '';
+  let body = typeof input.body === 'string' ? input.body.trim() : '';
   const files = input.files ?? [];
   if (!Array.isArray(files) || files.some((f) => typeof f !== 'string')) throw badRequest('files must be a list of file ids');
   const fileIds = [...new Set(files as string[])];
@@ -313,6 +314,13 @@ export async function checkText(input: { principal: Principal; contactId: string
   const contact = await contactRow(p, input.contactId);
   if (contact.record_status !== 'active') throw badRequest('This contact is archived, so it cannot be texted.');
   if (contact.opted_out) throw new ApiError(409, 'This contact opted out of text messages.', 'sms_opted_out');
+  // {{ survey.<form>.url }}: this contact's own link, so the length is counted with it
+  try {
+    body = await fillSurveyLinks(body, input.contactId);
+  } catch (err) {
+    throw badRequest((err as Error).message);
+  }
+  if (body.length > MAX_BODY) throw badRequest(`A text can have at most ${MAX_BODY} characters (this one has ${body.length} with its survey link).`);
   const numbers = contactNumbers(contact.phone);
   let to: string;
   if (input.to) {

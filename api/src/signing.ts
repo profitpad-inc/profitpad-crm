@@ -14,6 +14,7 @@ import { queueSigningNotice } from './notifications/emails.js';
 import { primaryValue } from './multi-values.js';
 import { readSignature, readSignedFields, readSigningFields, type SigningField } from './routes/public.js';
 import { isAdmin } from './routes/ui.js';
+import { noReminders, readReminders, type ReminderSettings } from './signing-reminder-rules.js';
 
 // Document signing (migration 0192, docs/signing.md). A signing flow is a
 // recipe: an optional form, a document template, an optional review of the
@@ -65,6 +66,7 @@ export interface FlowConfig {
   email_subject: string;
   email_body: string;
   consent_text: string;
+  reminders: ReminderSettings;
 }
 
 // Not legal advice: the usual wording, to be reviewed for each place the CRM
@@ -81,7 +83,8 @@ const FINAL = ['completed', 'declined', 'voided', 'expired'];
 export const emptyConfig = (): FlowConfig => ({
   form_id: null, template_id: null, review_required: false, link_expiry_days: 30, save_to: ['contacts'],
   roles: [{ key: 'customer', label: 'Customer', kind: 'external', order: 1, fills_form: false, signing_fields: [] }],
-  prefill_fields: [], mappings: [], email_subject: DEFAULT_SUBJECT, email_body: DEFAULT_BODY, consent_text: DEFAULT_CONSENT
+  prefill_fields: [], mappings: [], email_subject: DEFAULT_SUBJECT, email_body: DEFAULT_BODY, consent_text: DEFAULT_CONSENT,
+  reminders: noReminders()
 });
 
 // ---- flow settings ---------------------------------------------------------------
@@ -176,7 +179,8 @@ export function readFlowConfig(raw: unknown): FlowConfig {
     form_id, template_id, review_required, link_expiry_days: days, save_to, roles, prefill_fields, mappings,
     email_subject: text(c.email_subject, DEFAULT_SUBJECT, 300, 'The email subject'),
     email_body: text(c.email_body, DEFAULT_BODY, 10_000, 'The email body'),
-    consent_text: text(c.consent_text, DEFAULT_CONSENT, 2000, 'The consent wording').trim()
+    consent_text: text(c.consent_text, DEFAULT_CONSENT, 2000, 'The consent wording').trim(),
+    reminders: readReminders(c.reminders)
   };
 }
 
@@ -316,7 +320,12 @@ const parse = <T>(raw: string | null | undefined, fallback: T): T => {
     return fallback;
   }
 };
-export const requestConfig = (r: RequestRow): FlowConfig => parse<FlowConfig>(r.flow_config, emptyConfig());
+// Settings saved before reminders (migration 0220) have none: off.
+const readStored = (raw: string | null): FlowConfig => {
+  const c = parse<FlowConfig>(raw, emptyConfig());
+  return { ...c, reminders: c.reminders ?? noReminders() };
+};
+export const requestConfig = (r: Pick<RequestRow, 'flow_config'>): FlowConfig => readStored(r.flow_config);
 
 // The template as it was when the document was fixed, drawn like a published one.
 export function snapshotTemplate(r: RequestRow): TemplateRow {
@@ -791,7 +800,7 @@ export async function readableRequest(p: Principal, id: string): Promise<Request
   return loadRequest(pool, id);
 }
 
-async function editableRequest(p: Principal, id: string): Promise<RequestRow> {
+export async function editableRequest(p: Principal, id: string): Promise<RequestRow> {
   requireScope(p, 'write');
   const r = await readableRequest(p, id);
   if (!(await canEditRecord(pool, await requestsObj(), p, id))) throw forbidden('you cannot change this signing request');
@@ -863,7 +872,7 @@ export async function requestChanges(p: Principal, id: string, note: unknown): P
   await withTx({ principal: p }, async (c) => {
     const now = await loadRequest(c, id, true);
     if (now.status !== 'awaiting_review') throw new ApiError(409, 'this request is not waiting for review', 'conflict');
-    await c.query(`update crm.pc_0067 set status = '{changes_requested}', review_note = $2 where pc_0067_id = $1`, [id, why]);
+    await c.query(`update crm.pc_0067 set status = '{changes_requested}', review_note = $2, changes_requested_at = now() where pc_0067_id = $1`, [id, why]);
   });
 }
 
@@ -917,7 +926,7 @@ export interface FlowRow { id: string; name: string | null; description: string 
 
 const flowOut = (row: Record<string, unknown>): FlowRow => ({
   id: row.id as string, name: row.name as string | null, description: row.description as string | null, state: row.state as string | null,
-  config: parse<FlowConfig>(row.config as string | null, emptyConfig()), updated_at: row.updated_at as Date
+  config: readStored(row.config as string | null), updated_at: row.updated_at as Date
 });
 
 export async function listFlows(p: Principal, onlyOn = false): Promise<FlowRow[]> {

@@ -254,6 +254,22 @@ export function fillSurveyTags(text: string, s: SurveyLiquid): string {
   }));
 }
 
+// Texts: {{ survey.<form>.url }} becomes this contact's personal link when the
+// text is sent or scheduled. Score buttons only work in emails.
+export async function fillSurveyLinks(text: string, contactId: string): Promise<string> {
+  const links = new Map<string, string>();
+  for (const m of text.matchAll(SURVEY_TAG)) {
+    const ref = m[1] ?? m[2]!;
+    if (m[3] !== 'url') throw new Error(`survey "${ref}": score buttons only work in emails. Use {{ survey.${ref}.url }} in a text`);
+    if (links.has(ref)) continue;
+    const form = await findSurveyForm(ref);
+    if (!form) throw new Error(`survey "${ref}": no form has that page address or key`);
+    if (!form.published) throw new Error(`survey "${ref}": publish the form first`);
+    links.set(ref, (await surveyLinkFor(form, contactId)).url);
+  }
+  return links.size ? text.replace(SURVEY_TAG, (_all, a: string | undefined, b: string | undefined) => links.get(a ?? b ?? '')!) : text;
+}
+
 // For an email written from a record: the contact the survey link is for
 // (the record itself, or its first associated contact) and what it is about.
 export async function surveyTarget(object: string | undefined, recordId: string | undefined): Promise<{ contactId: string | null; about: { object: string; id: string } | null }> {

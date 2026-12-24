@@ -7,7 +7,7 @@ Send any document made from a document template for signature, with an optional 
 | Object | Code | What it is |
 |---|---|---|
 | Signing flows | `pc_0066` | The recipe: template, optional form, review, signers, where the PDF is saved, email wording. Settings > Signing flows (Super Admins). |
-| Signing requests | `pc_0067` | One document sent for signature. Associated with its contacts, companies, deals, the signed PDF (files) and the emails sent for it. |
+| Signing requests | `pc_0067` | One document sent for signature. Associated with its contacts, companies, deals and the signed PDF (files). Emails sent for it are associated with the contact, not with the request. |
 | Signing recipients | `pc_0068` | One signer on one request: their link key, status and evidence. |
 
 Code: `api/src/signing.ts` (engine), `api/src/routes/signing.ts` (routes), `api/src/signing-mcp.ts` (MCP tools), `web/src/public/sign.ts` (the signer's page `/p/sign/#key`), `web/src/components/SigningCards.tsx` (send dialog, request page), `web/src/components/SigningFlowCard.tsx` (a flow's page), `web/src/pages/SigningFlowSettings.tsx` (settings), migration `db/migrations/0192_document_signing.sql`.
@@ -24,9 +24,18 @@ Code: `api/src/signing.ts` (engine), `api/src/routes/signing.ts` (routes), `api/
 
 Links expire after the flow's `link_expiry_days` (an hourly sweep sets `expired`). "New link" on the request page replaces a signer's link; the old one stops working. Void withdraws an unfinished request.
 
+## Reminders
+
+- **What they are:** the outside signer whose turn it is (or who still has to fill in the form) gets their link again. A flow's Reminders section turns on email, text or both, up to three days counted from the start of their turn (3 and 7 to begin with), one before the link expires (2 days), and the wording. Flows made in Settings start with email on; flows from before reminders, and ones made through the API or MCP without `reminders`, have them off. A request keeps the settings it was sent with.
+- **When a turn starts:** when the request was sent, when staff asked for changes, or when the document was fixed and everyone with a lower order had signed. Signing, declining, voiding, archiving and expiry end it.
+- **How they go out:** a worker looks every five minutes (`sendDueReminders` in `api/src/signing-reminders.ts`; settings, times and words in `signing-reminder-rules.ts`) and sends only from 9:00 to 18:00 in the CRM's nightly calculation time zone (`meta.calc_schedule`). Emails go from the own mailbox of the request's owner and are associated with the contact. Texts go through the same `sendText` as the SMS tab, only to a contact with Agreed to text messages set to Yes, with the business name in front and how to opt out at the end. At most one automatic reminder a day for each signer and channel, and one over two days late is left out.
+- **By hand:** Remind on the request page, for whoever may change the request, from their own mailbox or by text (the same consent rule), at most once in two minutes for each channel.
+- **What was sent:** one row per reminder and channel in `auth.signing_reminders` (migration 0220), claimed before it is sent so nobody is reminded twice. The request page shows the latest one, and why one did not go out.
+- The sandbox sends no automatic reminders. Links in texts need an A2P campaign that allows them ([sms.md](sms.md)).
+
 ## Where it shows
 
-- **Signing requests are activities** on the contacts, companies and deals they are saved to: in the Activity tab and in their own Signing requests tab, which sends new ones. An entry opens the request's page.
+- **Signing requests are activities** on the contacts, companies and deals they are saved to: in the Activity tab and in their own Signing requests tab, which sends new ones. An entry opens the request's page, which has no Activity tab of its own; Email link there writes the email over the preview and saves it on the request's contact (else its company or deal).
 - **A signing flow's page** (Settings > Signing flows, or the signing flows list) leads with a Signing flow tab: On or Off, how many requests it has sent by status, a flowchart of what happens when it is sent (drawn with the automations' `AutomationFlow`), the form and its fields, the template, the signers in order, the answers written to properties, the email and consent wording, and the latest requests (`GET /v1/signing/flows/:id/overview`, `web/src/components/SigningFlowCard.tsx`). Edit opens the flow in Settings.
 
 ## The three usual shapes
@@ -73,7 +82,7 @@ The document is drawn in a sandboxed frame: no scripts run.
 
 Public (the signer's key, no sign in, rate limited): `GET /v1/public/sign/:key`, `POST .../answers`, `.../sign`, `.../decline`, `.../phone`, `GET .../pdf`.
 
-Staff: `GET|POST /v1/signing/flows`, `GET|PUT /v1/signing/flows/:id`, `GET /v1/signing/flows/:id/overview`, `GET /v1/signing/flows/:id/prepare?object&record_id`, `POST /v1/signing/requests`, `GET /v1/signing/requests?object&record_id`, `GET /v1/signing/requests/:id`, `GET .../document`, `POST .../approve`, `.../request-changes`, `.../decline`, `.../void`, `.../sign`, `.../signers/:signer/new-link`, `.../finish`.
+Staff: `GET|POST /v1/signing/flows`, `GET|PUT /v1/signing/flows/:id`, `GET /v1/signing/flows/:id/overview`, `GET /v1/signing/flows/:id/prepare?object&record_id`, `POST /v1/signing/requests`, `GET /v1/signing/requests?object&record_id`, `GET /v1/signing/requests/:id`, `GET .../document`, `POST .../approve`, `.../request-changes`, `.../decline`, `.../void`, `.../sign`, `.../signers/:signer/new-link`, `.../signers/:signer/remind` ({email, text}), `.../finish`, `GET .../reminders`.
 
 MCP: `list_signing_flows`, `create_signing_flow`, `update_signing_flow`, `prepare_signing_request`, `send_signing_request` (returns the links, never emails), `get_signing_request`, `void_signing_request`.
 

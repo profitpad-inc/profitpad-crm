@@ -62,8 +62,7 @@ export async function queueBookingEmails(
   for (const j of jobs) {
     const { subject, html } = buildBookingEmail(j.kind, info, settings, j.minutes ?? undefined);
     const associations = [
-      ...(t.contactId && emails.associates_with.includes('contacts') ? [{ object: 'contacts', id: t.contactId }] : []),
-      ...(emails.associates_with.includes('calls') ? [{ object: 'calls', id: t.callId }] : [])
+      ...(t.contactId && emails.associates_with.includes('contacts') ? [{ object: 'contacts', id: t.contactId }] : [])
     ];
     const emailId = await createRecord(client, emails, principal, {
       name: subject,

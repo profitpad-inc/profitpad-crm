@@ -7,15 +7,16 @@ import { pool, withTx } from '../db.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
 import { visibleProperties } from '../records.js';
 import { getObject } from '../registry.js';
+import { crmIdle } from '../idle.js';
 import { SANDBOX_MODE } from '../sandbox-mode.js';
 import { mediaStream, type TwilioAccount } from '../sms/twilio.js';
 import { vendorAllowed } from '../strict-mode.js';
 import { notify, recordingOf, SYSTEM } from './calls.js';
 import { loadCallSettings } from './settings.js';
-import { audioInfo, engineHere, ensureModel, freeMemoryMb, listen, MEMORY_NEEDED_MB, modelHere, modelState, type Said } from './speech.js';
+import { audioInfo, downloadNow, engineHere, ensureModel, freeMemoryMb, listen, MEMORY_NEEDED_MB, modelFailedAt, modelHere, modelState, type Said } from './speech.js';
 
-// Transcripts of recorded calls and voicemails (Settings > Calling, off to
-// begin with; docs/calling.md). A finished recording is queued in
+// Transcripts of recorded calls and voicemails (Settings > Calling, on
+// unless turned off; docs/calling.md). A finished recording is queued in
 // auth.call_transcripts; one at a time is fetched from Twilio, listened to on
 // this server (speech.ts) and written on the call's Transcript property.
 
@@ -113,13 +114,16 @@ async function transcribe(callId: string, account: TwilioAccount): Promise<void>
 
 export async function nextTranscript(log: { error: (o: unknown, m: string) => void }): Promise<void> {
   const s = await loadCallSettings();
-  if (!s.transcripts || !s.account || SANDBOX_MODE || !engineHere() || !(await vendorAllowed('twilio'))) return;
+  if (!s.transcripts || SANDBOX_MODE || !engineHere()) return;
+  const usable = !!s.account && (await vendorAllowed('twilio'));
+  const waiting = await pool.query("select 1 from auth.call_transcripts where state = 'waiting' and run_after <= now() limit 1");
   if (!modelHere()) {
-    // gone with the container when MODELS_DIR is not a volume, or never finished
-    if (modelState().state === 'none') ensureModel().catch((err) => log.error(err, 'downloading the speech model failed'));
+    // before calling is even set up, so it is here by the first recording
+    const start = downloadNow({ state: modelState().state, failedAt: modelFailedAt(), waiting: usable && !!waiting.rows[0], idle: await crmIdle(), now: Date.now() });
+    if (start) ensureModel().catch((err) => log.error(err, 'downloading the speech model failed'));
     return;
   }
-  const waiting = await pool.query("select 1 from auth.call_transcripts where state = 'waiting' and run_after <= now() limit 1");
+  if (!usable) return;
   const free = await freeMemoryMb();
   short = free !== null && free < MEMORY_NEEDED_MB;
   if (!waiting.rows[0] || short) return;
@@ -130,7 +134,7 @@ export async function nextTranscript(log: { error: (o: unknown, m: string) => vo
   if (!job) return;
   let error: string | null = null;
   try {
-    await transcribe(job.call_id, s.account);
+    await transcribe(job.call_id, s.account!);
   } catch (err) {
     error = (err as Error).message.slice(0, 300);
     log.error(err, 'a call transcript failed');

@@ -35,7 +35,7 @@ ProfitPad CRM (working name): an object-based, AI-customizable CRM in the spirit
 
 ## Where we're at (2026-12-23)
 
-Newest release: v0.3.51. Highest migration in the repo: 0219.
+Newest release: v0.3.51. Highest migration in the repo: 0223.
 
 | CRM | Address | Runs |
 |---|---|---|
@@ -48,6 +48,8 @@ In v0.3.50 and v0.3.51, on the sandbox only (not on live, defense or health):
 - Prospecting's icon (migration 0219)
 - Long email threads fold like Gmail (`RecordPage.tsx`, `record.css`; not tried in a browser)
 - NPS surveys in the sample data, and the NPS surveys view (`scripts/sample-views/`), which the sample data script adds
+
+Committed, not deployed: survey links in texts, and signing reminders by email and text (migration 0220), and activities without an Activity tab or associations to each other (migration 0221, destructive: it deletes the associations of those pairs made before; approved by the user 2026-12-24, back up before deploying). Also a Call button on the Calls tab, and call transcripts on by default with the speech model downloading by itself when the CRM is idle (migration 0222; the download not tried on a server), Logged via and Recording URL on phone calls (migration 0223), and transcripts on the sample data's phone calls (the sandbox gets them at its next wipe). Tested against a throwaway database with fake sending; not tried in a browser, with a real mailbox or with Twilio.
 
 ## Running it locally
 
@@ -66,7 +68,7 @@ Safe playground: `.claude/launch.json` has `api-local-copy` (:3001, on the local
 **Check with real accounts or devices**
 - Email replies: that one sent through Outlook lands in the same conversation (Gmail confirmed by the user 2026-12-23)
 - Zoom booking and recordings with a real Zoom app (only ever run against a fake server); calendar meetings and Meet / Teams recordings (`docs/deploy.md`)
-- Before relying on PDF links in texts on live: that the A2P campaign allows links
+- Before relying on PDF, survey or signing links in texts on live: that the A2P campaign allows links
 - Recent phone, text and email UI changes marked "not tried in a browser" in `docs/history.md`
 
 **Open**
@@ -85,6 +87,8 @@ Safe playground: `.claude/launch.json` has `api-local-copy` (:3001, on the local
 - Automatic nightly updates by root cron, never Watchtower (it skips `migrate`); the user's call
 
 **Ideas, not decided**
+- Marketing texts: text campaigns to lists, with their own opt-in (the form consent only covers texts about a request) and an A2P campaign that covers marketing
+- Team chat inside the CRM, a small Slack (`docs/plans/slack_plan.md`): parked by the user 2026-12-24, open questions to answer first
 - Record properties (`docs/plans/record-properties.md`), credit applications (`docs/plans/credit-applications.md`), an AI call answerer, RCS and group texts
 
 **Dropped by the user, do not suggest again:** magic-link and passkey sign-in.

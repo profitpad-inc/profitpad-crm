@@ -18,6 +18,11 @@ begin
     raise exception 'calling or recording starts on, or the settings row is missing';
   end if;
 
+  if not exists (select 1 from meta.pc_0003 o join meta.pc_0002 p on p.pc_0002_id = o.property_id
+      where p.object_type_id = 'pc_0030' and p.api_name = 'logged_via' and o.api_value = 'calling') then
+    raise exception 'Logged via has no choice for phone calls';
+  end if;
+
   v_ok := false;
   begin
     insert into auth.call_users (user_id, ring_phone) values ('00000000aa', true);

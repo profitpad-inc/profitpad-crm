@@ -31,8 +31,8 @@ Most integrations are optional and only matter for an install that turned them o
 - **If down:** texts are marked failed, calls cannot be made or taken, and recordings do not play. The rest of the CRM keeps working.
 
 ### The speech model, from sherpa-onnx's GitHub releases (optional)
-- **Why:** downloaded once, when an admin turns on call transcripts. Nothing is sent there; calls are transcribed on this server.
-- **If down:** transcripts cannot be turned on until it is back. Installs that have the model keep working.
+- **Why:** downloaded once by itself after an install, when the CRM is doing nothing, unless call transcripts are turned off. Nothing is sent there; calls are transcribed on this server.
+- **If down:** it is tried again every hour, and recordings wait for their transcripts. Installs that have the model keep working.
 
 ## Email
 

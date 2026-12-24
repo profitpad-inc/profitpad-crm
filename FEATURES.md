@@ -33,7 +33,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Table view per object: view tabs (drag to reorder), column picker, sorting, search, advanced filters, all kept in the URL; "Reset view"
 - Home: your tasks, your open deals, recently viewed records and a first-day card
 - Add to home screen: on a phone in the browser, Home offers to install the CRM (Android: the browser's own install dialog; iPhone and iPad: Install opens the Share > Add to Home Screen steps), hidden once installed or dismissed
-- Record pages: properties, activity stream, association cards, paged for large records; a clickable stage bar on deals and tickets
+- Record pages: properties, activity stream (not on calls, emails, texts, notes, tasks, signing requests and form submissions, which are activities themselves), association cards, paged for large records; a clickable stage bar on deals and tickets
 - The Calls tab on records switches between all, calls and meetings
 - Live updates on record pages when someone else changes a record
 - Side panel for creating records, with a contact and company picked right there for deals, tickets, quotes and invoices
@@ -113,6 +113,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Incoming HEIC and WebP pictures show as JPEG, and incoming GIFs keep playing
 - A contact who replies STOP is opted out and can no longer be texted
 - Automations can send transactional texts
+- Survey links in texts: a button in the message box adds the contact's own link to a published NPS or CSAT survey, and `{{ survey.<form>.url }}` is filled in when a text is sent
 - Setup checklist in Settings > Text messages that checks each step, with Twilio too
 
 ## Phone calls
@@ -125,7 +126,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - One main number, and optionally a number of their own for some people
 - Voicemail that plays on the call, with an email to the people who missed it
 - Optional call recording, off to begin with, announced to both sides
-- Optional transcripts of recorded calls and voicemails, showing who said what, written on your own server with no per-minute cost
+- Transcripts of recorded calls and voicemails, on unless turned off, showing who said what, written on your own server with no per-minute cost
 - Every call is logged on the contact with its outcome, length and notes
 
 ## Meetings and calendars
@@ -141,6 +142,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 ## Sales documents and payments
 
 - Quotes with a customer link, e-signature, signing fields, accept and decline
+- Reminders to outside signers who have not signed or filled in the form: by email from the request owner's mailbox, by text to contacts who agreed to texts, on days each signing flow sets, or by hand with Remind
 - Document signing from any document template: signing flows with an optional form first, staff prefill, review, several signers in order (outside contacts and CRM users), a frozen signed PDF with a certificate of completion saved on the contact, company or deal, and answers written back to properties
 - Document templates (Liquid HTML) for quotes, with PDFs, barcodes and QR codes
 - Invoices with a customer link

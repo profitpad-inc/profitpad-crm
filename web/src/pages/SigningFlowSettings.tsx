@@ -26,6 +26,13 @@ const SAVE_TO: { key: SaveTo; label: string }[] = [
 interface SigningField { key: string; label: string; type: 'text' | 'email' | 'date'; required: boolean }
 interface Role { key: string; label: string; kind: 'external' | 'internal'; order: number; fills_form: boolean; signing_fields: SigningField[] }
 interface Mapping { field: string; object: SaveTo; property: string }
+export interface ReminderConfig {
+  email: boolean; text: boolean;
+  // null: a day not filled in (left out by the API)
+  after_days: (number | null)[];
+  before_expiry_days: number | null;
+  email_subject: string; email_body: string; text_body: string;
+}
 export interface FlowConfig {
   form_id: string | null;
   template_id: string | null;
@@ -38,12 +45,14 @@ export interface FlowConfig {
   email_subject: string;
   email_body: string;
   consent_text: string;
+  reminders: ReminderConfig;
 }
 export interface Flow { id: string; name: string | null; description: string | null; state: 'on' | 'off' | null; config: FlowConfig; updated_at: string }
 
 interface Draft { id: string | null; name: string; description: string; on: boolean; config: FlowConfig }
 interface FormField { name: string; label: string; type: string; hidden?: boolean }
 
+const dayOf = (v: string): number | null => (v.trim() ? Math.max(1, Math.min(180, Math.round(Number(v)) || 1)) : null);
 const keyFrom = (label: string) => label.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').replace(/^(\d)/, 'r_$1').slice(0, 40) || 'signer';
 
 const newConfig = (): FlowConfig => ({
@@ -52,7 +61,14 @@ const newConfig = (): FlowConfig => ({
   prefill_fields: [], mappings: [],
   email_subject: 'Please review and sign: {{r.name}}',
   email_body: 'Hi,\n\nPlease use this link to fill in and sign the document:\n\n{{link}}\n\nThank you.',
-  consent_text: 'I agree to sign this document electronically, and I agree that my electronic signature is as valid as my handwritten signature.'
+  consent_text: 'I agree to sign this document electronically, and I agree that my electronic signature is as valid as my handwritten signature.',
+  // on for flows made here; the words are the API's (api/src/signing-reminder-rules.ts)
+  reminders: {
+    email: true, text: false, after_days: [3, 7], before_expiry_days: 2,
+    email_subject: 'Reminder: please review and sign {{r.name}}',
+    email_body: 'Hi,\n\nThis is a reminder that a document is waiting for you. Please use this link to review and sign it:\n\n{{link}}\n\nThank you.',
+    text_body: 'A reminder to review and sign "{{r.name}}": {{link}}'
+  }
 });
 
 // what a property can take from a form answer (as api/src/signing.ts checkFlowRefs)
@@ -130,6 +146,8 @@ export function SigningFlowSettings() {
 
   const d = draft;
   const set = (c: Partial<FlowConfig>) => d && setDraft({ ...d, config: { ...d.config, ...c } });
+  const rem = d?.config.reminders ?? newConfig().reminders;
+  const setRem = (r: Partial<ReminderConfig>) => set({ reminders: { ...rem, ...r } });
   const setRole = (i: number, r: Partial<Role>) => d && set({ roles: d.config.roles.map((x, j) => (j === i ? { ...x, ...r } : x)) });
 
   function pickForm(id: string) {
@@ -306,6 +324,49 @@ export function SigningFlowSettings() {
             <textarea rows={2} value={d.config.consent_text} maxLength={2000} onChange={(e) => set({ consent_text: e.target.value })} />
             <span className="muted small">Kept word for word with each signature. Have your lawyer check this wording for where you do business.</span>
           </label>
+
+          <h3>Reminders</h3>
+          <p className="muted small">For outside signers who have not signed yet, or not filled in the form. They stop when the signer is done or the request ends, and go out between 9:00 and 18:00. Requests already sent keep the settings they were sent with.</p>
+          <div className="field-row">
+            <label className="check">
+              <input type="checkbox" role="switch" checked={rem.email} onChange={(e) => setRem({ email: e.target.checked })} /> Email, from the mailbox of the request's owner
+            </label>
+            <label className="check">
+              <input type="checkbox" role="switch" checked={rem.text} onChange={(e) => setRem({ text: e.target.checked })} /> Text message, only to contacts who agreed to texts
+            </label>
+          </div>
+          {(rem.email || rem.text) && (
+            <>
+              <div className="field-row">
+                {['First', 'Second', 'Third'].map((n, i) => (
+                  <label key={n}>{n} reminder (days after)
+                    <input type="number" min={1} max={180} placeholder="None" value={rem.after_days[i] ?? ''}
+                      onChange={(e) => setRem({ after_days: [0, 1, 2].map((j) => (j === i ? dayOf(e.target.value) : rem.after_days[j] ?? null)) })} />
+                  </label>
+                ))}
+                <label>Before the link expires (days)
+                  <input type="number" min={1} max={180} placeholder="None" value={rem.before_expiry_days ?? ''} onChange={(e) => setRem({ before_expiry_days: dayOf(e.target.value) })} />
+                </label>
+              </div>
+              <p className="muted small">Days are counted from when it became the signer's turn. At most one email and one text go out a day.</p>
+            </>
+          )}
+          {rem.email && (
+            <>
+              <label>Reminder email subject
+                <input value={rem.email_subject} maxLength={300} onChange={(e) => setRem({ email_subject: e.target.value })} />
+              </label>
+              <label>Reminder email text
+                <textarea rows={5} value={rem.email_body} maxLength={10000} onChange={(e) => setRem({ email_body: e.target.value })} />
+              </label>
+            </>
+          )}
+          {rem.text && (
+            <label>Reminder text message
+              <textarea rows={2} value={rem.text_body} maxLength={1000} onChange={(e) => setRem({ text_body: e.target.value })} />
+              <span className="muted small">Your business name goes in front and "Reply STOP to opt out." at the end. Texts have a link, so your Twilio registration must allow links.</span>
+            </label>
+          )}
         </EditPanel>
       )}
       {!list && !error && <TableSkeleton rows={3} />}

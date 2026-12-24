@@ -176,8 +176,8 @@ services:
       PAGE_SHELL_URL: http://web/p/page/index.html
     volumes:
       - ${PCRM_FILES_DIR:-pc_files}:/data/files
-      # the speech model for call transcripts (about 700 MB), downloaded when an
-      # admin turns them on; not in the backups
+      # the speech model for call transcripts (about 700 MB), downloaded by
+      # itself in a quiet moment after the install; not in the backups
       - pc_models:/data/models
       # the last backup's result, /data/backup-status/status.json (written by
       # the backup services below)

@@ -97,6 +97,61 @@ CONVERSATIONS = [
      ("them", "Booked, thanks")],
     [("us", "Hi {first}, it's {me}. I tried calling earlier about your renewal. When is a good time to talk?")],
 ]
+# What was said on the sample phone calls that took place, by direction. {first}
+# is the contact, {me} their owner. Written on the call's Transcript as
+# api/src/calling/transcripts.ts writes a real one.
+CALL_SCRIPTS = {
+    "outbound": [
+        [("them", "Hello, {first} speaking."),
+         ("us", "Hi {first}, it's {me}. I'm calling about the quote I sent last week. Did you get a chance to look at it?"),
+         ("them", "I did, yes. The pricing looks fine overall. My only question is the delivery time. It says four weeks."),
+         ("us", "That's the standard time. If you confirm by Friday, I can get you into the next batch, and that ships in about two weeks."),
+         ("them", "Two weeks would work much better for us. Let me check with our finance team and get back to you tomorrow."),
+         ("us", "Perfect. I'll send you a short summary by email so you have the dates in writing."),
+         ("them", "Great, thank you. Talk tomorrow.")],
+        [("them", "Hello?"),
+         ("us", "Hi {first}, this is {me}. Your plan renews next month, so I wanted to check in before then. How is everything going?"),
+         ("them", "Pretty well. The team uses it every day now. We did have a small problem with one of the sensors in the fall, but support sorted it out."),
+         ("us", "Glad to hear that. Would you like to keep the same plan, or has anything changed on your side?"),
+         ("them", "We're opening a second location in the spring, so we'll probably need more units. Could you price that out?"),
+         ("us", "Of course. How many people will be there?"),
+         ("them", "Around fifteen to start."),
+         ("us", "Okay, I'll put together two options and send them over by Thursday."),
+         ("them", "Sounds good. Thanks for calling.")],
+        [("them", "Hi, this is {first}."),
+         ("us", "Hi {first}, it's {me}. I want to go over the plan for the kickoff. Is now still a good time?"),
+         ("them", "Yes, go ahead."),
+         ("us", "We'd start on Monday with the setup, and then train your team on Wednesday. The training takes about two hours."),
+         ("them", "Wednesday morning is hard for us. Could we do the afternoon?"),
+         ("us", "Sure, two o'clock works. I'll move it and send a new invite."),
+         ("them", "Great. And who should we call if something comes up over the weekend?"),
+         ("us", "You can reach our support line any time, and I'll be checking my messages too.")],
+    ],
+    "inbound": [
+        [("us", "Hi, this is {me}. How can I help?"),
+         ("them", "Hi {me}, it's {first}. I'm calling about our last order. Two of the boxes haven't arrived yet."),
+         ("us", "I'm sorry about that. Let me take a look. I see three boxes on that order, and one was delivered on Tuesday."),
+         ("them", "Right, that's the one we have."),
+         ("us", "The other two left the warehouse yesterday, so they should be with you by the end of the week. I'll send you the tracking number."),
+         ("them", "That would help, thanks. We have a job on Monday and we need the brackets for it."),
+         ("us", "Understood. If they aren't there by Friday at noon, call me and I'll have a replacement sent overnight."),
+         ("them", "Perfect. I appreciate it.")],
+        [("us", "Good morning, {me} speaking."),
+         ("them", "Morning, it's {first}. I have a question about the invoice we got. There's a charge on it I don't recognize."),
+         ("us", "Sure, let's look at it together. Which line is it?"),
+         ("them", "The third one. It says installation, but we did that ourselves."),
+         ("us", "You're right, that shouldn't be there. I'll have it taken off and send you a corrected invoice today."),
+         ("them", "Thank you. Should I wait to pay until the new one comes?"),
+         ("us", "Yes please, just ignore the first one.")],
+        [("us", "Hello, this is {me}."),
+         ("them", "Hi, it's {first}. I saw your demo last week, and I'd like to show it to my manager. Could we set up another one?"),
+         ("us", "Happy to. Is there anything your manager will want to see in particular?"),
+         ("them", "Mostly the reporting, and how long it takes to get started."),
+         ("us", "Okay, I'll keep it to half an hour and focus on those two. How does Thursday at eleven sound?"),
+         ("them", "Thursday is good. Please send the invite to both of us."),
+         ("us", "Will do. See you both on Thursday.")],
+    ],
+}
 TEXT_FAILED = "The phone is off or out of reach."  # as api/src/sms/twilio.ts words it
 
 # Landing pages made from HTML files in scripts/landing-pages/, created and
@@ -256,6 +311,16 @@ def money(lo, hi):
 
 def person():
     return random.choice(FIRST), random.choice(LAST)
+
+
+def call_transcript(direction, us, them):
+    """what was said on a call between two people (full names), and how many seconds it took"""
+    at, turns = random.uniform(1, 3), []
+    for side, text in random.choice(CALL_SCRIPTS[direction]):
+        text = text.format(first=them.split(" ")[0], me=us.split(" ")[0])
+        turns.append("**%s** (%02d:%02d): %s" % (us if side == "us" else them, at // 60, at % 60, text))
+        at += len(text.split()) / 2.6 + random.uniform(0.5, 1.5)  # about 155 words a minute
+    return "\n\n".join(turns), round(at + 2)
 
 
 def sentence(n=8):
@@ -533,18 +598,24 @@ class Generator:
 
         # activities: each about one contact (sometimes a colleague too), owned by
         # the contact's owner, and about one of that contact's deals now and then
+        user_name = {uid: row["name"] for uid, row in zip(self.ids["users"], users)}
         calls, call_about = [], []
         for _ in range(COUNTS["calls"]):
             cid = random.choice(contact_ids)
             call_about.append((colleagues(cid, 1, 2), maybe_deal(cid)))
             start = past(150)
             secs = random.randint(60, 3600)
+            kind, direction = random.choice(["call", "call", "meeting"]), random.choice(["inbound", "outbound"])
+            status = random.choice(["completed", "completed", "scheduled", "no_show", "cancelled"])
+            said = {}
+            if kind == "call" and status == "completed":
+                them = "%s %s" % (contact_row[cid]["first_name"], contact_row[cid]["last_name"])
+                text, secs = call_transcript(direction, user_name[contact_of(cid)[1][0]], them)
+                said = {"transcript": text}
             calls.append({"name": "%s call with %s" % (random.choice(WORDS).capitalize(), contact_of(cid)[0]),
-                          "call_type": random.choice(["call", "call", "meeting"]),
-                          "direction": random.choice(["inbound", "outbound"]),
-                          "status": random.choice(["completed", "completed", "scheduled", "no_show", "cancelled"]),
+                          "call_type": kind, "direction": direction, "status": status,
                           "started_at": iso(start), "ended_at": iso(start + timedelta(seconds=secs)),
-                          "duration_seconds": secs, "body": sentence(12), "owner": contact_of(cid)[1]})
+                          "duration_seconds": secs, "body": sentence(12), "owner": contact_of(cid)[1], **said})
         self.create("calls", calls)
         for call, (people, did) in zip(self.ids["calls"], call_about):
             for cid in people:

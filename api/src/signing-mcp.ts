@@ -31,6 +31,7 @@ const CONFIG_HELP = `The flow's settings. {"template_id": a published document t
 "signing_fields"?: [{"key","label","type": text|email|date,"required"}] (at most 20)}],
 "prefill_fields"?: form field names staff can fill before sending, "mappings"?: [{"field": form field name, "object": contacts|companies|deals, "property": api_name}]
 (answers written to those properties when everyone has signed; prefill reads them first), "email_subject"?, "email_body"? ({{link}} and {{r.name}} are filled in),
+"reminders"?: {"email": true or false, "text": true or false (texts go only to contacts who agreed to text messages), "after_days": up to 3 whole numbers, days after it became the signer's turn (default [3, 7]), "before_expiry_days": days before the link expires (default 2, null for none), "email_subject"?, "email_body"?, "text_body"? (both need {{link}})} (automatic reminders to outside signers, from the request owner's mailbox and the CRM's number; off when left out),
 "consent_text"?: what signers agree to before signing}. The three usual shapes: a form, staff review, the customer signs, saved on the contact; a form, the customer signs
 straight away and a CRM user countersigns (internal role, order 2), saved on the company; staff prefill fields from the deal, the customer completes and signs, saved on deal, company and contact.`;
 

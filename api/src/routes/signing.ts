@@ -9,6 +9,7 @@ import {
   flowOverview, requestChanges, requestDetail, requestsFor, retryComplete, saveFlow, sendRequest, staffDocument, submitAnswers,
   type FlowInput, type SendInput, type SignInput
 } from '../signing.js';
+import { remindersOf, remindSigner } from '../signing-reminders.js';
 
 // Document signing (signing.ts). Customers use /v1/public/sign/:key from the
 // page /p/sign/#key (no sign in; the key is their own link); staff use
@@ -115,6 +116,10 @@ export async function signingRoutes(app: FastifyInstance) {
   app.post<{ Params: Id & { signer: string } }>('/v1/signing/requests/:id/signers/:signer/new-link', async (req) => ({
     link: await newLink(req.principal!, req.params.id, req.params.signer)
   }));
+  // who can be reminded now, and the reminders sent so far
+  app.get<{ Params: Id }>('/v1/signing/requests/:id/reminders', async (req) => remindersOf(req.principal!, req.params.id));
+  app.post<{ Params: Id & { signer: string }; Body: { email?: unknown; text?: unknown } }>('/v1/signing/requests/:id/signers/:signer/remind', async (req) =>
+    remindSigner(req.principal!, req.params.id, req.params.signer, req.body ?? {}));
   app.post<{ Params: Id }>('/v1/signing/requests/:id/finish', async (req) => {
     const out = await retryComplete(req.principal!, req.params.id);
     return { ...out, request: await requestDetail(req.principal!, req.params.id) };

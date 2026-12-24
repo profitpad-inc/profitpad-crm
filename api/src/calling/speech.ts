@@ -12,8 +12,8 @@ import { promisify } from 'node:util';
 // never leaves the server.
 //
 // The program is in the API image (Dockerfile, /opt/stt). The model is 490 MB,
-// so it is downloaded only when an admin turns transcripts on, and kept in
-// MODELS_DIR. Each transcript is a program of its own that ends when it is
+// so it is not in the image: it is downloaded after an install, when the CRM is
+// doing nothing (transcripts.ts), and kept in MODELS_DIR. Each transcript is a program of its own that ends when it is
 // done, so its memory (about 1.6 GB) is only used meanwhile.
 
 const run = promisify(execFile);
@@ -25,7 +25,7 @@ const FILES = {
   model: { url: `${FROM}/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2`, sha256: 'a2bc508667e1016024d4a335627c1f3d866a0b9e70a2279fed299b18e756e3d1', bytes: 488_251_891 },
   vad: { url: `${FROM}/silero_vad.onnx`, sha256: '9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6', bytes: 643_854 }
 };
-const DISK_NEEDED = 2 * 1024 ** 3; // the download and what is in it, for a moment both
+const DISK_NEEDED = 4 * 1024 ** 3; // the download and what is in it, for a moment both (1.2 GB), and room left for the database
 export const MEMORY_NEEDED_MB = 2000;
 
 const modelDir = path.join(MODELS_DIR, MODEL);
@@ -44,6 +44,8 @@ export async function freeMemoryMb(): Promise<number | null> {
 let loading: Promise<void> | null = null;
 let percent = 0;
 let failed: string | null = null;
+let failedAt = 0;
+export const modelFailedAt = (): number => failedAt;
 export const modelState = (): { state: 'ready' | 'downloading' | 'failed' | 'none'; percent: number; error: string | null } => ({
   state: modelHere() ? 'ready' : loading ? 'downloading' : failed ? 'failed' : 'none', percent, error: failed
 });
@@ -71,7 +73,7 @@ async function fetchModel(): Promise<void> {
   await mkdir(path.join(tmp, 'model'), { recursive: true });
   try {
     const disk = await statfs(MODELS_DIR);
-    if (disk.bavail * disk.bsize < DISK_NEEDED) throw new Error('the server needs 2 GB of free disk space');
+    if (disk.bavail * disk.bsize < DISK_NEEDED) throw new Error('the server needs 4 GB of free disk space');
     await download(FILES.vad, path.join(tmp, 'model', 'silero_vad.onnx'));
     await download(FILES.model, path.join(tmp, 'model.tar.bz2'), (n) => { percent = Math.floor((n / FILES.model.bytes) * 100); });
     await run('nice', ['-n', '19', 'tar', '-xjf', path.join(tmp, 'model.tar.bz2'), '-C', tmp], { timeout: 30 * 60_000 });
@@ -85,6 +87,12 @@ async function fetchModel(): Promise<void> {
   }
 }
 
+const RETRY_MS = 60 * 60_000;
+// Whether the download starts now: in a quiet moment, or at once when a
+// recording waits for it; an hour after one that failed
+export const downloadNow = (x: { state: ReturnType<typeof modelState>['state']; failedAt: number; waiting: boolean; idle: boolean; now: number }): boolean =>
+  (x.state === 'none' || (x.state === 'failed' && x.now - x.failedAt >= RETRY_MS)) && (x.waiting || x.idle);
+
 // Starts the download unless it is here or on its way
 export function ensureModel(): Promise<void> {
   if (modelHere()) return Promise.resolve();
@@ -92,6 +100,7 @@ export function ensureModel(): Promise<void> {
   percent = 0;
   loading ??= fetchModel().catch((err: Error) => {
     failed = err.message;
+    failedAt = Date.now();
     throw err;
   }).finally(() => { loading = null; });
   return loading;

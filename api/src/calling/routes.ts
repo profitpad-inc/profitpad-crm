@@ -72,7 +72,8 @@ export async function callingRoutes(app: FastifyInstance) {
       bytes = bytes.subarray(range.start, range.end + 1);
     }
     return reply.header('content-type', 'audio/mpeg').header('content-disposition', 'inline')
-      .header('content-security-policy', "default-src 'none'; sandbox").header('cache-control', 'private, max-age=3600').send(bytes);
+      // media-src: the address opens in a tab of its own too (Recording URL), as stored files do (files.ts)
+      .header('content-security-policy', "default-src 'none'; img-src 'self' data:; media-src 'self'; style-src 'unsafe-inline'").header('cache-control', 'private, max-age=3600').send(bytes);
   });
 
   app.delete<{ Params: { id: string } }>('/v1/calls/:id/recording', async (req) => {

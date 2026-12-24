@@ -1,7 +1,7 @@
 import { pool } from '../db.js';
 import { call, TwilioError } from '../sms/twilio.js';
 import { vendorAllowed } from '../strict-mode.js';
-import { finish, sendNotices, type Session } from './calls.js';
+import { fillRecordingUrls, finish, sendNotices, type Session } from './calls.js';
 import { loadCallSettings } from './settings.js';
 
 // Twilio says once that a call ended. When the CRM is down for that moment (a
@@ -35,10 +35,13 @@ export async function checkCalls(): Promise<void> {
 
 export function startCallCheck(log: { error: (o: unknown, m: string) => void }): () => void {
   let busy = false;
+  let first = true;
   const go = async () => {
     if (busy) return;
     busy = true;
     try {
+      if (first) await fillRecordingUrls();
+      first = false;
       await checkCalls();
     } catch (err) {
       log.error(err, 'checking phone calls failed');

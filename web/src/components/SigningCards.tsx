@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Copy, Mail, PenLine, RefreshCw } from 'lucide-react';
+import { Bell, Copy, Mail, PenLine, RefreshCw } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { api, type CrmRecord } from '../lib/api';
 import { useApp } from '../lib/app-context';
@@ -9,6 +9,7 @@ import { attachSignaturePad, type SignaturePad } from '../public/signature-pad';
 import { confirmDialog, promptDialog } from './confirm';
 import { Loading } from './Loading';
 import { Select } from './Select';
+import { type Reminders, RemindedNote, RemindModal } from './SigningRemind';
 import { Modal } from './ui';
 import type { ComposeStart } from './EmailComposer';
 import type { Flow } from '../pages/SigningFlowSettings';
@@ -264,7 +265,13 @@ export function SigningRequestPanel({ record, onEmail }: { record: CrmRecord; on
   const [busy, setBusy] = useState(false);
   const [signing, setSigning] = useState<Signer | null>(null);
 
+  const [reminders, setReminders] = useState<Reminders | null>(null);
+  const [reminding, setReminding] = useState<Signer | null>(null);
+
   const load = () => api<Detail>('GET', `/v1/signing/requests/${record.id}`).then(setD).catch((e: Error) => setError(e.message));
+  const loadReminders = () => api<Reminders>('GET', `/v1/signing/requests/${record.id}/reminders`).then(setReminders).catch(() => setReminders(null));
+  // whose turn it is changes with the request
+  useEffect(() => { if (d) void loadReminders(); }, [d]);
   useEffect(() => { void load(); }, [record.id, String(record.properties.updated_at ?? '')]);
   useEffect(() => {
     if (!d?.fixed_at) { setDoc(null); return; }
@@ -369,12 +376,16 @@ export function SigningRequestPanel({ record, onEmail }: { record: CrmRecord; on
                     {s.signed_at && <div>Signed {when(s.signed_at)} as {s.signed_name}{s.signer_ip ? ` from ${s.signer_ip}` : ''}</div>}
                     {s.signature && <img className="signing-sig" src={s.signature} alt={`Signature of ${s.signed_name ?? s.name ?? 'signer'}`} />}
                     {s.document_sha256 && <div title={s.document_sha256}>Document seen <code>{s.document_sha256.slice(0, 12)}…</code></div>}
+                    {s.kind === 'external' && <RemindedNote all={reminders} signerId={s.id} />}
                   </td>
                   <td className="row-actions">
                     <span className="row-actions-inner">
                       {s.my_turn && <button className="btn small primary" onClick={() => setSigning(s)}><PenLine size={14} /> Sign</button>}
                       {s.link && open && s.status !== 'signed' && (
                         <>
+                          {d.can_edit && reminders?.can_remind.some((x) => x.signer_id === s.id) && (
+                            <button className="btn small ghost" onClick={() => setReminding(s)}><Bell size={14} /> Remind</button>
+                          )}
                           {onEmail && s.email && (
                             <button className="btn small ghost" onClick={() => onEmail([s.email!], signingEmail(d.email_subject, d.email_body, s.link!, d.name ?? 'the document'))}>
                               <Mail size={14} /> Email link
@@ -409,6 +420,10 @@ export function SigningRequestPanel({ record, onEmail }: { record: CrmRecord; on
           <div className="card-head"><h3>Document</h3><span className="small muted">{d.status === 'completed' ? 'As signed' : 'As it stands, with the signatures so far'}</span></div>
           <DocumentFrame html={doc} title={d.name ?? 'Document'} />
         </div>
+      )}
+      {reminding && reminders?.can_remind.some((x) => x.signer_id === reminding.id) && (
+        <RemindModal requestId={d.id} signer={reminding} problems={reminders.can_remind.find((x) => x.signer_id === reminding.id)!}
+          onClose={() => setReminding(null)} onDone={() => void loadReminders()} />
       )}
       {signing && <InternalSignModal requestId={d.id} signer={signing} onClose={() => setSigning(null)} onDone={(x) => { setD(x); setSigning(null); }} />}
     </div>

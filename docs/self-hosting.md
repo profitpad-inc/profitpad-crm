@@ -22,7 +22,7 @@ Everything runs in Docker, from `docker-compose.yml`:
 | `backup`, `backup-bucket`, `restore` | nightly encrypted backups to your bucket (or Google Drive or OneDrive), and restoring them ([Backups](#backups)); never started by `up`, the backup timer runs them |
 | `export` | one archive of everything (CSV per object, associations, the stored files, a `pg_dump`, a README) for a client who leaves ([offboarding.md](offboarding.md)); never started by `up` |
 
-Images come from `ghcr.io/profitpad-inc/profitpad-crm-*`. Data lives in Docker volumes: `pcrm_db_data` (the database), `pcrm_files` (uploads), `pcrm_models` (the speech model, once call transcripts are on; can be downloaded again), `pcrm_caddy_data` (certificates), `pcrm_backup` (backups on their way to or from your bucket) and `pcrm_backup_status` (the last backup's result).
+Images come from `ghcr.io/profitpad-inc/profitpad-crm-*`. Data lives in Docker volumes: `pcrm_db_data` (the database), `pcrm_files` (uploads), `pcrm_models` (the speech model for call transcripts, about 700 MB, downloaded by itself in a quiet moment after the install unless transcripts are off in Settings > Calling), `pcrm_caddy_data` (certificates), `pcrm_backup` (backups on their way to or from your bucket) and `pcrm_backup_status` (the last backup's result).
 
 There is no password sign-in. People sign in with Google or Microsoft, and only people who already have a user record with that email get in. The installer creates the first one; after that, admins add users in the app.
 

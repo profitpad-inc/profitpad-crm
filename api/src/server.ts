@@ -25,6 +25,7 @@ import { startScheduledTexts } from './sms/scheduled.js';
 import { startCallCheck } from './calling/check.js';
 import { callingRoutes } from './calling/routes.js';
 import { startTranscripts } from './calling/transcripts.js';
+import { noteRequest } from './idle.js';
 import { bookingRoutes } from './routes/booking.js';
 import { rotationRoutes } from './rotations/routes.js';
 import { territoryRoutes } from './territories/routes.js';
@@ -63,6 +64,7 @@ import { startMailSyncWorker } from './mailbox/sync.js';
 import { notificationRoutes } from './notifications/routes.js';
 import { startNotificationEmailWorker } from './notifications/emails.js';
 import { startSigningSweep } from './signing.js';
+import { startSigningReminders } from './signing-reminders.js';
 import { signingRoutes } from './routes/signing.js';
 import { emailRoutes } from './routes/email.js';
 import { startEmailWorker } from './email/campaigns.js';
@@ -189,6 +191,7 @@ export async function buildApp() {
   app.addHook('onRequest', async (req, reply) => {
     if (req.method === 'OPTIONS') return;
     const path = req.url.split('?')[0];
+    noteRequest(path);
     const bucket = limitBucket(path);
     if (bucket && !allowRequest(bucket, req.ip)) {
       return reply.code(429).header('retry-after', '60').send({ error: 'rate_limited', message: 'too many sign-in attempts from this address, try again in a minute' });
@@ -386,6 +389,7 @@ const stopMailSync = startMailSyncWorker(app.log);
 const stopCalendars = startCalendarWorker(app.log);
 const stopNotificationEmails = startNotificationEmailWorker(app.log);
 const stopSigningSweep = startSigningSweep(app.log);
+const stopSigningReminders = startSigningReminders(app.log);
 const stopEmail = startEmailWorker(app.log);
 const stopSmsStatusCheck = startSmsStatusCheck(app.log);
 const stopScheduledTexts = startScheduledTexts(app.log);
@@ -417,6 +421,7 @@ const shutdown = async () => {
   stopCalendars();
   stopNotificationEmails();
   stopSigningSweep();
+  stopSigningReminders();
   stopEmail();
   stopSmsStatusCheck();
   stopScheduledTexts();

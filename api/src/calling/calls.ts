@@ -1,5 +1,5 @@
 import { callName } from '../activity-names.js';
-import { recordFilter, requireObjectPermission, requireScope, type Principal } from '../auth.js';
+import { publicApiUrl, recordFilter, requireObjectPermission, requireScope, type Principal } from '../auth.js';
 import { pool, withTx, type Db } from '../db.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
 import { queueCallNotice } from '../notifications/emails.js';
@@ -63,8 +63,8 @@ const companyFor = async (number: string): Promise<{ id: string; name: string | 
 
 async function insertCall(c: Db, o: { direction: 'inbound' | 'outbound'; from: string; to: string; owner: string | null; name: string; sid: string | null; on: [string, string][] }): Promise<string> {
   const { rows } = await c.query(
-    `insert into crm.pc_0030 (name, call_type, direction, call_outcome, started_at, from_number, to_number, owner, twilio_sid)
-     values ($1, '{call}', $2, '{in_progress}', now(), $3, $4, $5, $6) returning pc_0030_id as id`,
+    `insert into crm.pc_0030 (name, call_type, direction, call_outcome, started_at, from_number, to_number, owner, twilio_sid, logged_via)
+     values ($1, '{call}', $2, '{in_progress}', now(), $3, $4, $5, $6, '{calling}') returning pc_0030_id as id`,
     [o.name, [o.direction], o.from, o.to, o.owner ? [o.owner] : null, o.sid]
   );
   for (const [object, id] of o.on) await c.query('select meta.associate($1, $2, $3, $4)', [CALLS, rows[0].id, object, id]);
@@ -421,6 +421,18 @@ export async function onEnded(p: Params): Promise<void> {
   if (rows[0]) await finish(rows[0] as Session, p.CallStatus ?? null);
 }
 
+// Where a call's recording plays from in the CRM (routes.ts, for people who may
+// see the call): what its Recording URL links to. Null without a public address.
+export const crmRecordingUrl = (callId: string): string | null => (publicApiUrl ? `${publicApiUrl}/v1/calls/${callId}/recording` : null);
+
+// Recordings from before Recording URL was filled in, once at the start
+export async function fillRecordingUrls(): Promise<void> {
+  if (!publicApiUrl) return;
+  await withTx(SYSTEM, (c) => c.query(
+    `update crm.pc_0030 set recording_url = $1 || '/v1/calls/' || pc_0030_id || '/recording'
+     where recording_sid is not null and recording_url is null and record_status in ('active', 'archived')`, [publicApiUrl]));
+}
+
 // A recording is ready at Twilio. By the record, not the session: it can take a while
 export async function onRecording(q: Query, p: Params): Promise<void> {
   if (!/^RE[0-9a-f]{32}$/.test(p.RecordingSid ?? '') || p.RecordingStatus !== 'completed' || !/^[0-9a-f]{10}$/.test(q.c ?? '')) return;
@@ -430,9 +442,9 @@ export async function onRecording(q: Query, p: Params): Promise<void> {
   await withTx(SYSTEM, async (c) => {
     const { rows } = await c.query(
       `update crm.pc_0030 set recording_sid = $2, call_outcome = case when $3 then '{voicemail}'::text[] else call_outcome end,
-         duration_seconds = case when $3 then $4 else duration_seconds end
+         duration_seconds = case when $3 then $4 else duration_seconds end, recording_url = coalesce($5, recording_url)
        where pc_0030_id = $1 and record_status in ('active', 'archived') returning pc_0030_id`,
-      [q.c, p.RecordingSid, mail, Math.round(Number(p.RecordingDuration) || 0)]
+      [q.c, p.RecordingSid, mail, Math.round(Number(p.RecordingDuration) || 0), crmRecordingUrl(q.c!)]
     );
     if (!rows[0]) return;
     saved = true;
@@ -463,7 +475,8 @@ export async function deleteRecording(p: Principal, callId: string): Promise<voi
   await twilio(account, 'DELETE', `/Recordings/${encodeURIComponent(sid)}.json`).catch((err: { status?: number }) => {
     if (err.status !== 404) throw new ApiError(502, 'Twilio did not delete the recording. Try again.', 'twilio_failed');
   });
-  await withTx({ principal: p, source: 'calling' }, (c) => c.query('update crm.pc_0030 set recording_sid = null where pc_0030_id = $1', [callId]));
+  await withTx({ principal: p, source: 'calling' }, (c) => c.query(
+    'update crm.pc_0030 set recording_sid = null, recording_url = nullif(recording_url, $2) where pc_0030_id = $1', [callId, crmRecordingUrl(callId)]));
 }
 
 // ---- emails about missed calls and voicemails ----------------------------------------------------------

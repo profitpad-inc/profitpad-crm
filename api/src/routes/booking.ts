@@ -31,7 +31,7 @@ import { createZoomMeeting, deleteZoomMeeting, loadZoom, moveZoomMeeting, zoomRe
 // each form is applied like a normal submit (contact upserted by email, its
 // properties overwritten), the event is created on the host's calendar (the
 // provider sends the invite) and the meeting is stored in calls, associated with the
-// contact, the page and the submissions. If anything fails, nothing is kept.
+// contact and the page (the submissions are too, never with the meeting). If anything fails, nothing is kept.
 
 const BOOKING_PRINCIPAL: Principal = {
   keyId: null,
@@ -843,7 +843,6 @@ export async function bookingRoutes(app: FastifyInstance) {
         }
 
         let contact: string | null = null;
-        const submissions: string[] = [];
         for (const a of answers) {
           const r = await applySubmission(client, BOOKING_PRINCIPAL, a.form.definition, a.values, {
             form: { id: a.form.id, name: a.form.name },
@@ -855,7 +854,6 @@ export async function bookingRoutes(app: FastifyInstance) {
             visitorId: readVisitorId(b.visitor_id)
           });
           contact ??= r.contact;
-          submissions.push(r.submission);
         }
 
         let contactOwner: string | null = null;
@@ -922,8 +920,7 @@ export async function bookingRoutes(app: FastifyInstance) {
           body: lines(ev.platform === 'zoom' ? ev.meetingUrl : null).join('\n')
         }, [
           { object: 'booking_pages', id: page.id },
-          ...(contact ? [{ object: 'contacts', id: contact }] : []),
-          ...submissions.map((id) => ({ object: 'form_submissions', id }))
+          ...(contact ? [{ object: 'contacts', id: contact }] : [])
         ]);
         if (choice) await saveRotationPick(client, choice, { pageId: page.id, contact, contactOwner, callId, callName: title });
         await tellVisitor(client, page, { callId, host, email: attendee.email, name: attendee.name, timezone: visitorZone, manageKey, textNumber: numberToText(answers) },
