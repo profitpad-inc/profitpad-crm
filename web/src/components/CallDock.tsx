@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { Grid3x3, Mic, MicOff, Phone, PhoneIncoming, PhoneOff, X } from 'lucide-react';
 import { api } from '../lib/api';
+import { useApp } from '../lib/app-context';
 import { useCalling, type ActiveCall, type Dial } from '../lib/calling';
 import { displayPhone } from '../lib/phone-display';
 import { useNumberCheck } from '../lib/number-check';
@@ -69,6 +70,7 @@ const STATES: Record<ActiveCall['state'], string> = { ringing_you: 'Incoming cal
 
 function CallCard({ call }: { call: ActiveCall }) {
   const c = useCalling()!;
+  const { objectByName } = useApp();
   const [keys, setKeys] = useState(false);
   const [pressed, setPressed] = useState('');
   const [seconds, setSeconds] = useState(0);
@@ -91,6 +93,10 @@ function CallCard({ call }: { call: ActiveCall }) {
   const status = call.state === 'connecting' && call.via === 'phone' ? 'Ringing your phone. Answer it and press 1.'
     : call.state === 'live' ? clock(seconds) : ended && seconds ? `Call ended, ${clock(seconds)}` : STATES[call.state];
   const dirty = notes.trim() !== saved.current;
+  // the call opened on the contact's Calls tab (RecordPage's activitySearch);
+  // its own page when it is nobody's
+  const code = objectByName.get('calls')?.object_type_id;
+  const callUrl = call.contact && code ? `/objects/contacts/${call.contact.id}?tab=calls&${code}=${call.id}` : `/objects/calls/${call.id}`;
 
   // true: nothing is left unsaved
   async function save(): Promise<boolean> {
@@ -119,7 +125,7 @@ function CallCard({ call }: { call: ActiveCall }) {
       <header>
         <span className="call-dock-icon">{call.direction === 'inbound' ? <PhoneIncoming size={16} aria-hidden /> : <Phone size={16} aria-hidden />}</span>
         <div className="call-dock-who">
-          {call.contact ? <Link to={`/objects/contacts/${call.contact.id}`}>{title}</Link> : <strong>{title}</strong>}
+          {call.contact ? <Link to={callUrl}>{title}</Link> : <strong>{title}</strong>}
           {title !== number && <span>{number}</span>}
         </div>
         {ended && !dirty && <button type="button" className="call-dock-x" onClick={c.close} aria-label="Close" title="Close"><X size={16} /></button>}
@@ -155,7 +161,7 @@ function CallCard({ call }: { call: ActiveCall }) {
             onKeyDown={(e) => { if (e.key === 'Enter' && (e.metaKey || e.ctrlKey)) { e.preventDefault(); submit(); } }} />
           {error && <p className="error" role="alert">{error}</p>}
           <div className="call-dock-foot">
-            <Link to={`/objects/calls/${call.id}`}>Open the call</Link>
+            <Link to={callUrl}>Open the call</Link>
             {ended ? (
               <span>
                 {dirty && <button type="button" className="btn small" disabled={busy} onClick={c.close}>Discard</button>}

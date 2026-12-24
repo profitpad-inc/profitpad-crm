@@ -15,6 +15,7 @@ import { notify, recordingOf, SYSTEM } from './calls.js';
 import { loadCallSettings } from './settings.js';
 import { queueSummary } from './summaries.js';
 import { audioInfo, downloadNow, engineHere, ensureModel, freeMemoryMb, listen, MEMORY_NEEDED_MB, modelFailedAt, modelHere, modelState, type Said } from './speech.js';
+import { markVoicemail, reachedVoicemail } from './voicemail.js';
 
 // Transcripts of recorded calls and voicemails (Settings > Calling, on
 // unless turned off; docs/calling.md). A finished recording is queued in
@@ -96,6 +97,7 @@ async function transcribe(callId: string, account: TwilioAccount): Promise<void>
   if (!call?.sid || call.transcript) return;
   const file = path.join(tmpdir(), `pcrm-call-${randomUUID()}.mp3`);
   let text: string;
+  let machine = false;
   try {
     await save(account, call.sid, file);
     const { channels, seconds } = await audioInfo(file);
@@ -103,6 +105,7 @@ async function transcribe(callId: string, account: TwilioAccount): Promise<void>
     const sides = [];
     for (const [track, name] of who.entries()) sides.push({ who: name, said: await listen(file, track, seconds) });
     text = transcriptOf(sides);
+    machine = call.direction === 'outbound' && sides.length === 2 && reachedVoicemail(sides[0]!.said, sides[1]!.said);
   } finally {
     await rm(file, { force: true });
   }
@@ -110,6 +113,7 @@ async function transcribe(callId: string, account: TwilioAccount): Promise<void>
     // not over one written meanwhile, nor for a recording deleted meanwhile
     if (text) {
       const saved = await c.query('update crm.pc_0030 set transcript = $2 where pc_0030_id = $1 and transcript is null and recording_sid = $3', [callId, text, call.sid]);
+      if (saved.rowCount && machine) await markVoicemail(c, callId);
       if (saved.rowCount && (await loadCallSettings()).summaries) await queueSummary(c, callId);
     }
     await notify(c, { call_id: callId, contact_id: call.contact_id });

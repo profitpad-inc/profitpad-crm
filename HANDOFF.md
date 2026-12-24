@@ -49,6 +49,7 @@ On live only, not released (the sandbox, defense and health get it with the next
 - Activities have no Activity tab and are not associated with each other (migration 0221, destructive: ask and back up before deploying it anywhere else)
 - Call transcripts on by default, with the speech model downloading by itself when the CRM is idle (migration 0222; the download not checked on the server), Logged via and Recording URL on phone calls (migration 0223), a Call button on the Calls tab, and transcripts on the sample data's phone calls
 - The call box opens before a call and its Call button dials, opened/clicked on the Emails tab's rows, and AI summaries of calls (migration 0224, off until turned on in Settings > Calling; they use the card scanner's Claude key when Settings > Connections has no Anthropic or Gemini key)
+- A call out that reached a voicemail gets the outcome Voicemail, from its transcript or AI summary (`api/src/calling/voicemail.ts`; tested on the words of one real call). The call box's name and "Open the call" open the call on the contact's Calls tab
 - "Reply STOP to opt out." on the first text to a number, and replies that ask to stop in other words pause automated texts to that contact until someone decides (migration 0225)
 
 None of it was tried with a real mailbox, Twilio or a real AI summary. The call box, the Emails tab and the summaries were tried in a browser on a local copy with stand-ins; the rest was not.
@@ -74,8 +75,8 @@ Safe playground: `.claude/launch.json` has `api-local-copy` (:3001, on the local
 - Recent phone, text and email UI changes marked "not tried in a browser" in `docs/history.md`
 
 **Open**
-- The ProfitPad CRM v3 landing page had an unpublished draft on 2026-12-23
-- ProfitPad CRM v4 landing page (`profitpad-crm-v4`, a draft cloned from the v3 draft on 2026-12-24) is for the new pricing: Self-hosted, Managed at $100 a month plus listed "hidden fees", and Custom. Three layouts are mocked up; the user has not picked one, and v4 still shows v3's $450 pricing
+- The ProfitPad CRM v3 landing page has an unpublished draft (2026-12-24): slides follow the scroll on desktop as on phones, not tried in a browser. The v4 draft does not have this scrolling yet
+- ProfitPad CRM v4 landing page (`profitpad-crm-v4`, cloned from the v3 draft) has the new pricing in its draft: Managed at $100 a month plus listed "hidden fees", Self-hosted, Custom. Not published, not looked at in a browser. Managed is a blank CRM installed on the server; processes, views and data moves are Custom only (the user, 2026-12-24). Open: what support $100 includes, whether the first month is free, Twilio's campaign fee
 - Main CRM: what lived in the old database before the 2026-11-08 reinstall (users, theme, embed domains, calendars, n8n keys); not checked which were set up again
 - Defense package: "Still to do" in DEFENSE_HANDOFF.md
 - What the sandbox's knowledge base starts with

@@ -14,6 +14,8 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 - Clicking a phone number, its call icon or a Call button opens the call box first, with room for notes; nothing rings until you press Call in it
 - Cmd+Enter (Ctrl+Enter on Windows) in the call box saves the notes
 - The Open button on an opened activity is just an arrow, on computers too
+- In the call box, the name and "Open the call" open the call on the contact's Calls tab
+- A call you make that reaches someone's voicemail is marked Voicemail instead of Answered, once its transcript is ready
 - AI summaries of phone calls and voicemails: a sentence or two on what was said and who agreed to do what, on the call and in the contact's activity. Off until an admin turns it on in Settings > Calling; it uses the CRM's own Anthropic or Gemini key (the card scanner's works too) and counts toward the monthly AI cap. Earlier calls with a transcript get a Summarize button
 - Colored options in the Changes list no longer have a grey box around them
 - The Emails tab shows Opened and Clicked at the bottom right of each email, and on threads for the last email sent, also after someone answered
