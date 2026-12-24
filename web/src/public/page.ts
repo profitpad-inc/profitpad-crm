@@ -120,7 +120,7 @@ async function load(): Promise<void> {
 
   window.addEventListener('message', (e) => {
     if (e.source !== frame.contentWindow) return;
-    const d = e.data as BridgeRequest & { pcrmPage?: string; title?: unknown; color?: unknown; y?: unknown; state?: unknown } | null;
+    const d = e.data as BridgeRequest & { pcrmPage?: string; title?: unknown; color?: unknown; y?: unknown; state?: unknown; name?: unknown; value?: unknown } | null;
     // the page reports its <title> (it may change it while running)
     if (d?.pcrmPage === 'title' && typeof d.title === 'string' && d.title.trim()) document.title = d.title.trim().slice(0, 200);
     // and its background colour, so the window around the frame (the strips
@@ -130,6 +130,8 @@ async function load(): Promise<void> {
     if (d?.pcrmPage === 'ready' && place) frame.contentWindow?.postMessage({ pcrmShell: 'restore', ...place }, '*');
     if (d?.pcrmPage === 'scroll' && typeof d.y === 'number' && Number.isFinite(d.y)) savePlace({ y: Math.max(0, d.y) });
     if (d?.pcrmPage === 'state' && typeof d.state === 'string') savePlace({ state: d.state.slice(0, 500) });
+    // something the page wants its address to remember (an open section)
+    if (d?.pcrmPage === 'param') setParam(d.name, d.value);
     if (d?.pcrmBridge === 'fetch') void answer(d, e.source as Window);
     // a "Cookie settings" link in the page: parent.postMessage({ pcrmConsent: 'show' }, '*')
     if ((d as { pcrmConsent?: unknown } | null)?.pcrmConsent === 'show' && !draft && !previewToken) void showConsent(page.slug);
@@ -143,14 +145,15 @@ async function load(): Promise<void> {
 // showing), for this tab only. Given back after Back, Forward or a reload; a
 // page opened from a link starts at its top, as on any website.
 interface Place { y: number; state: string }
-const PLACE_KEY = `pcrm_place:${window.location.pathname}${window.location.search}`;
+// read each time: the page can change its address's params (setParam)
+const placeKey = () => `pcrm_place:${window.location.pathname}${window.location.search}`;
 let current: Place = { y: 0, state: '' };
 
 function returningPlace(): Place | null {
   try {
     const nav = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
     if (nav?.type !== 'back_forward' && nav?.type !== 'reload') return null;
-    const saved = JSON.parse(sessionStorage.getItem(PLACE_KEY) ?? 'null') as Partial<Place> | null;
+    const saved = JSON.parse(sessionStorage.getItem(placeKey()) ?? 'null') as Partial<Place> | null;
     if (!saved) return null;
     current = { y: Number(saved.y) || 0, state: typeof saved.state === 'string' ? saved.state : '' };
     return { ...current };
@@ -162,10 +165,27 @@ function returningPlace(): Place | null {
 function savePlace(change: Partial<Place>): void {
   current = { ...current, ...change };
   try {
-    sessionStorage.setItem(PLACE_KEY, JSON.stringify(current));
+    sessionStorage.setItem(placeKey(), JSON.stringify(current));
   } catch {
     // storage is off: the page opens at its top
   }
+}
+
+// The sandboxed page cannot change this window's address, so it asks: one short
+// param set, or taken off with an empty value, without a reload or a new history
+// entry. The page gets it back in its own address (withVisitorParams). The
+// CRM's own params and the visitor's tracking ones stay as they are.
+function setParam(name: unknown, value: unknown): void {
+  if (typeof name !== 'string' || !/^[a-z][a-z0-9_-]{0,39}$/.test(name)) return;
+  if (/^(draft|preview|utm_.*|gclid|fbclid|msclkid)$/.test(name)) return;
+  const text = typeof value === 'string' ? value.slice(0, 100) : '';
+  const url = new URL(window.location.href);
+  if ((url.searchParams.get(name) ?? '') === text) return;
+  if (text) url.searchParams.set(name, text);
+  else url.searchParams.delete(name);
+  window.history.replaceState(window.history.state, '', url);
+  // kept under the new address too, so a reload still returns to the same place
+  savePlace({});
 }
 
 // The page's background colour (its theme-color, else its body's) on this
