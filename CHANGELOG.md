@@ -6,6 +6,8 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+## v0.3.52 (2026-12-24)
+
 - NPS and CSAT surveys by text: a button in the SMS message box puts the contact's own survey link in the text, and says so when they answered recently. `{{ survey.<form>.url }}` works in texts too, also in ones automations send
 - Reminders for documents waiting to be signed, by email, by text or both: each signing flow sets the days and the wording, and Remind on a request sends one right away. Flows you already have start with them off
 - Calls, emails, texts, notes, tasks, signing requests and form submissions no longer have an Activity tab on their own pages, and are no longer associated with each other; associations between them made before are removed. A booked meeting and its form answers both stay on the contact and the booking page
