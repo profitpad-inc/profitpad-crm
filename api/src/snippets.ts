@@ -196,7 +196,7 @@ export async function snippetRoutes(app: FastifyInstance) {
   // shared defaults to true.
   app.post<{ Body: { shortcut?: unknown; name?: unknown; body?: unknown; shared?: unknown } }>('/v1/snippets', async (req, reply) => {
     const p = req.principal!;
-    requireScope(p, 'read');
+    requireScope(p, 'write');
     const v = cleanInput(req.body ?? {}, false);
     const shared = v.shared ?? true;
     if (!p.userId) {
@@ -220,7 +220,7 @@ export async function snippetRoutes(app: FastifyInstance) {
 
   app.patch<{ Params: { id: string }; Body: { shortcut?: unknown; name?: unknown; body?: unknown; shared?: unknown } }>('/v1/snippets/:id', async (req) => {
     const p = req.principal!;
-    requireScope(p, 'read');
+    requireScope(p, 'write');
     const s = await visibleSnippet(p, req.params.id);
     requireEdit(p, s);
     const v = cleanInput(req.body ?? {}, true);
@@ -243,7 +243,7 @@ export async function snippetRoutes(app: FastifyInstance) {
 
   app.delete<{ Params: { id: string } }>('/v1/snippets/:id', async (req, reply) => {
     const p = req.principal!;
-    requireScope(p, 'read');
+    requireScope(p, 'write');
     const s = await visibleSnippet(p, req.params.id);
     requireEdit(p, s);
     await pool.query('delete from ui.snippets where id = $1', [s.id]);
