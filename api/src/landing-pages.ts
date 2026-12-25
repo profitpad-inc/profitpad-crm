@@ -288,20 +288,35 @@ let fallbackKey: Buffer | null = null;
 function draftKey(): Buffer {
   return deriveKey('landing-page-draft') ?? (fallbackKey ??= randomBytes(32));
 }
-const signDraft = (id: string, exp: number) => createHmac('sha256', draftKey()).update(`${id}:${exp}`).digest('base64url');
+// The old signature was also issued to shared previews, so it cannot be
+// accepted even for admin drafts after shared previews become revocable.
+const signDraft = (id: string, exp: number, linkId?: string) => createHmac('sha256', draftKey())
+  .update(linkId === undefined ? `draft:${id}:${exp}` : `shared-draft:${id}:${exp}:${linkId}`).digest('base64url');
 
-export function draftHtmlUrl(page: LandingPageRow): string {
-  const exp = Math.floor(Date.now() / 1000) + 3600;
-  return `${htmlUrl(page.slug)}?draft=${exp}.${signDraft(page.id, exp)}`;
+type PreviewLink = { id: string; expires_at: Date };
+
+export function draftHtmlUrl(page: LandingPageRow, link?: PreviewLink): string {
+  const hour = Math.floor(Date.now() / 1000) + 3600;
+  const exp = link ? Math.min(hour, Math.floor(link.expires_at.getTime() / 1000)) : hour;
+  const token = `${exp}.${signDraft(page.id, exp, link?.id)}${link ? `.${link.id}` : ''}`;
+  return `${htmlUrl(page.slug)}?draft=${token}`;
 }
 
-export function draftTokenOk(page: LandingPageRow, token: string): boolean {
-  const [expText, sig] = token.split('.');
+export async function draftTokenOk(page: LandingPageRow, token: string): Promise<boolean> {
+  const [expText, sig, linkId, extra] = token.split('.');
   const exp = Number(expText);
-  if (!Number.isInteger(exp) || exp * 1000 <= Date.now() || !sig) return false;
-  const want = Buffer.from(signDraft(page.id, exp));
+  if (!/^\d+$/.test(expText) || !Number.isSafeInteger(exp) || exp * 1000 <= Date.now() || !sig ||
+      extra !== undefined || (linkId !== undefined && !/^\d{1,19}$/.test(linkId))) return false;
+  const want = Buffer.from(signDraft(page.id, exp, linkId));
   const got = Buffer.from(sig);
-  return want.length === got.length && timingSafeEqual(want, got);
+  if (want.length !== got.length || !timingSafeEqual(want, got)) return false;
+  if (linkId === undefined) return true;
+  const { rows } = await pool.query(
+    `select 1 from ui.landing_page_preview_links
+     where id = $1 and page_id = $2 and revoked_at is null and expires_at > now()`,
+    [linkId, page.id]
+  );
+  return rows.length > 0;
 }
 
 // ---- draft forms in a draft page -------------------------------------------------------
@@ -443,17 +458,17 @@ export async function revokePreviewLink(p: Principal, idOrSlug: string, linkId: 
 }
 
 // The page a preview token opens, or null (unknown, expired or revoked).
-export async function pageForPreview(slug: string, token: string): Promise<LandingPageRow | null> {
+export async function pageForPreview(slug: string, token: string): Promise<{ page: LandingPageRow; link: PreviewLink } | null> {
   if (!/^[A-Za-z0-9_-]{20,64}$/.test(token)) return null;
-  const { rows } = await pool.query(
+  const { rows: [link] } = await pool.query<PreviewLink & { page_id: string }>(
     `update ui.landing_page_preview_links set last_used_at = now()
-     where token_hash = $1 and revoked_at is null and expires_at > now() returning page_id`,
+     where token_hash = $1 and revoked_at is null and expires_at > now() returning id::text as id, page_id, expires_at`,
     [hashToken(token)]
   );
-  if (!rows[0]) return null;
+  if (!link) return null;
   try {
-    const page = await loadPage(pool, rows[0].page_id);
-    return page.slug.toLowerCase() === slug.toLowerCase() ? page : null;
+    const page = await loadPage(pool, link.page_id);
+    return page.slug.toLowerCase() === slug.toLowerCase() ? { page, link } : null;
   } catch {
     return null;
   }
@@ -650,9 +665,9 @@ export function publicPageOut(page: LandingPageRow) {
   return { slug: page.slug, title: pageTitle(page, page.html), html_url: htmlUrl(page.slug) };
 }
 
-export function draftPageOut(page: LandingPageRow) {
+export function draftPageOut(page: LandingPageRow, link?: PreviewLink) {
   // form_preview: lets draft forms embedded in this draft be seen (formPreviewToken)
-  return { slug: page.slug, title: pageTitle(page, page.draft_html), html_url: draftHtmlUrl(page), draft: true, form_preview: formPreviewToken(page) };
+  return { slug: page.slug, title: pageTitle(page, page.draft_html), html_url: draftHtmlUrl(page, link), draft: true, form_preview: formPreviewToken(page) };
 }
 
 const originOf = (url: string) => {

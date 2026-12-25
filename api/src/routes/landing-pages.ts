@@ -145,12 +145,12 @@ export async function landingPageRoutes(app: FastifyInstance) {
   // draft for anyone holding an unexpired, unrevoked token.
   app.get<{ Params: SlugParams; Querystring: { token?: string } }>('/v1/public/pages/:slug/preview', async (req, reply) => {
     reply.header('cache-control', 'private, no-store');
-    const pg = typeof req.query.token === 'string' ? await pageForPreview(req.params.slug, req.query.token) : null;
-    if (!pg || !pg.draft_html) {
+    const preview = typeof req.query.token === 'string' ? await pageForPreview(req.params.slug, req.query.token) : null;
+    if (!preview?.page.draft_html) {
       reply.code(404);
       return { error: 'not_found', message: 'This preview link has expired or was turned off.' };
     }
-    return draftPageOut(pg);
+    return draftPageOut(preview.page, preview.link);
   });
 
   // The page itself, inside a CSP sandbox (landing-pages.ts). ?draft=<signed
@@ -159,7 +159,7 @@ export async function landingPageRoutes(app: FastifyInstance) {
     const pg = await findPage(req.params.slug);
     const token = typeof req.query.draft === 'string' ? req.query.draft : '';
     const draft = token !== '';
-    const html = !pg ? null : draft ? (draftTokenOk(pg, token) ? pg.draft_html : null) : pg.status === 'published' ? pg.html : null;
+    const html = !pg ? null : draft ? (await draftTokenOk(pg, token) ? pg.draft_html : null) : pg.status === 'published' ? pg.html : null;
     // Strict mode: the page loads only from the CRM and the allowed domains
     const strictDomains = await strictSourceDomains();
     reply
