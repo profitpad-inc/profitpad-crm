@@ -35,7 +35,7 @@ ProfitPad CRM (working name): an object-based, AI-customizable CRM in the spirit
 
 ## Where we're at (2026-12-25)
 
-Newest release: v0.3.53 (guided setup on hosting.com, an installer fix; not deployed to any CRM). Highest migration in the repo: 0226.
+Newest release: v0.3.54 (Connect Claude on Home, sign-in page for connecting apps, notification emails through Google in the guided setup, installer waits until the CRM is up; v0.3.53 and v0.3.54 are not deployed to any CRM in the table). Highest migration in the repo: 0226.
 
 | CRM | Address | Runs |
 |---|---|---|
