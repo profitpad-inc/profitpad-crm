@@ -453,6 +453,7 @@ export async function listMenus(p: Principal) {
 // bottom (the whole hotbar) is optional; left out, the hotbar stays as it is
 export async function saveDefaultMenu(p: Principal, body: MenuBody | undefined) {
   requireAdmin(p);
+  requireScope(p, 'schema');
   const { items, bottom, moreHidden, landing } = await validateMenuBody(body);
   const { rows } = await pool.query(
     `update ui.nav_menus set items = $1, bottom_items = coalesce($2, bottom_items),
