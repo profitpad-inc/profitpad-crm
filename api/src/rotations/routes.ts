@@ -1,12 +1,12 @@
 // Owner rotations API (Settings -> Owner rotations, n8n, the MCP).
 // Managing and reading rotations needs the Owner rotations permission (one
-// connected apps such as Claude can be given). Assigning a record needs only
-// edit access to that record, so n8n can call it with an ordinary API key.
+// connected apps such as Claude can be given). Assigning a record needs write
+// scope and edit access to that record, without the Owner rotations permission.
 
 import type { FastifyInstance } from 'fastify';
 import { pool, withTx, type Db } from '../db.js';
 import { badRequest, notFound } from '../errors.js';
-import { requirePermission, type Principal } from '../auth.js';
+import { requirePermission, requireScope, type Principal } from '../auth.js';
 import { evenSplit, pickMember } from './pick.js';
 import { assignRecord, loadRotation, rotationId, type Rotation, type Source } from './service.js';
 
@@ -469,6 +469,7 @@ export async function rotationRoutes(app: FastifyInstance) {
   // n8n and the API: give a record the rotation's next owner
   app.post<{ Params: { id: string }; Body: { object?: unknown; record_id?: unknown } }>('/v1/owner-rotations/:id/assign', async (req) => {
     const p = req.principal!;
+    requireScope(p, 'write');
     const id = rotationId(req.params.id);
     const object = typeof req.body?.object === 'string' && req.body.object ? req.body.object : 'contacts';
     const record = req.body?.record_id;

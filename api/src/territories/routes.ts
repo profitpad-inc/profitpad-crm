@@ -1,13 +1,13 @@
 // Territories API (Settings -> Territories, n8n, the MCP). Managing and
 // reading maps needs the Owner rotations permission, the same one that
-// manages rotations. Routing a record needs only edit access to that record,
-// so n8n can call it with an ordinary API key.
+// manages rotations. Routing a record needs write scope and edit access to that
+// record, without the Owner rotations permission.
 
 import type { FastifyInstance } from 'fastify';
 import { pool, withTx, type Db } from '../db.js';
 import { badRequest, notFound } from '../errors.js';
 import { countyAt, geocodeAddress, geocodeZip, zipsAround } from '../address.js';
-import type { Principal } from '../auth.js';
+import { requireScope, type Principal } from '../auth.js';
 import { getObject, type ObjectDef } from '../registry.js';
 import { canManage, canRead } from '../rotations/routes.js';
 import { pointInGeometry, readGeometry } from './compile.js';
@@ -1060,6 +1060,7 @@ export async function territoryRoutes(app: FastifyInstance) {
   // n8n and the API: route one record by the zip (or, on a county map, the address) on it
   app.post<Id & { Body: { record_id?: unknown; track?: unknown; force?: unknown } }>('/v1/territory-maps/:id/route', async (req) => {
     const p = req.principal!;
+    requireScope(p, 'write');
     const id = mapId(req.params.id);
     const record = req.body?.record_id;
     if (typeof record !== 'string') throw badRequest('record_id must be a record id', { field: 'record_id' });
