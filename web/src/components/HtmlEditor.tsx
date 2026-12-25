@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Code, Eye, Globe, Moon, Pencil, ImagePlus, Search, Sun, Upload } from 'lucide-react';
 import { api, type SearchResult } from '../lib/api';
 import { uploadFile, type FileInfo } from '../lib/files';
@@ -94,8 +94,10 @@ async function publicLink(id: string): Promise<string> {
   return f.public_url;
 }
 
-export function HtmlEditorModal({ title, value, hint, onSave, onClose, schemeToggle }: {
+export function HtmlEditorModal({ title, value, hint, intro, onSave, onClose, schemeToggle }: {
   title: string; value: string; hint?: string;
+  // shown between the hint and the tools
+  intro?: ReactNode;
   // Light and Dark for the preview alone, see HtmlValue
   schemeToggle?: boolean;
   // resolves to the value as saved (the API may clean it), or throws
@@ -113,6 +115,15 @@ export function HtmlEditorModal({ title, value, hint, onSave, onClose, schemeTog
   const fileInput = useRef<HTMLInputElement>(null);
   // where the cursor was when the code box last had it
   const caret = useRef<{ start: number; end: number }>({ start: value.length, end: value.length });
+
+  // the saved value changed while this is open (an AI saved one): show it, unless there are edits here to keep
+  const base = useRef(value);
+  useEffect(() => {
+    const old = base.current;
+    if (value === old) return;
+    base.current = value;
+    setDraft((d) => (d === old ? value : d));
+  }, [value]);
 
   // the preview follows typing after a short pause, so it does not reload on every key
   useEffect(() => {
@@ -182,6 +193,7 @@ export function HtmlEditorModal({ title, value, hint, onSave, onClose, schemeTog
         </>
       }>
       {hint && <p className="muted html-editor-hint">{hint}</p>}
+      {intro}
       <div className="html-editor-tools">
         <Menu trigger={(open) => (
           <button type="button" className="btn small" onClick={open} disabled={busy !== null}><ImagePlus size={14} /> Add image</button>

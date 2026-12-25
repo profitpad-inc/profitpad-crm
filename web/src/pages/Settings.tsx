@@ -1,15 +1,15 @@
 import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from 'react';
 import { useTabTitle } from '../lib/trail';
-import { NavLink, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, NavLink, Navigate, Route, Routes, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Menu as MenuIcon, List, X, Search, Copy, ArrowDown, ArrowUp, Boxes, CalendarDays, Coins, CreditCard, Globe, GripVertical, IdCard, KeyRound, Palette, PanelLeft, Plug, Plus, ScrollText,
   AlertTriangle, BellRing, Info, Folder, Hash, Mail, MapPin, Phone, ShieldCheck, SlidersHorizontal, Trash2, Upload, User, Users, Webhook
 } from 'lucide-react';
 import { BrandMark } from '../components/Logo';
-import { api, can, type CrmRecord, type NavItem, type RolePermission, type SearchResult, type View } from '../lib/api';
+import { api, can, type CrmRecord, type Me, type NavItem, type RolePermission, type SearchResult, type View } from '../lib/api';
 import { useApp, type Themes } from '../lib/app-context';
 import { ColorInput } from '../components/ColorPicker';
-import { EmptyState, SaveBar, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton, useReview } from '../components/settings';
+import { CopyField, EmptyState, SaveBar, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton, useReview } from '../components/settings';
 import { SaveHint } from '../components/SaveHint';
 import { CodeBlock } from '../components/CodeBlock';
 import { TrackingConsent } from '../components/TrackingConsent';
@@ -43,7 +43,7 @@ import { TextMessageSettings } from './TextMessageSettings';
 import { CallingSettings } from './CallingSettings';
 import { CallPreferences } from '../components/CallPreferences';
 import { useCalling } from '../lib/calling';
-import { BookOpen, Calculator, History, Inbox, Keyboard, ListChecks, Lock, MapPinned, MessageCircle, PlugZap, Repeat, Send, Signature, Tags, Video, Workflow } from 'lucide-react';
+import { BookOpen, Calculator, History, Inbox, Keyboard, ListChecks, Lock, MapPinned, MessageCircle, PlugZap, Repeat, Send, Signature, Sparkles, Tags, Video, Workflow } from 'lucide-react';
 import { SigningFlowSettings } from './SigningFlowSettings';
 import { AutomationSettings } from './AutomationSettings';
 import { ConnectionSettings } from './ConnectionSettings';
@@ -60,6 +60,8 @@ import { Select } from '../components/Select';
 import { Modal } from '../components/ui';
 import { IconPicker } from '../components/IconPicker';
 import { HtmlEditorModal, HtmlValue } from '../components/HtmlEditor';
+import { useAiToConnect } from '../components/ConnectAi';
+import { useSandbox } from '../lib/sandbox';
 import '../settings.css';
 import '../settings-workspace.css';
 import { confirmDialog } from '../components/confirm';
@@ -451,12 +453,40 @@ function NotificationPrefs() {
   );
 }
 
+// A prompt to paste into the user's AI, which writes the signature and saves it
+// through the MCP (update_record on their own user). Nothing while AI access is off.
+function SignaturePrompt({ hasSignature }: { hasSignature: boolean }) {
+  const { me } = useApp();
+  const crm = useSandbox() ? 'ProfitPad CRM Sandbox' : 'ProfitPad CRM';
+  const toConnect = useAiToConnect(null);
+  if (me.security?.mcp_enabled === false) return null;
+  const prompt = `In ${crm}, ${hasSignature ? 'redesign my email signature' : 'make me an email signature'}. Use my name and email from my user record and our brand colors. Ask me for my job title, phone number and a public link to our logo if you don't have them. Write it as HTML with inline styles that works in Gmail and Outlook and is readable in light and dark mode. Show it to me first, and when I say yes, save it as the email signature on my user record.`;
+  return (
+    <div className="html-editor-ai">
+      <p><Sparkles size={14} aria-hidden /> <span>Or let your AI make it: paste this into a chat, and it saves the signature here.</span></p>
+      <CopyField value={prompt} label="Prompt for your AI" />
+      {toConnect.map((p) => (
+        <p key={p.id} className="muted">{p.name} is not connected yet. Connect it first in <Link to="/settings/connected-apps">Settings &gt; Connected apps</Link>.</p>
+      ))}
+    </div>
+  );
+}
+
 // Your own email signature (users.email_signature), saved on your user
 // record like any other property (needs Edit on users; the API cleans it).
 function EmailSignature({ userId, initial, canWrite }: { userId: string; initial: string | null; canWrite: boolean }) {
   const { toast } = useApp();
   const [html, setHtml] = useState(initial);
   const [editing, setEditing] = useState(false);
+  // back from the AI's app or tab: it may have saved a signature meanwhile
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState !== 'visible') return;
+      api<Me>('GET', '/v1/me').then((m) => setHtml(m.user?.email_signature ?? null)).catch(() => undefined);
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, []);
   return (
     <SettingsSection id="email-signature" className="account-email-signature" title="Email signature" description="Added to the end of emails you send from the CRM. Check it in Light and Dark: the reader's email app may be in either. Images must be public links: a CRM file (its public link is turned on) or a public web address."
       actions={canWrite && !html ? <button className="btn" onClick={() => setEditing(true)}>Add signature</button> : undefined}>
@@ -469,6 +499,7 @@ function EmailSignature({ userId, initial, canWrite }: { userId: string; initial
           schemeToggle
           value={html ?? ''}
           hint="Write HTML or paste a signature's HTML. Scripts and forms are removed on save."
+          intro={<SignaturePrompt hasSignature={!!html} />}
           onClose={() => setEditing(false)}
           onSave={async (draft) => {
             const res = await api<CrmRecord>('PATCH', `/v1/objects/users/${userId}`, { properties: { email_signature: draft.trim() ? draft : null } });

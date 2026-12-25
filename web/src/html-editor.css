@@ -11,6 +11,11 @@
 .html-editor-modal .modal-body { display: flex; flex-direction: column; gap: 10px; }
 .html-editor-hint { margin: 0; font-size: 13px; }
 .html-editor-tools { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+/* the prompt for an AI, above the tools (email signatures); long, so it scrolls in a few lines */
+.html-editor-ai { display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.html-editor-ai p { margin: 0; }
+.html-editor-ai p svg { color: var(--primary); vertical-align: -2px; }
+.html-editor-ai .copy-field code { max-height: 58px; overflow-y: auto; font-family: inherit; word-break: normal; overflow-wrap: anywhere; line-height: 1.5; }
 
 .html-editor-panel { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
 .html-editor-panel input { flex: 1; min-width: 200px; }
