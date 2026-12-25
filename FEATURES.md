@@ -159,7 +159,13 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 
 ## Marketing and website
 
-- Website and landing pages: drafts, versions, preview links, publishing, assets
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:383fe423b4c1ebd241179feb9cffa91cc52b64749a8cb1f2ced9d3c2c29bfae6 -->
+
+- Website and landing pages: drafts, versions, preview links, publishing, assets; embeds that need browser storage require a dedicated page address
+
+<!-- /coderabbit-ai-generated:v1 -->
 - Draft forms show inside a landing page's draft and preview links with a "Draft form" notice, to check their look; they take answers only once published
 - Forms that ask for a phone number also ask for consent to text it: an optional box, off to begin with, with the rates, HELP and STOP wording; the answer is saved on the contact and in the submission. A separate box links to the terms and privacy policy and must be ticked to send the form; each form can require the text one too
 - Forms: form builder, conditions, custom HTML, hosted page or embedded on any website, spam protection

@@ -5,6 +5,8 @@ import { Script } from 'node:vm';
 // addresses are read when the module loads
 process.env.UI_URL = 'https://crm.example.com';
 process.env.PAGES_URL = 'https://pages.example.com';
+process.env.PUBLIC_API_URL = 'https://api.example.com';
+process.env.CORS_ORIGINS = 'https://app.example.com';
 const lp = await import('./landing-pages.js');
 
 const row = (over: Partial<import('./landing-pages.js').LandingPageRow> = {}) => ({
@@ -12,11 +14,23 @@ const row = (over: Partial<import('./landing-pages.js').LandingPageRow> = {}) =>
   draft_html: '<p>draft</p>', html: '<p>live</p>', published_at: new Date(), record_status: 'active', updated_at: new Date(), ...over
 });
 
-test('sameOriginAllowed: never on the CRM host, only on another host', () => {
-  assert.equal(lp.sameOriginAllowed('crm.example.com'), false);
-  assert.equal(lp.sameOriginAllowed('CRM.example.com'), false);
-  assert.equal(lp.sameOriginAllowed(undefined), false);
-  assert.equal(lp.sameOriginAllowed('pages.example.com'), true);
+test('sameOriginAllowed: only the configured page origin can keep its origin', () => {
+  for (const host of ['crm.example.com', 'api.example.com', 'unknown.example.com', 'pages.example.com:444', undefined]) {
+    assert.equal(lp.sameOriginAllowed(host, 'https'), false, host ?? 'missing Host');
+  }
+  assert.equal(lp.sameOriginAllowed('pages.example.com', 'http'), false);
+  assert.equal(lp.sameOriginAllowed('PAGES.example.com', 'https'), true);
+});
+
+test('dedicatedPageOrigin rejects absent or shared content hosts', () => {
+  const ui = 'https://crm.example.com';
+  const api = 'https://api.example.com';
+  const browsers = ['https://app.example.com'];
+  for (const pages of ['', 'invalid', ui, api, 'https://api.example.com:8443', 'https://crm.example.com.', browsers[0]]) {
+    assert.equal(lp.dedicatedPageOrigin(pages, ui, api, browsers), '', pages);
+  }
+  assert.equal(lp.dedicatedPageOrigin('https://pages.example.com', ui, '', browsers), '');
+  assert.equal(lp.dedicatedPageOrigin('https://pages.example.com', ui, api, browsers), 'https://pages.example.com');
 });
 
 test('pageCsp: sandboxed, same-origin only when allowed, drafts framed by the CRM only', () => {

@@ -4,7 +4,15 @@ What changed in each release, newest first, in plain words. The full list of fea
 
 Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the working log.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:91d9467f81edf9e58e119c926f1accee16c59b6f24d7119b656e566b74481e95 -->
+
 ## Unreleased
+
+- Landing pages and draft previews no longer share the signed-in CRM’s access. Embeds that need storage require a dedicated page address.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## v0.4.1 (2026-12-25)
 

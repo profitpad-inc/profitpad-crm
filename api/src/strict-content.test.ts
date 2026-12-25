@@ -11,7 +11,7 @@ process.env.PAGES_URL = 'https://pages.example.com';
 // No database here: the allow list and the one landing page come from a stub.
 const { pool } = await import('./db.js');
 const page = {
-  id: '00000000aa', name: 'Demo', slug: 'acme-demo', description: null, status: 'published', draft_html: '<p>draft</p>',
+  id: '00000000aa', name: 'Demo', slug: 'acme-demo', description: null, status: 'published' as const, draft_html: '<p>draft</p>',
   html: '<!doctype html><html><head><title>Demo</title></head><body><p>live</p></body></html>', published_at: new Date(),
   record_status: 'active', updated_at: new Date(), meta_title: null, meta_description: null, og_image: null
 };
@@ -76,6 +76,27 @@ test('Strict mode: the landing page HTML route sends the strict CSP', async () =
   assert.match(directive(csp, 'frame-src'), /https:\/\/youtube\.com/);
   assert.match(csp, /frame-ancestors \*$/);
   assert.match(res.body, /<script data-pcrm-page>/);
+});
+
+test('published and authorized draft HTML remain opaque on the authenticated API host', async () => {
+  const app = Fastify({ trustProxy: true });
+  await app.register(landingPageRoutes);
+  try {
+    const published = '/v1/public/pages/acme-demo/html';
+    const draft = new URL(lp.draftHtmlUrl(page));
+    for (const [url, body] of [[published, '<p>live</p>'], [draft.pathname + draft.search, '<p>draft</p>']]) {
+      for (const host of ['api.example.com', 'pages.example.com']) {
+        const res = await app.inject({ method: 'GET', url, headers: { host, 'x-forwarded-proto': 'https' } });
+        assert.equal(res.statusCode, 200);
+        assert.ok(res.body.includes(body));
+        const sandbox = directive(String(res.headers['content-security-policy']), 'sandbox');
+        assert.match(sandbox, /allow-scripts/);
+        assert.equal(sandbox.split(' ').includes('allow-same-origin'), host === 'pages.example.com');
+      }
+    }
+  } finally {
+    await app.close();
+  }
 });
 
 test('Strict mode: document images on other domains are neither fetched nor left for the browser', async () => {
