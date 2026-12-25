@@ -6,6 +6,8 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+- API keys need write access to manage keys, and can only create or rotate keys within their own scopes.
+
 ## v0.3.58 (2026-12-25)
 
 - Home: the Get started card leaves out what you have already done (Claude or a calendar connected, email signature set)

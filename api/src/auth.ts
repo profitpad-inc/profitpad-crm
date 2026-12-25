@@ -504,15 +504,17 @@ const PERMISSION_LABELS: Record<RolePermission, string> = {
   import: 'Import', export: 'Export', properties: 'Properties', security_log: 'Security log', owner_rotations: 'Owner rotations', views: 'Views'
 };
 
-// Whether the caller has a role permission. Super Admins have them all.
-// Everyone else needs it from a role, and the credential's own scope: write
-// for changes, read for looking (write: false).
+// Whether the caller has a role permission. Super Admins have every role
+// permission, but their API keys still need the scope for the action.
 export function hasPermission(p: Principal, perm: RolePermission, opts: { write?: boolean } = {}): boolean {
   if (p.oauth && NEVER_FOR_APPS.has(perm)) return false;
-  if (p.permissions === null) return isSuperAdmin(p);
+  const scope = opts.write === false ? 'read' : 'write';
+  if (p.permissions === null) {
+    return isSuperAdmin(p) && (p.keyId === null || p.scopes.has('admin') || p.scopes.has(scope));
+  }
   if (p.oauth && ONLY_FOR_ADMIN_APPS.has(perm)) return false;
   if (!p.permissions.granted.has(perm)) return false;
-  return p.scopes.has(opts.write === false ? 'read' : 'write');
+  return p.scopes.has(scope);
 }
 
 export function requirePermission(p: Principal, perm: RolePermission, opts: { write?: boolean } = {}): void {

@@ -98,6 +98,8 @@ function keyExpiry(b: { expires_in_days?: number; expires_at?: string }): Date {
 // A key acts as its user, so the user must be able to sign in; an admin key
 // needs a user with an admin role.
 async function checkKeyUser(p: Principal, userId: unknown, scopes: Scope[]): Promise<string> {
+  // Both creation and rotation must stay within the issuing API key's scopes.
+  if (p.keyId !== null) for (const scope of scopes) requireScope(p, scope);
   if (typeof userId !== 'string' || !/^[0-9a-f]{10}$/.test(userId)) throw badRequest('user_id is required: every API key belongs to a user');
   const { rows } = await pool.query(
     `select ${USER_CAN_SIGN_IN('u')} as ok,
