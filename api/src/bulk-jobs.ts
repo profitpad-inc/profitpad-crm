@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { pool, quoteIdent, withTx } from './db.js';
-import { ApiError, badRequest, notFound } from './errors.js';
-import { requireObjectPermission, requireScope, userPrincipal, type Principal, type Scope } from './auth.js';
+import { ApiError, badRequest, forbidden, notFound } from './errors.js';
+import { requireObjectPermission, requireScope, USER_CAN_SIGN_IN, userPrincipal, type Principal, type Scope } from './auth.js';
 import { getObject, type ObjectDef } from './registry.js';
 import { assertAccessible, BULK_MAX, bulkUpdateRecords, drainCalcQueue, matchingIdsSql, objectForWrite, type MultiMode } from './records.js';
 import type { SearchRequest } from './search.js';
@@ -103,16 +103,22 @@ async function readJob(id: string, userId: string) {
 
 // The starter as they are now: their roles today, the key and channel they
 // started it with. A user who lost access sees their job stop.
-async function jobPrincipal(job: JobRow): Promise<Principal> {
+async function authorizeJob(job: JobRow, obj: ObjectDef): Promise<Principal> {
+  const { rows } = await pool.query(`select 1 from crm.pc_0000 u where u.pc_0000_id = $1 and ${USER_CAN_SIGN_IN('u')}`, [job.user_id]);
+  if (!rows[0]) throw forbidden('the user who started this job can no longer act');
   const base = await userPrincipal(job.user_id);
-  return {
+  const scopes = new Set(job.scopes as Scope[]);
+  if (base.permissions !== null) scopes.delete('admin');
+  const p: Principal = {
     ...base,
     keyId: job.key_id,
     name: `bulk job ${job.id}`,
-    scopes: new Set(job.scopes as Scope[]),
+    scopes,
     actor: job.actor,
     ...(job.channel ? { channel: job.channel } : {})
   };
+  requireBulkAction(p, obj, job.action, job.changes);
+  return p;
 }
 
 async function finish(id: string, status: 'completed' | 'failed', error?: string) {
@@ -152,31 +158,45 @@ function isRecordProblem(err: unknown): boolean {
 // Does the next BULK_MAX items. A chunk that fails as a whole is retried one
 // record at a time, so one bad record doesn't hold up the rest. Returns
 // false once there is nothing left.
-async function step(job: JobRow, p: Principal, obj: ObjectDef): Promise<boolean> {
+async function step(job: JobRow, obj: ObjectDef): Promise<boolean> {
   const { rows } = await pool.query(
     'select record_id from meta.bulk_job_items where job_id = $1 and record_id > $2 order by record_id limit $3',
     [job.id, job.last_id ?? '', BULK_MAX]
   );
   const ids: string[] = rows.map((r) => r.record_id);
   if (ids.length === 0) return false;
+  // Job authorization failures must fail the job, not count as record skips.
+  const p = await authorizeJob(job, obj);
   let done = 0;
+  let lastId: string | undefined;
   const failed: { id: string; error: string }[] = [];
   try {
     await applyBulk(obj, p, job.action, ids, job.changes);
     done = ids.length;
+    lastId = ids[ids.length - 1];
   } catch (err) {
     if (!isRecordProblem(err)) throw err;
     for (const id of ids) {
+      const retryPrincipal = await authorizeJob(job, obj);
       try {
-        await applyBulk(obj, p, job.action, [id], job.changes);
+        await applyBulk(obj, retryPrincipal, job.action, [id], job.changes);
         done++;
       } catch (one) {
         if (!isRecordProblem(one)) throw one;
         failed.push({ id, error: (one as Error).message });
       }
+      lastId = id;
     }
+  } finally {
+    // Individual retries commit separately, so keep any progress made before
+    // the job lost authority.
+    if (lastId !== undefined) await saveProgress(job, lastId, done, failed);
   }
-  job.last_id = ids[ids.length - 1];
+  return ids.length === BULK_MAX;
+}
+
+async function saveProgress(job: JobRow, lastId: string, done: number, failed: JobRow['errors']): Promise<void> {
+  job.last_id = lastId;
   job.done += done;
   job.skipped += failed.length;
   if (job.errors.length < KEEP_ERRORS) job.errors = [...job.errors, ...failed].slice(0, KEEP_ERRORS);
@@ -184,20 +204,16 @@ async function step(job: JobRow, p: Principal, obj: ObjectDef): Promise<boolean>
     `update meta.bulk_jobs set last_id = $2, done = $3, skipped = $4, errors = $5 where id = $1`,
     [job.id, job.last_id, job.done, job.skipped, JSON.stringify(job.errors)]
   );
-  return ids.length === BULK_MAX;
 }
 
 async function runJob(job: JobRow): Promise<void> {
   const obj = await getObject(job.object_type_id);
-  const p = await jobPrincipal(job);
-  // a job whose starter can no longer do this at all fails here
-  requireBulkAction(p, obj, job.action, job.changes);
-  if (job.status !== 'running') await collect(job, p, obj);
+  if (job.status !== 'running') await collect(job, await authorizeJob(job, obj), obj);
   const until = Date.now() + SLICE_MS;
   while (Date.now() < until) {
     const { rows } = await pool.query('select status from meta.bulk_jobs where id = $1', [job.id]);
     if (rows[0]?.status !== 'running') return; // cancelled
-    if (!(await step(job, p, obj))) {
+    if (!(await step(job, obj))) {
       await finish(job.id, 'completed');
       return;
     }
