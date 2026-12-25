@@ -78,7 +78,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 
 - Native Gmail and Outlook (Google Workspace and Microsoft 365) integration
 - Write and send email from record pages as yourself or from shared mailboxes, with aliases, scheduling, attachments and templates
-- Automatic logging of email exchanged with contacts, grouped into threads; logging a thread can be stopped, and the thread archived with it
+- Automatic logging of email exchanged with contacts, grouped into threads; duplicate copies leave existing email links in place. Logging a thread can be stopped, and the thread archived with it
 - The Emails tab looks like the Gmail app's inbox: sender avatar (a CRM user's profile photo), sender, subject and one line of text, the time or day, attachment names, the Incoming or Outgoing tag, and a blue dot and bold text until you open an incoming email (each user has their own)
 - Reply, Reply all and Forward from an email's screen: the reply goes out from the address the email came to, stays in the same conversation in Gmail and other mail apps, and always carries the earlier email under it; a forward brings the attachments
 - Comments on an email are shared by its whole thread, in one place under it

@@ -36,8 +36,8 @@ import {
 // It becomes an emails record (pc_0031) owned by the mailbox's user, associated
 // with the matching contacts, their companies and whatever the thread's email
 // was associated with. The same message seen in a second mailbox (a colleague was
-// on it too) is not logged twice: it is found by message_id and only gains
-// associations. An email sent from the CRM composer is found by message_id (Gmail)
+// on it too) is not logged twice: a matching message_id leaves the existing
+// associations in place. A CRM composer send is found by its provider ID (Gmail)
 // or matched in Sent Items (Microsoft) and gets its message_id.
 
 const SOURCE = 'mailbox_sync';
@@ -339,7 +339,7 @@ export function emailBody(d: MessageDetail): string {
   return body;
 }
 
-export type LogOutcome = 'logged' | 'associated' | 'adopted' | 'skipped';
+export type LogOutcome = 'logged' | 'adopted' | 'skipped';
 
 // by primary or additional email
 const contactsOf = (c: pg.PoolClient, addresses: string[]): Promise<string[]> => contactIdsByEmail(c, addresses);
@@ -358,20 +358,6 @@ async function associateAll(c: pg.PoolClient, emailId: string, pairs: [string, s
   for (const [code, ids] of pairs) for (const id of ids) await c.query('select meta.associate($1, $2, $3, $4)', ['pc_0031', emailId, code, id]);
 }
 
-// Associates an email already in the CRM with the contacts among these people
-// and their companies; false when there is none with this Message-ID.
-async function joinLogged(c: pg.PoolClient, messageId: string, people: string[]): Promise<boolean> {
-  const { rows } = await c.query(
-    `select pc_0031_id as id from crm.pc_0031 where lower(message_id) = lower($1) and record_status in ('active', 'archived') limit 1`,
-    [messageId]
-  );
-  if (!rows[0]) return false;
-  const contacts = await contactsOf(c, people);
-  await associateAll(c, rows[0].id, [['pc_0010', contacts], ['pc_0011', await companiesOf(c, contacts)]]);
-  return true;
-}
-
-// Logs one message (or adds associations to it, when another mailbox logged it).
 export async function logMessage(ctx: LogContext, m: MailMessage): Promise<LogOutcome> {
   if (ctx.mode === 'off') return 'skipped';
   const people = outsiders(ctx, m);
@@ -398,10 +384,14 @@ export async function logMessage(ctx: LogContext, m: MailMessage): Promise<LogOu
     if (own) return 'adopted';
   }
 
-  // already in the CRM: a colleague's mailbox or the composer logged it
+  // Message-ID is a deduplication key, not proof that this copy may change
+  // the existing email's associations (which can grant access to it).
   if (m.messageId) {
-    const gained = await withTx({ actor: `user:${ctx.userId}`, source: SOURCE }, (c) => joinLogged(c, m.messageId!, people));
-    if (gained) return 'associated';
+    const { rowCount } = await pool.query(
+      `select 1 from crm.pc_0031 where lower(message_id) = lower($1) and record_status in ('active', 'archived') limit 1`,
+      [m.messageId]
+    );
+    if (rowCount) return 'skipped';
   }
 
   // sent from the CRM composer through Microsoft (Graph keeps its own
@@ -456,13 +446,8 @@ export async function logMessage(ctx: LogContext, m: MailMessage): Promise<LogOu
       [subject.slice(0, 500), emailBody(d), from, m.to.join(', ') || null, m.cc.join(', ') || null, m.bcc.join(', ') || null,
         m.outbound ? 'outbound' : 'inbound', m.outbound ? 'sent' : 'received', m.date.toISOString(), threadId, ctx.userId, messageId]
     );
-    // logged meanwhile by another mailbox (they are read side by side). The
-    // insert waited for it, so its email is there to add this mailbox's people
-    // to: a Bcc is only on the sender's copy
-    if (!made[0]) {
-      await joinLogged(c, messageId, people);
-      return 'associated' as const;
-    }
+    // Another mailbox may have logged it since the lookup above.
+    if (!made[0]) return 'skipped' as const;
     const id = made[0].id as string;
     // where it came from, for fetching its attachments later
     await c.query(
@@ -691,9 +676,9 @@ type Counts = Record<LogOutcome, number> & { seen: number };
 // A log row that cannot be written never fails the poll itself.
 async function writeSyncLog(s: SyncState, startedAt: Date, counts: Counts, ok: boolean, message: string | null, reconsent: boolean) {
   await pool.query(
-    `insert into auth.mailbox_sync_log (provider, mailbox, user_id, started_at, ok, needs_reconsent, seen, logged, associated, adopted, skipped, message)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)`,
-    [s.provider, s.mailbox, s.user_id, startedAt, ok, reconsent, counts.seen, counts.logged, counts.associated, counts.adopted, counts.skipped, message]
+    `insert into auth.mailbox_sync_log (provider, mailbox, user_id, started_at, ok, needs_reconsent, seen, logged, adopted, skipped, message)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+    [s.provider, s.mailbox, s.user_id, startedAt, ok, reconsent, counts.seen, counts.logged, counts.adopted, counts.skipped, message]
   ).catch((err) => console.error('mailbox sync log write failed', err));
 }
 
@@ -706,7 +691,7 @@ export async function syncMailbox(s: SyncState, mode: AutologMode): Promise<{ lo
   const startedAt = new Date();
   const providers = await loadProviders();
   const cfg = providers.get(s.provider);
-  const counts: Counts = { seen: 0, logged: 0, associated: 0, adopted: 0, skipped: 0 };
+  const counts: Counts = { seen: 0, logged: 0, adopted: 0, skipped: 0 };
   let logged = 0;
   try {
     if (!providerReady(cfg)) throw new MailAuthError('the provider is not set up');

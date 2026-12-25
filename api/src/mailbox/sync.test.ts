@@ -3,9 +3,10 @@ import assert from 'node:assert/strict';
 import { createServer, type IncomingMessage } from 'node:http';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
+import { pool } from '../db.js';
 import { forgetProvider, MailReadDenied, type ProviderRow } from './providers.js';
 import {
-  effectiveMode, emailBody, fetchMessageAttachments, gmailMessage, isAutomated, outsiders, parseIds, readGmail, readGraph, type LogContext, type MailMessage, type SyncState
+  effectiveMode, emailBody, fetchMessageAttachments, gmailMessage, isAutomated, logMessage, outsiders, parseIds, readGmail, readGraph, type LogContext, type MailMessage, type SyncState
 } from './sync.js';
 
 process.env.MASTER_ENCRYPTION_KEY ??= randomBytes(32).toString('base64');
@@ -68,6 +69,41 @@ const gmailRaw = (id: string, over: { labels?: string[]; headers?: Record<string
       { mimeType: 'application/pdf', filename: 'quote.pdf', body: { attachmentId: 'att-1' } }
     ]
   }
+});
+
+const logContext: LogContext = {
+  provider: 'google', mailbox: 'sam@example.com', userId: '0000000001', mode: 'all', internal: ['example.com'], exclude: []
+};
+
+test('an already logged message is skipped without changing its associations', async (t) => {
+  const query = t.mock.method(pool, 'query', async () => ({ rowCount: 1 }));
+  t.mock.method(pool, 'connect', async () => assert.fail('duplicate must not start a write transaction'));
+  const message = gmailMessage(gmailRaw('duplicate'));
+  message.load = async () => assert.fail('duplicate needs no message details');
+
+  assert.equal(await logMessage(logContext, message), 'skipped');
+  assert.equal(query.mock.callCount(), 1);
+});
+
+test('an email insert conflict leaves the winning record unchanged', async (t) => {
+  t.mock.method(pool, 'query', async () => ({ rowCount: 0 }));
+  let attemptedInsert = false;
+  t.mock.method(pool, 'connect', async () => ({
+    release() {},
+    async query(sql: string) {
+      if (sql === 'begin' || sql === 'commit' || sql === 'rollback' || sql.startsWith('select set_config')) return;
+      if (sql.includes('from crm.contact_emails')) return { rows: [{ id: '0000000002' }] };
+      if (sql.startsWith('insert into crm.pc_0031')) {
+        attemptedInsert = true;
+        return { rows: [] };
+      }
+      assert.fail(`unexpected query during duplicate import: ${sql}`);
+    }
+  }));
+  const message = gmailMessage(gmailRaw('concurrent', { headers: { 'In-Reply-To': '', References: '' } }));
+
+  assert.equal(await logMessage(logContext, message), 'skipped');
+  assert.ok(attemptedInsert);
 });
 
 test('message ids and automated mail are recognized', () => {
