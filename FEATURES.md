@@ -86,7 +86,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Clicking an email opens it on its own screen, like the Gmail app: a back button, the subject, and the whole thread oldest to newest with the newest open, the middle of a thread of more than four folded behind a circle with their count, a "to ... ⌄" box with From, To, Cc and Date, and quoted replies hidden behind "•••"
 - Email signatures, with a prompt to have your AI write one and save it
 - Email templates
-- Email campaigns through Postmark: multi-step, A/B variants, previews and test sends that respect record and field permissions, audience counts, tracking
+- Email campaigns through Postmark: multi-step, A/B variants, previews and test sends that respect record and field permissions, audience counts, activity for campaigns and contacts the caller can read
 - Email subscription types and unsubscribe pages
 
 ## Text messages
