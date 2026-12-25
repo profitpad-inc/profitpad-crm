@@ -19,6 +19,7 @@ export interface RunIdentity {
   // automation (the automation user) or the person's user id
   actsAs: 'automation' | string;
   scopes: Scope[];
+  canSendAsOtherUsers: boolean;
 }
 
 const NONE: ObjectPermission = { read: false, create: false, edit: false, delete: false, readAll: false, editAll: false, deleteAll: false };
@@ -77,6 +78,8 @@ export async function automationIdentity(automationName: string, rawScopes: stri
   return {
     actsAs: 'automation',
     scopes,
+    // The declared scopes were approved at publish time or for this test.
+    canSendAsOtherUsers: true,
     principal: {
       keyId: null,
       name: `Automation: ${automationName}`,
@@ -106,6 +109,8 @@ export async function personIdentity(person: Principal, rawScopes: string[]): Pr
   return {
     actsAs: person.userId,
     scopes,
+    // Capture the runner's authority before narrowing their principal.
+    canSendAsOtherUsers: isSuperAdmin(person),
     principal: {
       keyId: null,
       name: person.name,

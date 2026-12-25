@@ -138,6 +138,7 @@ Writes go through the API's own routes in process (Fastify `app.inject` or the e
   - `<who>` is a specific user, `record_owner`, `any_user`, or a shared mailbox address.
   - Users are not asked to agree **(decided)**. Instead, only a **Super Admin** can publish or turn on an automation whose scopes let it send as other users (a specific other user, `record_owner` or `any_user`) **(decided)**. Every later publish of it, including code-only changes, needs a Super Admin too, since the code decides what is sent.
   - **(recommended)** A non-admin with the other coverage can publish an automation that sends only as themselves, since they could send those emails anyway. Shared mailboxes need the `integrations` permission, as today.
+  - In a run that acts as a person, including a draft test, only a Super Admin can send with a specific user ID or `record_owner`. Other runners can send as `self` or preview the send in a dry run.
   - The email is logged on the record like any other, marked "sent by automation X as Y", with rate limits per mailbox.
 - **No Postmark:** automations cannot send through Postmark. They can create an email campaign (and its emails and audience) through the API. **(recommended)** Sending or scheduling a campaign keeps today's rule (an admin in a browser session), so a campaign an automation makes waits as a draft, and the automation can notify the people who can approve it.
 

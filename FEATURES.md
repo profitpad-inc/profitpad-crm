@@ -69,6 +69,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Webhook URL connections for Slack, Teams, Discord, Zapier and Make: paste the webhook address once in Settings > Connections, and automations post to it without ever seeing it
 - General AI action (Anthropic, OpenAI or Gemini, with the tenant's own key)
 - Sandboxed runs, execution history, replay, versions and restore, flowchart of each automation
+- Only Super Admins can use personal automation runs or draft tests to send email as another user
 - Automations shown on the record pages they act on
 - Outbound webhooks (endpoints and subscriptions, delivery log) and inbound webhook sources
 
