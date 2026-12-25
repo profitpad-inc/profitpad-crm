@@ -18,7 +18,7 @@ process.env.PCRM_VERSION = 'latest';
 const { pool } = await import('./db.js');
 const logged: unknown[][] = [];
 (pool as unknown as { query: unknown }).query = async (_sql: string, params: unknown[]) => { logged.push(params); return { rows: [], rowCount: 0 }; };
-const { requestUpdate, updateStatus } = await import('./update.js');
+const { forgetNewest, requestUpdate, updateNextStep, updateOverview, updateStatus } = await import('./update.js');
 
 const req = { ip: '127.0.0.1', headers: {}, principal: undefined } as unknown as FastifyRequest;
 const admin = (over: Partial<Principal> = {}): Principal => ({
@@ -76,7 +76,7 @@ test('update: running, finished, never finished and never picked up', async () =
   await setStatus({ state: 'running', step: 'Backing up the database', started_at: at(2), from: '0.3.57' });
   assert.equal((await updateStatus()).step, 'Backing up the database');
   await assert.rejects(requestUpdate(admin(), req), status(409));
-  await setStatus({ state: 'running', step: 'x', started_at: at(90) });
+  await setStatus({ state: 'running', step: 'x', started_at: at(130) });
   assert.match((await updateStatus()).error ?? '', /never finished/);
   await setStatus({ state: 'ok', from: '0.3.57', to: '0.3.58', extra: 1 });
   assert.equal((await updateStatus()).to, '0.3.58');
@@ -87,6 +87,39 @@ test('update: running, finished, never finished and never picked up', async () =
   await writeFile(statusFile, 'not json');
   assert.equal((await updateStatus()).state, 'unavailable');
   await clear();
+});
+
+test('update: says whether a newer release is out, and what an assistant should reply', async () => {
+  const real = globalThis.fetch;
+  const latest = (v: string | null) => {
+    forgetNewest();
+    globalThis.fetch = (async () => {
+      if (!v) throw new Error('offline');
+      return new Response(null, { status: 302, headers: { location: `https://github.com/profitpad-inc/profitpad-crm/releases/tag/v${v}` } });
+    }) as typeof fetch;
+  };
+  try {
+    await setStatus({ state: 'ok', from: '0.3.56', to: '0.3.57' });
+    latest('0.3.100');
+    let o = await updateOverview();
+    assert.equal(o.update_available, true);
+    assert.match(updateNextStep(o), /install version 0\.3\.100 now/);
+    for (const v of ['0.3.57', '0.3.9']) {
+      latest(v);
+      o = await updateOverview();
+      assert.equal(o.update_available, false);
+      assert.match(updateNextStep(o), /already on the newest version \(0\.3\.57\)/);
+    }
+    latest(null);
+    o = await updateOverview();
+    assert.equal(o.update_available, null);
+    assert.match(updateNextStep(o), /GitHub.* is not answering.*Do not call/);
+    await setStatus({ state: 'running', step: 'x', started_at: new Date().toISOString() });
+    assert.match(updateNextStep(await updateOverview()), /again in about 30 seconds/);
+  } finally {
+    globalThis.fetch = real;
+    forgetNewest();
+  }
 });
 
 test('update: a server pinned to a version is left alone', async () => {

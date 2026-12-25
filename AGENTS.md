@@ -25,6 +25,12 @@ Follow these steps in order whenever the user asks to commit, push, release or d
 9. **Verify.** Each deploy ends with `done: <target> runs <commit>`. Check that the new migrations ran on both databases (the `meta.migrations` queries in `LOCAL.md`). Check that both sites return 200 (`curl -s -o /dev/null -w '%{http_code}' <url>`).
 10. **Record it.** In `HANDOFF.md`, "Where we're at", update the table of what each CRM runs and remove what is no longer uncommitted (replace, do not append). At the top of the log in `docs/history.md`, add one short entry: the version, the commits, the backups and what was verified.
 
+## Marking a release stable
+
+- Weekly maintenance on clients' own servers, and new installs, get only the release in `deploy/install/stable.txt`. Change it only when the user says which release is stable, in those words; never as part of a release.
+- `./scripts/mark-stable.sh X.Y.Z` checks the release and changes the file; then commit and push that file to main. It reaches clients' servers by itself on the next quiet night after Sunday, so say so before pushing.
+- A bad stable release: mark the previous one again (or `none`), which stops others from getting it. CRMs that have it stay on it (migrations only go forward), so they need a fixed release marked stable.
+
 ## Sandbox CRM
 
 - sandbox.profitpad.com is a public demo install on the live server, in its own folder, containers (`pc-sandbox-*`), volumes (`pcrm_sandbox_*`) and database. Anyone who signs in is an admin. Never point it at, or copy data from, the live, defense or health databases. Details in `docs/sandbox.md`; server values in `LOCAL.md`.

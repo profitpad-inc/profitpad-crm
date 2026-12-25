@@ -136,7 +136,7 @@ services:
     logging: *logging
 
   migrate:
-    image: ${PCRM_REGISTRY:-ghcr.io/profitpad-inc}/profitpad-crm-migrate:${PCRM_VERSION:-latest}
+    image: ${PCRM_REGISTRY:-ghcr.io/profitpad-inc}/profitpad-crm-migrate:${PCRM_IMAGE_TAG:-${PCRM_VERSION:-latest}}
     container_name: pc${PCRM_INSTANCE:+-${PCRM_INSTANCE}}-migrate
     restart: "no"
     env_file: db.env
@@ -151,7 +151,7 @@ services:
     logging: *logging
 
   api:
-    image: ${PCRM_REGISTRY:-ghcr.io/profitpad-inc}/profitpad-crm-api:${PCRM_VERSION:-latest}
+    image: ${PCRM_REGISTRY:-ghcr.io/profitpad-inc}/profitpad-crm-api:${PCRM_IMAGE_TAG:-${PCRM_VERSION:-latest}}
     container_name: pc${PCRM_INSTANCE:+-${PCRM_INSTANCE}}-api
     restart: unless-stopped
     env_file: .env
@@ -200,7 +200,7 @@ services:
   # Reachable only by the API on renderer_net, which has no way out to the
   # internet; the API also blocks every request the page makes.
   renderer:
-    image: ${PCRM_REGISTRY:-ghcr.io/profitpad-inc}/profitpad-crm-renderer:${PCRM_VERSION:-latest}
+    image: ${PCRM_REGISTRY:-ghcr.io/profitpad-inc}/profitpad-crm-renderer:${PCRM_IMAGE_TAG:-${PCRM_VERSION:-latest}}
     container_name: pc${PCRM_INSTANCE:+-${PCRM_INSTANCE}}-renderer
     restart: unless-stopped
     init: true
@@ -212,7 +212,7 @@ services:
     logging: *logging
 
   web:
-    image: ${PCRM_REGISTRY:-ghcr.io/profitpad-inc}/profitpad-crm-web:${PCRM_VERSION:-latest}
+    image: ${PCRM_REGISTRY:-ghcr.io/profitpad-inc}/profitpad-crm-web:${PCRM_IMAGE_TAG:-${PCRM_VERSION:-latest}}
     container_name: pc${PCRM_INSTANCE:+-${PCRM_INSTANCE}}-web
     restart: unless-stopped
     environment:
@@ -484,7 +484,7 @@ services:
   # Restores a fetched backup (db/entrypoint.sh, "restore"): stop the API,
   # then docker compose run --rm restore [latest|<stamp>]
   restore:
-    image: ${PCRM_REGISTRY:-ghcr.io/profitpad-inc}/profitpad-crm-migrate:${PCRM_VERSION:-latest}
+    image: ${PCRM_REGISTRY:-ghcr.io/profitpad-inc}/profitpad-crm-migrate:${PCRM_IMAGE_TAG:-${PCRM_VERSION:-latest}}
     profiles: [backup]
     restart: "no"
     user: root
@@ -509,7 +509,7 @@ services:
   # --encrypt asks for a passphrase (or reads PCRM_EXPORT_PASSPHRASE);
   # --no-encrypt writes a plain .tar.gz.
   export:
-    image: ${PCRM_REGISTRY:-ghcr.io/profitpad-inc}/profitpad-crm-migrate:${PCRM_VERSION:-latest}
+    image: ${PCRM_REGISTRY:-ghcr.io/profitpad-inc}/profitpad-crm-migrate:${PCRM_IMAGE_TAG:-${PCRM_VERSION:-latest}}
     profiles: [export]
     restart: "no"
     user: root

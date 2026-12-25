@@ -84,7 +84,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Comments on an email are shared by its whole thread, in one place under it
 - The Emails tab shows whether a sent email was opened or clicked, and how often, at the bottom right of its row; a thread shows it for the last email sent
 - Clicking an email opens it on its own screen, like the Gmail app: a back button, the subject, and the whole thread oldest to newest with the newest open, the middle of a thread of more than four folded behind a circle with their count, a "to ... ⌄" box with From, To, Cc and Date, and quoted replies hidden behind "•••"
-- Email signatures
+- Email signatures, with a prompt to have your AI write one and save it
 - Email templates
 - Email campaigns through Postmark: multi-step, A/B variants, previews and test sends that respect record and field permissions, audience counts, tracking
 - Email subscription types and unsubscribe pages
@@ -183,6 +183,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - MCP server: connect Claude or another AI client to the CRM, acting as the signed-in user
 - Connect Claude: a step-by-step guide (account menu > Connect Claude until it is connected, or Settings > Connected apps) for Free/Pro/Max, Team/Enterprise and Claude Code, with the MCP address to copy, whether you are already connected, and a notice when AI access is off
 - Guided setup with AI: SETUP_WITH_AI.md walks a new installer from buying the server to email and address autocomplete; once connected, the MCP's setup checklist (get_setup_status) checks each step and links its Settings page, and send_setup_test_email checks Postmark
+- Weekly maintenance: on a quiet night after Sunday the CRM installs its server's own updates and ProfitPad's newest stable release, and emails Super Admins what changed
 - Super Admins update the CRM to the newest release from Settings > ProfitPad or by asking their AI; the database is copied first
 - Admins customize the CRM (views, automations, landing pages, forms, templates, properties) through their AI
 - The AI can archive an automation or a form it made (asking first; undone by restoring the record in the CRM) and delete a connection that has no key or that nothing uses

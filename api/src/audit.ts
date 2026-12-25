@@ -80,7 +80,8 @@ export type SecurityEvent =
   | 'webhook_source.created'
   | 'webhook_source.updated'
   | 'webhook_source.deleted'
-  | 'system.update_requested';
+  | 'system.update_requested'
+  | 'system.maintenance';
 
 export interface EventInfo {
   // defaults to the request's principal (or "public" before sign-in)

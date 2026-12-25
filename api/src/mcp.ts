@@ -47,7 +47,8 @@ import { registerTerritoryTools } from './territories/mcp-tools.js';
 import { registerAutomationTools } from './automations/mcp-tools.js';
 import { registerDisplayTools } from './display/mcp-tools.js';
 import { setupStatus } from './setup.js';
-import { requestUpdate, requireUpdater, updateStatus } from './update.js';
+import { requestUpdate, requireUpdater, updateNextStep, updateOverview } from './update.js';
+import { maintenanceOut } from './maintenance.js';
 import { RELEASE } from './version.js';
 import { userName } from './mailbox/senders.js';
 import { shareToolCalls } from './mcp-usage.js';
@@ -807,12 +808,13 @@ function registerSetupTools(server: McpServer, p: Principal, req?: FastifyReques
 
   server.registerTool('get_update_status', {
     title: 'CRM version and updates',
-    description: 'The version this CRM runs and how its last update went. state: ready (none run yet), requested or running (step says what the server is doing), ok (from and to are the versions; the same version twice means it was already the newest), error (error says why; pass it on in plain words), unavailable (the server has to be updated by hand once first). After restart_and_update_crm, call this about every 30 seconds until state is ok or error.',
+    description: 'The version this CRM runs, whether a newer one is out (newest, update_available) and how its last update went. weekly_maintenance: whether the CRM installs the server\'s updates and stable releases by itself on a quiet night after Sunday, and when next; a Super Admin turns it on or off in Settings > ProfitPad. Call it first when the user asks to restart, reboot, update or upgrade the CRM, and follow next_step. state: ready (none run yet), requested or running (step says what the server is doing), ok (from and to are the versions; the same version twice means it was already the newest), error (error says why; pass it on in plain words), unavailable (the server has to be updated by hand once first). After restart_and_update_crm, call this about every 30 seconds until state is ok or error.',
     inputSchema: z.object({}),
     annotations: { readOnlyHint: true }
   }, async () => run(async () => {
     requireUpdater(p);
-    return updateStatus();
+    const o = await updateOverview();
+    return { ...o, weekly_maintenance: await maintenanceOut(), next_step: updateNextStep(o) };
   }));
 
   server.registerTool('restart_and_update_crm', {

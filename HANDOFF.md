@@ -35,12 +35,12 @@ ProfitPad CRM (working name): an object-based, AI-customizable CRM in the spirit
 
 ## Where we're at (2026-12-25)
 
-Newest release: v0.4.0 (security fixes from CodeRabbit PRs 33 to 42; v0.3.53 to v0.4.0 are not deployed to any CRM in the table). Before deploying it: check that API keys of Super Admins used by integrations have the scopes they need, and that no custom view for non-admins reads a signer's `public_key`. PRs 33 to 42 are still open on GitHub; their fixes are in v0.4.0. Highest migration in the repo: 0226.
+Newest release: v0.4.0 (security fixes from CodeRabbit PRs 33 to 42; on live and the sandbox since 2026-12-25; defense and health do not have it). Before deploying it to defense or health: check there that API keys of Super Admins used by integrations have the scopes they need, and that no custom view for non-admins reads a signer's `public_key`. PRs 33 to 42 are still open on GitHub; their fixes are in v0.4.0. Highest migration in the repo: 0226.
 
 | CRM | Address | Runs |
 |---|---|---|
-| Live | crm.profitpad.com | a36eea5 (v0.3.52 plus landing pages keeping an open section in their address), from main, no release |
-| Sandbox | sandbox.profitpad.com | v0.3.52. Wiped every Sunday 00:00 UTC |
+| Live | crm.profitpad.com | 92249b7 (v0.4.0 plus notes only), from main |
+| Sandbox | sandbox.profitpad.com | v0.4.0. Wiped every Sunday 00:00 UTC |
 | Defense | crm.defense.profitpad.com | v0.3.52 |
 | Health | crm.health.profitpad.com (Strict mode) | v0.3.7 of 2026-12-01 is the last deploy in the log; not checked on the server |
 
@@ -70,7 +70,8 @@ Safe playground: `.claude/launch.json` has `api-local-copy` (:3001, on the local
 ## What's next
 
 **Check with real accounts or devices**
-- Updates from inside the CRM (`api/src/update.ts`, `setup_updates` in `install.sh`): tested with stand-ins only. Needs a real server with systemd: devcrm runs v0.3.57 with the updater set up, and updating it through Claude is the first real try
+- Weekly maintenance (`api/src/maintenance.ts`, `maintenance` in `install.sh`'s service) and the stable marker (`deploy/install/stable.txt`, `scripts/mark-stable.sh`; nothing is marked yet): tested with stand-ins only, never on a real server
+- Updates from inside the CRM (`api/src/update.ts`, `setup_updates` in `install.sh`): devcrm went from v0.3.58 to v0.3.60 through Claude on 2026-12-25.
 - Email replies: that one sent through Outlook lands in the same conversation (Gmail confirmed by the user 2026-12-23)
 - Zoom booking and recordings with a real Zoom app (only ever run against a fake server); calendar meetings and Meet / Teams recordings (`docs/deploy.md`)
 - Before relying on PDF, survey or signing links in texts on live: that the A2P campaign allows links

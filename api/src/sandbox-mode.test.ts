@@ -53,6 +53,7 @@ const { userRoutes } = await import('./routes/users.js');
 const { smsRoutes } = await import('./sms/routes.js');
 const { callingRoutes } = await import('./calling/routes.js');
 const { updateRoutes } = await import('./update.js');
+const { maintenanceRoutes } = await import('./maintenance.js');
 const postmark = await import('./email/postmark.js');
 type Principal = import('./auth.js').Principal;
 
@@ -81,7 +82,7 @@ async function build(): Promise<FastifyInstance> {
     }
   });
   for (const r of [addressRoutes, cardScanRoutes, emailRoutes, paymentRoutes, mailboxRoutes, userConnectionRoutes,
-    calendarRoutes, meetingAdminRoutes, automationRoutes, ssoRoutes, userRoutes, smsRoutes, callingRoutes, updateRoutes]) await a.register(r);
+    calendarRoutes, meetingAdminRoutes, automationRoutes, ssoRoutes, userRoutes, smsRoutes, callingRoutes, updateRoutes, maintenanceRoutes]) await a.register(r);
   await a.ready();
   return a;
 }
@@ -381,6 +382,7 @@ test('sandbox: the startup step writes the keys sealed, never in the clear', asy
 
 test('sandbox: visitors cannot update the CRM', async () => {
   await assertLocked('POST', '/v1/system/update', undefined, 'update');
+  await assertLocked('PUT', '/v1/system/maintenance', { enabled: true }, 'update');
 });
 
 test('sandbox: "Sign in as" is off; editing other users is not locked', async () => {

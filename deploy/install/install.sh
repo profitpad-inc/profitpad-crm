@@ -47,7 +47,15 @@
 # Updates from inside the CRM: every run also sets up a small service that lets a
 # super admin install the newest release from Settings > ProfitPad or an AI
 # assistant (docs/self-hosting.md, Updating). PCRM_REMOTE_UPDATE=off in .env
-# turns that off.
+# turns that off. The same service does the weekly maintenance the CRM asks for
+# on a quiet night: the server's own updates (only on a server that runs nothing
+# else; PCRM_SERVER_UPDATES=off in .env leaves them out) and the release
+# ProfitPad marked stable (deploy/install/stable.txt).
+#
+# PCRM_INSTALL_RELEASE=1.4.0 bash install.sh
+#                                      installs exactly this release without
+#                                      pinning it: the next run without it
+#                                      goes to the newest again
 #
 # sudo bash install.sh --destroy       deletes this install from the server for
 #                                      good (containers, volumes, .env, the
@@ -234,6 +242,26 @@ case "${1:-}" in
   *) die "unknown option $1 (install.sh takes no options, or --destroy)" ;;
 esac
 
+# The release ProfitPad marked stable; empty when there is none
+stable_release() {
+  local v
+  v="$(curl -fsSL --retry 3 --retry-delay 5 -m 60 "https://raw.githubusercontent.com/$repo/main/deploy/install/stable.txt" 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)"
+  [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] && printf '%s' "$v" || true
+}
+install_release="${PCRM_INSTALL_RELEASE:-}"
+[[ -z "$install_release" || "$install_release" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "PCRM_INSTALL_RELEASE must be a release such as 1.4.0"
+# A new install starts on the stable release, with that release's own installer
+if [[ ! -f .env && -z "$install_release" && -z "${PCRM_VERSION:-}" && -z "${PCRM_COMPOSE_URL:-}" ]]; then
+  stable="$(stable_release)"
+  if [[ -n "$stable" ]]; then
+    echo "installing version $stable, the stable release"
+    curl -fsSL --retry 6 --retry-delay 5 "https://github.com/$repo/releases/download/v$stable/install.sh" -o .install.sh.stable \
+      || die "could not download version $stable (GitHub may be having trouble; run this again in a few minutes)"
+    mv -f .install.sh.stable install.sh
+    exec env PCRM_INSTALL_RELEASE="$stable" bash install.sh
+  fi
+fi
+
 # Postgres memory is worked out by the db container each time it starts
 # (docker-compose.yml). Installs from before that had it written into .env
 # once, under this comment; those lines are taken out so the container's
@@ -301,7 +329,10 @@ if [[ ! -f .env ]]; then
 fi
 
 version="${PCRM_VERSION:-$(env_value PCRM_VERSION)}"
-if [[ "$version" == main ]]; then
+if [[ -n "$install_release" ]]; then
+  [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$version" == "$install_release" ]] || die "this install is pinned to $version (PCRM_VERSION in .env)"
+  compose_url="https://github.com/$repo/releases/download/v${install_release}/docker-compose.yml"
+elif [[ "$version" == main ]]; then
   compose_url="https://raw.githubusercontent.com/$repo/main/deploy/install/docker-compose.yml"
 elif [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   compose_url="https://github.com/$repo/releases/download/v${version}/docker-compose.yml"
@@ -431,6 +462,9 @@ PCRM_SITE_ADDRESS=$site_address
 PCRM_CADDY_TLS=$caddy_tls
 # release to run: latest, a major version (1), an exact one (1.4.0) or main
 PCRM_VERSION=${version:-latest}
+# weekly maintenance on a quiet night, until a Super Admin changes it in
+# Settings > ProfitPad
+PCRM_WEEKLY_MAINTENANCE=$([[ "$strict" == 1 ]] && echo off || echo on)
 # names this install's containers and volumes when a server has more than
 # one (empty: pc-api, pcrm_files). Never change it after the first start.
 PCRM_INSTANCE=$instance
@@ -496,6 +530,15 @@ elif [[ -n "${PCRM_VERSION:-}" ]]; then
   fi
 fi
 [[ -f db.env ]] || die "db.env is missing; it holds the database superuser password"
+# PCRM_INSTALL_RELEASE: the images of exactly that release, also when someone
+# runs docker compose up -d later. Without it, whatever PCRM_VERSION follows.
+if grep -q '^PCRM_IMAGE_TAG=' .env; then
+  sed -i.bak -e '/^PCRM_IMAGE_TAG=/d' -e '/^# Set by install.sh: the release installed/d' .env && rm -f .env.bak
+fi
+if [[ -n "$install_release" ]]; then
+  printf '# Set by install.sh: the release installed (PCRM_INSTALL_RELEASE)\nPCRM_IMAGE_TAG=%s\n' "$install_release" >> .env
+fi
+chmod 600 .env
 drop_installer_pg_settings
 
 # The GCS key file, from the question above or typed into .env: Compose reads a
@@ -616,14 +659,19 @@ EOF
 }
 setup_backups
 
-# Updates asked for from inside the CRM (a super admin, in Settings > ProfitPad
-# or through an AI assistant). The CRM runs in Docker and cannot touch this
-# server; it can only leave a note on its pcrm_update volume. A systemd path
-# unit sees the note and runs the script below, as root, which:
-#   - never reads what is in the note, only that it is there, so nothing the
-#     CRM writes decides what runs;
-#   - installs ProfitPad's newest release from GitHub and nothing else;
-#   - backs the database up first, into update-backups/ (the last 3 are kept);
+# Updates asked for from inside the CRM: by a super admin (Settings > ProfitPad
+# or an AI assistant), or by the CRM itself once a week on a quiet night. The CRM
+# runs in Docker and cannot touch this server; it can only leave a note on its
+# pcrm_update volume. A systemd path unit sees the note and runs the script
+# below, as root, which:
+#   - never reads what is in a note, only which of the two is there, so nothing
+#     the CRM writes decides what runs;
+#   - for "request": installs ProfitPad's newest release from GitHub;
+#   - for "maintenance": installs the server's own updates when this server runs
+#     nothing else, then the release marked stable when it is newer than the one
+#     here, then restarts the server if its updates need that;
+#   - backs the database up before a release, into update-backups/ (the last 3
+#     are kept);
 #   - writes how it went to the pcrm_update_status volume, which the CRM can
 #     read but not write.
 # PCRM_REMOTE_UPDATE=off in .env takes it out again.
@@ -640,7 +688,7 @@ setup_updates() {
       systemctl daemon-reload
       echo "updates from inside the CRM are off (PCRM_REMOTE_UPDATE=off in .env)"
     fi
-    [[ -z "$status_dir" ]] || rm -f "${status_dir:?}/status.json"
+    [[ -z "$status_dir" ]] || rm -f "${status_dir:?}/status.json" "${status_dir:?}/features.json"
     return 0
   fi
   request_dir="$(docker volume inspect --format '{{.Mountpoint}}' "pcrm${instance:+_$instance}_update" 2>/dev/null || true)"
@@ -652,84 +700,164 @@ setup_updates() {
   {
     echo '#!/usr/bin/env bash'
     echo "# Written by install.sh in $PWD; rewritten on every run."
-    printf 'dir=%q\nrequest=%q\nstatus_dir=%q\nunit=%q\napi=%q\nrepo=%q\n' \
-      "$PWD" "$request_dir/request" "$status_dir" "$update_unit" "pc${instance:+-$instance}-api" "$repo"
+    printf 'dir=%q\nnotes=%q\nstatus_dir=%q\nunit=%q\napi=%q\nrepo=%q\n' \
+      "$PWD" "$request_dir" "$status_dir" "$update_unit" "pc${instance:+-$instance}-api" "$repo"
     cat <<'EOF'
 set -uo pipefail
 umask 077
 started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-from="" to="" step="" final=""
+# server: what happened to the server itself (none, updated, restarted, or
+# skipped when it is not this install's to update)
+kind=update from="" to="" step="" final="" server=""
 
 q() { if [[ -n "$1" ]]; then printf '"%s"' "$(printf '%s' "$1" | tr '\n\r\t' '   ' | tr -d '"\\\000-\037' | cut -c1-500)"; else printf null; fi; }
 status() { # state, error
   local fin=""
   [[ "$1" == running ]] || fin="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  printf '{"state": %s, "step": %s, "started_at": %s, "finished_at": %s, "from": %s, "to": %s, "error": %s}\n' \
-    "$(q "$1")" "$(q "$step")" "$(q "$started")" "$(q "$fin")" "$(q "$from")" "$(q "$to")" "$(q "${2:-}")" > "$status_dir/.status.tmp"
+  printf '{"kind": %s, "state": %s, "step": %s, "started_at": %s, "finished_at": %s, "from": %s, "to": %s, "server": %s, "error": %s}\n' \
+    "$(q "$kind")" "$(q "$1")" "$(q "$step")" "$(q "$started")" "$(q "$fin")" "$(q "$from")" "$(q "$to")" "$(q "$server")" "$(q "${2:-}")" > "$status_dir/.status.tmp"
   chmod 644 "$status_dir/.status.tmp" && mv -f "$status_dir/.status.tmp" "$status_dir/status.json"
 }
-finish() { final=1; status "$@"; echo "update: $1 ${2:-}"; }
+finish() { final=1; status "$@"; echo "$kind: $1 ${2:-}"; }
 fail() { finish error "$1"; exit 1; }
 # stopped halfway (a timeout, a reboot): say so instead of "running" for ever
-trap '[[ -n "$final" ]] || finish error "The update was stopped before it finished. On the server: journalctl -u $unit"' EXIT
+trap '[[ -n "$final" ]] || finish error "It was stopped before it finished. On the server: journalctl -u $unit"' EXIT
 trap 'exit 1' TERM INT
 version_now() { docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$api" 2>/dev/null || true; }
+setting() { grep -E "^$1=" .env | tail -n 1 | cut -d= -f2- || true; }
+is_release() { [[ "$1" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; }
+pinned() { [[ "$(setting PCRM_VERSION)" =~ ^v?[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]; }
+is_newer() { [[ "$1" != "$2" && "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" == "$1" ]]; }
 
-main() {
-  # first, so a failed update is not started again by the same note; rm does
-  # not follow a link left in its place
-  rm -rf -- "${request:?}"
-  cd "$dir" || fail "the install folder $dir is gone"
-  from="$(version_now)"
-  step="Checking for a new release"
-  status running
-  local pin latest
-  pin="$(grep -E '^PCRM_VERSION=' .env | tail -n 1 | cut -d= -f2- || true)"
-  [[ ! "$pin" =~ ^v?[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || fail "This server is set to stay on version $pin (PCRM_VERSION in .env)."
-  latest="$(curl -fsS --retry 4 --retry-delay 5 -m 60 -o /dev/null -w '%{redirect_url}' "https://github.com/$repo/releases/latest" || true)"
-  latest="${latest##*/v}"
-  [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Could not ask GitHub for the newest release. Try again in a few minutes."
-  if [[ "$pin" != main && "$from" == "$latest" ]]; then
-    step=""
-    to="$from"
-    finish ok
-    return 0
-  fi
-
+# Installs one release: a copy of the database first, then its own installer.
+# exact: keep to that release's images (the stable one), not the newest
+install_version() { # version, exact or newest
+  local version="$1" size free need dump log code why new=.install.sh.new
   step="Backing up the database"
   status running
-  local size free need dump
   dump="update-backups/before-update-$(date -u +%Y%m%dT%H%M%SZ).dump"
   size="$(docker compose exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U postgres -d profitpad_crm_db -Atc "select pg_database_size(current_database())"' </dev/null 2>/dev/null || true)"
-  [[ "$size" =~ ^[0-9]+$ ]] || fail "The database did not answer, so nothing was changed."
+  [[ "$size" =~ ^[0-9]+$ ]] || fail "The database did not answer, so the CRM was not updated."
   free="$(df -Pk . | awk 'NR == 2 { print $4 }')"
   # room for the copy and for the new images, so the disk never fills up
   need=$((size / 1024 + 3 * 1024 * 1024))
-  [[ "$free" =~ ^[0-9]+$ ]] && ((free > need)) || fail "Not enough free disk space for a backup and the new release ($((need / 1048576 + 1)) GB needed), so nothing was changed."
+  [[ "$free" =~ ^[0-9]+$ ]] && ((free > need)) || fail "Not enough free disk space for a backup and the new release ($((need / 1048576 + 1)) GB needed), so the CRM was not updated."
   mkdir -p update-backups && chmod 700 update-backups
   if ! docker compose exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" pg_dump -h 127.0.0.1 -U postgres -Fc profitpad_crm_db' </dev/null > "$dump" || [[ ! -s "$dump" ]]; then
     rm -f -- "${dump:?}"
-    fail "The backup before the update failed, so nothing was changed."
+    fail "The backup before the update failed, so the CRM was not updated."
   fi
   ls -1t update-backups/before-update-*.dump | tail -n +4 | while IFS= read -r old; do rm -f -- "${old:?}"; done
 
-  step="Installing version $latest"
+  step="Installing version $version"
   status running
-  local log code new=.install.sh.new
-  curl -fsSL --retry 6 --retry-delay 5 "https://github.com/$repo/releases/download/v$latest/install.sh" -o "$new" && bash -n "$new" \
-    || fail "Could not download the new release. Nothing was changed; try again in a few minutes."
-  log="$(mktemp)" || fail "The server's disk is full. Nothing was changed."
-  PCRM_REQUIRE_UP=1 bash "$new" </dev/null 2>&1 | tee "$log"
+  curl -fsSL --retry 6 --retry-delay 5 "https://github.com/$repo/releases/download/v$version/install.sh" -o "$new" && bash -n "$new" \
+    || fail "Could not download version $version, so the CRM was not updated."
+  log="$(mktemp)" || fail "The server's disk is full, so the CRM was not updated."
+  if [[ "$2" == exact ]]; then
+    PCRM_REQUIRE_UP=1 PCRM_INSTALL_RELEASE="$version" bash "$new" </dev/null 2>&1 | tee "$log"
+  else
+    PCRM_REQUIRE_UP=1 bash "$new" </dev/null 2>&1 | tee "$log"
+  fi
   code="${PIPESTATUS[0]}"
   to="$(version_now)"
-  local why
   why="$(grep '^install: ' "$log" | tail -n 1 | cut -c10-)"
   rm -f -- "${log:?}"
   why="${why:-The installer stopped}"
   [[ "$code" == 0 ]] || fail "${why%.}. A copy of the database from before is in $dir/$dump. On the server: journalctl -u $unit"
   chmod 644 "$new" && mv -f "$new" install.sh
+}
+
+update() {
+  local latest
+  step="Checking for a new release"
+  status running
+  ! pinned || fail "This server is set to stay on version $(setting PCRM_VERSION) (PCRM_VERSION in .env)."
+  latest="$(curl -fsS --retry 4 --retry-delay 5 -m 60 -o /dev/null -w '%{redirect_url}' "https://github.com/$repo/releases/latest" || true)"
+  latest="${latest##*/v}"
+  is_release "$latest" || fail "Could not ask GitHub for the newest release. Try again in a few minutes."
+  if [[ "$(setting PCRM_VERSION)" != main && "$from" == "$latest" ]]; then
+    to="$from"
+  else
+    install_version "$latest" newest
+  fi
   step=""
   finish ok
+}
+
+# Whether the server's own updates are this install's to do: only on Debian or
+# Ubuntu, and only when nothing but this install runs on it (no proxy of its own
+# in front, no other containers). PCRM_SERVER_UPDATES=on or off in .env decides.
+server_is_ours() {
+  command -v apt-get >/dev/null || return 1
+  case "$(setting PCRM_SERVER_UPDATES)" in on) return 0 ;; off) return 1 ;; esac
+  [[ "$(setting PCRM_SITE_ADDRESS)" != :* ]] || return 1
+  local folders
+  folders="$(docker ps --format '{{.Label "com.docker.compose.project.working_dir"}}' | sort -u)"
+  [[ "$folders" == "$dir" ]]
+}
+# The server's updates ask for a restart: the usual marker file, or a kernel
+# installed since it started (its initrd is written then)
+restart_needed() {
+  [[ -e /run/reboot-required || -e /var/run/reboot-required ]] && return 0
+  [[ -n "$(find /boot -maxdepth 1 -name 'initrd.img-*' -newermt "$(uptime -s)" 2>/dev/null | head -n 1)" ]]
+}
+server_updates() {
+  export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
+  local wait=(-o DPkg::Lock::Timeout=600) count
+  apt-get "${wait[@]}" update </dev/null || return 1
+  count="$(apt-get -s upgrade </dev/null | grep -c '^Inst' || true)"
+  [[ "$count" != 0 ]] || return 0
+  # settings files changed on this server are kept
+  apt-get "${wait[@]}" -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold upgrade </dev/null || return 1
+  server=updated
+}
+
+maintenance() {
+  local problem="" stable
+  if server_is_ours; then
+    server=none
+    step="Installing the server's own updates"
+    status running
+    server_updates || problem="The server's own updates failed. On the server: journalctl -u $unit"
+    # an update of Docker itself restarts it, and the CRM with it
+    for _ in $(seq 1 60); do docker compose exec -T db true </dev/null >/dev/null 2>&1 && break; sleep 2; done
+  else
+    server=skipped
+  fi
+
+  step="Checking for a stable release"
+  status running
+  stable="$(curl -fsSL --retry 4 --retry-delay 5 -m 60 "https://raw.githubusercontent.com/$repo/main/deploy/install/stable.txt" 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)"
+  to="$from"
+  # never backwards: a newer release may have changed the database
+  if ! pinned && [[ "$(setting PCRM_VERSION)" != main ]] && is_release "$stable" && is_release "$from" && is_newer "$stable" "$from"; then
+    install_version "$stable" exact
+  fi
+
+  step=""
+  if [[ -n "$problem" ]]; then fail "$problem"; fi
+  if [[ "$server" != skipped ]] && restart_needed; then
+    server=restarted
+    finish ok
+    systemctl reboot || { final=""; server=updated; fail "The server needs a restart for its updates, and could not restart itself."; }
+    return 0
+  fi
+  finish ok
+}
+
+main() {
+  # first, so a failed run is not started again by the same note; rm does not
+  # follow a link left in its place
+  if [[ -e "$notes/request" || -L "$notes/request" ]]; then
+    rm -rf -- "${notes:?}/request"
+  else
+    kind=maintenance
+    rm -rf -- "${notes:?}/maintenance"
+  fi
+  cd "$dir" || fail "the install folder $dir is gone"
+  from="$(version_now)"
+  "$kind"
 }
 main
 exit
@@ -740,15 +868,16 @@ EOF
   cat > "$units/$update_unit.service" <<EOF
 # Written by install.sh in $PWD; rewritten on every run.
 [Unit]
-Description=ProfitPad CRM update asked for from the CRM ($PWD)
-Requires=docker.service
+Description=ProfitPad CRM update or weekly maintenance ($PWD)
+# Wants, not Requires: an update of Docker restarts it, which must not stop this
+Wants=docker.service
 After=docker.service
 
 [Service]
 Type=oneshot
 WorkingDirectory=$PWD
 Environment=HOME=/root
-TimeoutStartSec=60min
+TimeoutStartSec=2h
 ExecStart=/bin/bash $update_script
 EOF
   cat > "$units/$update_unit.path" <<EOF
@@ -758,6 +887,7 @@ Description=Watch for an update asked for from ProfitPad CRM ($PWD)
 
 [Path]
 PathExists=$request_dir/request
+PathExists=$request_dir/maintenance
 
 [Install]
 WantedBy=multi-user.target
@@ -767,11 +897,15 @@ EOF
     echo '{"state": "ready"}' > "$status_dir/status.json"
     chmod 644 "$status_dir/status.json"
   fi
+  # what this version of the service can do besides updates
+  echo '{"maintenance": 1}' > "$status_dir/features.json"
+  chmod 644 "$status_dir/features.json"
   systemctl daemon-reload
-  if systemctl enable --now "$update_unit.path" >/dev/null 2>&1; then
+  # restart: a changed list of notes to watch for is only read then
+  if systemctl enable "$update_unit.path" >/dev/null 2>&1 && systemctl restart "$update_unit.path" >/dev/null 2>&1; then
     echo "a super admin can install updates from inside the CRM (PCRM_REMOTE_UPDATE=off in .env turns that off)"
   else
-    rm -f "${status_dir:?}/status.json"
+    rm -f "${status_dir:?}/status.json" "${status_dir:?}/features.json"
     echo "could not turn on $update_unit.path; update by running this script instead"
   fi
 }

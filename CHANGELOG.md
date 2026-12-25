@@ -6,6 +6,11 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+- Email signature: the editor has a prompt to copy, so Claude can write your signature and save it for you
+- Weekly maintenance: on the night after Sunday, when nobody is using the CRM, it can install its server's own updates and ProfitPad's newest stable release by itself, and emails Super Admins what changed. On for new installs; turn it on or off in Settings > ProfitPad
+- New installs start with the stable release, once one is marked
+- Claude and Settings > ProfitPad now know whether a newer version of the CRM is out, and the Update button only shows when there is one. Asked to restart the CRM, Claude either offers that version or says it is already up to date
+
 ## v0.4.0 (2026-12-25)
 
 - Set your email signature on Home, and search results for a section of Settings > Account, scroll all the way to that section

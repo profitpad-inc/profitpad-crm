@@ -255,6 +255,7 @@ const EVENT_LABELS: Record<string, string> = {
   'sharing_rule.deleted': 'Sharing rule deleted',
   'settings.updated': 'Settings changed',
   'system.update_requested': 'CRM update started',
+  'system.maintenance': 'Weekly maintenance',
   'oauth.client_registered': 'App registered',
   'oauth.authorized': 'App connected',
   'oauth.denied': 'App connection denied',

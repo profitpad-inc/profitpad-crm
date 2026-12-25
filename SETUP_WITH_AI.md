@@ -371,6 +371,7 @@ Call `get_setup_status` one last time and give them a short summary: what is set
 
 - `.env`, `db.env` and the backup passphrase are in their password manager.
 - **Updating** the CRM later: a Super Admin asks you (`restart_and_update_crm`, after a yes to a minute or so of downtime; then `get_update_status` until it is done), or uses Settings > ProfitPad. On the server, `cd /opt/profitpad-crm && sudo bash install.sh` does the same.
-- **Updating the server** is theirs to do as well, about once a month: `sudo apt-get update && sudo apt-get -y upgrade`, then `sudo reboot`, at a quiet time. Security updates install themselves in between, but some only take effect after a restart. The CRM starts again by itself.
+- **Weekly maintenance** does the routine by itself: on the night after Sunday, when nobody is using the CRM, it installs the server's own updates and ProfitPad's newest stable release, and restarts the server if needed. It is on for a new install (off in Strict mode). Check it with `get_update_status` (`weekly_maintenance`), and have them look at Settings > ProfitPad.
+- **Updating the server by hand** is only needed when weekly maintenance is off, about once a month: `sudo apt-get update && sudo apt-get -y upgrade`, then `sudo reboot`, at a quiet time. Security updates install themselves in between, but some only take effect after a restart. The CRM starts again by itself.
 - **Another admin** can be added in Settings > Users (give them an admin role).
 - Their AI assistant is connected: they can ask it to add records, build views, set up automations, or check `get_setup_status` again any time.
