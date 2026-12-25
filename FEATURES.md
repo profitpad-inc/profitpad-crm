@@ -194,6 +194,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 
 - Google and Microsoft sign-in
 - Roles, teams, permissions and sharing rules
+- Adding a user to a team needs the Users or Roles permission. Only Super Admins can add members to teams that grant Super Admin access.
 - API keys and OAuth for connected apps
 - Admin approval before any integration sends data out
 - Security log

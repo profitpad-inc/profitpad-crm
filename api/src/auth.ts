@@ -341,9 +341,12 @@ export async function authenticateOAuthToken(token: string, resource: string, ip
 // Admin changes from a browser need a recent sign-in, so a stolen or
 // forgotten session cannot hand out access. API keys are exempt (not
 // interactive; creating and rotating them is itself such a change).
+export function hasRecentSignIn(p: Principal): boolean {
+  return !p.session || Date.now() - p.session.signedInAt.getTime() <= REAUTH_HOURS * HOUR;
+}
+
 export function requireRecentSignIn(p: Principal): void {
-  if (!p.session) return;
-  if (Date.now() - p.session.signedInAt.getTime() <= REAUTH_HOURS * HOUR) return;
+  if (hasRecentSignIn(p)) return;
   throw new ApiError(403, `sign in again to do this: admin changes need a sign-in within the last ${REAUTH_HOURS} hours`, 'reauth_required');
 }
 
@@ -517,6 +520,8 @@ export function hasPermission(p: Principal, perm: RolePermission, opts: { write?
 export function requirePermission(p: Principal, perm: RolePermission, opts: { write?: boolean } = {}): void {
   if (!hasPermission(p, perm, opts)) throw forbidden(`this needs the ${PERMISSION_LABELS[perm]} permission`);
 }
+
+export const canAssignRoles = (p: Principal): boolean => hasPermission(p, 'roles') || hasPermission(p, 'users');
 
 // Changing properties, dropdown choices and option lists: Super Admins and
 // keys with the schema scope (as before), or a role with the Properties

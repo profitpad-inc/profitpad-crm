@@ -518,6 +518,8 @@ export async function createRecord(
     plan.values
   );
   const id = rows[0].id as string;
+  // User-team links also grant access. The association trigger checks the
+  // caller's role assignment authority for these initial links.
   for (const a of associations) {
     await client.query('select meta.associate($1, $2, $3, $4, $5)', [obj.object_type_id, id, a.object, a.id, a.label_id ?? null]);
   }

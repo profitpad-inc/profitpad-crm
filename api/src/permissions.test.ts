@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Fastify from 'fastify';
 import { combinePropertyAccess, hasPermission, optionChangeByEditor, recordFilter, type ObjectPermission, type Permissions, type Principal, type PropertyAccessLevel } from './auth.js';
-import { pool } from './db.js';
+import { pool, withTx } from './db.js';
 import { ApiError } from './errors.js';
 import { adminRoutes, normalizeObjectSwitches } from './routes/admin.js';
 import type { ObjectDef } from './registry.js';
@@ -57,6 +57,26 @@ test('Super Admin API keys need the credential scope for role permissions', () =
     assert.equal(hasPermission(writeOnlyKey, permission, { write: false }), false);
     assert.equal(hasPermission(writeOnlyKey, permission), true);
     assert.equal(hasPermission(bootstrapKey, permission), true);
+  }
+});
+
+test('the database membership guard receives the caller’s role grant authority', async (t) => {
+  const query = t.mock.fn(async (_sql: string, _values?: unknown[]) => ({ rows: [] }));
+  t.mock.method(pool, 'connect', async () => ({ query, release() {} }));
+  const granted = perms({ granted: new Set(['users']) });
+  const stale = user(granted, { session: { id: '1', signedInAt: new Date(0) } });
+  for (const [principal, expected] of [
+    [user(perms()), ''],
+    [app(null), ''],
+    [stale, 'reauth'],
+    [user(granted), 'on'],
+    [superAdmin, 'on']
+  ] as const) {
+    await withTx({ principal }, async () => undefined);
+    const config = query.mock.calls.find(({ arguments: [sql] }) => sql.includes('crm.team_membership_grant'));
+    assert.ok(config);
+    assert.equal(config.arguments[1]?.[7], expected);
+    query.mock.resetCalls();
   }
 });
 

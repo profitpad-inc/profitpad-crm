@@ -5,7 +5,7 @@ import type pg from 'pg';
 import { pool, quoteIdent, withTx, type Db } from '../db.js';
 import { badRequest, notFound } from '../errors.js';
 import {
-  generateKey, hashKey, hasPermission, isSuperAdmin, noneHidden, requireObjectPermission, requirePermission, requireRecentSignIn, requireScope,
+  canAssignRoles, generateKey, hashKey, hasPermission, isSuperAdmin, noneHidden, requireObjectPermission, requirePermission, requireRecentSignIn, requireScope,
   ROLE_PERMISSIONS, sharingClauses, USER_CAN_SIGN_IN, type Principal, type PropertyAccessLevel, type RolePermission, type Scope, type SharingRule
 } from '../auth.js';
 import { forbidden } from '../errors.js';
@@ -70,7 +70,7 @@ async function roleIsAdmin(db: Db, roleId: string): Promise<boolean> {
 // Roles are listed on the Roles and Users pages, and assigned from both
 const canSeeRoles = (p: Principal) => hasPermission(p, 'roles', { write: false }) || hasPermission(p, 'users', { write: false });
 function requireAssign(p: Principal): void {
-  if (!hasPermission(p, 'roles') && !hasPermission(p, 'users')) throw forbidden('this needs the Roles or Users permission');
+  if (!canAssignRoles(p)) throw forbidden('this needs the Roles or Users permission');
   requireRecentSignIn(p);
 }
 

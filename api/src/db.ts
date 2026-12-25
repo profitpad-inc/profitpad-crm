@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import pg from 'pg';
-import type { Principal } from './auth.js';
+import { canAssignRoles, hasRecentSignIn, isSuperAdmin, type Principal } from './auth.js';
 
 // numeric -> string (converted at the edge), date -> 'YYYY-MM-DD' string
 pg.types.setTypeParser(1700, (v) => v);
@@ -69,14 +69,17 @@ export async function withTx<T>(ctx: TxContext, fn: (client: pg.PoolClient) => P
     // crm.super_admin: the caller is a Super Admin (a user whose roles include
     // an admin role) or an admin-scope key, as isAdmin in routes/ui.ts; some
     // rules in the database only give way to them (migration 0084)
+    // Team memberships grant inherited access; migration 0227 checks this
+    // policy even when the association is created inside a merge.
+    const teamGrant = p && canAssignRoles(p) ? (hasRecentSignIn(p) ? 'on' : 'reauth') : '';
     // crm.automation_id / crm.automation_run_id: a running automation made the
     // change; meta.record_history keeps them (migration 0179)
     await client.query(
       `select set_config('crm.actor', $1, true), set_config('crm.source', $2, true), set_config('crm.channel', $3, true), set_config('crm.api_key_id', $4, true), set_config('crm.super_admin', $5, true),
-              set_config('crm.automation_id', $6, true), set_config('crm.automation_run_id', $7, true)`,
+              set_config('crm.automation_id', $6, true), set_config('crm.automation_run_id', $7, true), set_config('crm.team_membership_grant', $8, true)`,
       [p ? p.actor : ctx.actor, p?.automation ? 'automation' : ctx.source ?? 'api', (p && channelOf(p)) ?? '', p?.keyId != null ? String(p.keyId) : '',
-        p && (p.scopes.has('admin') || (p.userId !== null && p.permissions === null)) ? 'on' : '',
-        p?.automation?.id ?? '', p?.automation?.runId ?? '']
+        p && isSuperAdmin(p) ? 'on' : '',
+        p?.automation?.id ?? '', p?.automation?.runId ?? '', teamGrant]
     );
     const result = await fn(client);
     await client.query('commit');
