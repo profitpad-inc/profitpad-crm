@@ -49,6 +49,7 @@ export default async function run({ record }) {
 - `api.get/post/patch/delete(path, body)`: the CRM API, with the run's token (see "Permissions"). Never over the internet.
 - `connection(name).post(data)`: for a `webhook_url` connection (see "Credentials"), posts JSON to the stored webhook URL, which the code never sees.
 - `connection(name).fetch(url, options)`: outside APIs, with the connection's credentials added server side. Plain `fetch` to hosts without a connection is allowed for public, keyless calls, with the existing `isBlockedAddress` check.
+- Automation requests take the `Host` header from the URL. Do not set it in request options or use it as a connection's secret header.
 - `ai(prompt, { schema, model, tools: ['web_search'], maxTokens })`: the general AI action (see below).
 - `scheduleRun(at, payload)`: start another run of this automation later (for "remind me in 3 days" without a long-running run).
 - `notify(...)` and `sendEmail(...)`: see "Email".

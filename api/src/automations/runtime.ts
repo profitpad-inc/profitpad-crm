@@ -360,10 +360,22 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
     }
     case 'fetch': {
       const method = String(a.method ?? 'GET').toUpperCase();
+      const headers: Record<string, string> = {};
+      if (a.headers && typeof a.headers === 'object') {
+        for (const [k, v] of Object.entries(a.headers)) {
+          const name = k.toLowerCase();
+          // Node uses Host for HTTP routing and to derive the TLS server name.
+          if (name === 'host') throw badRequest('automation requests cannot set the Host header; it comes from the URL');
+          if (typeof v === 'string') headers[name] = v;
+        }
+      }
       let conn: Awaited<ReturnType<typeof useConnection>> | null = null;
       if (a.connection) {
         e.need({ kind: 'connection', name: String(a.connection) }, `connection('${a.connection}')`);
         conn = await useConnection(String(a.connection));
+        if (conn.type === 'header' && conn.settings.header_name?.toLowerCase() === 'host') {
+          throw badRequest('a connection cannot use Host as its secret header; Host comes from the URL');
+        }
       }
       // a webhook_url connection: the stored secret is the address, so the
       // code gives none (connection(name).post) and never learns it
@@ -373,8 +385,6 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
       const url = hook ? webhookTarget(hook) : publicHttpsUrl(String(a.url ?? ''));
       if (!url) throw badRequest('fetch needs a public https URL');
       const host = url.hostname.toLowerCase();
-      const headers: Record<string, string> = {};
-      if (a.headers && typeof a.headers === 'object') for (const [k, v] of Object.entries(a.headers)) if (typeof v === 'string') headers[k.toLowerCase()] = v;
       let body: string | undefined;
       if (a.json !== undefined) {
         body = JSON.stringify(a.json);
