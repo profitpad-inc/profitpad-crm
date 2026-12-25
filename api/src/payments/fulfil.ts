@@ -1,5 +1,6 @@
 import type pg from 'pg';
 import type { Principal } from '../auth.js';
+import { ApiError } from '../errors.js';
 import { getObject } from '../registry.js';
 import { createRecord, updateRecord } from '../records.js';
 
@@ -49,15 +50,15 @@ export interface AssociatedPayment {
   paid_at: string | null;
 }
 
-// Payments made through these features (they have a purpose), newest first.
-export async function associatedPayments(db: pg.PoolClient | pg.Pool, object: Payable, recordId: string): Promise<AssociatedPayment[]> {
+// Payments bound to this payable by the payment flow, newest first.
+export async function paymentsForPayable(db: pg.PoolClient | pg.Pool, object: Payable, recordId: string): Promise<AssociatedPayment[]> {
   const { rows } = await db.query(
-    `select p.pc_0024_id as id, p.status[1] as status, p.method[1] as method, p.purpose[1] as purpose, p.amount, p.paid_at
-     from crm.associations_both a
-     join crm.pc_0024 p on p.pc_0024_id = a.other_record_id and p.record_status = 'active'
-     where a.object_type_id = $1 and a.record_id = $2 and a.other_object_type_id = 'pc_0024' and p.purpose is not null
+    `select p.pc_0024_id as id, p.status[1] as status, p.method[1] as method, t.purpose, p.amount, p.paid_at
+     from auth.payment_targets t
+     join crm.pc_0024 p on p.pc_0024_id = t.payment_id and p.record_status = 'active'
+     where t.object = $1 and t.record_id = $2
      order by p.created_at desc`,
-    [TABLE[object].table, recordId]
+    [object, recordId]
   );
   return rows.map((r) => ({ ...r, amount: r.amount === null ? null : Number(r.amount), paid_at: r.paid_at ? new Date(r.paid_at).toISOString() : null }));
 }
@@ -91,7 +92,7 @@ export async function createPayment(client: pg.PoolClient, p: NewPayment): Promi
     { object: p.object, id: p.recordId },
     ...people.map((r) => ({ object: r.other_object_type_id === 'pc_0010' ? 'contacts' : 'companies', id: r.other_record_id as string }))
   ];
-  return createRecord(
+  const paymentId = await createRecord(
     client,
     await getObject('payments'),
     PAYMENT_PRINCIPAL,
@@ -111,6 +112,11 @@ export async function createPayment(client: pg.PoolClient, p: NewPayment): Promi
     },
     associations
   );
+  await client.query(
+    'insert into auth.payment_targets (payment_id, object, record_id, purpose) values ($1, $2, $3, $4)',
+    [paymentId, p.object, p.recordId, p.purpose]
+  );
+  return paymentId;
 }
 
 export async function setPaymentStatus(client: pg.PoolClient, paymentId: string, status: string, extra: Record<string, unknown> = {}): Promise<void> {
@@ -162,46 +168,46 @@ async function invoiceForQuotePayment(
 // responder). A paid quote also gets a paid invoice. Safe to call twice.
 export async function markPaymentSucceeded(client: pg.PoolClient, paymentId: string): Promise<void> {
   const { rows } = await client.query(
-    `select status[1] as status, payer_name, payer_email, paid_at, amount, currency[1] as currency, purpose[1] as purpose
-     from crm.pc_0024 where pc_0024_id = $1 for update`,
+    `select p.status[1] as status, p.payer_name, p.payer_email, p.paid_at, p.amount, p.currency[1] as currency,
+            t.object, t.record_id, t.purpose, t.fulfilled
+     from crm.pc_0024 p left join auth.payment_targets t on t.payment_id = p.pc_0024_id
+     where p.pc_0024_id = $1 for update of p`,
     [paymentId]
   );
   const pay = rows[0];
   if (!pay || pay.status === 'succeeded' || pay.status === 'refunded') return;
-  await setPaymentStatus(client, paymentId, 'succeeded', pay.paid_at ? {} : { paid_at: new Date().toISOString() });
+  if (!pay.object) throw new ApiError(409, 'This payment has no verified quote or invoice. Reconcile it manually.', 'conflict');
 
-  const { rows: invoices } = await client.query(
-    `select i.pc_0023_id as id, i.status[1] as status from crm.associations_both a
-     join crm.pc_0023 i on i.pc_0023_id = a.other_record_id and i.record_status = 'active'
-     where a.object_type_id = 'pc_0024' and a.record_id = $1 and a.other_object_type_id = 'pc_0023'
-     for update of i`,
-    [paymentId]
-  );
-  const invoiceObj = await getObject('invoices');
-  for (const inv of invoices) {
-    if (inv.status !== 'paid' && inv.status !== 'void') await updateRecord(client, invoiceObj, PAYMENT_PRINCIPAL, inv.id, { status: 'paid' });
-  }
+  const paidAt = pay.paid_at ?? new Date().toISOString();
+  await setPaymentStatus(client, paymentId, 'succeeded', pay.paid_at ? {} : { paid_at: paidAt });
+  if (pay.fulfilled) return;
 
-  const { rows: quotes } = await client.query(
-    `select q.pc_0022_id as id, q.status[1] as status, q.online_payment[1] as online_payment from crm.associations_both a
-     join crm.pc_0022 q on q.pc_0022_id = a.other_record_id and q.record_status = 'active'
-     where a.object_type_id = 'pc_0024' and a.record_id = $1 and a.other_object_type_id = 'pc_0022'
-     for update of q`,
-    [paymentId]
-  );
-  const quoteObj = await getObject('quotes');
-  for (const q of quotes) {
-    if (q.online_payment === 'without_signing' && q.status === 'sent') {
-      await updateRecord(client, quoteObj, PAYMENT_PRINCIPAL, q.id, {
-        status: 'accepted',
-        responded_at: new Date().toISOString(),
-        responder_name: pay.payer_name,
-        responder_email: pay.payer_email
-      });
+  if (pay.object === 'invoices') {
+    const { rows: [inv] } = await client.query(
+      `select status[1] as status from crm.pc_0023
+       where pc_0023_id = $1 and record_status = 'active' for update`,
+      [pay.record_id]
+    );
+    if (inv && inv.status !== 'paid' && inv.status !== 'void') {
+      await updateRecord(client, await getObject('invoices'), PAYMENT_PRINCIPAL, pay.record_id, { status: 'paid' });
     }
-    if (pay.purpose?.startsWith('quote_') && invoices.length === 0) {
-      const { rows: now } = await client.query('select paid_at from crm.pc_0024 where pc_0024_id = $1', [paymentId]);
-      await invoiceForQuotePayment(client, q.id, paymentId, { ...pay, paid_at: now[0]?.paid_at ?? null });
+  } else {
+    const { rows: [q] } = await client.query(
+      `select status[1] as status, online_payment[1] as online_payment from crm.pc_0022
+       where pc_0022_id = $1 and record_status = 'active' for update`,
+      [pay.record_id]
+    );
+    if (q) {
+      if (q.online_payment === 'without_signing' && q.status === 'sent') {
+        await updateRecord(client, await getObject('quotes'), PAYMENT_PRINCIPAL, pay.record_id, {
+          status: 'accepted',
+          responded_at: new Date().toISOString(),
+          responder_name: pay.payer_name,
+          responder_email: pay.payer_email
+        });
+      }
+      await invoiceForQuotePayment(client, pay.record_id, paymentId, { ...pay, paid_at: paidAt });
     }
   }
+  await client.query('update auth.payment_targets set fulfilled = true where payment_id = $1', [paymentId]);
 }
