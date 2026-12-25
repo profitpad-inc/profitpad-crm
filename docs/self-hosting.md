@@ -124,7 +124,7 @@ sudo docker compose pull && sudo docker compose up -d
 
 Always update through compose (or the installer), never by restarting single containers: that is what runs the migrations first. To update automatically, run the line above from cron, e.g. nightly.
 
-**From inside the CRM.** A Super Admin can install the newest release in Settings > ProfitPad, or by asking a connected AI assistant (`update_crm`, then `get_update_status`). Nobody else can: not other admins, API keys or automations. The first install or update with v0.3.57 or later, run on the server as above, sets this up (it needs systemd and root). How it works:
+**From inside the CRM.** A Super Admin can install the newest release in Settings > ProfitPad, or by asking a connected AI assistant (`restart_and_update_crm`, then `get_update_status`). Nobody else can: not other admins, API keys or automations. The first install or update with v0.3.57 or later, run on the server as above, sets this up (it needs systemd and root). How it works:
 
 - The CRM runs in Docker and cannot touch the server. It leaves an empty note on the `pcrm_update` volume; the systemd unit `profitpad-crm-update.path` sees it at once (it does not poll) and starts `profitpad-crm-update.service`, which runs as root and ignores what is in the note.
 - The service only installs ProfitPad's newest published release. It copies the database to `update-backups/` in the install folder first (the last 3 copies are kept) and changes nothing if that fails or the disk is too full. When the newest release is already installed, nothing restarts.

@@ -370,7 +370,7 @@ Strict mode: Postmark must have a confirmed agreement in Settings > Security bef
 Call `get_setup_status` one last time and give them a short summary: what is set up, anything left (and why it is fine to leave it), and these reminders:
 
 - `.env`, `db.env` and the backup passphrase are in their password manager.
-- **Updating** the CRM later: a Super Admin asks you (`update_crm`, after a yes to a minute or so of downtime; then `get_update_status` until it is done), or uses Settings > ProfitPad. On the server, `cd /opt/profitpad-crm && sudo bash install.sh` does the same.
+- **Updating** the CRM later: a Super Admin asks you (`restart_and_update_crm`, after a yes to a minute or so of downtime; then `get_update_status` until it is done), or uses Settings > ProfitPad. On the server, `cd /opt/profitpad-crm && sudo bash install.sh` does the same.
 - **Updating the server** is theirs to do as well, about once a month: `sudo apt-get update && sudo apt-get -y upgrade`, then `sudo reboot`, at a quiet time. Security updates install themselves in between, but some only take effect after a restart. The CRM starts again by itself.
 - **Another admin** can be added in Settings > Users (give them an admin role).
 - Their AI assistant is connected: they can ask it to add records, build views, set up automations, or check `get_setup_status` again any time.

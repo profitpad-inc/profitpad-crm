@@ -8,7 +8,7 @@ import { requireNotSandbox } from './sandbox-mode.js';
 import { RELEASE } from './version.js';
 
 // Installing the newest release from inside the CRM: Settings > ProfitPad, and
-// the MCP tools update_crm and get_update_status. The API cannot update
+// the MCP tools restart_and_update_crm and get_update_status. The API cannot update
 // anything itself. It leaves an empty note in UPDATE_DIR, a service on the
 // server (deploy/install/install.sh, setup_updates) sees it, backs up the
 // database, installs ProfitPad's newest release and writes the result to
