@@ -1,7 +1,8 @@
 import type pg from 'pg';
 import { pool, withTx, type Db } from '../db.js';
-import { ApiError, badRequest, notFound } from '../errors.js';
-import type { Principal } from '../auth.js';
+import { ApiError, badRequest, forbidden, notFound } from '../errors.js';
+import { propertyAccess, recordFilter, requireObjectPermission, type Principal } from '../auth.js';
+import { getObject } from '../registry.js';
 import type { CampaignRow, TemplateParts } from './render.js';
 import { dirtyCampaigns } from './events.js';
 import { EMAIL_ACTOR } from './send.js';
@@ -131,17 +132,32 @@ export function stepOrderProblems(steps: Pick<StepRow, 'id' | 'position' | 'sche
 
 // ---- resolving a variant ------------------------------------------------------------
 
+const ASSOCIATED_TEMPLATES = `from crm.associations_both a
+  join crm.pc_0051 t on t.pc_0051_id = a.other_record_id and t.record_status = 'active'
+  where a.object_type_id = 'pc_0058' and a.record_id = $1 and a.other_object_type_id = 'pc_0051'`;
+
 // The campaign's associated templates (crm.pc_0051), active ones.
 export async function associatedTemplates(db: Db, campaignId: string): Promise<TemplateParts[]> {
   const { rows } = await db.query(
-    `select t.pc_0051_id as id, t.name, t.subject, t.body
-     from crm.associations_both a join crm.pc_0051 t on t.pc_0051_id = a.other_record_id and t.record_status = 'active'
-     where a.object_type_id = 'pc_0058' and a.record_id = $1 and a.other_object_type_id = 'pc_0051'
+    `select t.pc_0051_id as id, t.name, t.subject, t.body ${ASSOCIATED_TEMPLATES}
      order by t.name, t.pc_0051_id`,
     [campaignId]
   );
   return rows;
 }
+
+async function associatedTemplateIds(db: Db, campaignId: string): Promise<string[]> {
+  const { rows } = await db.query(`select t.pc_0051_id as id ${ASSOCIATED_TEMPLATES} limit 2`, [campaignId]);
+  return rows.map((r) => r.id);
+}
+
+async function readableTemplateObject(p: Principal) {
+  const obj = await getObject('email_templates');
+  requireObjectPermission(p, obj, 'read');
+  return obj;
+}
+
+const fallbackProblem = (count: number) => count ? 'pick its email template' : 'associate an email template with the campaign';
 
 export async function loadTemplate(db: Db, id: string): Promise<TemplateParts | null> {
   const { rows } = await db.query(
@@ -158,7 +174,29 @@ export async function variantTemplate(db: Db, campaignId: string, v: VariantRow,
   }
   const all = associated ?? await associatedTemplates(db, campaignId);
   if (all.length === 1) return { template: all[0], problem: null };
-  return { template: null, problem: all.length ? 'pick its email template' : 'associate an email template with the campaign' };
+  return { template: null, problem: fallbackProblem(all.length) };
+}
+
+// Preview and test sends run as the caller. Resolve the same fallback as the
+// worker: filtering the associations first could silently select a different template.
+export async function previewVariantTemplate(db: Db, campaignId: string, v: VariantRow, p: Principal): ReturnType<typeof variantTemplate> {
+  const obj = await readableTemplateObject(p);
+  let id = v.template_id;
+  if (!id) {
+    const ids = await associatedTemplateIds(db, campaignId);
+    if (ids.length !== 1) return { template: null, problem: fallbackProblem(ids.length) };
+    id = ids[0];
+  }
+  for (const field of ['subject', 'body']) {
+    const prop = obj.byName.get(field);
+    if (!prop || propertyAccess(p, prop) === 'hidden') throw forbidden('previewing requires access to the email template subject and body');
+  }
+  const params: unknown[] = [id];
+  const access = recordFilter(p, obj, params);
+  const { rows } = await db.query(
+    `select t.pc_0051_id as id, t.name, t.subject, t.body from crm.pc_0051 t
+     where t.pc_0051_id = $1 and t.record_status = 'active' and ${access}`, params);
+  return rows[0] ? { template: rows[0], problem: null } : { template: null, problem: 'its email template is unavailable' };
 }
 
 // The campaign as one variant sends it: the variant's fields, else the campaign's.
@@ -520,14 +558,27 @@ export async function saveStep(campaignId: string, stepId: string | null, input:
       const vs = variantInputs(input.variants);
       // Associating another template would leave "the campaign's template" with
       // two to choose from: variants that use it are pinned to it first.
-      const associated = await associatedTemplates(c, campaignId);
-      if (associated.length === 1 && vs.some((v) => v.template_id && v.template_id !== associated[0].id)) {
-        for (const v of vs) if (!v.template_id) v.template_id = associated[0].id;
+      const selected = new Set(vs.flatMap((v) => v.template_id ? [v.template_id] : []));
+      const associated = selected.size ? await associatedTemplateIds(c, campaignId) : [];
+      const usesFallback = vs.some((v) => !v.template_id) || steps.some((s) =>
+        s.id !== step.id && OPEN_STEP.includes(s.status) && s.variants.some((v) => !v.template_id));
+      const pin = usesFallback && associated.length === 1 && [...selected].some((id) => id !== associated[0]) ? associated[0] : null;
+      if (pin) selected.add(pin);
+      if (selected.size) {
+        const obj = await readableTemplateObject(p);
+        const params: unknown[] = [[...selected]];
+        const access = recordFilter(p, obj, params);
+        const { rows } = await c.query(
+          `select t.pc_0051_id from crm.pc_0051 t where t.pc_0051_id = any($1) and t.record_status = 'active' and ${access}`, params);
+        if (rows.length !== selected.size) throw badRequest('One or more email templates are unavailable', { property: 'template_id' });
+      }
+      if (pin) {
+        for (const v of vs) if (!v.template_id) v.template_id = pin;
         await c.query(
           `update auth.email_campaign_variants v set template_id = $2
            from auth.email_campaign_steps s
            where s.id = v.step_id and s.campaign_id = $1 and s.status in ('draft', 'scheduled') and v.template_id is null`,
-          [campaignId, associated[0].id]);
+          [campaignId, pin]);
       }
       const keep = new Set(vs.map((v) => v.id).filter(Boolean));
       for (const id of keep) if (!step.variants.some((v) => v.id === id)) throw badRequest(`variant ${id} is not part of email ${step.position}`, { property: 'variants' });
@@ -548,7 +599,6 @@ export async function saveStep(campaignId: string, stepId: string | null, input:
         }
         // the template shows in the campaign's right column
         if (v.template_id) {
-          if (!(await loadTemplate(c, v.template_id))) throw badRequest(`email template ${v.template_id} not found`, { property: 'template_id' });
           await c.query(`select meta.associate('email_campaigns', $1, 'email_templates', $2)`, [campaignId, v.template_id]);
         }
       }

@@ -13,7 +13,7 @@ import { checkFooter, renderFooter, previewContactData, loadCampaign, renderCamp
 import { campaignLists, cancelCampaign, checkCampaign, countAudience, listIds, recentAudience, refreshCounts, sampleAudience, sendToMore, startCampaign } from '../email/campaigns.js';
 import { EMAIL_ACTOR } from '../email/send.js';
 import { campaignActivity, recipientTimeline } from '../email/activity.js';
-import { loadSteps, pickWinnerNow, removeStep, saveStep, stepsOut, variantCampaign, variantTemplate } from '../email/steps.js';
+import { loadSteps, pickWinnerNow, previewVariantTemplate, removeStep, saveStep, stepsOut, variantCampaign } from '../email/steps.js';
 import { addTopic, contactTopics, leaveTopic, listTopics, setContactTopics, topicCounts, updateTopic } from '../email/topics.js';
 
 // Email through Postmark (api/src/email/*):
@@ -64,7 +64,7 @@ export async function previewCampaign(p: Principal, id: string, contactId: unkno
   const variant = variantId === undefined || variantId === null || variantId === '' ? step.variants[0] : step.variants.find((v) => v.id === String(variantId));
   if (!variant) throw badRequest('variant_id must be a variant of that email');
   const campaign = variantCampaign(loaded, variant);
-  const { template, problem } = await variantTemplate(pool, id, variant);
+  const { template, problem } = await previewVariantTemplate(pool, id, variant, p);
   if (!template) throw badRequest(`Email ${step.position}${step.variants.length > 1 ? `, variant ${variant.label}` : ''}: ${problem}.`);
   let cid = typeof contactId === 'string' && ID.test(contactId) ? contactId : null;
   if (!cid) {
