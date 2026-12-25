@@ -1,7 +1,9 @@
 import type pg from 'pg';
 import { pool, withTx, type Db } from '../db.js';
-import { ApiError, badRequest, notFound } from '../errors.js';
-import type { Principal } from '../auth.js';
+import { badRequest, notFound } from '../errors.js';
+import { recordFilter, requireObjectPermission, requireScope, type Principal } from '../auth.js';
+import { assertAccessible } from '../records.js';
+import { getObject, type ObjectDef } from '../registry.js';
 import type { CampaignRow, TemplateParts } from './render.js';
 import { dirtyCampaigns } from './events.js';
 import { EMAIL_ACTOR } from './send.js';
@@ -444,10 +446,27 @@ function variantInputs(raw: unknown): (Omit<VariantRow, 'step_id' | 'label' | 'i
   });
 }
 
-async function lockCampaignStatus(c: pg.PoolClient, campaignId: string): Promise<string> {
+async function campaignObject(p: Principal, mode: 'read' | 'edit') {
+  requireScope(p, mode === 'read' ? 'read' : 'write');
+  const obj = await getObject('email_campaigns');
+  requireObjectPermission(p, obj, mode);
+  return obj;
+}
+
+export async function requireCampaignAccess(p: Principal, campaignId: string, mode: 'read' | 'edit' = 'read'): Promise<void> {
+  const obj = await campaignObject(p, mode);
+  if (!ID.test(campaignId)) throw notFound('not found');
+  await assertAccessible(pool, obj, p, [campaignId], mode);
+}
+
+async function lockCampaignStatus(c: pg.PoolClient, campaignId: string, p: Principal, obj: ObjectDef): Promise<string> {
+  const params: unknown[] = [campaignId];
+  const access = recordFilter(p, obj, params, 'k', 'edit');
   const { rows } = await c.query(
-    `select status[1] as status from crm.pc_0058 where pc_0058_id = $1 and record_status = 'active' for update`, [campaignId]);
-  if (!rows[0]) throw new ApiError(404, `email campaign ${campaignId} not found`, 'not_found');
+    `select k.status[1] as status from crm.pc_0058 k
+     where k.pc_0058_id = $1 and k.record_status = 'active' and ${access} for update`,
+    params);
+  if (!rows[0]) throw notFound(`email campaign ${campaignId} not found`);
   return rows[0].status ?? 'draft';
 }
 
@@ -457,8 +476,9 @@ async function lockCampaignStatus(c: pg.PoolClient, campaignId: string): Promise
 // scheduled at once (and a sent campaign goes back to sending).
 export async function saveStep(campaignId: string, stepId: string | null, input: StepInput, p: Principal) {
   if (!ID.test(campaignId)) throw notFound('not found');
+  const obj = await campaignObject(p, 'edit');
   return withTx({ principal: p, source: 'email_campaign' }, async (c) => {
-    const status = await lockCampaignStatus(c, campaignId);
+    const status = await lockCampaignStatus(c, campaignId, p, obj);
     if (status === 'canceled') throw badRequest('This campaign was canceled: its emails can no longer change.');
     const steps = await loadSteps(c, campaignId, true);
     let step: StepRow | undefined;
@@ -576,8 +596,9 @@ export async function saveStep(campaignId: string, stepId: string | null, input:
 // Removes an email that has not started; the ones after it move up.
 export async function removeStep(campaignId: string, stepId: string, p: Principal): Promise<{ removed: number }> {
   if (!ID.test(campaignId)) throw notFound('not found');
+  const obj = await campaignObject(p, 'edit');
   return withTx({ principal: p, source: 'email_campaign' }, async (c) => {
-    await lockCampaignStatus(c, campaignId);
+    await lockCampaignStatus(c, campaignId, p, obj);
     const steps = await loadSteps(c, campaignId, true);
     const step = steps.find((s) => s.id === stepId);
     if (!step) throw notFound(`email ${stepId} is not part of campaign ${campaignId}`);

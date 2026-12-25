@@ -13,7 +13,7 @@ import { checkFooter, renderFooter, previewContactData, loadCampaign, renderCamp
 import { campaignLists, cancelCampaign, checkCampaign, countAudience, listIds, recentAudience, refreshCounts, sampleAudience, sendToMore, startCampaign } from '../email/campaigns.js';
 import { EMAIL_ACTOR } from '../email/send.js';
 import { campaignActivity, recipientTimeline } from '../email/activity.js';
-import { loadSteps, pickWinnerNow, removeStep, saveStep, stepsOut, variantCampaign, variantTemplate } from '../email/steps.js';
+import { loadSteps, pickWinnerNow, removeStep, requireCampaignAccess, saveStep, stepsOut, variantCampaign, variantTemplate } from '../email/steps.js';
 import { addTopic, contactTopics, leaveTopic, listTopics, setContactTopics, topicCounts, updateTopic } from '../email/topics.js';
 
 // Email through Postmark (api/src/email/*):
@@ -55,7 +55,7 @@ const campaignId = (id: string) => {
 // Draws one of the campaign's emails (step, variant: default email 1, variant
 // A) for one readable contact (given, else the newest in the audience).
 export async function previewCampaign(p: Principal, id: string, contactId: unknown, stepId?: unknown, variantId?: unknown) {
-  requireScope(p, 'read');
+  await requireCampaignAccess(p, id);
   const loaded = await loadCampaign(id);
   if (!loaded) throw notFound(`email campaign ${id} not found`);
   const steps = await loadSteps(pool, id);
@@ -88,6 +88,7 @@ export async function previewCampaign(p: Principal, id: string, contactId: unkno
 // caller. Never to the contact. The CRM's "Send a test" and the MCP tool
 // send_email_campaign_test.
 export async function sendCampaignTest(p: Principal, id: string, contactId: unknown, userIds: unknown, stepId?: unknown, variantId?: unknown) {
+  await requireCampaignAccess(p, id, 'edit');
   let to: string[];
   if (userIds === undefined || userIds === null) to = [await myEmail(p)];
   else {
@@ -212,29 +213,26 @@ export async function emailRoutes(app: FastifyInstance) {
   });
 
   app.get<{ Params: { id: string } }>('/v1/email/campaigns/:id/check', async (req) => {
-    requireScope(req.principal!, 'read');
-    requireObjectPermission(req.principal!, await getObject('email_campaigns'), 'read');
-    const c = await checkCampaign(campaignId(req.params.id));
+    const id = campaignId(req.params.id);
+    await requireCampaignAccess(req.principal!, id);
+    const c = await checkCampaign(id);
     return { ready: c.problems.length === 0, problems: c.problems, recipients: c.recipients, can_send: canApprove(req.principal!) };
   });
 
   app.post<{ Params: { id: string }; Body: { contact_id?: unknown; step_id?: unknown; variant_id?: unknown } }>('/v1/email/campaigns/:id/preview', async (req) => {
-    requireScope(req.principal!, 'read');
-    requireObjectPermission(req.principal!, await getObject('email_campaigns'), 'read');
     return previewCampaign(req.principal!, campaignId(req.params.id), req.body?.contact_id, req.body?.step_id, req.body?.variant_id);
   });
 
   // ---- a campaign's emails (steps) and A/B variants: email/steps.ts ----
 
   app.get<{ Params: { id: string } }>('/v1/email/campaigns/:id/steps', async (req) => {
-    requireScope(req.principal!, 'read');
-    requireObjectPermission(req.principal!, await getObject('email_campaigns'), 'read');
-    return { steps: await stepsOut(campaignId(req.params.id)) };
+    const id = campaignId(req.params.id);
+    await requireCampaignAccess(req.principal!, id);
+    return { steps: await stepsOut(id) };
   });
 
   app.post<{ Params: { id: string }; Body: Record<string, unknown> }>('/v1/email/campaigns/:id/steps', async (req) => {
     const p = req.principal!;
-    await requireCampaignEdit(p);
     const id = campaignId(req.params.id);
     const out = await saveStep(id, null, req.body ?? {}, p);
     return { ...out, steps: await stepsOut(id) };
@@ -242,7 +240,6 @@ export async function emailRoutes(app: FastifyInstance) {
 
   app.patch<{ Params: { id: string; stepId: string }; Body: Record<string, unknown> }>('/v1/email/campaigns/:id/steps/:stepId', async (req) => {
     const p = req.principal!;
-    await requireCampaignEdit(p);
     const id = campaignId(req.params.id);
     const out = await saveStep(id, req.params.stepId, req.body ?? {}, p);
     return { ...out, steps: await stepsOut(id) };
@@ -250,7 +247,6 @@ export async function emailRoutes(app: FastifyInstance) {
 
   app.delete<{ Params: { id: string; stepId: string } }>('/v1/email/campaigns/:id/steps/:stepId', async (req) => {
     const p = req.principal!;
-    await requireCampaignEdit(p);
     const id = campaignId(req.params.id);
     const out = await removeStep(id, req.params.stepId, p);
     return { ...out, steps: await stepsOut(id) };
@@ -270,10 +266,9 @@ export async function emailRoutes(app: FastifyInstance) {
   // The newest contacts in the campaign's audience, to pick who the Preview
   // tab draws the email for (any other contact can be found by searching).
   app.get<{ Params: { id: string } }>('/v1/email/campaigns/:id/preview-contacts', async (req) => {
-    requireScope(req.principal!, 'read');
-    requireObjectPermission(req.principal!, await getObject('email_campaigns'), 'read');
-    requireObjectPermission(req.principal!, await getObject('contacts'), 'read');
     const id = campaignId(req.params.id);
+    await requireCampaignAccess(req.principal!, id);
+    requireObjectPermission(req.principal!, await getObject('contacts'), 'read');
     const campaign = await loadCampaign(id);
     if (!campaign) throw notFound(`email campaign ${id} not found`);
     try {
@@ -290,7 +285,6 @@ export async function emailRoutes(app: FastifyInstance) {
   // user. Never to the contact it is drawn for.
   app.post<{ Params: { id: string }; Body: { contact_id?: unknown; user_ids?: unknown; step_id?: unknown; variant_id?: unknown } }>('/v1/email/campaigns/:id/test', async (req) => {
     const p = req.principal!;
-    await requireCampaignEdit(p);
     return sendCampaignTest(p, campaignId(req.params.id), req.body?.contact_id, req.body?.user_ids, req.body?.step_id, req.body?.variant_id);
   });
 
@@ -327,8 +321,8 @@ export async function emailRoutes(app: FastifyInstance) {
   });
 
   app.post<{ Params: { id: string } }>('/v1/email/campaigns/:id/refresh', async (req) => {
-    requireScope(req.principal!, 'read');
     const id = campaignId(req.params.id);
+    await requireCampaignAccess(req.principal!, id);
     await refreshCounts([id]);
     return { refreshed: true };
   });
@@ -336,18 +330,18 @@ export async function emailRoutes(app: FastifyInstance) {
   // Who did what: a row per recipient, and one recipient's events in order
   // (email/activity.ts). Only contacts the caller may read are listed.
   app.get<{ Params: { id: string }; Querystring: { filter?: string; s?: string; limit?: string; offset?: string; step?: string } }>('/v1/email/campaigns/:id/activity', async (req) => {
-    requireScope(req.principal!, 'read');
-    requireObjectPermission(req.principal!, await getObject('email_campaigns'), 'read');
+    const id = campaignId(req.params.id);
+    await requireCampaignAccess(req.principal!, id);
     requireObjectPermission(req.principal!, await getObject('contacts'), 'read');
     const q = req.query ?? {};
-    return campaignActivity(req.principal!, campaignId(req.params.id), { filter: q.filter, search: q.s, limit: q.limit, offset: q.offset, step: q.step });
+    return campaignActivity(req.principal!, id, { filter: q.filter, search: q.s, limit: q.limit, offset: q.offset, step: q.step });
   });
 
   app.get<{ Params: { id: string; contactId: string }; Querystring: { step?: string } }>('/v1/email/campaigns/:id/activity/:contactId', async (req) => {
-    requireScope(req.principal!, 'read');
-    requireObjectPermission(req.principal!, await getObject('email_campaigns'), 'read');
+    const id = campaignId(req.params.id);
+    await requireCampaignAccess(req.principal!, id);
     requireObjectPermission(req.principal!, await getObject('contacts'), 'read');
-    return recipientTimeline(req.principal!, campaignId(req.params.id), req.params.contactId, req.query?.step);
+    return recipientTimeline(req.principal!, id, req.params.contactId, req.query?.step);
   });
 
   // ---- Postmark's calls ----
