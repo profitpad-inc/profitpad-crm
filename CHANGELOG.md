@@ -4,8 +4,16 @@ What changed in each release, newest first, in plain words. The full list of fea
 
 Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the working log.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:2292d439126b813f3a312018ac181d98fb5488501410ee26d3e298c51609c32d -->
+
 ## Unreleased
 
+- Automation history hides protected run details when the saved version is no longer available to check access.
+
+
+<!-- /coderabbit-ai-generated:v1 -->
 ## v0.3.58 (2026-12-25)
 
 - Home: the Get started card leaves out what you have already done (Claude or a calendar connected, email signature set)

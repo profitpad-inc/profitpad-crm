@@ -33,8 +33,9 @@ async function seesDetail(p: Principal, run: { acts_as: string; version_id: stri
   const hit = cache.get(run.version_id);
   if (hit !== undefined) return hit;
   const { rows } = await pool.query('select config from ui.automation_versions where id = $1', [run.version_id]);
-  const scopes = storedConfig(rows[0]?.config).scopes.map(parseScope);
-  const ok = (await missingCoverage(p, scopes)).length === 0;
+  // A pruned version leaves no scope policy to check for this run.
+  const version = rows[0];
+  const ok = version ? (await missingCoverage(p, storedConfig(version.config).scopes.map(parseScope))).length === 0 : false;
   cache.set(run.version_id, ok);
   return ok;
 }
