@@ -215,6 +215,11 @@ export async function missingCoverage(p: Principal, scopes: Scope[], seen = new 
   return missing;
 }
 
+// History supplies the resolved requirements from the executed versions.
+export async function coversHistoricalScopes(p: Principal, scopes: Scope[]): Promise<boolean> {
+  return !scopes.some((s) => s.kind === 'automation') && (await missingCoverage(p, scopes)).length === 0;
+}
+
 export async function requireCoverage(p: Principal, scopes: Scope[], doing: string): Promise<void> {
   const missing = await missingCoverage(p, scopes);
   if (sendsAsOthers(scopes) && !isSuperAdmin(p) && !missing.some((m) => m.includes('Super Admin'))) {

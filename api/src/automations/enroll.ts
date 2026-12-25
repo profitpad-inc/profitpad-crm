@@ -168,8 +168,8 @@ export async function enrollRecords(p: Principal, key: string, input: EnrollInpu
            where auth.automation_enrollments.status <> 'active'
          returning id, record_id
        )
-       insert into auth.automation_runs (automation_id, version_id, draft, dry_run, trigger, trigger_detail, object_type_id, record_id, acts_as, started_by, status, run_at, enrollment_id)
-       select ${aP}, ${vP}, false, false, 'enroll', ${dP}::jsonb, ${oP}, e.record_id, 'automation', ${byP}, 'queued', now(), e.id from e
+       insert into auth.automation_runs (automation_id, version_id, draft, dry_run, trigger, trigger_detail, object_type_id, record_id, acts_as, started_by, status, run_at, enrollment_id, child_history_scopes)
+       select ${aP}, ${vP}, false, false, 'enroll', ${dP}::jsonb, ${oP}, e.record_id, 'automation', ${byP}, 'queued', now(), e.id, '{}' from e
        returning id::text as run, enrollment_id::text as enrollment`,
       q
     );

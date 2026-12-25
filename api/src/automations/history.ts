@@ -6,7 +6,7 @@ import { badRequest, forbidden, notFound } from '../errors.js';
 import { isSuperAdmin, type Principal } from '../auth.js';
 import { getRegistry } from '../registry.js';
 import { assertAccessible } from '../records.js';
-import { canViewAutomations, missingCoverage, requireEditAutomations, requireViewAutomations } from './access.js';
+import { canViewAutomations, coversHistoricalScopes, requireEditAutomations, requireViewAutomations } from './access.js';
 import { parseScope, storedConfig } from './model.js';
 import { loadAutomation } from './store.js';
 import { useConnection } from './connections.js';
@@ -24,19 +24,35 @@ const RUN_COLUMNS = `r.id::text as id, r.automation_id, a.key as automation_key,
   r.error, r.scopes_used, r.records_touched, r.ai_tokens, r.ai_cost_usd::float as ai_cost_usd, r.full_purged, r.run_at, r.created_at, r.started_at, r.finished_at,
   round(extract(epoch from (r.finished_at - r.started_at)) * 1000)::int as ms`;
 
-// Whether p may see run details: access covering the scopes of the version that
-// ran, or a run they started themselves (it acted as them).
-export async function canReadRunDetails(p: Principal, run: { acts_as: string; version_id: string | null }, cache = new Map<string, boolean>()): Promise<boolean> {
+interface HistoryRun {
+  acts_as: string;
+  version_id: string | null;
+  child_history_scopes: string[] | null;
+}
+
+type VersionCoverage = { covered: boolean; callsChildren: boolean };
+
+// Coverage of the executed version and the child versions that could have
+// returned data to this run. The same version can call different children in
+// different runs, so only the parent version's coverage is cached.
+export async function canReadRunDetails(p: Principal, run: HistoryRun, cache = new Map<string, VersionCoverage>()): Promise<boolean> {
   if (isSuperAdmin(p)) return true;
   if (p.userId && run.acts_as === p.userId) return true;
   if (!run.version_id) return false;
-  const hit = cache.get(run.version_id);
-  if (hit !== undefined) return hit;
-  const { rows } = await pool.query('select config from ui.automation_versions where id = $1', [run.version_id]);
-  // Completed runs can outlive their versions. Missing scopes cannot prove coverage.
-  const ok = !!rows[0] && (await missingCoverage(p, storedConfig(rows[0].config).scopes.map(parseScope))).length === 0;
-  cache.set(run.version_id, ok);
-  return ok;
+  let entry = cache.get(run.version_id);
+  if (!entry) {
+    const { rows } = await pool.query('select config from ui.automation_versions where id = $1', [run.version_id]);
+    // Completed runs can outlive their versions. Missing scopes cannot prove coverage.
+    const scopes = rows[0] ? storedConfig(rows[0].config).scopes.map(parseScope) : [];
+    entry = {
+      covered: !!rows[0] && await coversHistoricalScopes(p, scopes.filter((s) => s.kind !== 'automation')),
+      callsChildren: !rows[0] || scopes.some((s) => s.kind === 'automation')
+    };
+    cache.set(run.version_id, entry);
+  }
+  if (!entry.covered || (entry.callsChildren && run.child_history_scopes == null)) return false;
+  const childScopes = run.child_history_scopes ?? [];
+  return !childScopes.length || await coversHistoricalScopes(p, childScopes.map(parseScope));
 }
 
 export interface RunQuery {
@@ -76,15 +92,15 @@ export async function listRuns(p: Principal, q: RunQuery) {
   }
   const limit = Math.min(Math.max(Number(q.limit ?? 50) || 50, 1), 200);
   const { rows } = await pool.query(
-    `select ${RUN_COLUMNS}, (select count(*)::int from auth.automation_steps s where s.run_id = r.id) as steps
+    `select ${RUN_COLUMNS}, r.child_history_scopes, (select count(*)::int from auth.automation_steps s where s.run_id = r.id) as steps
      from auth.automation_runs r join crm.pc_0065 a on a.pc_0065_id = r.automation_id
      ${where.length ? `where ${where.join(' and ')}` : ''} order by r.id desc limit ${limit}`,
     params
   );
-  const cache = new Map<string, boolean>();
+  const cache = new Map<string, VersionCoverage>();
   const out = [];
-  for (const r of rows) {
-    const detail = await canReadRunDetails(p, r, cache);
+  for (const { child_history_scopes, ...r } of rows) {
+    const detail = await canReadRunDetails(p, { ...r, child_history_scopes }, cache);
     out.push(detail ? r : { ...r, record_id: null, records_touched: null, error: r.error ? 'details hidden: your access does not cover this automation\'s scopes' : null });
   }
   return { results: out, next_before: rows.length === limit ? rows[rows.length - 1].id : null };
@@ -93,19 +109,32 @@ export async function listRuns(p: Principal, q: RunQuery) {
 export async function getRun(p: Principal, runId: string) {
   await requireViewAutomations(p);
   if (!/^\d{1,18}$/.test(runId)) throw badRequest('run is a run id');
-  const { rows } = await pool.query(`select ${RUN_COLUMNS}, r.input, r.output from auth.automation_runs r join crm.pc_0065 a on a.pc_0065_id = r.automation_id where r.id = $1`, [runId]);
-  const r = rows[0];
-  if (!r) throw notFound(`no run ${runId}`);
-  const detail = await canReadRunDetails(p, r);
+  const { rows } = await pool.query(`select ${RUN_COLUMNS}, r.input, r.output, r.child_history_scopes from auth.automation_runs r join crm.pc_0065 a on a.pc_0065_id = r.automation_id where r.id = $1`, [runId]);
+  if (!rows[0]) throw notFound(`no run ${runId}`);
+  const { child_history_scopes, ...r } = rows[0];
+  const coverage = new Map<string, VersionCoverage>();
+  const detail = await canReadRunDetails(p, { ...r, child_history_scopes }, coverage);
+  // A child can add requirements after the history read started. Check the
+  // same scope snapshot when fetching steps that depend on that authorization.
+  const guard = detail && coverage.get(r.version_id)?.callsChildren;
   const { rows: steps } = await pool.query(
-    `select seq, name, kind, status, started_at, ms, summary, ${detail ? 'detail, kept,' : ''} error from auth.automation_steps where run_id = $1 order by seq`,
-    [runId]
+    `select seq, name, kind, status, started_at, ms, summary, ${detail ? 'detail, kept,' : ''} error
+     from auth.automation_steps where run_id = $1
+     ${guard ? 'and exists (select 1 from auth.automation_runs where id = $1 and child_history_scopes is not distinct from $2::text[])' : ''}
+     order by seq`,
+    guard ? [runId, child_history_scopes] : [runId]
   );
   if (!detail) {
     return {
       ...r, input: null, output: null, record_id: null, records_touched: null,
       error: r.error ? 'failed (details hidden)' : null,
-      steps: steps.map((s) => ({ ...s, error: s.error ? 'failed' : null })),
+      steps: steps.map((s) => ({
+        ...s,
+        // Step names and summaries can contain values derived from a child result.
+        ...(coverage.get(r.version_id)?.callsChildren !== false || child_history_scopes?.length
+          ? { name: s.kind, summary: {} } : {}),
+        error: s.error ? 'failed' : null
+      })),
       details_hidden: 'Your access does not cover this automation\'s scopes, so only the summary shows.'
     };
   }

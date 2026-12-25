@@ -10,7 +10,7 @@ import { readText, textOnce, TEXT_SCOPES } from './text.js';
 import { compileAutomation } from './compile.js';
 import { automationIdentity, personById, personIdentity, type RunIdentity } from './access.js';
 import { loadAutomation, loadVersion, type AutomationRow, type VersionParts } from './store.js';
-import { scopeText, type Scope } from './model.js';
+import { parseScope, scopeText, type Scope } from './model.js';
 import { runInSandbox } from './sandbox.js';
 import { AUTOMATION_HEADER, issueRunToken, revokeRunToken } from './tokens.js';
 import { hostAllowed, scrubWebhookUrl, useConnection, webhookTarget, withCredentials } from './connections.js';
@@ -47,6 +47,7 @@ export interface RunRow {
   attempt: number;
   chain_depth: number;
   parent_run_id: string | null;
+  child_history_scopes: string[] | null;
   enrollment_id: string | null;
   input: unknown;
   state: RunState;
@@ -88,7 +89,7 @@ function capped(v: unknown): unknown {
 export async function loadRun(id: string): Promise<RunRow> {
   const { rows } = await pool.query(
     `select id::text as id, automation_id, version_id::text as version_id, draft, dry_run, trigger, trigger_detail, object_type_id, record_id,
-       acts_as, started_by, status, attempt, chain_depth, parent_run_id::text as parent_run_id, enrollment_id::text as enrollment_id, input, state, created_at
+       acts_as, started_by, status, attempt, chain_depth, parent_run_id::text as parent_run_id, enrollment_id::text as enrollment_id, input, state, created_at, child_history_scopes
      from auth.automation_runs where id = $1`,
     [id]
   );
@@ -126,7 +127,7 @@ class Exec {
     public version: VersionParts,
     public id: RunIdentity,
     public state: RunState,
-    public nested: boolean
+    public historyParents: readonly string[]
   ) {
     this.token = issueRunToken(id.principal);
   }
@@ -524,7 +525,7 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
       e.inStep(`runAutomation('${key}')`);
       const { startChildRun } = await import('./engine.js');
       return call(e, 'run_automation', `Run ${key}`, async () => {
-        const r = await startChildRun(e.run, e.id, key, a.input ?? null, a.wait !== false);
+        const r = await startChildRun(e.run, e.id, key, a.input ?? null, a.wait !== false, e.historyParents);
         return { value: r, summary: { run_id: r.run_id, status: r.status } };
       });
     }
@@ -588,10 +589,24 @@ async function identityFor(run: RunRow, a: AutomationRow, scopes: string[]): Pro
 
 // Runs (or resumes) a run already marked running. The caller (engine.ts)
 // writes the outcome.
-export async function executeRun(run: RunRow, opts: { nested?: boolean } = {}): Promise<{ outcome: RunOutcome; exec: Exec | null }> {
+export async function executeRun(run: RunRow, historyParents: readonly string[] = []): Promise<{ outcome: RunOutcome; exec: Exec | null }> {
   const a = await loadAutomation(run.automation_id);
   if (!run.version_id) return { outcome: { status: 'failed', error: 'the run has no version', retryable: false }, exec: null };
   const version = await loadVersion(run.version_id);
+  if (historyParents.length) {
+    // Record the exact version before it can return data or errors to any
+    // waiting ancestor. Keep earlier requirements across retries and delays,
+    // and leave legacy runs with unknown requirements marked as unknown.
+    const scopes = version.config.scopes.map(parseScope).filter((s) => s.kind !== 'automation').map(scopeText);
+    if (scopes.length) {
+      await pool.query(
+        `update auth.automation_runs
+         set child_history_scopes = array(select distinct unnest(child_history_scopes || $2::text[]))
+         where id = any($1::bigint[]) and child_history_scopes is not null`,
+        [historyParents, scopes]
+      );
+    }
+  }
   let code: string;
   try {
     code = compileAutomation(version.source);
@@ -605,7 +620,7 @@ export async function executeRun(run: RunRow, opts: { nested?: boolean } = {}): 
     return { outcome: { status: 'failed', error: (err as Error).message, retryable: false }, exec: null };
   }
   const { rows } = await pool.query<{ seq: number }>('select coalesce(max(seq), 0) as seq from auth.automation_steps where run_id = $1', [run.id]);
-  const e = new Exec(run, a, version, id, run.state ?? {}, !!opts.nested);
+  const e = new Exec(run, a, version, id, run.state ?? {}, historyParents);
   e.seq = rows[0].seq;
   e.resumed = e.seq > 0;
   try {
@@ -617,7 +632,7 @@ export async function executeRun(run: RunRow, opts: { nested?: boolean } = {}): 
       ctx,
       timeoutMs: version.config.timeout_seconds * 1000,
       onCall: (op, args) => handle(e, op, (args ?? {}) as Record<string, any>)
-    }, !!opts.nested);
+    }, historyParents.length > 0);
     if (res.ok) {
       let output = res.value;
       if (JSON.stringify(output ?? null).length > MAX_OUTPUT) output = { truncated: true, note: 'the return value was larger than 1 MB' };

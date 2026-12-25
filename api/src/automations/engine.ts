@@ -118,9 +118,9 @@ export async function enqueueRun(i: EnqueueInput): Promise<string> {
   if (!versionId) versionId = await currentVersionId(await loadAutomation(i.automationId), !!i.draft);
   const { rows } = await db.query<{ id: string }>(
     `insert into auth.automation_runs (automation_id, version_id, draft, dry_run, trigger, trigger_detail, object_type_id, record_id, acts_as, started_by,
-       status, run_at, chain_depth, parent_run_id, enrollment_id, input, started_at, locked_until)
+       status, run_at, chain_depth, parent_run_id, enrollment_id, input, started_at, locked_until, child_history_scopes)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-       case when $11 = 'running' then now() end, case when $11 = 'running' then now() + interval '20 minutes' end)
+       case when $11 = 'running' then now() end, case when $11 = 'running' then now() + interval '20 minutes' end, '{}')
      returning id::text as id`,
     [i.automationId, versionId, !!i.draft, !!i.dryRun, i.trigger, JSON.stringify(i.triggerDetail ?? {}), i.objectTypeId ?? null, i.recordId ?? null,
       i.actsAs, i.startedBy ?? null, i.status ?? 'queued', i.runAt ?? new Date(), i.chainDepth ?? 0, i.parentRunId ?? null, i.enrollmentId ?? null,
@@ -196,11 +196,11 @@ async function maybePause(automationId: string, log?: Log) {
 
 // Runs a run now, in this request (views, the MCP, tests and child runs that
 // wait), and returns how it ended.
-export async function runNow(i: EnqueueInput, nested = false): Promise<{ run_id: string; status: string; output: unknown; error: string | null; until?: Date }> {
+export async function runNow(i: EnqueueInput, historyParents: readonly string[] = []): Promise<{ run_id: string; status: string; output: unknown; error: string | null; until?: Date }> {
   const id = await enqueueRun({ ...i, status: 'running' });
   const run = await loadRun(id);
   await noteRun(run);
-  const { outcome, exec } = await executeRun(run, { nested });
+  const { outcome, exec } = await executeRun(run, historyParents);
   await finish(run, outcome, exec);
   return {
     run_id: id,
@@ -213,7 +213,7 @@ export async function runNow(i: EnqueueInput, nested = false): Promise<{ run_id:
 
 // runAutomation(key) from inside a run: the other automation runs with its
 // own published version and scopes, as the same person or the automation user.
-export async function startChildRun(parent: RunRow, parentId: RunIdentity, key: string, input: unknown, wait: boolean) {
+export async function startChildRun(parent: RunRow, parentId: RunIdentity, key: string, input: unknown, wait: boolean, historyParents: readonly string[]) {
   const target = await loadAutomation(key);
   if (!target.published_config) throw badRequest(`automation "${key}" is not published`);
   const { max_chain_depth } = await settings();
@@ -224,7 +224,7 @@ export async function startChildRun(parent: RunRow, parentId: RunIdentity, key: 
     input, chainDepth: parent.chain_depth + 1, parentRunId: parent.id
   };
   if (!wait) return { run_id: await enqueueRun(base), status: 'queued', output: null, error: null };
-  const r = await runNow(base, true);
+  const r = await runNow(base, [...historyParents, parent.id]);
   if (r.status === 'failed') throw new ApiError(502, `automation "${key}" failed: ${r.error}`, 'automation_failed', { run_id: r.run_id });
   return r;
 }

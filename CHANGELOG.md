@@ -6,6 +6,8 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+- Automation history checks the permissions of the child runs that supplied its data, even after a child is republished. Older runs with unknown child permissions show only a summary to other viewers.
+
 - Weekly maintenance is on by default (off in Strict mode), also for CRMs that already exist. Super Admins can turn it off in Settings > ProfitPad
 - Weekly maintenance uses the time zone of your team; it used UTC when nobody had a time zone set, which could be in the evening
 - Settings > ProfitPad: a tidier progress line while the CRM updates
