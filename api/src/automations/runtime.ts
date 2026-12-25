@@ -580,7 +580,7 @@ async function identityFor(run: RunRow, a: AutomationRow, scopes: string[]): Pro
   if (run.acts_as === 'automation') id = await automationIdentity(a.name ?? a.key, scopes);
   else {
     const person = await personById(run.acts_as);
-    id = await personIdentity(person, scopes);
+    id = await personIdentity(person, scopes, run.draft);
   }
   id.principal.automation = { id: a.id, runId: run.id, name: a.name ?? a.key };
   return id;

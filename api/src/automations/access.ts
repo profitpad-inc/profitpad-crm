@@ -93,13 +93,20 @@ export async function automationIdentity(automationName: string, rawScopes: stri
   };
 }
 
+export function requireDraftConnectionAccess(person: Principal, scopes: Scope[]): void {
+  if (scopes.some((s) => s.kind === 'connection') && !hasPermission(person, 'integrations')) {
+    throw forbidden('running a draft with stored connections needs the Integrations permission');
+  }
+}
+
 // A person, limited by the automation's scopes. Their sharing rules and hidden
 // properties still apply; role permissions (Integrations and the like) do not
 // carry over.
-export async function personIdentity(person: Principal, rawScopes: string[]): Promise<RunIdentity> {
+export async function personIdentity(person: Principal, rawScopes: string[], draft: boolean): Promise<RunIdentity> {
   if (!person.userId) throw forbidden('only a signed-in person can run an automation as themselves');
-  const reg = await getRegistry();
   const scopes = rawScopes.map(parseScope);
+  if (draft) requireDraftConnectionAccess(person, scopes);
+  const reg = await getRegistry();
   const allowed = scopeObjects(reg, scopes);
   const own = person.permissions;
   const objects = new Map<string, ObjectPermission>();

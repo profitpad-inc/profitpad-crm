@@ -4,12 +4,12 @@ import { noneHidden, type Principal } from '../auth.js';
 import { getRegistry, type ObjectDef } from '../registry.js';
 import { compileFilterGroups, type FilterGroup } from '../search.js';
 import { queueApiEmail } from '../notifications/emails.js';
-import { currentVersionId, loadAutomation, type AutomationRow } from './store.js';
+import { currentVersionId, loadAutomation, loadVersion, type AutomationRow } from './store.js';
 import { storedConfig, type AutomationConfig, type Trigger } from './model.js';
 import { executeRun, loadRun, type RunOutcome, type RunRow } from './runtime.js';
 import { sandboxBusy, sandboxCapacity } from './sandbox.js';
 import { nextRun } from './schedule.js';
-import { requireCoverage } from './access.js';
+import { requireCoverage, requireDraftConnectionAccess } from './access.js';
 import { parseScope } from './model.js';
 import type { RunIdentity } from './access.js';
 
@@ -234,6 +234,13 @@ export async function runAsPerson(p: Principal, a: AutomationRow, opts: { trigge
   if (!p.userId) throw forbidden('a person must be signed in to run an automation');
   const config = opts.draft ? a.draft_config : a.published_config;
   if (!config) throw badRequest('this automation has not been published; run its draft with test_automation');
+  let versionId: string | undefined;
+  if (opts.draft) {
+    // Authorize the exact draft that will run, using the initiating credential.
+    versionId = await currentVersionId(a, true);
+    const version = await loadVersion(versionId);
+    requireDraftConnectionAccess(p, version.config.scopes.map(parseScope));
+  }
   let objectTypeId: string | null = null;
   if (opts.record) {
     const obj = (await getRegistry()).byKey.get(opts.record.object);
@@ -241,7 +248,7 @@ export async function runAsPerson(p: Principal, a: AutomationRow, opts: { trigge
     objectTypeId = obj.object_type_id;
   }
   return runNow({
-    automationId: a.id, trigger: opts.trigger, actsAs: p.userId, startedBy: p.actor, draft: !!opts.draft, dryRun: !!opts.dryRun,
+    automationId: a.id, versionId, trigger: opts.trigger, actsAs: p.userId, startedBy: p.actor, draft: !!opts.draft, dryRun: !!opts.dryRun,
     triggerDetail: opts.detail ?? {}, objectTypeId, recordId: opts.record?.id ?? null, input: opts.input ?? null
   });
 }
