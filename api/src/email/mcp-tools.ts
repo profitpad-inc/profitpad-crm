@@ -104,7 +104,6 @@ export function registerEmailTools(server: McpServer, p: Principal): void {
     }),
     annotations: { readOnlyHint: true }
   }, async ({ campaign, contact_id, step_id, variant_id }) => run(async () => {
-    await canReadCampaigns(p);
     return previewCampaign(p, campaign, contact_id, step_id, variant_id);
   }));
 
@@ -120,8 +119,6 @@ export function registerEmailTools(server: McpServer, p: Principal): void {
     }),
     scopeChallenge: writeChallenge
   }, async ({ campaign, contact_id, user_ids, step_id, variant_id }) => run(async () => {
-    requireScope(p, 'write');
-    requireObjectPermission(p, await getObject('email_campaigns'), 'edit');
     return sendCampaignTest(p, campaign, contact_id, user_ids, step_id, variant_id);
   }));
 

@@ -44,15 +44,22 @@ const MAX_AUDIENCE = 100_000;
 // older campaigns went to.
 
 // The active lists associated with a campaign.
-export async function campaignLists(db: Db, campaignId: string): Promise<ListRow[]> {
+export async function campaignLists(db: Db, campaignId: string, reader?: Principal): Promise<ListRow[]> {
+  const params: unknown[] = [campaignId];
+  let access = 'true';
+  if (reader) {
+    const lists = await getObject('lists');
+    if (reader.permissions && !reader.permissions.objects.get(lists.object_type_id)?.read) return [];
+    access = recordFilter(reader, lists, params);
+  }
   const { rows } = await db.query(
     `select t.pc_0064_id as id from crm.pc_0064 t
-     where t.record_status = 'active' and exists (
+     where t.record_status = 'active' and (${access}) and exists (
        select 1 from crm.pc_0005 a
        where (a.from_object_type = 'pc_0058' and a.from_id = $1 and a.to_object_type = 'pc_0064' and a.to_id = t.pc_0064_id)
           or (a.to_object_type = 'pc_0058' and a.to_id = $1 and a.from_object_type = 'pc_0064' and a.from_id = t.pc_0064_id))
      order by t.name, t.pc_0064_id`,
-    [campaignId]);
+    params);
   return loadLists(db, rows.map((r) => r.id as string));
 }
 
@@ -127,12 +134,14 @@ export async function sampleAudience(p: Principal, ids: string[], limit = 5, top
 
 // The newest contacts in the audience (by when the contact was created), with
 // their names: the Preview tab's "Drawn for" picker and its default contact.
-export async function recentAudience(p: Principal, ids: string[], limit = 10, topic?: unknown): Promise<{ id: string; name: string | null; email: string | null }[]> {
+export async function recentAudience(p: Principal, campaignId: string, limit = 10, topic?: unknown): Promise<{ id: string; name: string | null; email: string | null }[]> {
   const contacts = await getObject('contacts');
   requireObjectPermission(p, contacts, 'read');
   const visible = new Set(visibleProperties(contacts, p).map((prop) => prop.api_name));
   const params: unknown[] = [];
-  const sql = await audienceSql(await loadLists(pool, ids), params, topicOf(topic), p);
+  const lists = await campaignLists(pool, campaignId, p);
+  if (!lists.length) return [];
+  const sql = await audienceSql(lists, params, topicOf(topic), p);
   const { rows } = await pool.query(
     `select a.contact_id as id, ${visible.has('name') ? 'c.name' : 'null'} as name, ${visible.has('email') ? 'a.email' : 'null'} as email
      from (${sql}) a join crm.pc_0010 c on c.pc_0010_id = a.contact_id

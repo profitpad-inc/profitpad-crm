@@ -5,6 +5,7 @@ What changed in each release, newest first, in plain words. The full list of fea
 Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the working log.
 
 ## Unreleased
+- Campaign previews, the contact picker, and test sends respect access to the campaign and its audience lists.
 
 ## v0.4.1 (2026-12-25)
 

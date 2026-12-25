@@ -9,8 +9,8 @@ import { loadEmailSettings, marketingSender, saveEmailSettings, settingsOutWithL
 import { sendEmail } from '../email/send.js';
 import { handleEvent, handleInbound, optOut } from '../email/events.js';
 import { readUnsubscribeToken } from '../email/links.js';
-import { checkFooter, renderFooter, previewContactData, loadCampaign, renderCampaignEmail, transactionalLayout, campaignText } from '../email/render.js';
-import { campaignLists, cancelCampaign, checkCampaign, countAudience, listIds, recentAudience, refreshCounts, sampleAudience, sendToMore, startCampaign } from '../email/campaigns.js';
+import { checkFooter, renderFooter, previewContactData, loadPreviewCampaign, renderCampaignEmail, transactionalLayout, campaignText } from '../email/render.js';
+import { cancelCampaign, checkCampaign, countAudience, listIds, recentAudience, refreshCounts, sampleAudience, sendToMore, startCampaign } from '../email/campaigns.js';
 import { EMAIL_ACTOR } from '../email/send.js';
 import { campaignActivity, recipientTimeline } from '../email/activity.js';
 import { loadSteps, pickWinnerNow, removeStep, saveStep, stepsOut, variantCampaign, variantTemplate } from '../email/steps.js';
@@ -56,8 +56,11 @@ const campaignId = (id: string) => {
 // A) for one readable contact (given, else the newest in the audience).
 export async function previewCampaign(p: Principal, id: string, contactId: unknown, stepId?: unknown, variantId?: unknown) {
   requireScope(p, 'read');
-  const loaded = await loadCampaign(id);
-  if (!loaded) throw notFound(`email campaign ${id} not found`);
+  return drawCampaign(p, await loadPreviewCampaign(p, id), contactId, stepId, variantId);
+}
+
+async function drawCampaign(p: Principal, loaded: Awaited<ReturnType<typeof loadPreviewCampaign>>, contactId: unknown, stepId?: unknown, variantId?: unknown) {
+  const { id } = loaded;
   const steps = await loadSteps(pool, id);
   const step = stepId === undefined || stepId === null || stepId === '' ? steps[0] : steps.find((x) => x.id === String(stepId));
   if (!step) throw badRequest('step_id must be one of the campaign\'s emails');
@@ -69,7 +72,7 @@ export async function previewCampaign(p: Principal, id: string, contactId: unkno
   let cid = typeof contactId === 'string' && ID.test(contactId) ? contactId : null;
   if (!cid) {
     try {
-      cid = (await recentAudience(p, (await campaignLists(pool, id)).map((l) => l.id), 1, campaign.subscription_type))[0]?.id ?? null;
+      cid = (await recentAudience(p, id, 1, campaign.subscription_type))[0]?.id ?? null;
     } catch (err) {
       // Draft campaigns can have no lists or the wrong kind of list.
       if (!(err instanceof ApiError) || err.status !== 400) throw err;
@@ -88,6 +91,9 @@ export async function previewCampaign(p: Principal, id: string, contactId: unkno
 // caller. Never to the contact. The CRM's "Send a test" and the MCP tool
 // send_email_campaign_test.
 export async function sendCampaignTest(p: Principal, id: string, contactId: unknown, userIds: unknown, stepId?: unknown, variantId?: unknown) {
+  requireScope(p, 'write');
+  requireScope(p, 'read');
+  const loaded = await loadPreviewCampaign(p, id, 'edit');
   let to: string[];
   if (userIds === undefined || userIds === null) to = [await myEmail(p)];
   else {
@@ -103,7 +109,7 @@ export async function sendCampaignTest(p: Principal, id: string, contactId: unkn
     if (missing.length) throw badRequest(`These users are not active CRM users with an email address: ${missing.join(', ')}`, { property: 'user_ids' });
     to = [...new Set(rows.map((r) => (r.email as string).toLowerCase()))];
   }
-  const out = await previewCampaign(p, id, contactId, stepId, variantId);
+  const out = await drawCampaign(p, loaded, contactId, stepId, variantId);
   const sent: string[] = [];
   for (const addr of to) {
     await sendEmail({ to: addr, subject: `[Test] ${out.subject}`, html: out.html, text: campaignText(out.html), tag: 'campaign-test', from: out.from ?? undefined, replyable: true });
@@ -219,8 +225,6 @@ export async function emailRoutes(app: FastifyInstance) {
   });
 
   app.post<{ Params: { id: string }; Body: { contact_id?: unknown; step_id?: unknown; variant_id?: unknown } }>('/v1/email/campaigns/:id/preview', async (req) => {
-    requireScope(req.principal!, 'read');
-    requireObjectPermission(req.principal!, await getObject('email_campaigns'), 'read');
     return previewCampaign(req.principal!, campaignId(req.params.id), req.body?.contact_id, req.body?.step_id, req.body?.variant_id);
   });
 
@@ -270,14 +274,12 @@ export async function emailRoutes(app: FastifyInstance) {
   // The newest contacts in the campaign's audience, to pick who the Preview
   // tab draws the email for (any other contact can be found by searching).
   app.get<{ Params: { id: string } }>('/v1/email/campaigns/:id/preview-contacts', async (req) => {
-    requireScope(req.principal!, 'read');
-    requireObjectPermission(req.principal!, await getObject('email_campaigns'), 'read');
-    requireObjectPermission(req.principal!, await getObject('contacts'), 'read');
+    const p = req.principal!;
+    requireScope(p, 'read');
     const id = campaignId(req.params.id);
-    const campaign = await loadCampaign(id);
-    if (!campaign) throw notFound(`email campaign ${id} not found`);
+    const campaign = await loadPreviewCampaign(p, id);
     try {
-      return { contacts: await recentAudience(req.principal!, (await campaignLists(pool, id)).map((l) => l.id), 10, campaign.subscription_type) };
+      return { contacts: await recentAudience(p, id, 10, campaign.subscription_type) };
     } catch (err) {
       // no lists yet, or a list that holds something other than contacts
       if (!(err instanceof ApiError) || err.status !== 400) throw err;
@@ -290,7 +292,6 @@ export async function emailRoutes(app: FastifyInstance) {
   // user. Never to the contact it is drawn for.
   app.post<{ Params: { id: string }; Body: { contact_id?: unknown; user_ids?: unknown; step_id?: unknown; variant_id?: unknown } }>('/v1/email/campaigns/:id/test', async (req) => {
     const p = req.principal!;
-    await requireCampaignEdit(p);
     return sendCampaignTest(p, campaignId(req.params.id), req.body?.contact_id, req.body?.user_ids, req.body?.step_id, req.body?.variant_id);
   });
 

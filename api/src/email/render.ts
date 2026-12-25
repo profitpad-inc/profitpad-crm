@@ -49,14 +49,30 @@ export interface TemplateParts {
   body: string | null;
 }
 
+export async function loadPreviewCampaign(p: Principal, id: string, mode: 'read' | 'edit' = 'read'): Promise<CampaignRow> {
+  const campaigns = await getObject('email_campaigns');
+  requireObjectPermission(p, campaigns, 'read');
+  if (mode === 'edit') requireObjectPermission(p, campaigns, 'edit');
+  const params: unknown[] = [id];
+  const read = recordFilter(p, campaigns, params, 'k');
+  const access = mode === 'edit' ? `(${read}) and (${recordFilter(p, campaigns, params, 'k', 'edit')})` : read;
+  const campaign = await queryCampaign(params, access);
+  if (!campaign) throw notFound(`email campaign ${id} not found`);
+  return campaign;
+}
+
 export async function loadCampaign(id: string): Promise<CampaignRow | null> {
+  return queryCampaign([id], 'true');
+}
+
+async function queryCampaign(params: unknown[], access: string): Promise<CampaignRow | null> {
   const { rows } = await pool.query(
     `select k.pc_0058_id as id, k.name, k.subject, k.preheader, k.from_name, k.from_address, k.audience, k.status[1] as status, k.scheduled_at,
             k.subscription_type[1] as subscription_type,
             (select o.label from meta.pc_0003 o join meta.pc_0002 p on p.pc_0002_id = o.property_id
              where p.object_type_id = 'pc_0058' and p.api_name = 'subscription_type' and o.api_value = k.subscription_type[1]) as subscription_type_label
-     from crm.pc_0058 k where k.pc_0058_id = $1 and k.record_status = 'active'`,
-    [id]
+     from crm.pc_0058 k where k.pc_0058_id = $1 and k.record_status = 'active' and (${access})`,
+    params
   );
   return rows[0] ?? null;
 }
