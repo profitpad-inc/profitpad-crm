@@ -198,6 +198,24 @@ export const AI_PROVIDERS = ALL_PROVIDERS.filter((p) => !p.hidden);
 
 export type AiProviderId = AiProvider['id'];
 
+// The assistants still to connect, given the names of the apps the user has connected
+export const aiToConnect = (connectedApps: string[]) =>
+  AI_PROVIDERS.filter((p) => !connectedApps.some((name) => p.appName.test(name)));
+
+// The same, looked up: on mount and each time `recheck` changes. None until the
+// first answer, so a connected one never flashes; all of them if the check fails.
+export function useAiToConnect(recheck: unknown): AiProvider[] {
+  const [apps, setApps] = useState<string[] | null>(null);
+  useEffect(() => {
+    let gone = false;
+    api<{ connected_apps: string[] }>('GET', '/v1/me/get-started')
+      .then((r) => { if (!gone) setApps(r.connected_apps); })
+      .catch(() => { if (!gone) setApps((a) => a ?? []); });
+    return () => { gone = true; };
+  }, [recheck]);
+  return apps ? aiToConnect(apps) : [];
+}
+
 interface Connection { app_name: string; created_at: string }
 
 export function ConnectAiModal({ providerId, onClose }: { providerId: AiProvider['id']; onClose: () => void }) {

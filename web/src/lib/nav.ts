@@ -129,7 +129,9 @@ export const ACCOUNT_SECTIONS = [
   { id: 'notifications', label: 'Notifications', heading: 'Notifications', keywords: 'alerts' }
 ] as const;
 
-// Scrolls to a section of the page once it has drawn (tries for about two seconds)
+// Scrolls to a section of the page once it has drawn (tries for about two seconds).
+// Sections above it may still be loading and push it down, so for a few seconds
+// it scrolls again whenever the section moves, until the user touches the page.
 export function scrollToSection(id: string, heading: string): void {
   let tries = 0;
   const find = (): HTMLElement | null => {
@@ -139,10 +141,36 @@ export function scrollToSection(id: string, heading: string): void {
     for (const h of headings) if (h.textContent?.trim().toLowerCase() === heading.toLowerCase()) return h;
     return null;
   };
-  const tick = () => {
+  const scrollerOf = (el: HTMLElement): Element => {
+    for (let p = el.parentElement; p; p = p.parentElement) if (/auto|scroll/.test(getComputedStyle(p).overflowY)) return p;
+    return document.scrollingElement ?? document.documentElement;
+  };
+  // where the section sits in the page and how long the page is, the same wherever it is scrolled to
+  const placeOf = (el: HTMLElement): string => {
+    const s = scrollerOf(el);
+    return `${Math.round(el.getBoundingClientRect().top + s.scrollTop)}/${s.scrollHeight}`;
+  };
+  const TAKES_OVER = ['touchstart', 'wheel', 'pointerdown', 'keydown'] as const;
+  let timer = 0;
+  const stop = () => {
+    window.clearTimeout(timer);
+    for (const e of TAKES_OVER) window.removeEventListener(e, stop, true);
+  };
+  let last = '';
+  const follow = (until: number) => {
     const el = find();
-    if (el) {
+    if (!el || Date.now() > until) return stop();
+    const place = placeOf(el);
+    if (place !== last) {
+      last = place;
       el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+    }
+    timer = window.setTimeout(() => follow(until), 100);
+  };
+  const tick = () => {
+    if (find()) {
+      for (const e of TAKES_OVER) window.addEventListener(e, stop, { capture: true, passive: true });
+      follow(Date.now() + 4000);
       return;
     }
     if (++tries < 20) window.setTimeout(tick, 100);

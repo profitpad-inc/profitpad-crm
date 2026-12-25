@@ -10,7 +10,7 @@ import { onRecentChange, recentVisits, type RecentVisit } from '../lib/recent';
 import { scrollToSection } from '../lib/nav';
 import { Loading } from '../components/Loading';
 import { InstallAppCard } from '../components/InstallAppCard';
-import { AI_PROVIDERS, ConnectAiModal, type AiProviderId } from '../components/ConnectAi';
+import { AI_PROVIDERS, aiToConnect, ConnectAiModal, type AiProviderId } from '../components/ConnectAi';
 import { CopyField, EmptyState } from '../components/settings';
 import { useSandboxKnown } from '../lib/sandbox';
 import '../home.css';
@@ -182,7 +182,7 @@ function GetStartedCard() {
   // with AI access off, only an admin can turn it on (the guide says where)
   const canConnect = me.security?.mcp_enabled !== false || me.is_admin;
   const canImport = objectByName.has('contacts') && can(me, 'import');
-  const toConnect = canConnect ? AI_PROVIDERS.filter((p) => !done.connected_apps.some((name) => p.appName.test(name))) : [];
+  const toConnect = canConnect ? aiToConnect(done.connected_apps) : [];
   // an open guide stays open when its step gets done behind it
   if (!connecting && toConnect.length === 0 && !canImport && done.calendar && done.email_signature) return null;
   return (

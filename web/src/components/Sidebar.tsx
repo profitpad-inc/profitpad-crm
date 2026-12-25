@@ -19,7 +19,7 @@ import { BrandMark } from './Logo';
 import { MentionsButton } from './MentionsMenu';
 import { UserAvatar } from './UserAvatar';
 import { ShortcutsHost, openShortcuts } from './ShortcutsSheet';
-import { AI_PROVIDERS, ConnectAiModal, type AiProviderId } from './ConnectAi';
+import { ConnectAiModal, useAiToConnect, type AiProviderId } from './ConnectAi';
 import '../nav.css';
 
 const EXPANDED_KEY = 'pcrm.sidebarExpanded';
@@ -393,6 +393,8 @@ function UserMenu({ userName, expanded, drawer }: { userName: string; expanded: 
   // byKey is true when Enter or Space opened it, the only time focus moves in.
   const [at, setAt] = useState<{ left: number; bottom: number; width?: number; byKey: boolean } | null>(null);
   const [connecting, setConnecting] = useState<AiProviderId | null>(null);
+  // a connected assistant is left out; Settings > Connected apps still has its guide
+  const toConnect = useAiToConnect(!!at);
   const btnRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
   const location = useLocation();
@@ -451,7 +453,7 @@ function UserMenu({ userName, expanded, drawer }: { userName: string; expanded: 
           <Link to="/settings" state={FRESH_TRAIL} className="user-menu-item" onClick={close}>
             <SettingsIcon size={16} strokeWidth={1.75} /> Settings
           </Link>
-          {AI_PROVIDERS.map((p) => (
+          {toConnect.map((p) => (
             <button key={p.id} type="button" className="user-menu-item" onClick={() => { close(); setConnecting(p.id); }}>
               <Sparkles size={16} strokeWidth={1.75} /> Connect {p.name}
             </button>

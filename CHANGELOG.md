@@ -6,6 +6,9 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+- Set your email signature on Home, and search results for a section of Settings > Account, scroll all the way to that section
+- Account menu: Connect Claude is gone once you have connected it. The guide is still in Settings > Connected apps
+
 ## v0.3.60 (2026-12-25)
 
 - Settings > Meetings: calendars are always checked every minute; the setting for how often is gone. Several calendars are read at once, so large teams stay up to date
