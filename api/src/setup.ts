@@ -92,8 +92,8 @@ export async function setupStatus(p: Principal, req: FastifyRequest | undefined)
     need: 'required',
     state: google || microsoft ? 'done' : 'to_do',
     detail: [
-      `Google sign-in ${google ? 'is set up' : 'is not set up'} (redirect URI ${api}/v1/auth/google/callback).`,
-      `Microsoft sign-in ${microsoft ? 'is set up' : 'is not set up'} (redirect URI ${api}/v1/auth/microsoft/callback).`,
+      `Google sign-in ${google ? 'is set up' : 'is not set up'} (redirect URIs ${api}/v1/auth/google/callback and ${api}/v1/calendar/google/callback).`,
+      `Microsoft sign-in ${microsoft ? 'is set up' : 'is not set up'} (redirect URIs ${api}/v1/auth/microsoft/callback and ${api}/v1/calendar/microsoft/callback).`,
       google ? (googleDomains ? `Google sign-in is limited to ${googleDomains}.` : 'Any Google account whose email matches a CRM user can sign in (GOOGLE_ALLOWED_DOMAINS is not set).') : ''
     ].filter(Boolean).join(' '),
     next_step: google || microsoft ? null : 'Fill in GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET (or the MICROSOFT_ ones) in .env on the server, then run sudo docker compose up -d there.',

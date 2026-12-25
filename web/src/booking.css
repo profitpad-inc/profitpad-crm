@@ -111,3 +111,5 @@
 .bk-reminder-x:hover { background: var(--surface); color: var(--danger); }
 /* Settings > Calendars, nothing connected yet */
 .empty-state-action .cal-provider-row { justify-content: center; }
+.cal-own-steps { margin: 8px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 10px; }
+.cal-own-steps .copy-field { margin-top: 6px; }

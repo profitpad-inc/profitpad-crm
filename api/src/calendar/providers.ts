@@ -1,7 +1,7 @@
 import { pool } from '../db.js';
 import { open, seal } from '../secret-box.js';
 import { requireVendor } from '../strict-mode.js';
-import { loadProviders, MailAuthError, providerReady, serviceToken } from '../mailbox/providers.js';
+import { loadProviders, MailAuthError, providerReady, serviceToken, type ProviderRow } from '../mailbox/providers.js';
 
 // Google Calendar and Microsoft Graph calls for the meeting booker, made with
 // a connection's refresh token (auth.calendar_connections, connect.ts). Access
@@ -166,6 +166,31 @@ export async function accessToken(conn: Connection): Promise<string> {
   await pool.query('update auth.calendar_connections set last_used_at = now() where id = $1', [conn.id]);
   accessTokens.set(conn.id, { token: body.access_token, expires: Date.now() + (body.expires_in ?? 3600) * 1000 });
   return body.access_token;
+}
+
+// Whether the organization's service account may reach `mailbox`'s calendars:
+// reads one entry of its calendar list. Throws CalendarPermissionError saying
+// what an admin has to add. Used before calendars for everyone is turned on.
+export async function testServiceCalendar(cfg: ProviderRow, mailbox: string): Promise<void> {
+  const google = cfg.provider === 'google';
+  let token: string;
+  try {
+    token = await serviceToken(cfg, mailbox, 'calendar');
+  } catch (err) {
+    if (err instanceof MailAuthError) throw new CalendarPermissionError(err.message);
+    throw err;
+  }
+  const url = PROVIDERS[cfg.provider].apiUrl + (google ? '/users/me/calendarList?maxResults=1' : `/users/${encodeURIComponent(mailbox)}/calendars?$top=1`);
+  const res = await fetch(url, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20_000) });
+  if (res.ok) return;
+  const data = (await res.json().catch(() => ({}))) as { error?: { message?: string } };
+  const message = data.error?.message ?? `HTTP ${res.status}`;
+  if (res.status === 401 || res.status === 403) {
+    throw new CalendarPermissionError(google
+      ? `Google refused: ${message}`
+      : `Microsoft refused: the app needs the application permission Calendars.ReadWrite with admin consent. ${message}`);
+  }
+  throw new Error(`${google ? 'Google' : 'Microsoft'} could not read ${mailbox}'s calendars: ${message}`);
 }
 
 export function forgetAccessToken(connectionId: string): void {

@@ -174,7 +174,7 @@ async function tokenRequest(url: string, body: URLSearchParams, provider: MailPr
     if (res.status >= 500 || res.status === 429) throw new MailSendError(`${provider === 'google' ? 'Google' : 'Microsoft'} sign-in is unavailable (HTTP ${res.status})`, true);
     if (purpose !== 'send' && provider === 'google' && data.error === 'unauthorized_client') {
       const what = purpose === 'read' ? 'read mail' : purpose === 'calendar' ? 'reach calendars' : 'read Meet recordings and transcripts';
-      throw new MailReadDenied(`Google will not let the service account ${what}: add ${GOOGLE_PURPOSE_SCOPES[purpose].join(', ')} to its client ID in Google Admin (Security, API controls, Domain-wide delegation).`);
+      throw new MailReadDenied(`Google will not let the service account ${what}: add ${GOOGLE_PURPOSE_SCOPES[purpose].join(', ')} to its client ID in Google Admin (Security > API controls > Domain-wide delegation).`);
     }
     throw new MailAuthError(authMessage(provider, data.error, data.error_description));
   }
@@ -184,7 +184,7 @@ async function tokenRequest(url: string, body: URLSearchParams, provider: MailPr
 function authMessage(provider: MailProvider, error?: string, description?: string): string {
   const detail = (description || error || 'refused').split('\n')[0].slice(0, 300);
   if (provider === 'google' && error === 'unauthorized_client') {
-    return `Google refused the service account: authorize its client ID for ${GOOGLE_SCOPES.join(', ')} in Google Admin (Security, API controls, Domain-wide delegation). ${detail}`;
+    return `Google refused the service account: authorize its client ID for ${GOOGLE_SCOPES.join(', ')} in Google Admin (Security > API controls > Domain-wide delegation). ${detail}`;
   }
   if (provider === 'google' && error === 'invalid_grant') return `Google refused this mailbox: it may not exist in your Google Workspace. ${detail}`;
   if (provider === 'microsoft' && error === 'invalid_client') return `Microsoft refused the app's client ID or secret (it may have expired). ${detail}`;

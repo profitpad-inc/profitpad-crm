@@ -95,14 +95,23 @@ export async function calendarRoutes(app: FastifyInstance) {
   // organization: calendars for everyone (Settings > Meetings) is on. own_works:
   // someone has connected their own calendar here, so the sign-in app has the
   // calendar scopes; the CRM has no other way to know that it does.
-  app.get('/v1/calendar/config', async () => {
+  // organization_ready: Google or Microsoft is set up in Settings > Mailboxes, so
+  // calendars for everyone can be turned on. setup: what the sign-in app needs
+  // before people can connect their own (none of it is secret).
+  app.get('/v1/calendar/config', async (req) => {
+    const mail = [...(await loadProviders()).values()].filter((r) => providerReady(r));
     const { rows } = await pool.query<{ own_works: boolean }>('select exists (select 1 from auth.calendar_connections where not via_service) as own_works');
     return {
       google: providerConfigured('google') && secretBoxReady(),
       microsoft: providerConfigured('microsoft') && secretBoxReady(),
       google_domains: googleDomains,
-      organization: [...(await loadProviders()).values()].some((r) => providerReady(r) && r.calendar_enabled),
-      own_works: rows[0].own_works
+      organization: mail.some((r) => r.calendar_enabled),
+      organization_ready: mail.length > 0,
+      own_works: rows[0].own_works,
+      setup: {
+        google: { redirect_uri: redirectUri(req, 'google'), scopes: PROVIDERS.google.scopes.filter((s) => s.includes('/calendar')) },
+        microsoft: { redirect_uri: redirectUri(req, 'microsoft'), scopes: ['Calendars.ReadWrite', 'offline_access'] }
+      }
     };
   });
 

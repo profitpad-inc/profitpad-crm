@@ -3,8 +3,9 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { CalendarDays } from 'lucide-react';
 import { API_BASE, api, can } from '../lib/api';
 import { useApp } from '../lib/app-context';
-import { EmptyState, SettingsPage, StatusPill, TableSkeleton } from '../components/settings';
+import { CopyField, EmptyState, SettingsPage, StatusPill, TableSkeleton } from '../components/settings';
 import { Select } from '../components/Select';
+import { ServerNotes } from '../components/ServerNotes';
 import '../booking.css';
 import { confirmDialog } from '../components/confirm';
 import { SANDBOX_LOCKED, useSandbox } from '../lib/sandbox';
@@ -50,7 +51,12 @@ interface Config {
   organization: boolean;
   // someone has connected their own calendar on this CRM, so it can be done here
   own_works: boolean;
+  // Google or Microsoft is set up in Settings > Mailboxes
+  organization_ready: boolean;
+  setup: Record<'google' | 'microsoft', AppSetup>;
 }
+
+interface AppSetup { redirect_uri: string; scopes: string[] }
 
 const PROVIDER = { google: 'Google Calendar', microsoft: 'Microsoft Outlook' };
 
@@ -141,7 +147,7 @@ export function CalendarSettings() {
     >
       {notice && <div className="error">{notice}</div>}
       {error && <div className="error">{error}</div>}
-            {!list && !error && <TableSkeleton rows={2} />}
+      {!list && !error && <TableSkeleton rows={2} />}
       {list && list.length === 0 && (
         <EmptyState
           icon={<CalendarDays size={18} />}
@@ -155,14 +161,15 @@ export function CalendarSettings() {
             : 'Calendars are not set up yet. Ask an admin to turn on Calendars for everyone in Settings > Meetings.'}
         </EmptyState>
       )}
-      {/* no Google Workspace or Microsoft 365: an admin connects the first one, then everyone gets the buttons */}
-      {list && list.length === 0 && config && !config.organization && !offerOwn && hasProvider && isMeetingAdmin && (
-        <p className="muted small">
-          No Google Workspace or Microsoft 365? Each person can connect their own instead, once the sign-in app allows calendar access:{' '}
-          {config.google && <button type="button" className="link-btn" onClick={() => connect('google')}>Connect Google Calendar</button>}
-          {config.google && config.microsoft && ' or '}
-          {config.microsoft && <button type="button" className="link-btn" onClick={() => connect('microsoft')}>Connect Microsoft Outlook</button>}
-        </p>
+      {/* neither Google Workspace nor Microsoft 365 is connected: the sign-in app can be set up for people to
+          connect their own instead. The button sits after the steps, since it fails until they are done. */}
+      {list && list.length === 0 && config && !config.organization && !config.organization_ready && !offerOwn && hasProvider && isMeetingAdmin && (
+        <ServerNotes summary="No Google Workspace or Microsoft 365?">
+          <p>Each person can connect their own calendar instead. The app people sign in with needs calendar access first:</p>
+          {config.google && <OwnSteps provider="google" setup={config.setup.google} onConnect={() => connect('google')} />}
+          {config.microsoft && <OwnSteps provider="microsoft" setup={config.setup.microsoft} onConnect={() => connect('microsoft')} />}
+          <p>Once yours is connected, everyone else gets a connect button on this page.</p>
+        </ServerNotes>
       )}
       <div className="thing-list">
         {list?.map((c) => (
@@ -215,5 +222,24 @@ export function CalendarSettings() {
         ))}
       </div>
     </SettingsPage>
+  );
+}
+
+// What the sign-in app needs before people can connect their own calendar, then the button to try it
+function OwnSteps({ provider, setup, onConnect }: { provider: 'google' | 'microsoft'; setup: AppSetup; onConnect: () => void }) {
+  const google = provider === 'google';
+  return (
+    <ol className="cal-own-steps">
+      {google && <li>In Google Cloud, open the project of your sign-in app and enable the <strong>Google Calendar API</strong>.</li>}
+      <li>
+        {google ? 'Open the sign-in app\u2019s client and add this authorized redirect URI:' : 'In Microsoft Entra, open the sign-in app\u2019s registration and add this redirect URI (Web):'}
+        <CopyField value={setup.redirect_uri} label="Redirect URI" />
+      </li>
+      <li>
+        {google ? 'Add these scopes to the app\u2019s consent screen:' : 'Add these delegated Microsoft Graph permissions:'}
+        <CopyField value={setup.scopes.join(google ? '\n' : ', ')} label={google ? 'Scopes' : 'Permissions'} />
+      </li>
+      <li><button type="button" className="btn small" onClick={onConnect}>Connect {PROVIDER[provider]}</button></li>
+    </ol>
   );
 }

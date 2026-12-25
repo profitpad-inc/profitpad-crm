@@ -3,7 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { History, Pencil, Plus, Trash2, X } from 'lucide-react';
 import { api } from '../lib/api';
 import { useApp } from '../lib/app-context';
-import { CopyField, EmptyState, GoogleDelegationLink, SavedSecret, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
+import { CopyField, EmptyState, GoogleApisLink, GoogleDelegationLink, SavedSecret, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
 import { Select } from '../components/Select';
 import { Modal } from '../components/ui';
 import { SaveHint } from '../components/SaveHint';
@@ -292,7 +292,7 @@ function ProviderCard({ p, canStore, onSaved }: { p: ProviderState; canStore: bo
       {/* the console steps an admin follows once, kept out of the way of the page's plain summary */}
       <ServerNotes summary="Setup steps">
         {p.provider === 'google'
-          ? <p>A Google Cloud service account with domain-wide delegation sends as each user. In Google Cloud, create a service account and a JSON key. Then in Google Admin, go to Security &gt; API controls &gt; <GoogleDelegationLink />, and add the service account's client ID with the scopes below.</p>
+          ? <p>A Google Cloud service account with domain-wide delegation sends as each user. In Google Cloud, turn on the <GoogleApisLink />, then create a service account and a JSON key in the same project. Then in Google Admin, go to Security &gt; API controls &gt; <GoogleDelegationLink />, and add the service account's client ID with the scopes below.</p>
           : <p>An app registration in Microsoft Entra sends as each user. Give it the application permissions below (Microsoft Graph, Application permissions, not Delegated), grant admin consent, and create a client secret. Microsoft recommends limiting such an app to the mailboxes that need it (Exchange application access policy or RBAC for Applications).</p>}
       </ServerNotes>
       {locked && <p className="muted small">{SANDBOX_LOCKED}</p>}

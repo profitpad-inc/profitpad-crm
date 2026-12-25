@@ -7,9 +7,11 @@ import { logEvent } from '../audit.js';
 import { seal, secretBoxReady } from '../secret-box.js';
 import {
   GOOGLE_CALENDAR_SCOPES, GOOGLE_MEET_SCOPES, loadProviders, MAIL_PROVIDERS, MICROSOFT_CALENDAR_PERMISSIONS, MICROSOFT_MEETING_PERMISSIONS,
-  providerReady, type MailProvider
+  providerFor, providerReady, type MailProvider, type ProviderRow
 } from '../mailbox/providers.js';
+import { USER_MAILBOXES_SQL } from '../mailbox/addresses.js';
 import { reconcileServiceCalendars } from './meetings.js';
+import { testServiceCalendar } from './providers.js';
 import { forgetZoomToken, loadZoom, testZoom, ZOOM_SCOPES, zoomComplete } from './zoom.js';
 
 // Settings → Meetings (admins): calendars connected for everyone through the
@@ -57,6 +59,32 @@ async function settingsOut() {
   };
 }
 
+// Before calendars for everyone goes on: the service account must be able to
+// reach a real calendar (the admin's own when it is in the domains), so the
+// switch never says On while Google or Microsoft refuses. Up to three
+// addresses, in case one is a CRM user with no mailbox there. With nobody in
+// the domains yet there is nothing to check.
+async function checkServiceCalendars(cfg: ProviderRow, userId: string | null): Promise<void> {
+  const { rows } = await pool.query<{ email: string }>(
+    `select i.email from ${USER_MAILBOXES_SQL} i join crm.pc_0000 u on u.pc_0000_id = i.user_id
+     where u.record_status = 'active' and not coalesce(u.status, '{}') @> '{deactivated}'
+     order by (i.user_id = $1) desc nulls last, i.email`,
+    [userId]
+  );
+  const providers = await loadProviders();
+  const tries = [...new Set(rows.map((r) => r.email))].filter((e) => providerFor(providers, e)?.provider === cfg.provider).slice(0, 3);
+  let first: Error | null = null;
+  for (const mailbox of tries) {
+    try {
+      await testServiceCalendar(cfg, mailbox);
+      return;
+    } catch (err) {
+      first ??= err as Error;
+    }
+  }
+  if (first) throw badRequest(`Not turned on. ${first.message} If you just changed this, it can take a while to work: try again later.`, { property: 'calendar_enabled' });
+}
+
 export async function meetingAdminRoutes(app: FastifyInstance) {
   app.get('/v1/meetings/settings', async (req) => {
     requireAdmin(req.principal!);
@@ -71,7 +99,11 @@ export async function meetingAdminRoutes(app: FastifyInstance) {
     if (!MAIL_PROVIDERS.includes(prov)) throw notFound('unknown provider');
     const v = req.body?.calendar_enabled;
     if (typeof v !== 'boolean') throw badRequest('calendar_enabled must be true or false', { property: 'calendar_enabled' });
-    if (v && !providerReady((await loadProviders()).get(prov))) throw badRequest('set up this provider in Settings > Mailboxes first');
+    if (v) {
+      const cfg = (await loadProviders()).get(prov);
+      if (!providerReady(cfg)) throw badRequest('set up this provider in Settings > Mailboxes first');
+      await checkServiceCalendars(cfg, p.userId ?? null);
+    }
     await pool.query(`insert into auth.mailbox_providers (provider) values ($1) on conflict do nothing`, [prov]);
     await pool.query(`update auth.mailbox_providers set calendar_enabled = $2, updated_by = $3, updated_at = now() where provider = $1`, [prov, v, p.actor]);
     await reconcileServiceCalendars();

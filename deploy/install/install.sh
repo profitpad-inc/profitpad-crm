@@ -348,16 +348,18 @@ if [[ ! -f .env ]]; then
   google_id=""; google_secret=""; ms_id=""; ms_secret=""
   if $use_google; then
     echo
-    echo "Google: an OAuth client of type Web application, with the redirect URI"
+    echo "Google: an OAuth client of type Web application, with both redirect URIs"
     echo "  https://$domain/v1/auth/google/callback"
+    echo "  https://$domain/v1/calendar/google/callback"
     echo "Leave blank to fill in .env later."
     google_id="$(ask 'Google client ID: ')"
     [[ -n "$google_id" ]] && google_secret="$(ask 'Google client secret: ')"
   fi
   if $use_ms; then
     echo
-    echo "Microsoft: an Entra app registration with the Web redirect URI"
+    echo "Microsoft: an Entra app registration with both Web redirect URIs"
     echo "  https://$domain/v1/auth/microsoft/callback"
+    echo "  https://$domain/v1/calendar/microsoft/callback"
     echo "Leave blank to fill in .env later."
     ms_id="$(ask 'Microsoft application (client) ID: ')"
     [[ -n "$ms_id" ]] && ms_secret="$(ask 'Microsoft client secret: ')"

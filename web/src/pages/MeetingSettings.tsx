@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
 import { useApp } from '../lib/app-context';
-import { CopyField, EmptyState, GoogleDelegationLink, SavedSecret, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
+import { CopyField, EmptyState, GoogleApisLink, GoogleDelegationLink, SavedSecret, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
 import { Select } from '../components/Select';
 import { confirmDialog } from '../components/confirm';
 import { ServerNotes } from '../components/ServerNotes';
@@ -76,6 +76,8 @@ export function MeetingSettings() {
   const [state, setState] = useState<State | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // why calendars for everyone could not be turned on, shown under that switch
+  const [refused, setRefused] = useState<{ provider: Provider; message: string } | null>(null);
 
   useEffect(() => {
     api<State>('GET', '/v1/meetings/settings').then(setState).catch((err) => setError((err as Error).message));
@@ -89,6 +91,19 @@ export function MeetingSettings() {
       toast(done);
     } catch (err) {
       setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function putCalendars(provider: Provider, on: boolean) {
+    setBusy(true);
+    setRefused(null);
+    try {
+      setState(await api<State>('PUT', `/v1/meetings/settings/providers/${provider}`, { calendar_enabled: on }));
+      toast(on ? 'Calendars connect automatically.' : 'Organization calendars turned off.');
+    } catch (err) {
+      setRefused({ provider, message: (err as Error).message });
     } finally {
       setBusy(false);
     }
@@ -114,10 +129,12 @@ export function MeetingSettings() {
           <div key={p.provider}>
             <SettingRow label={LABEL[p.provider]} hint={p.ready ? `Domains: ${p.domains.join(', ')}` : 'Set up this provider in Settings > Mailboxes first.'}>
               <label><input type="checkbox" role="switch" checked={p.calendar_enabled} disabled={busy || (!p.calendar_enabled && !p.ready)}
-                onChange={(e) => put(`providers/${p.provider}`, { calendar_enabled: e.target.checked }, e.target.checked ? 'Calendars connect automatically.' : 'Organization calendars turned off.')} /> {p.calendar_enabled ? 'On' : 'Off'}</label>
+                onChange={(e) => void putCalendars(p.provider, e.target.checked)} /> {p.calendar_enabled ? 'On' : 'Off'}</label>
             </SettingRow>
+            {refused?.provider === p.provider && <div className="callout warn meeting-refused">{refused.message}</div>}
             {/* scope strings are for the one-time setup in Google Admin or Microsoft Entra, so they sit closed */}
             <ServerNotes summary={`Setup steps for ${LABEL[p.provider]}`}>
+            {p.provider === 'google' && <p>In the service account's Google Cloud project, turn on the <GoogleApisLink /> if they are not on yet.</p>}
             <SettingRow
               label={p.provider === 'google' ? 'Extra scopes for Google Admin' : 'Extra application permission'}
               hint={p.provider === 'google' ? <>Add them to {p.client_id ? <>client ID <code>{p.client_id}</code></> : 'the same client ID'} under <GoogleDelegationLink />, next to the mail scopes.</> : 'Microsoft Graph, Application type, with admin consent. Limit the app to the mailboxes that need it.'}
@@ -151,7 +168,7 @@ export function MeetingSettings() {
         {(google || microsoft) && (
           <ServerNotes summary="Setup steps for Google Meet and Microsoft Teams">
         {google && (
-          <SettingRow label="Google Meet" hint={google.ready ? <>Add this scope to {google.client_id ? <>client ID <code>{google.client_id}</code></> : 'the Google client ID'} under <GoogleDelegationLink />. Recordings are linked from Drive; transcripts are copied.</> : 'Set up Google in Settings > Mailboxes first.'}>
+          <SettingRow label="Google Meet" hint={google.ready ? <>Add this scope to {google.client_id ? <>client ID <code>{google.client_id}</code></> : 'the Google client ID'} under <GoogleDelegationLink />, with the Google Meet API turned on in Google Cloud. Recordings are linked from Drive; transcripts are copied.</> : 'Set up Google in Settings > Mailboxes first.'}>
             <CopyField value={google.meeting_scopes.join(',')} label="OAuth scope" />
           </SettingRow>
         )}

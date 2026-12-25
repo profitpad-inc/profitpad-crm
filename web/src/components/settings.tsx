@@ -225,6 +225,16 @@ export function CopyField({ value, label, secret }: { value: string; label: stri
 // Google Admin's Domain-wide delegation page, where the service account's client ID and scopes go.
 export const GOOGLE_DELEGATION_URL = 'https://admin.google.com/ac/owl/domainwidedelegation';
 
+// Google Cloud's page that turns on the APIs the Google service account uses, all at once
+// (the same list, plus the Maps ones, is in SETUP_WITH_AI.md)
+export function GoogleApisLink() {
+  return (
+    <a href="https://console.cloud.google.com/flows/enableapi?apiid=gmail.googleapis.com,calendar-json.googleapis.com,meet.googleapis.com" target="_blank" rel="noreferrer">
+      Gmail, Google Calendar and Google Meet APIs
+    </a>
+  );
+}
+
 export function GoogleDelegationLink({ children = 'Domain-wide delegation' }: { children?: ReactNode }) {
   return <a href={GOOGLE_DELEGATION_URL} target="_blank" rel="noreferrer">{children}</a>;
 }

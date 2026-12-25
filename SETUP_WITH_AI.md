@@ -86,17 +86,37 @@ Carry on with phase 4 while DNS spreads. Do not start phase 5 until the address 
 People sign in to the CRM with Google; there are no passwords. The sign-in app lives in Google Cloud, separate from the server at hosting.com.
 
 1. **A project.** Go to `https://console.cloud.google.com`, sign in with the company Google account, and create a project named after the CRM (for example "ProfitPad CRM"). Phases 8 to 11 use the same project.
-2. **Consent screen.** APIs & Services > OAuth consent screen (newer consoles call it Google Auth Platform, with Branding, Audience and Clients pages).
+2. **Turn on every Google API the CRM uses**, all at once, so no later phase has to. With the new project selected, open this link and click through to enable them:
+
+   ```
+   https://console.cloud.google.com/flows/enableapi?apiid=gmail.googleapis.com,calendar-json.googleapis.com,meet.googleapis.com,places.googleapis.com,geocoding-backend.googleapis.com,maps-backend.googleapis.com
+   ```
+
+   If the link does not work, or to check: APIs & Services > Library, search for each one and click Enable:
+   - **Gmail API** (notification emails, phase 9)
+   - **Google Calendar API** (calendars, phase 10)
+   - **Google Meet API** (meeting recordings and transcripts)
+   - **Places API (New)** (address autocomplete, phase 11; the older "Places API" is a different one)
+   - **Geocoding API** and **Maps JavaScript API** (the territory map, phase 11)
+
+   If Google asks for a billing account, set it up now: phases 8 and 11 need it anyway. Google bills for usage; send them to its pricing pages for figures.
+3. **Consent screen.** APIs & Services > OAuth consent screen (newer consoles call it Google Auth Platform, with Branding, Audience and Clients pages).
    - App name: the company name plus "CRM". Support email: theirs.
    - **Audience:** **Internal** if everyone who signs in has an account on their Google Workspace (only their organisation can sign in). Internal is only offered when the project belongs to a Workspace organisation; otherwise choose **External**.
    - Scopes: `openid`, `email` and `profile`, nothing else.
    - With External, the app may start in a testing state that lets only listed test users sign in. Ask them what the Audience page shows, and either add the team as test users or publish the app. Check the current rules on that page rather than guessing.
-3. **The client.** Credentials (or Clients) > Create credentials > OAuth client ID:
+4. **The client.** Credentials (or Clients) > Create credentials > OAuth client ID:
    - Application type: **Web application**. Name: `ProfitPad CRM`.
-   - Authorised redirect URI: `https://crm.example.com/v1/auth/google/callback`, exactly, with their address.
+   - Authorised redirect URIs: add **both** of these, exactly, with their address. The first is for signing in, the second for calendars:
+
+     ```
+     https://crm.example.com/v1/auth/google/callback
+     https://crm.example.com/v1/calendar/google/callback
+     ```
+
    - Create. Google shows a **client ID** and a **client secret**. Tell them to keep that window open, or download the JSON, until phase 5: they paste both into the installer, not into this chat.
 
-Microsoft 365 instead: the Microsoft steps in [docs/self-hosting.md](docs/self-hosting.md#2-sign-in-apps), redirect URI `https://crm.example.com/v1/auth/microsoft/callback`.
+Microsoft 365 instead: the Microsoft steps in [docs/self-hosting.md](docs/self-hosting.md#2-sign-in-apps), with both redirect URIs: `https://crm.example.com/v1/auth/microsoft/callback` and `https://crm.example.com/v1/calendar/microsoft/callback`.
 
 ### Phase 5: Install the CRM
 
@@ -192,7 +212,7 @@ If the installer stops with another error, ask for the last lines it printed. Ru
 
 ### Phase 6: Sign in, and connect your AI assistant to the CRM
 
-1. **Sign in.** Once the installer has said "Done", open `https://crm.example.com` and sign in with Google, using the admin's account. Not working? Check that DNS answers (phase 3), that the redirect URI in phase 4 matches the address exactly, and that the Google client is the one whose ID went into the installer.
+1. **Sign in.** Once the installer has said "Done", open `https://crm.example.com` and sign in with Google, using the admin's account. Not working? Check that DNS answers (phase 3), that both redirect URIs in phase 4 match the address exactly, and that the Google client is the one whose ID went into the installer.
 2. **Strict mode only:** connecting AI apps starts off in Strict mode. Settings > Security, turn on the MCP switch first. That turns on AI access for the whole CRM, so make sure they are happy with it (see [docs/hipaa.md](docs/hipaa.md)).
 3. **Connect the assistant.** The CRM's MCP address is `https://crm.example.com/mcp` (also shown on Settings > Connected apps). Give them the steps for the app they are using you in. For Claude:
    - **claude.ai or the Claude desktop app:** Settings > Connectors > Add custom connector. Name: the company's CRM. URL: `https://crm.example.com/mcp`. Then Connect. (Adding custom connectors may need a paid plan, or an organisation owner to allow it.)
@@ -262,20 +282,19 @@ hosting.com does not back up unmanaged servers, so this is the only copy. This g
 
 Invites, @mentions and task assignments are emailed to the team. Send them **through Google Workspace by default**: no Postmark account and no DNS records are needed. Do not offer Postmark for this unless Google cannot be used:
 
-- **Microsoft 365** instead of Google Workspace: use the Microsoft 365 tab of Settings > Mailboxes, which lists its own steps, then continue from step 5.
-- **Neither** (personal `@gmail.com` accounts cannot do this): set up Postmark first (its section is in phase 13), then choose Postmark under "Send through" in step 5.
+- **Microsoft 365** instead of Google Workspace: use the Microsoft 365 tab of Settings > Mailboxes, which lists its own steps, then continue from step 4.
+- **Neither** (personal `@gmail.com` accounts cannot do this): set up Postmark first (its section is in phase 13), then choose Postmark under "Send through" in step 4.
 
-Steps 1 to 3 need a Google Workspace **super admin**. Tell them what they are allowing before they start: this access lets the CRM's service account send email as anyone in their Workspace, so its key must be kept as safe as a password.
+Steps 1 and 2 need a Google Workspace **super admin**. Tell them what they are allowing before they start: this access lets the CRM's service account send email as anyone in their Workspace, so its key must be kept as safe as a password.
 
-1. **Turn on the Gmail API.** In the phase 4 Google Cloud project: APIs & Services > Library > **Gmail API** > Enable.
-2. **Make a service account.** IAM & Admin > Service Accounts > Create service account, named `crm-mail`, with no project roles. Keep it separate from the phase 8 backup one. Then Keys > Add key > Create new key > JSON. A file downloads. It is a secret: it never goes in this chat. If Google says key creation is disabled, the organisation has a policy against it: use Postmark (in phase 13) rather than loosening the policy.
-3. **Connect it.** In the CRM, Settings > Mailboxes > Google Workspace:
+1. **Make a service account.** In the phase 4 Google Cloud project: IAM & Admin > Service Accounts > Create service account, named `crm-mail`, with no project roles. Keep it separate from the phase 8 backup one. Then Keys > Add key > Create new key > JSON. A file downloads. It is a secret: it never goes in this chat. If Google says key creation is disabled, the organisation has a policy against it: use Postmark (in phase 13) rather than loosening the policy.
+2. **Connect it.** In the CRM, Settings > Mailboxes > Google Workspace:
    - Paste the whole contents of the JSON file under **Service account key** and save. The page then shows a **Client ID for Google Admin** and the **Scopes for Google Admin**, each with a copy button.
    - In Google Admin (`https://admin.google.com`): Security > API controls > Domain-wide delegation > Add new. Paste that client ID and those scopes, and authorise.
    - Back in the CRM, fill in **Sends for these domains** (their email domain) and save, then turn on **Sending**. This also lets people send email to contacts from their own Gmail in the CRM.
-4. **Check connection**, on the same page. If it fails right after step 3, the change in Google Admin may not have taken effect yet: wait a while and try again before changing anything. Once it works, have them delete the key file from their Downloads folder.
-5. **Choose the sender.** Settings > Notification emails: leave **Send through** on "Google or Microsoft (Mailboxes)". **Mailbox** is a real user in their Workspace; the admin's own address works. Leave **From address** empty to send from that mailbox, or use an address such as `noreply@` that is already set up as an alias under that user's Gmail settings (Accounts > Send mail as). Save, then turn on **Sending**. Turn on **Invite new users** if new people should get an invite by email.
-6. **Check.** Click **Send test email** on that page and ask whether it arrived (and not in spam). Then `get_setup_status`: the notification emails item should be done. (`send_setup_test_email` tests Postmark, not this.)
+3. **Check connection**, on the same page. If it fails right after step 2, the change in Google Admin may not have taken effect yet: wait a while and try again before changing anything. An error saying an API is disabled or has not been used means step 2 of phase 4 was missed. Once it works, have them delete the key file from their Downloads folder.
+4. **Choose the sender.** Settings > Notification emails: leave **Send through** on "Google or Microsoft (Mailboxes)". **Mailbox** is a real user in their Workspace; the admin's own address works. Leave **From address** empty to send from that mailbox, or use an address such as `noreply@` that is already set up as an alias under that user's Gmail settings (Accounts > Send mail as). Save, then turn on **Sending**. Turn on **Invite new users** if new people should get an invite by email.
+5. **Check.** Click **Send test email** on that page and ask whether it arrived (and not in spam). Then `get_setup_status`: the notification emails item should be done. (`send_setup_test_email` tests Postmark, not this.)
 
 Strict mode: the provider these emails go through must have a confirmed agreement in Settings > Security first.
 
@@ -285,16 +304,15 @@ Connects the whole team's calendars at once, through the service account from ph
 
 Before they start, tell them what they are allowing: the CRM's service account can read and change calendar events for anyone in their Workspace.
 
-1. **Turn on the Calendar API.** In the phase 4 Google Cloud project: APIs & Services > Library > **Google Calendar API** > Enable.
-2. **Allow the calendar scopes.** In the CRM, Settings > Meetings > Calendars for everyone > **Setup steps for Google Workspace**: copy the **Extra scopes for Google Admin**. In Google Admin (`https://admin.google.com`): Security > API controls > Domain-wide delegation, **edit** the client ID added in phase 9 and add these scopes next to the mail ones. Keep the mail scopes, or notification emails stop.
-3. **Turn it on.** Back in Settings > Meetings, under Calendars for everyone, turn on **Google Workspace**. Everyone who signs in with an address in the domain gets their calendar connected within a minute.
-4. **Mark meetings.** On the same page, turn on **Marking**, so meetings with contacts show on those contacts and their companies. Meetings among colleagues only are never marked.
-5. **Check.** The Connected calendars table at the bottom of that page should list each person's calendar as **Working** after a few minutes. "Needs permission" means the scopes in step 2 are missing or have not taken effect yet: wait a while before changing anything. Then `get_setup_status`: the calendars item should be done.
+1. **Allow the calendar scopes.** In the CRM, Settings > Meetings > Calendars for everyone > **Setup steps for Google Workspace**: copy the **Extra scopes for Google Admin**. In Google Admin (`https://admin.google.com`): Security > API controls > Domain-wide delegation, **edit** the client ID added in phase 9 and add these scopes next to the mail ones. Keep the mail scopes, or notification emails stop.
+2. **Turn it on.** Back in Settings > Meetings, under Calendars for everyone, turn on **Google Workspace**. The CRM tries it with Google first: if it stays off, the message under the switch says what is missing (the scopes from step 1, or the Calendar API from phase 4). A change in Google Admin can take a while to work, so try again later before changing anything. Everyone who signs in with an address in the domain gets their calendar connected within a minute.
+3. **Mark meetings.** On the same page, turn on **Marking**, so meetings with contacts show on those contacts and their companies. Meetings among colleagues only are never marked.
+4. **Check.** The Connected calendars table at the bottom of that page should list each person's calendar as **Working** after a few minutes. "Needs permission" means the scopes in step 1 are missing or have not taken effect yet: wait a while before changing anything. Then `get_setup_status`: the calendars item should be done.
 
 Other cases:
 
 - **Microsoft 365:** the same page, with the Microsoft 365 switch and its own setup steps.
-- **Neither** (personal Google accounts): each person connects their own calendar in Settings > Calendars, once the sign-in app has the extra scopes and redirect URI from [Optional features](docs/self-hosting.md#optional-features).
+- **Neither** (personal Google accounts): each person connects their own calendar in Settings > Calendars, once the sign-in app has the calendar scopes from [Optional features](docs/self-hosting.md#optional-features).
 
 Strict mode: the provider must have a confirmed agreement in Settings > Security first.
 
@@ -302,17 +320,16 @@ Strict mode: the provider must have a confirmed agreement in Settings > Security
 
 Street address boxes can suggest addresses as people type, from Google Maps. Usage is billed by Google to their Cloud account; send them to Google Maps Platform pricing for figures.
 
-1. In the phase 4 Google Cloud project, with billing set up: APIs & Services > Library > **Places API (New)** > Enable. (The older "Places API" is a different one.)
-2. APIs & Services > Credentials > Create credentials > API key. Edit the key: under API restrictions, restrict it to **Places API (New)**. Do not restrict it by website: the CRM's server calls Google, not the browser.
-3. They paste the key in Settings > Google Maps (the CRM checks it with Google before saving), pick the countries addresses come from, and save.
-4. `get_setup_status` confirms it. Then have them open any contact, start typing a street address, and see suggestions.
+1. In the phase 4 Google Cloud project, with billing set up: APIs & Services > Credentials > Create credentials > API key. Edit the key: under API restrictions, restrict it to **Places API (New)**. Do not restrict it by website: the CRM's server calls Google, not the browser.
+2. They paste the key in Settings > Google Maps (the CRM checks it with Google before saving), pick the countries addresses come from, and save.
+3. `get_setup_status` confirms it. Then have them open any contact, start typing a street address, and see suggestions.
 
 Only if they route leads by zip code and want the territory map (Settings > Territories > Map); territories work without it:
 
-5. Library > **Geocoding API** > Enable, and add it to the API restrictions of the key from step 2.
-6. Library > **Maps JavaScript API** > Enable. Create a second API key for the browser: restrict it to Maps JavaScript API, and under Application restrictions choose Websites and add the CRM's address (`https://<their domain>/*`).
-7. Google Maps Platform > Map Management > Create Map ID: type JavaScript, Vector. Then Map Styles: create a style, switch on the boundary layers **Postal code** and **Administrative area level 2**, and associate the style with the Map ID.
-8. They paste the browser key and the Map ID under Territory map in Settings > Google Maps and save.
+4. Add **Geocoding API** to the API restrictions of the key from step 1.
+5. Create a second API key for the browser: restrict it to Maps JavaScript API, and under Application restrictions choose Websites and add the CRM's address (`https://<their domain>/*`).
+6. Google Maps Platform > Map Management > Create Map ID: type JavaScript, Vector. Then Map Styles: create a style, switch on the boundary layers **Postal code** and **Administrative area level 2**, and associate the style with the Map ID.
+7. They paste the browser key and the Map ID under Territory map in Settings > Google Maps and save.
 
 ### Phase 12: Teach the CRM about the business
 

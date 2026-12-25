@@ -38,9 +38,9 @@ There is no password sign-in. People sign in with Google or Microsoft, and only 
 
 Set up at least one of these. The installer asks for the IDs and secrets; you can also leave them blank and fill in `.env` later.
 
-**Google:** in Google Cloud, configure the OAuth consent screen (scopes `openid`, `email`, `profile`; "Internal" limits sign-in to your Google Workspace) and create an OAuth client ID of type Web application with the redirect URI `https://crm.example.com/v1/auth/google/callback`.
+**Google:** in Google Cloud, configure the OAuth consent screen (scopes `openid`, `email`, `profile`; "Internal" limits sign-in to your Google Workspace) and create an OAuth client ID of type Web application with both redirect URIs: `https://crm.example.com/v1/auth/google/callback` (signing in) and `https://crm.example.com/v1/calendar/google/callback` (calendars). In the same project, turn on every Google API the CRM uses at once, with [this link](https://console.cloud.google.com/flows/enableapi?apiid=gmail.googleapis.com,calendar-json.googleapis.com,meet.googleapis.com,places.googleapis.com,geocoding-backend.googleapis.com,maps-backend.googleapis.com): Gmail, Google Calendar, Google Meet, Places (New), Geocoding and Maps JavaScript.
 
-**Microsoft:** in the Microsoft Entra admin center, App registrations, New registration, with the Web redirect URI `https://crm.example.com/v1/auth/microsoft/callback`. Under Certificates & secrets, create a client secret. Keep the application (client) ID and the secret.
+**Microsoft:** in the Microsoft Entra admin center, App registrations, New registration, with both Web redirect URIs: `https://crm.example.com/v1/auth/microsoft/callback` (signing in) and `https://crm.example.com/v1/calendar/microsoft/callback` (calendars). Under Certificates & secrets, create a client secret. Keep the application (client) ID and the secret.
 
 Calendar connections for the meeting booker use the same apps with extra scopes and redirect URIs; see [Optional features](#optional-features).
 
@@ -338,7 +338,7 @@ opens a superuser shell on the server. To reach the database from your own compu
 
 ## Optional features
 
-- **Calendars (meeting booker).** Google: enable the Calendar API, add the scopes `https://www.googleapis.com/auth/calendar.freebusy`, `.../calendar.events` and `.../calendar.calendarlist.readonly` to the consent screen, and the redirect URI `https://crm.example.com/v1/calendar/google/callback`. Microsoft: add the delegated Graph permissions `Calendars.ReadWrite` and `offline_access` and the redirect URI `https://crm.example.com/v1/calendar/microsoft/callback`. Set `CALENDAR_GOOGLE_DOMAINS` to your Google domain.
+- **Calendars (meeting booker).** Google: with the Calendar API on (it is in the list under [Sign-in apps](#2-sign-in-apps)), add the scopes `https://www.googleapis.com/auth/calendar.freebusy`, `.../calendar.events` and `.../calendar.calendarlist.readonly` to the consent screen, and the redirect URI `https://crm.example.com/v1/calendar/google/callback`. Microsoft: add the delegated Graph permissions `Calendars.ReadWrite` and `offline_access` and the redirect URI `https://crm.example.com/v1/calendar/microsoft/callback`. Set `CALENDAR_GOOGLE_DOMAINS` to your Google domain.
 - **Payments.** A Stripe account with Connect turned on, a webhook for connected accounts to `https://crm.example.com/v1/stripe/webhook` (events `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`, `checkout.session.expired`, `charge.refunded`, `charge.dispute.created`, `charge.dispute.closed`), then `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET` in `.env`.
 - **AI assistants (MCP).** Nothing to install: connect a client to `https://crm.example.com/mcp`; the address is also on Settings > Connected apps. An admin's connection also gets `get_setup_status`, the setup checklist (what is done, what is missing and the Settings page for each, never any secrets), and `send_setup_test_email`.
 - **Business card scanning** works out of the box with Tesseract; an admin can add an Anthropic API key in Settings > Card scanner, for better results.
