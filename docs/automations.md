@@ -182,7 +182,7 @@ The general AI action still to be built (HANDOFF "What's next", the defense pack
 - A durable queue in Postgres (`for update skip locked`, like the webhook outbox and the email worker).
 - Retries with backoff per step; idempotency keys on CRM writes (`client_request_id`), made from the run id and step name, so a retried step does not create twice.
 - Concurrency limits per automation and globally.
-- Loops: writes are tagged with `source = automation:<id>`; a chain of automations triggering each other stops at a set depth; runs per record per automation per minute are limited.
+- Loops: writes are tagged with `source = automation:<id>`; a chain of automations (including `scheduleRun`) stops at the configured depth and can start at most 2,000 descendant runs in total, even after earlier runs finish. Use a Schedule trigger for recurring jobs that must continue indefinitely. Runs per record per automation per minute are limited.
 - After N failures in a row an automation pauses and its owner gets a notification.
 - A global switch that stops all automations, and one per automation.
 - Replay a failed run (from the failed step, on the version it ran or on the current one).

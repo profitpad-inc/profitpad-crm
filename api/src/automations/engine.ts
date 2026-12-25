@@ -104,7 +104,6 @@ export interface EnqueueInput {
   recordId?: string | null;
   input?: unknown;
   runAt?: Date;
-  chainDepth?: number;
   parentRunId?: string | null;
   enrollmentId?: string | null;
   versionId?: string;
@@ -115,17 +114,20 @@ export interface EnqueueInput {
 export async function enqueueRun(i: EnqueueInput): Promise<string> {
   const db = i.db ?? pool;
   let versionId = i.versionId;
-  if (!versionId) versionId = await currentVersionId(await loadAutomation(i.automationId), !!i.draft);
+  if (!versionId) versionId = await currentVersionId(await loadAutomation(i.automationId, db), !!i.draft, db);
   const { rows } = await db.query<{ id: string }>(
     `insert into auth.automation_runs (automation_id, version_id, draft, dry_run, trigger, trigger_detail, object_type_id, record_id, acts_as, started_by,
-       status, run_at, chain_depth, parent_run_id, enrollment_id, input, started_at, locked_until)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
+       status, run_at, parent_run_id, enrollment_id, input, started_at, locked_until)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
        case when $11 = 'running' then now() end, case when $11 = 'running' then now() + interval '20 minutes' end)
      returning id::text as id`,
     [i.automationId, versionId, !!i.draft, !!i.dryRun, i.trigger, JSON.stringify(i.triggerDetail ?? {}), i.objectTypeId ?? null, i.recordId ?? null,
-      i.actsAs, i.startedBy ?? null, i.status ?? 'queued', i.runAt ?? new Date(), i.chainDepth ?? 0, i.parentRunId ?? null, i.enrollmentId ?? null,
+      i.actsAs, i.startedBy ?? null, i.status ?? 'queued', i.runAt ?? new Date(), i.parentRunId ?? null, i.enrollmentId ?? null,
       i.input === undefined ? null : JSON.stringify(i.input)]
-  );
+  ).catch((err: { code?: string; message: string }) => {
+    if (err.code === 'PCA01') throw new ApiError(400, err.message, 'automation_chain_limit');
+    throw err;
+  });
   if ((i.status ?? 'queued') === 'queued') wake();
   return rows[0].id;
 }
@@ -221,7 +223,7 @@ export async function startChildRun(parent: RunRow, parentId: RunIdentity, key: 
   const base: EnqueueInput = {
     automationId: target.id, trigger: 'automation', actsAs: parentId.actsAs === 'automation' ? 'automation' : parentId.actsAs,
     startedBy: parent.started_by, dryRun: parent.dry_run, triggerDetail: { from_automation: parent.automation_id, from_run: parent.id },
-    input, chainDepth: parent.chain_depth + 1, parentRunId: parent.id
+    input, parentRunId: parent.id
   };
   if (!wait) return { run_id: await enqueueRun(base), status: 'queued', output: null, error: null };
   const r = await runNow(base, true);
@@ -320,56 +322,46 @@ async function matches(obj: ObjectDef, groups: FilterGroup[] | undefined, ids: s
   return new Set(rows.map((r) => r.id));
 }
 
-async function currentValues(obj: ObjectDef, id: string, props: string[]): Promise<Record<string, unknown>> {
+async function currentValues(obj: ObjectDef, id: string, props: string[], db: Db): Promise<Record<string, unknown>> {
   if (!props.length) return {};
   const cols = props.filter((p) => obj.byName.has(p)).map(quoteIdent);
   if (!cols.length) return {};
-  const { rows } = await pool.query(`select ${cols.join(', ')} from crm.${quoteIdent(obj.object_type_id)} where ${quoteIdent(obj.id_column)} = $1`, [id]);
+  const { rows } = await db.query(`select ${cols.join(', ')} from crm.${quoteIdent(obj.object_type_id)} where ${quoteIdent(obj.id_column)} = $1`, [id]);
   return rows[0] ?? {};
 }
 
 // Whether a record that (now) meets a trigger enrolls, and if so its enrollment
 // id. Without enrollment settings every event runs.
-async function enroll(a: LiveAutomation, obj: ObjectDef, recordId: string): Promise<{ ok: boolean; enrollmentId: string | null }> {
+async function enroll(a: LiveAutomation, obj: ObjectDef, recordId: string, db: Db): Promise<{ ok: boolean; enrollmentId: string | null }> {
   const e = a.config.enrollment;
   if (!e) return { ok: true, enrollmentId: null };
-  const watch = await currentValues(obj, recordId, e.reenroll_properties);
-  const client = await pool.connect();
-  try {
-    await client.query('begin');
-    const { rows } = await client.query(
-      'select id::text as id, status, matching, watch_values from auth.automation_enrollments where automation_id = $1 and object_type_id = $2 and record_id = $3 for update',
-      [a.id, obj.object_type_id, recordId]
+  const watch = await currentValues(obj, recordId, e.reenroll_properties, db);
+  const { rows } = await db.query(
+    'select id::text as id, status, matching, watch_values from auth.automation_enrollments where automation_id = $1 and object_type_id = $2 and record_id = $3 for update',
+    [a.id, obj.object_type_id, recordId]
+  );
+  const row = rows[0];
+  let ok = false;
+  if (!row) ok = true;
+  else if (row.status === 'active') ok = false;
+  else if (e.reenroll === 'never') ok = false;
+  else if (e.reenroll === 'rematch') ok = row.matching === false;
+  else ok = JSON.stringify(row.watch_values ?? {}) !== JSON.stringify(watch);
+  let id: string | null = row?.id ?? null;
+  if (ok) {
+    const up = await db.query<{ id: string }>(
+      `insert into auth.automation_enrollments (automation_id, object_type_id, record_id, status, matching, watch_values)
+       values ($1, $2, $3, 'active', true, $4)
+       on conflict (automation_id, object_type_id, record_id) do update set status = 'active', matching = true, times = auth.automation_enrollments.times + 1,
+         watch_values = $4, enrolled_at = now(), left_at = null, reason = null, run_id = null
+       returning id::text as id`,
+      [a.id, obj.object_type_id, recordId, JSON.stringify(watch)]
     );
-    const row = rows[0];
-    let ok = false;
-    if (!row) ok = true;
-    else if (row.status === 'active') ok = false;
-    else if (e.reenroll === 'never') ok = false;
-    else if (e.reenroll === 'rematch') ok = row.matching === false;
-    else ok = JSON.stringify(row.watch_values ?? {}) !== JSON.stringify(watch);
-    let id: string | null = row?.id ?? null;
-    if (ok) {
-      const up = await client.query<{ id: string }>(
-        `insert into auth.automation_enrollments (automation_id, object_type_id, record_id, status, matching, watch_values)
-         values ($1, $2, $3, 'active', true, $4)
-         on conflict (automation_id, object_type_id, record_id) do update set status = 'active', matching = true, times = auth.automation_enrollments.times + 1,
-           watch_values = $4, enrolled_at = now(), left_at = null, reason = null, run_id = null
-         returning id::text as id`,
-        [a.id, obj.object_type_id, recordId, JSON.stringify(watch)]
-      );
-      id = up.rows[0].id;
-    } else if (row && !row.matching) {
-      await client.query('update auth.automation_enrollments set matching = true where id = $1', [row.id]);
-    }
-    await client.query('commit');
-    return { ok, enrollmentId: id };
-  } catch (err) {
-    await client.query('rollback').catch(() => undefined);
-    throw err;
-  } finally {
-    client.release();
+    id = up.rows[0].id;
+  } else if (row && !row.matching) {
+    await db.query('update auth.automation_enrollments set matching = true where id = $1', [row.id]);
   }
+  return { ok, enrollmentId: id };
 }
 
 async function noLongerMatching(a: LiveAutomation, obj: ObjectDef, ids: string[]) {
@@ -396,8 +388,8 @@ async function cancelWaiting(enrollmentIds: string[], reason: string) {
   }
 }
 
-async function tooBusy(automationId: string, recordId: string): Promise<boolean> {
-  const { rows } = await pool.query(
+async function tooBusy(automationId: string, recordId: string, db: Db): Promise<boolean> {
+  const { rows } = await db.query(
     `select count(*)::int as n from auth.automation_runs where automation_id = $1 and record_id = $2 and created_at > now() - interval '1 minute'`,
     [automationId, recordId]
   );
@@ -475,32 +467,38 @@ async function processOutbox(log: Log): Promise<number> {
               await noLongerMatching(a, obj, [recordId]);
               continue;
             }
-            if (!a.config.enrollment) {
-              // without enrollment settings, a criteria trigger still runs
-              // only when the record starts matching
-              const { rows: seen } = await pool.query(
+          }
+          // A rejected descendant must not leave an enrollment without a run.
+          await withTx({ actor: 'system:automations', source: 'automations' }, async (db) => {
+            if (t.type === 'criteria' && !a.config.enrollment) {
+              // Without enrollment settings, criteria runs only on a new match.
+              const { rows: seen } = await db.query(
                 `insert into auth.automation_enrollments (automation_id, object_type_id, record_id, status, matching)
                  values ($1, $2, $3, 'finished', true)
                  on conflict (automation_id, object_type_id, record_id) do update set matching = true where not auth.automation_enrollments.matching
-                 returning (xmax = 0) as inserted`,
+                 returning id`,
                 [a.id, obj.object_type_id, recordId]
               );
-              if (!seen.length) continue;
+              if (!seen.length) return;
             }
-          }
-          if (await tooBusy(a.id, recordId)) {
-            log.warn?.({ automation: a.key, record: recordId }, 'automation skipped: more than 10 runs for this record in a minute');
+            if (await tooBusy(a.id, recordId, db)) {
+              log.warn?.({ automation: a.key, record: recordId }, 'automation skipped: more than 10 runs for this record in a minute');
+              return;
+            }
+            const { ok, enrollmentId } = await enroll(a, obj, recordId, db);
+            if (!ok) return;
+            const runId = await enqueueRun({
+              automationId: a.id, trigger: t.type, actsAs: 'automation', objectTypeId: obj.object_type_id, recordId,
+              triggerDetail: { trigger_index: index, events: [...events], changed, changed_by: g[0].changed_by, ...(byAutomation ? { from_automation: byAutomation } : {}) },
+              parentRunId: byRun, enrollmentId, db
+            });
+            if (enrollmentId) await db.query('update auth.automation_enrollments set run_id = $2 where id = $1', [enrollmentId, runId]);
+          });
+        } catch (err) {
+          if (err instanceof ApiError && err.code === 'automation_chain_limit') {
+            log.warn?.({ automation: a.key, record: recordId }, err.message);
             continue;
           }
-          const { ok, enrollmentId } = await enroll(a, obj, recordId);
-          if (!ok) continue;
-          const runId = await enqueueRun({
-            automationId: a.id, trigger: t.type, actsAs: 'automation', objectTypeId: obj.object_type_id, recordId,
-            triggerDetail: { trigger_index: index, events: [...events], changed, changed_by: g[0].changed_by, ...(byAutomation ? { from_automation: byAutomation } : {}) },
-            chainDepth: depth, parentRunId: byRun, enrollmentId
-          });
-          if (enrollmentId) await pool.query('update auth.automation_enrollments set run_id = $2 where id = $1', [enrollmentId, runId]);
-        } catch (err) {
           log.error(err, `automation ${a.key}: could not handle a ${obj.api_name} change`);
         }
       }
@@ -578,10 +576,12 @@ async function processTimers(log: Log): Promise<void> {
           await enqueueRun({ automationId: a.id, trigger: 'criteria', actsAs: 'automation', objectTypeId: obj.object_type_id, recordId: id, triggerDetail: { trigger_index: d.trigger_index } });
           continue;
         }
-        const { ok, enrollmentId } = await enroll(a, obj, id);
-        if (!ok) continue;
-        const runId = await enqueueRun({ automationId: a.id, trigger: 'criteria', actsAs: 'automation', objectTypeId: obj.object_type_id, recordId: id, triggerDetail: { trigger_index: d.trigger_index }, enrollmentId });
-        await pool.query('update auth.automation_enrollments set run_id = $2 where id = $1', [enrollmentId, runId]);
+        await withTx({ actor: 'system:automations', source: 'automations' }, async (db) => {
+          const { ok, enrollmentId } = await enroll(a, obj, id, db);
+          if (!ok) return;
+          const runId = await enqueueRun({ automationId: a.id, trigger: 'criteria', actsAs: 'automation', objectTypeId: obj.object_type_id, recordId: id, triggerDetail: { trigger_index: d.trigger_index }, enrollmentId, db });
+          await db.query('update auth.automation_enrollments set run_id = $2 where id = $1', [enrollmentId, runId]);
+        });
       }
     } catch (err) {
       log.error(err, `automation ${a.key}: trigger ${d.trigger_index} failed`);

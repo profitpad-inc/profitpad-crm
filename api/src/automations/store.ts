@@ -148,8 +148,8 @@ async function saveVersion(c: Db, id: string, kind: 'draft' | 'published', v: Ve
 }
 
 // The version a run uses: the published one, or the newest saved draft.
-export async function currentVersionId(a: AutomationRow, draft: boolean): Promise<string> {
-  const { rows } = await pool.query<{ id: string }>(
+export async function currentVersionId(a: AutomationRow, draft: boolean, db: Db = pool): Promise<string> {
+  const { rows } = await db.query<{ id: string }>(
     'select id::text as id from ui.automation_versions where automation_id = $1 and kind = $2 order by id desc limit 1',
     [a.id, draft ? 'draft' : 'published']
   );

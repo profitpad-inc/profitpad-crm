@@ -536,7 +536,7 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
       return call(e, 'schedule_run', 'Schedule a run', async () => {
         const id = await enqueueRun({
           automationId: e.run.automation_id, trigger: 'scheduled_run', actsAs: e.run.acts_as, startedBy: e.run.started_by, runAt: at,
-          input: a.payload ?? null, chainDepth: e.run.chain_depth, parentRunId: e.run.id, objectTypeId: e.run.object_type_id, recordId: e.run.record_id
+          input: a.payload ?? null, parentRunId: e.run.id, objectTypeId: e.run.object_type_id, recordId: e.run.record_id
         });
         return { value: { run_id: id, at }, summary: { run_id: id, at } };
       });

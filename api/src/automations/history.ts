@@ -146,6 +146,12 @@ export async function recordAutomations(p: Principal, object: string, recordId: 
 
 export async function retentionSweep(): Promise<void> {
   const { rows: s } = await pool.query('select full_days, partial_days, summary_days, export_enabled, last_export_day from auth.automation_settings');
+  // No run can spend this budget after the root and every descendant are gone.
+  await pool.query(
+    `delete from auth.automation_lineages l
+     where not exists (select 1 from auth.automation_runs r where r.id = l.root_run_id)
+       and not exists (select 1 from auth.automation_runs r where r.lineage_root_id = l.root_run_id)`
+  );
   const g = s[0];
   if (!g) return;
   // with export on, nothing leaves a tier before its day was exported

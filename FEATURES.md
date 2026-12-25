@@ -65,6 +65,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 
 - Built-in automations tool that can replace Zapier or n8n
 - Triggers: record changes, criteria, schedules, inbound webhooks, or on request (views, other automations, the MCP, Run now)
+- Automation chains have a depth limit and a total limit on the runs they can start
 - Saved connections to outside services, called from automation code
 - Webhook URL connections for Slack, Teams, Discord, Zapier and Make: paste the webhook address once in Settings > Connections, and automations post to it without ever seeing it
 - General AI action (Anthropic, OpenAI or Gemini, with the tenant's own key)
