@@ -796,6 +796,8 @@ export async function oauthRoutes(app: FastifyInstance) {
     if (rows[0].user_id !== p.userId) {
       requireScope(p, 'admin');
       requireRecentSignIn(p);
+    } else {
+      requireScope(p, 'write');
     }
     await withTx({ principal: p }, async (db) => {
       await db.query('update auth.oauth_grants set revoked_at = now(), revoked_by = $2 where id = $1', [req.params.id, p.actor]);

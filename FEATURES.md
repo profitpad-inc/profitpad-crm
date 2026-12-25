@@ -194,7 +194,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 
 - Google and Microsoft sign-in
 - Roles, teams, permissions and sharing rules
-- API keys and OAuth for connected apps
+- API keys and OAuth for connected apps; disconnecting your own app with an API key requires write or admin scope
 - Admin approval before any integration sends data out
 - Security log
 - Strict mode for sensitive data: vendor agreements, allowed hosts, access log, PHI fields hidden until revealed, break-glass emergency access
