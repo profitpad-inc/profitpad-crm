@@ -44,10 +44,24 @@ test('changes need the write scope; looking needs read', () => {
   assert.equal(hasPermission(readOnlyKey, 'api_keys'), false);
 });
 
+test('Super Admin API keys need the credential scope for role permissions', () => {
+  const readOnlyKey: Principal = { ...superAdmin, keyId: 3, scopes: new Set(['read']) };
+  const writeOnlyKey: Principal = { ...readOnlyKey, scopes: new Set(['write']) };
+  const bootstrapKey: Principal = { ...superAdmin, keyId: 4, userId: null };
+  for (const permission of ['api_keys', 'roles', 'users'] as const) {
+    assert.equal(hasPermission(readOnlyKey, permission, { write: false }), true);
+    assert.equal(hasPermission(readOnlyKey, permission), false);
+    assert.equal(hasPermission(writeOnlyKey, permission, { write: false }), false);
+    assert.equal(hasPermission(writeOnlyKey, permission), true);
+    assert.equal(hasPermission(bootstrapKey, permission), true);
+  }
+});
+
 test('connected apps never get access-handing permissions, and only admins\' apps get integrations', () => {
   assert.equal(hasPermission(app(null), 'roles'), false);
   assert.equal(hasPermission(app(null), 'api_keys'), false);
   assert.equal(hasPermission(app(null), 'integrations'), true);
+  assert.equal(hasPermission({ ...app(null), scopes: new Set(['read']) }, 'integrations'), false);
   const granted = perms({ granted: new Set(['integrations', 'properties', 'roles', 'import']) });
   assert.equal(hasPermission(app(granted), 'integrations'), false);
   assert.equal(hasPermission(app(granted), 'properties'), false);
