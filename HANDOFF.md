@@ -35,7 +35,7 @@ ProfitPad CRM (working name): an object-based, AI-customizable CRM in the spirit
 
 ## Where we're at (2026-12-25)
 
-Newest release: v0.3.59 (asking Claude to restart the CRM installs the newest update; v0.3.53 to v0.3.59 are not deployed to any CRM in the table). Highest migration in the repo: 0226.
+Newest release: v0.3.60 (calendars checked every minute, five at a time; v0.3.53 to v0.3.60 are not deployed to any CRM in the table). Highest migration in the repo: 0226.
 
 | CRM | Address | Runs |
 |---|---|---|
@@ -70,7 +70,7 @@ Safe playground: `.claude/launch.json` has `api-local-copy` (:3001, on the local
 ## What's next
 
 **Check with real accounts or devices**
-- Updates from inside the CRM (`api/src/update.ts`, `setup_updates` in `install.sh`): tested with stand-ins only. Needs a real server with systemd: devcrm runs v0.3.57 with the updater set up, and going to v0.3.59 through Claude is the first real try
+- Updates from inside the CRM (`api/src/update.ts`, `setup_updates` in `install.sh`): tested with stand-ins only. Needs a real server with systemd: devcrm runs v0.3.57 with the updater set up, and updating it through Claude is the first real try
 - Email replies: that one sent through Outlook lands in the same conversation (Gmail confirmed by the user 2026-12-23)
 - Zoom booking and recordings with a real Zoom app (only ever run against a fake server); calendar meetings and Meet / Teams recordings (`docs/deploy.md`)
 - Before relying on PDF, survey or signing links in texts on live: that the A2P campaign allows links
