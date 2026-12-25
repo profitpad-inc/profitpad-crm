@@ -6,6 +6,8 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+- Campaign previews and test emails respect your contact, company and field permissions and use a sample unsubscribe link.
+
 ## v0.3.58 (2026-12-25)
 
 - Home: the Get started card leaves out what you have already done (Claude or a calendar connected, email signature set)

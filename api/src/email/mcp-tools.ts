@@ -96,7 +96,7 @@ export function registerEmailTools(server: McpServer, p: Principal): void {
 
   server.registerTool('preview_email_campaign', {
     title: 'Preview email campaign',
-    description: 'The campaign\'s email as one contact gets it: subject and full HTML (with the footer and unsubscribe link). Draws it for contact_id, else the first contact in its lists.',
+    description: 'The campaign\'s subject and full HTML, with a sample unsubscribe link. Draws it for a contact you can read, using only fields you can see. Defaults to a readable contact from its lists.',
     inputSchema: z.object({
       campaign: campaignArg, contact_id: z.string().optional(),
       step_id: z.string().optional().describe('Which email (its id from email_campaign_status; default email 1)'),
@@ -105,7 +105,7 @@ export function registerEmailTools(server: McpServer, p: Principal): void {
     annotations: { readOnlyHint: true }
   }, async ({ campaign, contact_id, step_id, variant_id }) => run(async () => {
     await canReadCampaigns(p);
-    return previewCampaign(campaign, contact_id, step_id, variant_id);
+    return previewCampaign(p, campaign, contact_id, step_id, variant_id);
   }));
 
   server.registerTool('send_email_campaign_test', {

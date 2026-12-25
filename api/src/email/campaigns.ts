@@ -1,8 +1,9 @@
 import type pg from 'pg';
 import { pool, withTx, type Db } from '../db.js';
 import { ApiError, badRequest } from '../errors.js';
-import type { Principal } from '../auth.js';
-import { onWrite } from '../records.js';
+import { recordFilter, requireObjectPermission, type Principal } from '../auth.js';
+import { onWrite, visibleProperties } from '../records.js';
+import { getObject } from '../registry.js';
 import { securitySettings } from '../strict-mode.js';
 import { currentMembersSql, loadList, type ListRow } from '../lists/members.js';
 import { fromHeader, loadEmailSettings, marketingSender, missing, readySettings, replyDomain, replyToFor, type EmailSettings } from './settings.js';
@@ -75,7 +76,7 @@ function listsProblem(lists: ListRow[]): string | null {
 // SQL for the audience's contacts: in any of the lists, active, with an
 // email, not opted out, not unsubscribed from the campaign's subscription
 // type (when it has one), one per email address.
-async function audienceSql(lists: ListRow[], params: unknown[], topic: string | null = null): Promise<string> {
+async function audienceSql(lists: ListRow[], params: unknown[], topic: string | null = null, reader?: Principal): Promise<string> {
   const problem = listsProblem(lists);
   if (problem) throw badRequest(problem);
   const members: string[] = [];
@@ -85,12 +86,15 @@ async function audienceSql(lists: ListRow[], params: unknown[], topic: string | 
     params.push(topic);
     left = `and not (coalesce(t.email_unsubscribed_topics, '{}') @> array[$${params.length}]::text[])`;
   }
+  // Filter before deduplicating addresses, so an unreadable contact cannot
+  // crowd out a readable contact with the same address.
+  const access = reader ? `and ${recordFilter(reader, await getObject('contacts'), params)}` : '';
   // the primary address (the first of the contact's Email list)
   return `select distinct on (t.email -> 0 ->> 'value') t.pc_0010_id as contact_id, t.email -> 0 ->> 'value' as email
           from crm.pc_0010 t
           where t.record_status = 'active' and t.email -> 0 ->> 'value' is not null
             and t.email_opt_out is distinct from '{true}' ${left}
-            and t.pc_0010_id in (${members.join(' union ')})
+            and t.pc_0010_id in (${members.join(' union ')}) ${access}
           order by t.email -> 0 ->> 'value', t.created_at`;
 }
 
@@ -118,11 +122,15 @@ export async function sampleAudience(ids: string[], limit = 5, topic?: unknown):
 
 // The newest contacts in the audience (by when the contact was created), with
 // their names: the Preview tab's "Drawn for" picker and its default contact.
-export async function recentAudience(ids: string[], limit = 10, topic?: unknown): Promise<{ id: string; name: string | null; email: string }[]> {
+export async function recentAudience(p: Principal, ids: string[], limit = 10, topic?: unknown): Promise<{ id: string; name: string | null; email: string | null }[]> {
+  const contacts = await getObject('contacts');
+  requireObjectPermission(p, contacts, 'read');
+  const visible = new Set(visibleProperties(contacts, p).map((prop) => prop.api_name));
   const params: unknown[] = [];
-  const sql = await audienceSql(await loadLists(pool, ids), params, topicOf(topic));
+  const sql = await audienceSql(await loadLists(pool, ids), params, topicOf(topic), p);
   const { rows } = await pool.query(
-    `select a.contact_id as id, c.name, a.email from (${sql}) a join crm.pc_0010 c on c.pc_0010_id = a.contact_id
+    `select a.contact_id as id, ${visible.has('name') ? 'c.name' : 'null'} as name, ${visible.has('email') ? 'a.email' : 'null'} as email
+     from (${sql}) a join crm.pc_0010 c on c.pc_0010_id = a.contact_id
      order by c.created_at desc, a.contact_id limit ${Math.min(Math.max(limit, 1), 50)}`,
     params
   );

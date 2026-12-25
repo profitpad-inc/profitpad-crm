@@ -8,8 +8,8 @@ import { rateLimit } from './public.js';
 import { loadEmailSettings, marketingSender, saveEmailSettings, settingsOutWithLinks, webhookAuthOk } from '../email/settings.js';
 import { sendEmail } from '../email/send.js';
 import { handleEvent, handleInbound, optOut } from '../email/events.js';
-import { readUnsubscribeToken, unsubscribePageUrl, unsubscribeToken } from '../email/links.js';
-import { checkFooter, renderFooter, contactData, loadCampaign, renderCampaignEmail, transactionalLayout, campaignText } from '../email/render.js';
+import { readUnsubscribeToken } from '../email/links.js';
+import { checkFooter, renderFooter, previewContactData, loadCampaign, renderCampaignEmail, transactionalLayout, campaignText } from '../email/render.js';
 import { campaignLists, cancelCampaign, checkCampaign, countAudience, listIds, recentAudience, refreshCounts, sampleAudience, sendToMore, startCampaign } from '../email/campaigns.js';
 import { EMAIL_ACTOR } from '../email/send.js';
 import { campaignActivity, recipientTimeline } from '../email/activity.js';
@@ -53,8 +53,9 @@ const campaignId = (id: string) => {
 };
 
 // Draws one of the campaign's emails (step, variant: default email 1, variant
-// A) for one contact (given, else the newest in the audience).
-export async function previewCampaign(id: string, contactId: unknown, stepId?: unknown, variantId?: unknown) {
+// A) for one readable contact (given, else the newest in the audience).
+export async function previewCampaign(p: Principal, id: string, contactId: unknown, stepId?: unknown, variantId?: unknown) {
+  requireScope(p, 'read');
   const loaded = await loadCampaign(id);
   if (!loaded) throw notFound(`email campaign ${id} not found`);
   const steps = await loadSteps(pool, id);
@@ -68,24 +69,18 @@ export async function previewCampaign(id: string, contactId: unknown, stepId?: u
   let cid = typeof contactId === 'string' && ID.test(contactId) ? contactId : null;
   if (!cid) {
     try {
-      cid = (await recentAudience((await campaignLists(pool, id)).map((l) => l.id), 1, campaign.subscription_type))[0]?.id ?? null;
-    } catch {
-      cid = null;
+      cid = (await recentAudience(p, (await campaignLists(pool, id)).map((l) => l.id), 1, campaign.subscription_type))[0]?.id ?? null;
+    } catch (err) {
+      // Draft campaigns can have no lists or the wrong kind of list.
+      if (!(err instanceof ApiError) || err.status !== 400) throw err;
     }
   }
-  if (!cid) {
-    const { rows } = await pool.query(`select pc_0010_id as id from crm.pc_0010 where record_status = 'active' order by created_at desc limit 1`);
-    cid = rows[0]?.id ?? null;
-  }
-  if (!cid) throw badRequest('There are no contacts to draw the email for.');
-  const who = (await contactData([cid])).get(cid);
-  if (!who) throw notFound(`contact ${cid} not found`);
+  const who = await previewContactData(p, cid);
   const s = await loadEmailSettings();
-  const token = unsubscribeToken(cid, id);
-  const out = await renderCampaignEmail(campaign, template, who, s, token ? unsubscribePageUrl(token) : '#unsubscribe');
+  const out = await renderCampaignEmail(campaign, template, who, s, '#unsubscribe');
   const sender = marketingSender(s, campaign);
   // who it comes from, when a sender is set (tests are sent from it too)
-  return { contact_id: cid, to: who.email, from: sender.address ? sender : null, step_id: step.id, step: step.position, variant_id: variant.id, variant: variant.label, ...out };
+  return { contact_id: who.id, to: who.email, from: sender.address ? sender : null, step_id: step.id, step: step.position, variant_id: variant.id, variant: variant.label, ...out };
 }
 
 // A test of the campaign, drawn for one contact (previewCampaign), sent to CRM
@@ -108,7 +103,7 @@ export async function sendCampaignTest(p: Principal, id: string, contactId: unkn
     if (missing.length) throw badRequest(`These users are not active CRM users with an email address: ${missing.join(', ')}`, { property: 'user_ids' });
     to = [...new Set(rows.map((r) => (r.email as string).toLowerCase()))];
   }
-  const out = await previewCampaign(id, contactId, stepId, variantId);
+  const out = await previewCampaign(p, id, contactId, stepId, variantId);
   const sent: string[] = [];
   for (const addr of to) {
     await sendEmail({ to: addr, subject: `[Test] ${out.subject}`, html: out.html, text: campaignText(out.html), tag: 'campaign-test', from: out.from ?? undefined, replyable: true });
@@ -226,7 +221,7 @@ export async function emailRoutes(app: FastifyInstance) {
   app.post<{ Params: { id: string }; Body: { contact_id?: unknown; step_id?: unknown; variant_id?: unknown } }>('/v1/email/campaigns/:id/preview', async (req) => {
     requireScope(req.principal!, 'read');
     requireObjectPermission(req.principal!, await getObject('email_campaigns'), 'read');
-    return previewCampaign(campaignId(req.params.id), req.body?.contact_id, req.body?.step_id, req.body?.variant_id);
+    return previewCampaign(req.principal!, campaignId(req.params.id), req.body?.contact_id, req.body?.step_id, req.body?.variant_id);
   });
 
   // ---- a campaign's emails (steps) and A/B variants: email/steps.ts ----
@@ -282,9 +277,10 @@ export async function emailRoutes(app: FastifyInstance) {
     const campaign = await loadCampaign(id);
     if (!campaign) throw notFound(`email campaign ${id} not found`);
     try {
-      return { contacts: await recentAudience((await campaignLists(pool, id)).map((l) => l.id), 10, campaign.subscription_type) };
-    } catch {
+      return { contacts: await recentAudience(req.principal!, (await campaignLists(pool, id)).map((l) => l.id), 10, campaign.subscription_type) };
+    } catch (err) {
       // no lists yet, or a list that holds something other than contacts
+      if (!(err instanceof ApiError) || err.status !== 400) throw err;
       return { contacts: [] };
     }
   });
