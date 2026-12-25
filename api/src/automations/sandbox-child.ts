@@ -11,10 +11,15 @@ interface ReplyMessage { type: 'reply'; callId: number; ok: boolean; value?: unk
 
 const pending = new Map<number, (r: ReplyMessage) => void>();
 let nextCall = 1;
+// what one call, or one step's result, can hold (as JSON)
+const MAX_ARGS = 20_000_000;
 
 const send = (m: unknown) => process.send!(m);
 
 function call(runId: string, op: string, argsJson: string): Promise<string> {
+  if (argsJson.length > MAX_ARGS) {
+    return Promise.resolve(JSON.stringify({ error: { message: `${op}: more than ${MAX_ARGS / 1e6} MB at once`, status: 400 } }));
+  }
   const callId = nextCall++;
   return new Promise((resolve) => {
     pending.set(callId, (r) => resolve(JSON.stringify(r.ok ? { value: r.value ?? null } : { error: r.error })));

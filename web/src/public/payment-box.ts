@@ -27,6 +27,10 @@ export function paymentBox(p: PublicPayment | null, actions: PaymentActions): HT
     return el('div', { class: 'pp-note pp-paid', role: 'status' },
       `${what} received${p.paid_at ? ` on ${day(p.paid_at)}` : ''}. Thank you.`);
   }
+  if (p.status === 'review') {
+    return el('div', { class: 'pp-note wait', role: 'status' },
+      'We received a payment for this invoice. Please contact the sender to confirm the remaining balance before paying again.');
+  }
   if (p.status === 'pending') {
     const how = p.pending_method ? METHOD[p.pending_method] : null;
     return el('div', { class: 'pp-note wait', role: 'status' },

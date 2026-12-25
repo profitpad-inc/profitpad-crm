@@ -299,7 +299,9 @@ export function PropertySettings() {
                           )}
                           {p.record_status === 'archived' && (
                             <>
-                              <button onClick={() => { close(); run(() => api('POST', `${base}/${encodeURIComponent(p.api_name)}/unarchive`), `${p.label} restored`); }}>Unarchive</button>
+                              {(me.is_admin || p.type !== 'calculation') && (
+                                <button onClick={() => { close(); run(() => api('POST', `${base}/${encodeURIComponent(p.api_name)}/unarchive`), `${p.label} restored`); }}>Unarchive</button>
+                              )}
                               {/* wiping a property's data stays with Super Admins */}
                               {me.is_admin && <button className="danger" onClick={() => { close(); setDeleting(p); }}>Delete permanently</button>}
                             </>
@@ -438,6 +440,8 @@ function PropertyEditor({ object, property, siblings, onClose, onSaved }: {
   const [description, setDescription] = useState(property?.description ?? '');
   const [type, setType] = useState<PropType>((property?.type as PropType) ?? 'text');
   const [options, setOptions] = useState<Options>(property?.options ?? {});
+  // a formula runs as the database owner, so the API takes it from Super Admins only
+  const canCalc = me.is_admin;
   const [calcSql, setCalcSql] = useState(property?.calc_sql ?? '');
   // name is the one system property whose type can change: text or a text calculation
   const nameProp = !!property?.is_base && property.api_name === 'name';
@@ -807,8 +811,8 @@ function PropertyEditor({ object, property, siblings, onClose, onSaved }: {
           {property && !nameProp ? (
             <input value={typeLabel(property)} disabled />
           ) : (
-            <Select value={type} onChange={(v) => setType(v as PropType)}>
-              {(nameProp ? (['text', 'calculation'] as PropType[]) : NEW_TYPES).map((t) => <option key={t} value={t}>{TYPE_LABELS[t]}</option>)}
+            <Select value={type} onChange={(v) => setType(v as PropType)} disabled={!canCalc && property?.type === 'calculation'}>
+              {(nameProp ? (['text', 'calculation'] as PropType[]) : NEW_TYPES).filter((t) => canCalc || t !== 'calculation' || t === type).map((t) => <option key={t} value={t}>{TYPE_LABELS[t]}</option>)}
             </Select>
           )}
         </label>
@@ -872,20 +876,21 @@ function PropertyEditor({ object, property, siblings, onClose, onSaved }: {
 
         {(!locked || nameProp) && type === 'calculation' && (
           <>
+            {!canCalc && <p className="muted small">Only Super Admins can change or test a formula.</p>}
             {!nameProp && (
               <label className="field">
                 <span>Result type</span>
-                <Select value={calcType} onChange={(v) => setCalcType(v as typeof calcType)}>
+                <Select value={calcType} onChange={(v) => setCalcType(v as typeof calcType)} disabled={!canCalc}>
                   {(['number', 'text', 'date', 'datetime'] as const).map((t) => <option key={t} value={t}>{TYPE_LABELS[t]}</option>)}
                 </Select>
               </label>
             )}
             <label className="field">
               <span>SQL expression (the current record is <code>r</code>)</span>
-              <textarea className="mono" rows={6} value={calcSql} onChange={(e) => setCalcSql(e.target.value)} placeholder="coalesce(r.quantity, 0) * coalesce(r.unit_price, 0)" />
+              <textarea className="mono" rows={6} value={calcSql} disabled={!canCalc} onChange={(e) => setCalcSql(e.target.value)} placeholder="coalesce(r.quantity, 0) * coalesce(r.unit_price, 0)" />
             </label>
             {property?.calc_last_error && <div className="error">Last run failed: {property.calc_last_error}</div>}
-            <CalcTester object={object} sql={calcSql} outputType={calcType} />
+            {canCalc && <CalcTester object={object} sql={calcSql} outputType={calcType} />}
             {calcType === 'text' && !nameProp && (
               <>
                 <label className="field">

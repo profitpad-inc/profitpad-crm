@@ -9,7 +9,7 @@ import { ApiError, badRequest, fromPg } from './errors.js';
 import { authenticateOAuthToken, isSuperAdmin, requireObjectPermission, requireScope, type Principal } from './auth.js';
 import { getRegistry, type ObjectDef, type OptionDef } from './registry.js';
 import {
-  assertAccessible, assertUserAssociable, createRecord, drainCalcQueue, getRecord, objectForWrite, searchRecords, updateRecord, visibleProperties
+  assertAccessible, assertAssociationTargetReadable, assertUserAssociable, createRecordWithUserAssociations, drainCalcQueue, getRecord, objectForWrite, searchRecords, updateRecord, visibleProperties
 } from './records.js';
 import { OPERATORS } from './search.js';
 import { mcpResourceMetadataUrl, mcpResourceUrl, SCOPES } from './oauth.js';
@@ -372,9 +372,8 @@ export function buildServer(p: Principal, icons: { src: string; mimeType: string
     requireScope(p, 'write');
     const obj = await objectForWrite(object);
     if (obj.api_name === 'comments') throw badRequest('comments are added with add_comment, on the record they are about');
-    for (const a of associations ?? []) await assertUserAssociable(obj, a.object);
     return once(p, 'create_record', client_request_id, async () => {
-      const id = await withTx({ principal: p, source: 'mcp' }, (c) => createRecord(c, obj, p, properties, associations ?? []));
+      const id = await createRecordWithUserAssociations(obj, p, properties, associations, 'mcp');
       await drainCalcQueue();
       return { ...(await getRecord(pool, obj, p, id)), url: recordUrl(obj.api_name, id) };
     });
@@ -551,11 +550,11 @@ export function buildServer(p: Principal, icons: { src: string; mimeType: string
     requireScope(p, 'write');
     const obj = await objectForWrite(args.object);
     const to = await objectForWrite(args.to_object);
-    await assertUserAssociable(obj, to.api_name);
+    assertUserAssociable(obj, to);
     requireObjectPermission(p, obj, 'edit');
     await assertAccessible(pool, obj, p, [args.id], 'edit');
-    await assertAccessible(pool, to, p, [args.to_id]);
     const associationId = await withTx({ principal: p, source: 'mcp' }, async (c) => {
+      await assertAssociationTargetReadable(c, to, p, [args.to_id]);
       const { rows } = await c.query('select meta.associate($1, $2, $3, $4, $5) as id', [
         obj.object_type_id, args.id, to.object_type_id, args.to_id, args.label_id ?? null
       ]);

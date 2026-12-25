@@ -49,6 +49,7 @@ export default async function run({ record }) {
 - `api.get/post/patch/delete(path, body)`: the CRM API, with the run's token (see "Permissions"). Never over the internet.
 - `connection(name).post(data)`: for a `webhook_url` connection (see "Credentials"), posts JSON to the stored webhook URL, which the code never sees.
 - `connection(name).fetch(url, options)`: outside APIs, with the connection's credentials added server side. Plain `fetch` to hosts without a connection is allowed for public, keyless calls, with the existing `isBlockedAddress` check.
+- The `Host` header always comes from the URL: another one is refused, also as a connection's secret header, since Node would take the TLS server name from it.
 - `ai(prompt, { schema, model, tools: ['web_search'], maxTokens })`: the general AI action (see below).
 - `scheduleRun(at, payload)`: start another run of this automation later (for "remind me in 3 days" without a long-running run).
 - `notify(...)` and `sendEmail(...)`: see "Email".
@@ -86,6 +87,7 @@ There is one automation user and it has no power of its own. Each automation dec
 Scopes:
 
 - Objects: `<object>:read`, `<object>:create`, `<object>:update`, `<object>:delete`. An object scope covers **every record** of that object (the automation has no team or ownership to narrow it).
+- Record and criteria triggers need the scope `<object>:read` for their object, since what fires says which records matched. Checked when an automation is published or turned on, and when enrolling everything that meets the trigger by hand (which also needs access to all records and properties of the object); lists named in the filters must be readable by that person. Automations published before this check keep running as they are until the next publish.
 - Capabilities: `connection:<name>`, `mailbox:read:<address>`, `mailbox:send:<who>`, `notify_users`, `webhook_source:<key>`, `ai`. There is no scope for sending through Postmark (see "Email").
 
 Writes the automation user makes show it as the author in record history and the security log, with the automation's id and run id as the source.
@@ -100,7 +102,7 @@ Keeping scopes minimal: runs and dry runs record the scopes they actually used; 
 ### Who a run acts as **(decided)**
 
 - Started by an event, criteria, schedule, inbound webhook or email: the automation user, limited to the declared scopes.
-- Started by a person (a view, Run now, the MCP): that person, limited to the automation's scopes. Their permissions are intersected with the scopes object by object, so neither can do more than it could alone. A run never switches to the automation user partway through.
+- Started by a person (a view, Run now, the MCP): that person, limited to the automation's scopes. Their permissions are intersected with the scopes object by object, so neither can do more than it could alone. A run never switches to the automation user partway through. Writable view calls require the write scope and confirmation; read-only view calls require the read scope. Person-started runs retain the initiating credential's effective read and write scopes on resumption and in child or scheduled runs, and use the person's current roles. A run stops when its person can no longer sign in.
 
 ### How reads are enforced **(recommended)**
 
@@ -120,10 +122,10 @@ Writes go through the API's own routes in process (Fastify `app.inject` or the e
 
 ### The Automations permission and editing **(decided, with recommended details)**
 
-- `automations` is an object, so roles get view, edit and delete on it like any other object (`auth.role_object_permissions`).
+- `automations` is an object, so roles get view, edit and delete on it like any other object (`auth.role_object_permissions`), including own, team or all records and sharing rules: the automations API, the MCP, runs and their history, and Unenroll on a record page all follow it (`loadAccessibleAutomation`). Calls from views and runs already published do not.
 - **Editing a draft and testing it:** needs edit on automations. Test runs and dry runs started by a person act as that person (intersected with the scopes), so the person's record and field restrictions still apply. Testing as the automation user requires coverage of the draft scopes, even in a dry run.
 - **Publishing** (and turning on, and changing the scopes of a published automation): also needs the editor's access to **cover** every declared scope: for each object scope, the "all records" switch for that mode (`can_read_all`, `can_edit_all`, `can_delete_all`, `can_create`) and access to all active properties the scope grants. Every object scope includes some read access, so hidden properties prevent coverage of any scope on that object. Read-only properties also prevent coverage of create and update scopes; for each capability scope, the matching permission (for example `integrations` for connections and webhook sources). Someone without that coverage can still write a draft; a person who has it reviews and publishes.
-- **Execution history:** detail (full and partial tiers) is visible only to people whose access covers the scopes, since a run as the automation user may log data they cannot read. Others with view on automations see the summary tier only, without record ids.
+- **Execution history:** when a run acts as a person, only that person and Super Admins see its details (full and partial tiers) or can replay it, since its input can hold data outside the automation's scopes. For a run as the automation user, details show to people whose access covers three things: the scopes of the version that ran, reading the trigger's object (runs started by a record), and the scopes of the child versions that ran while it waited for their answer (saved on the run, `child_history_scopes`, so republishing a child changes nothing). Runs from before migration 0232 whose version calls other automations show a summary only, except to Super Admins. The summary has no record, trigger details, step names or step content: status, times and the kind of each step only.
 - Super Admins can do all of it.
 
 ## On record pages **(decided)**
@@ -147,6 +149,7 @@ Writes go through the API's own routes in process (Fastify `app.inject` or the e
 - AI-written code runs in a separate `automations` worker container, never in the API process: a crash, an endless loop or a memory spike there cannot slow the API, which also runs the calculation, webhook and email workers.
 - Each run gets its own V8 isolate (`isolated-vm`), with memory and CPU time limits and a wall-clock limit per step. `node:vm` is not a security boundary and is not used.
 - The worker container has no database credentials and no secrets. The isolate's only way out is the bridge (`query`, `api`, `connection`, `fetch`, `ai`, `delay`), whose calls go to the API over the internal Docker network with the run's token. The API runs the query, the write or the outside call.
+- Limits per run and attempt (`sandbox.ts`, `runtime.ts`): 2,000 calls (queries, API, fetch and so on), at most 16 at once, and 128 for all runs together; more wait their turn. Calls, steps and log lines together: 20,000. The saved results of a run's steps: 20 MB together. A finished run waits up to 30 seconds for calls it did not await before its outcome is written.
 - Database access stays read-only, exactly as for views **(decided)**.
 
 ## Credentials **(decided)**
@@ -182,7 +185,7 @@ The general AI action still to be built (HANDOFF "What's next", the defense pack
 - A durable queue in Postgres (`for update skip locked`, like the webhook outbox and the email worker).
 - Retries with backoff per step; idempotency keys on CRM writes (`client_request_id`), made from the run id and step name, so a retried step does not create twice.
 - Concurrency limits per automation and globally.
-- Loops: writes are tagged with `source = automation:<id>`; a chain of automations triggering each other stops at a set depth; runs per record per automation per minute are limited.
+- Loops: writes are tagged with `source = automation:<id>`; a chain of automations triggering each other stops at a set depth; runs per record per automation per minute are limited. The runs one run leads to through `runAutomation` and `scheduleRun` are at most 2,000 in 24 hours (`auth.admit_child_run`, migration 0233; it also sets `chain_depth`). A scheduled run keeps the depth of the run that scheduled it, so an automation can keep scheduling itself.
 - After N failures in a row an automation pauses and its owner gets a notification.
 - A global switch that stops all automations, and one per automation.
 - Replay a failed run (from the failed step, on the version it ran or on the current one).
@@ -206,6 +209,8 @@ Three tiers, with the lengths set in Settings > Automations:
 ### Export **(decided)**
 
 - Settings > Automations can export history to S3-compatible storage (AWS S3, Backblaze, MinIO), with the bucket's credentials on the Connections page.
+- A Super Admin approves the current bucket and key in Settings > Automations. Changing the destination or credentials, or replacing the connection, pauses uploads until it is approved again. Migration 0231 approved the destination of exports that were on. Leave the export on while it is paused so retention still waits for a successful upload.
+- API clients enabling export or selecting a different connection while export is on must send the reviewed S3 connection's `destination_revision` from `GET /v1/connections` as `export_destination_revision` in `PUT /v1/automation-settings`. To approve a paused export, send `export_destination_revision` alone.
 - A daily job writes each day's runs as gzipped JSON lines, by automation and tier, before they leave a tier. If the export fails, the cleanup waits: nothing is dropped without being exported when export is on.
 - A manual download for a date range.
 - Under strict mode: the bucket must have encryption on, and each export goes in the security log.

@@ -494,7 +494,7 @@ async function issueTokens(
   const access = `pcrm_at_${random()}`;
   const refresh = `pcrm_rt_${random()}`;
   // refresh tokens last as long as a browser session may (shorter for admins)
-  const refreshHours = (await userIsAdmin(userId)) ? SESSION_POLICY.admin.maxHours : SESSION_POLICY.user.maxHours;
+  const refreshHours = (await userIsAdmin(userId, client)) ? SESSION_POLICY.admin.maxHours : SESSION_POLICY.user.maxHours;
   const { rows } = await client.query("select nextval('auth.oauth_tokens_id_seq') as id");
   const refreshId = Number(rows[0].id);
   const family = familyId ?? refreshId;
@@ -511,8 +511,24 @@ async function issueTokens(
   };
 }
 
-const revokeFamily = (familyId: number) =>
-  pool.query('update auth.oauth_tokens set revoked_at = now() where family_id = $1 and revoked_at is null', [familyId]);
+// The first refresh row (id = family_id) survives rotation. Lock it before
+// changing the chain, then use a separate statement so READ COMMITTED sees
+// every descendant committed by the previous lock holder.
+async function lockFamily(db: import('pg').PoolClient, familyId: string) {
+  const { rowCount } = await db.query('select id from auth.oauth_tokens where id = $1 for update', [familyId]);
+  if (!rowCount) throw new OAuthError('invalid_grant', 'token family is missing');
+}
+
+async function revokeLockedFamily(db: import('pg').PoolClient, familyId: string) {
+  await db.query('update auth.oauth_tokens set revoked_at = now() where family_id = $1 and revoked_at is null', [familyId]);
+}
+
+async function revokeFamily(familyId: string) {
+  await withTx({ actor: 'public', source: 'oauth' }, async (db) => {
+    await lockFamily(db, familyId);
+    await revokeLockedFamily(db, familyId);
+  });
+}
 
 // The grant behind a code or token, if it may still be used: not revoked, the
 // app not blocked, the user still allowed to sign in.
@@ -525,72 +541,81 @@ const LIVE_GRANT = `
 async function exchangeCode(req: FastifyRequest, body: Record<string, unknown>): Promise<Issued> {
   const code = str(body.code) ?? '';
   const verifier = str(body.code_verifier) ?? '';
-  const { rows } = await pool.query(
-    'update auth.oauth_codes set used_at = now() where code_hash = $1 and used_at is null returning *, expires_at > now() as live',
-    [hashKey(code)]
-  );
-  if (rows.length === 0) {
-    // a code used twice: whoever used it first may be an attacker, so the
-    // tokens issued for it stop working (OAuth 2.1 4.1.3)
-    const { rows: used } = await pool.query('select family_id, grant_id from auth.oauth_codes where code_hash = $1', [hashKey(code)]);
-    if (used.length && used[0].family_id) {
-      await revokeFamily(Number(used[0].family_id));
-      await logEvent(req, 'oauth.token_reuse', { actor: 'public', target: { type: 'oauth_grant', id: used[0].grant_id }, details: { kind: 'code' } });
-    }
-    throw new OAuthError('invalid_grant', 'authorization code is invalid or was already used');
-  }
-  const c = rows[0];
-  if (!c.live) throw new OAuthError('invalid_grant', 'authorization code expired');
-  const { rows: grants } = await pool.query(LIVE_GRANT, [c.grant_id]);
-  if (grants.length === 0) throw new OAuthError('invalid_grant', 'the access was revoked or the user can no longer sign in');
-  const g = grants[0];
-  if (str(body.client_id) !== g.client_id) throw new OAuthError('invalid_grant', 'code was issued to another client');
-  if (str(body.redirect_uri) !== undefined && body.redirect_uri !== c.redirect_uri) throw new OAuthError('invalid_grant', 'redirect_uri does not match');
-  if (!/^[A-Za-z0-9._~-]{43,128}$/.test(verifier) || s256(verifier) !== c.code_challenge) throw new OAuthError('invalid_grant', 'code_verifier does not match');
-  if (body.resource !== undefined && canonicalResource(req, body.resource) !== c.resource) throw new OAuthError('invalid_target', 'resource does not match the authorization request');
-  return withTx({ actor: `user:${g.user_id}`, source: 'oauth' }, async (db) => {
+  const result = await withTx({ actor: 'public', source: 'oauth' }, async (db) => {
+    const { rows } = await db.query(
+      'update auth.oauth_codes set used_at = now() where code_hash = $1 and used_at is null returning *, expires_at > now() as live',
+      [hashKey(code)]
+    );
+    if (!rows.length) return null;
+    // Return validation errors so even a failed attempt consumes the code.
+    const c = rows[0];
+    if (!c.live) return new OAuthError('invalid_grant', 'authorization code expired');
+    const { rows: grants } = await db.query(LIVE_GRANT, [c.grant_id]);
+    if (grants.length === 0) return new OAuthError('invalid_grant', 'the access was revoked or the user can no longer sign in');
+    const g = grants[0];
+    if (str(body.client_id) !== g.client_id) return new OAuthError('invalid_grant', 'code was issued to another client');
+    if (str(body.redirect_uri) !== undefined && body.redirect_uri !== c.redirect_uri) return new OAuthError('invalid_grant', 'redirect_uri does not match');
+    if (!/^[A-Za-z0-9._~-]{43,128}$/.test(verifier) || s256(verifier) !== c.code_challenge) return new OAuthError('invalid_grant', 'code_verifier does not match');
+    if (body.resource !== undefined && canonicalResource(req, body.resource) !== c.resource) return new OAuthError('invalid_target', 'resource does not match the authorization request');
     const { issued, familyId } = await issueTokens(db, Number(g.id), g.user_id, null, c.scopes, c.resource);
     await db.query('update auth.oauth_codes set family_id = $2 where code_hash = $1', [hashKey(code), familyId]);
     return issued;
   });
+  if (result instanceof OAuthError) throw result;
+  if (result) return result;
+
+  // a code used twice: whoever used it first may be an attacker, so the
+  // tokens issued for it stop working (OAuth 2.1 4.1.3)
+  const { rows: used } = await pool.query('select family_id, grant_id from auth.oauth_codes where code_hash = $1', [hashKey(code)]);
+  if (used.length && used[0].family_id) {
+    await revokeFamily(used[0].family_id);
+    await logEvent(req, 'oauth.token_reuse', { actor: 'public', target: { type: 'oauth_grant', id: used[0].grant_id }, details: { kind: 'code' } });
+  }
+  throw new OAuthError('invalid_grant', 'authorization code is invalid or was already used');
 }
 
 async function refreshTokens(req: FastifyRequest, body: Record<string, unknown>): Promise<Issued> {
   const token = str(body.refresh_token) ?? '';
   const { rows } = await pool.query(
-    "select *, expires_at > now() as live from auth.oauth_tokens where token_hash = $1 and kind = 'refresh'",
+    "select id, family_id, grant_id, revoked_at from auth.oauth_tokens where token_hash = $1 and kind = 'refresh'",
     [hashKey(token)]
   );
   if (rows.length === 0) throw new OAuthError('invalid_grant', 'refresh token is invalid');
   const t = rows[0];
-  if (t.revoked_at) {
-    // a rotated refresh token came back: it was copied, so end the whole chain
-    if (t.replaced_by) {
-      await revokeFamily(Number(t.family_id));
-      await logEvent(req, 'oauth.token_reuse', { actor: 'public', target: { type: 'oauth_grant', id: t.grant_id }, details: { kind: 'refresh_token' } });
+  const result = await withTx({ actor: 'public', source: 'oauth' }, async (db) => {
+    await lockFamily(db, t.family_id);
+    const { rows: [current] } = await db.query('select *, expires_at > clock_timestamp() as live from auth.oauth_tokens where id = $1 for update', [t.id]);
+    if (!current) throw new OAuthError('invalid_grant', 'refresh token is invalid');
+    if (current.revoked_at) {
+      if (!current.replaced_by) throw new OAuthError('invalid_grant', 'refresh token was revoked');
+      // rotated while this request waited: the app refreshed twice at once. One
+      // wins, and the other is refused without signing the app out.
+      if (!t.revoked_at) throw new OAuthError('invalid_grant', 'refresh token was already used');
+      // a rotated refresh token came back: it was copied, so end the whole
+      // chain. Returned, not thrown, which would roll the revocation back.
+      await revokeLockedFamily(db, t.family_id);
+      return null;
     }
-    throw new OAuthError('invalid_grant', 'refresh token was revoked');
-  }
-  if (!t.live) throw new OAuthError('invalid_grant', 'refresh token expired');
-  const { rows: grants } = await pool.query(LIVE_GRANT, [t.grant_id]);
-  if (grants.length === 0) throw new OAuthError('invalid_grant', 'the access was revoked or the user can no longer sign in');
-  const g = grants[0];
-  if (str(body.client_id) !== g.client_id) throw new OAuthError('invalid_grant', 'refresh token was issued to another client');
-  let scopes: string[] = t.scopes;
-  if (str(body.scope)) {
-    const asked = str(body.scope)!.split(' ').filter(Boolean);
-    if (!asked.every((s) => scopes.includes(s))) throw new OAuthError('invalid_scope', 'a refresh cannot add scopes');
-    scopes = asked;
-  }
-  if (body.resource !== undefined && canonicalResource(req, body.resource) !== t.resource) throw new OAuthError('invalid_target', 'resource does not match the original grant');
-  return withTx({ actor: `user:${g.user_id}`, source: 'oauth' }, async (db) => {
-    // rotate: only one refresh request wins
-    const { rowCount } = await db.query('update auth.oauth_tokens set revoked_at = now() where id = $1 and revoked_at is null', [t.id]);
-    if (rowCount === 0) throw new OAuthError('invalid_grant', 'refresh token was already used');
-    const { issued, refreshId } = await issueTokens(db, Number(g.id), g.user_id, Number(t.family_id), scopes, t.resource);
+    if (!current.live) throw new OAuthError('invalid_grant', 'refresh token expired');
+    const { rows: grants } = await db.query(LIVE_GRANT, [t.grant_id]);
+    if (grants.length === 0) throw new OAuthError('invalid_grant', 'the access was revoked or the user can no longer sign in');
+    const g = grants[0];
+    if (str(body.client_id) !== g.client_id) throw new OAuthError('invalid_grant', 'refresh token was issued to another client');
+    let scopes: string[] = current.scopes;
+    if (str(body.scope)) {
+      const asked = str(body.scope)!.split(' ').filter(Boolean);
+      if (!asked.every((s) => scopes.includes(s))) throw new OAuthError('invalid_scope', 'a refresh cannot add scopes');
+      scopes = asked;
+    }
+    if (body.resource !== undefined && canonicalResource(req, body.resource) !== current.resource) throw new OAuthError('invalid_target', 'resource does not match the original grant');
+    await db.query('update auth.oauth_tokens set revoked_at = now() where id = $1', [t.id]);
+    const { issued, refreshId } = await issueTokens(db, Number(g.id), g.user_id, Number(t.family_id), scopes, current.resource);
     await db.query('update auth.oauth_tokens set replaced_by = $2 where id = $1', [t.id, refreshId]);
     return issued;
   });
+  if (result) return result;
+  await logEvent(req, 'oauth.token_reuse', { actor: 'public', target: { type: 'oauth_grant', id: t.grant_id }, details: { kind: 'refresh_token' } });
+  throw new OAuthError('invalid_grant', 'refresh token was revoked');
 }
 
 // ---------------------------------------------------------------------------
@@ -758,7 +783,7 @@ export async function oauthRoutes(app: FastifyInstance) {
     );
     const t = rows[0];
     if (t && (!req.body?.client_id || req.body.client_id === t.client_id)) {
-      if (t.kind === 'refresh') await revokeFamily(Number(t.family_id));
+      if (t.kind === 'refresh') await revokeFamily(t.family_id);
       else await pool.query('update auth.oauth_tokens set revoked_at = now() where id = $1 and revoked_at is null', [t.id]);
     }
     return reply.header('cache-control', 'no-store').send({});
@@ -796,6 +821,8 @@ export async function oauthRoutes(app: FastifyInstance) {
     if (rows[0].user_id !== p.userId) {
       requireScope(p, 'admin');
       requireRecentSignIn(p);
+    } else {
+      requireScope(p, 'write');
     }
     await withTx({ principal: p }, async (db) => {
       await db.query('update auth.oauth_grants set revoked_at = now(), revoked_by = $2 where id = $1', [req.params.id, p.actor]);

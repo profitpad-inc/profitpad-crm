@@ -26,6 +26,7 @@ const PG_STATUS: Record<string, [number, string]> = {
   '23505': [409, 'conflict'],
   '55006': [409, 'blocked_by_dependencies'],
   P0002: [404, 'not_found'],
+  PRA01: [403, 'reauth_required'],
   '42501': [403, 'forbidden'],
   '57014': [504, 'timeout']
 };

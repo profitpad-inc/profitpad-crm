@@ -453,6 +453,7 @@ export async function listMenus(p: Principal) {
 // bottom (the whole hotbar) is optional; left out, the hotbar stays as it is
 export async function saveDefaultMenu(p: Principal, body: MenuBody | undefined) {
   requireAdmin(p);
+  requireScope(p, 'schema');
   const { items, bottom, moreHidden, landing } = await validateMenuBody(body);
   const { rows } = await pool.query(
     `update ui.nav_menus set items = $1, bottom_items = coalesce($2, bottom_items),
@@ -468,6 +469,7 @@ export async function saveDefaultMenu(p: Principal, body: MenuBody | undefined) 
 
 export async function saveGroupMenu(p: Principal, rawId: string, body: MenuBody | undefined) {
   requireAdmin(p);
+  requireScope(p, 'schema');
   const id = groupId(rawId);
   const { items, bottom, moreHidden, landing } = await validateMenuBody(body);
   const { rows } = await pool.query(
@@ -483,6 +485,7 @@ export async function saveGroupMenu(p: Principal, rawId: string, body: MenuBody 
 // bottom (the whole hotbar) is optional; left out, a new menu copies the hotbar the user sees now and an existing one keeps its own
 export async function saveUserMenuAsAdmin(p: Principal, userId: string, body: MenuBody | undefined) {
   requireAdmin(p);
+  requireScope(p, 'schema');
   const { rows: users } = await pool.query("select 1 from crm.pc_0000 where pc_0000_id = $1 and record_status = 'active'", [userId]);
   if (users.length === 0) throw notFound('user not found');
   return saveUserMenu(userId, body, p.actor);
@@ -491,6 +494,7 @@ export async function saveUserMenuAsAdmin(p: Principal, userId: string, body: Me
 // back to the group's or the default menu
 export async function deleteUserMenu(p: Principal, userId: string): Promise<boolean> {
   requireAdmin(p);
+  requireScope(p, 'schema');
   const { rowCount } = await pool.query("delete from ui.nav_menus where scope = 'user' and user_id = $1", [userId]);
   return (rowCount ?? 0) > 0;
 }
@@ -778,6 +782,8 @@ export async function uiRoutes(app: FastifyInstance) {
       return value;
     }
     requireAdmin(p);
+    // as the MCP's update_theme: a read-only key or app of a Super Admin changes nothing
+    requireScope(p, 'schema');
     return saveSetting(p, req.params.key, req.body, req);
   });
 
@@ -795,6 +801,7 @@ export async function uiRoutes(app: FastifyInstance) {
   // the caller's own menu (Super Admins, and users whose group or the everyone setting allows it)
   app.put<{ Body: MenuBody }>('/v1/ui/nav/me', async (req) => {
     const p = req.principal!;
+    requireScope(p, 'write');
     const access = await navAccess(p);
     if (!p.userId || !access.canEdit) throw forbidden('you cannot change your own menu');
     return { ...(await saveUserMenu(p.userId, req.body, p.actor)), can_edit: true };
@@ -803,6 +810,7 @@ export async function uiRoutes(app: FastifyInstance) {
   // back to the group's or the default menu
   app.delete('/v1/ui/nav/me', async (req, reply) => {
     const p = req.principal!;
+    requireScope(p, 'write');
     if (!p.userId) throw forbidden('only users have their own menu');
     await pool.query("delete from ui.nav_menus where scope = 'user' and user_id = $1", [p.userId]);
     reply.code(204);
@@ -814,6 +822,7 @@ export async function uiRoutes(app: FastifyInstance) {
   app.put<{ Body: { everyone_can_customize?: unknown } }>('/v1/ui/nav/access', async (req) => {
     const p = req.principal!;
     requireAdmin(p);
+    requireScope(p, 'schema');
     if (typeof req.body?.everyone_can_customize !== 'boolean') throw badRequest('everyone_can_customize must be true or false');
     await pool.query(
       `insert into ui.settings (key, value, updated_by) values ('nav_access', $1, $2)
@@ -836,6 +845,7 @@ export async function uiRoutes(app: FastifyInstance) {
   app.post<{ Body: { name?: unknown; members_can_customize?: unknown; copy_from?: unknown } }>('/v1/ui/nav/groups', async (req, reply) => {
     const p = req.principal!;
     requireAdmin(p);
+    requireScope(p, 'schema');
     const name = validateGroupName(req.body?.name);
     const canCustomize = req.body?.members_can_customize === true;
     const source = await menuSource(req.body?.copy_from ?? 'default');
@@ -864,6 +874,7 @@ export async function uiRoutes(app: FastifyInstance) {
   app.patch<{ Params: { id: string }; Body: { name?: unknown; members_can_customize?: unknown } }>('/v1/ui/nav/groups/:id', async (req) => {
     const p = req.principal!;
     requireAdmin(p);
+    requireScope(p, 'schema');
     const name = req.body?.name === undefined ? null : validateGroupName(req.body.name);
     const can = req.body?.members_can_customize;
     if (can !== undefined && typeof can !== 'boolean') throw badRequest('members_can_customize must be true or false');
@@ -879,6 +890,7 @@ export async function uiRoutes(app: FastifyInstance) {
   // members go back to the default menu (or their own, if everyone may have one)
   app.delete<{ Params: { id: string } }>('/v1/ui/nav/groups/:id', async (req, reply) => {
     requireAdmin(req.principal!);
+    requireScope(req.principal!, 'schema');
     const { rowCount } = await pool.query('delete from ui.nav_groups where id = $1', [groupId(req.params.id)]);
     if (!rowCount) throw notFound('group not found');
     reply.code(204);
@@ -888,6 +900,7 @@ export async function uiRoutes(app: FastifyInstance) {
   app.put<{ Params: { id: string }; Body: { user_ids?: unknown } }>('/v1/ui/nav/groups/:id/members', async (req) => {
     const p = req.principal!;
     requireAdmin(p);
+    requireScope(p, 'schema');
     const id = groupId(req.params.id);
     const ids = req.body?.user_ids;
     if (!Array.isArray(ids) || ids.length > 1000 || !ids.every((u) => typeof u === 'string' && /^[0-9a-f]{10}$/.test(u))) {
@@ -931,7 +944,7 @@ export async function uiRoutes(app: FastifyInstance) {
 
   app.post<{ Body: { object: string; name: string; columns?: unknown; sorts?: unknown; filter_groups?: unknown; shared?: boolean } }>('/v1/ui/views', async (req, reply) => {
     const p = req.principal!;
-    requireScope(p, 'read');
+    requireScope(p, 'write');
     const b = req.body ?? ({} as never);
     const obj = await getObject(b.object);
     if (b.shared) requireAdmin(p);
@@ -950,6 +963,7 @@ export async function uiRoutes(app: FastifyInstance) {
 
   app.patch<{ Params: { id: string }; Body: { name?: string; columns?: unknown; sorts?: unknown; filter_groups?: unknown; position?: number } }>('/v1/ui/views/:id', async (req) => {
     const p = req.principal!;
+    requireScope(p, 'write');
     const view = await loadView(req.params.id);
     if (!canEditView(p, view)) throw forbidden('you cannot change this view');
     const obj = await getObject(view.object_type_id);
@@ -968,6 +982,7 @@ export async function uiRoutes(app: FastifyInstance) {
 
   app.delete<{ Params: { id: string } }>('/v1/ui/views/:id', async (req, reply) => {
     const p = req.principal!;
+    requireScope(p, 'write');
     const view = await loadView(req.params.id);
     if (!canEditView(p, view)) throw forbidden('you cannot delete this view');
     await pool.query('delete from ui.views where id = $1', [req.params.id]);

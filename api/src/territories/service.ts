@@ -20,13 +20,13 @@
 import type pg from 'pg';
 import { pool, type Db } from '../db.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
-import type { Principal } from '../auth.js';
+import { requireScope, type Principal } from '../auth.js';
 import { getObject, type ObjectDef } from '../registry.js';
 import { afterWrite, updateRecord } from '../records.js';
 import { DEFAULT_GROUPS, geocodeAddress, geocodeZip, loadSettings, type AddressGroup } from '../address.js';
 import { pointInGeometry, readGeometry } from './compile.js';
 import { pickMember } from '../rotations/pick.js';
-import { advance, loadRotation, logAssignment, ownerAndName, pickReason, RECORD_ID_RE } from '../rotations/service.js';
+import { advance, canReadOwnerName, loadRotation, logAssignment, ownershipRecord, pickReason, RECORD_ID_RE } from '../rotations/service.js';
 import { chooseRoute, countyKey, keepsOwner, normalizeZip, plainValue, resolveTrack, stateKey, type Reroute, type Route, type Track, type TrackRule } from './resolve.js';
 
 export type Source = 'form' | 'record' | 'api' | 'mcp' | 'ui' | 'backfill';
@@ -241,16 +241,15 @@ export async function withoutAutoRouting<T>(client: pg.PoolClient, fn: () => Pro
 }
 
 // City, state and county for a record whose own are empty, from what is known about its zip.
-async function addressFill(db: Db, map: TerritoryMap, obj: ObjectDef, row: Record<string, unknown>, zip: string | null): Promise<Record<string, unknown>> {
-  if (!map.fillAddress || !zip) return {};
-  const group = await addressGroupOf(map, obj);
-  if (!group) return {};
+async function addressFill(db: Db, group: AddressGroup | null, obj: ObjectDef, row: Record<string, unknown>, zip: string | null): Promise<Record<string, unknown>> {
+  if (!zip || !group) return {};
   const { rows } = await db.query('select city, state, county from auth.zip_reference where zip = $1', [zip]);
   const ref = rows[0];
   if (!ref) return {};
   const out: Record<string, unknown> = {};
   const fill = (prop: string | undefined, value: string | null) => {
-    if (!prop || !value || obj.byName.get(prop)?.type !== 'text') return;
+    const target = prop ? obj.byName.get(prop) : undefined;
+    if (!prop || !value || target?.type !== 'text' || target.record_status !== 'active') return;
     if (plainValue(row[prop]) === null) out[prop] = value;
   };
   fill(group.city, ref.city);
@@ -272,13 +271,24 @@ export async function routeRecord(
   opts: { track?: string | null; sourceId?: string | null; force?: boolean } = {}
 ): Promise<RouteResult> {
   if (!RECORD_ID_RE.test(recordId)) throw badRequest('record_id must be a record id', { field: 'record_id' });
+  // Forms use a fixed principal with contact read permission. The write
+  // listener routes a record already selected by the enclosing write.
+  const interactive = source !== 'form' && source !== 'record';
+  if (interactive) {
+    requireScope(principal, 'write');
+    requireScope(principal, 'read');
+  }
   const map = await loadMap(client, rawMapId);
   const obj = await getObject(map.objectTypeId);
-  const rec = await ownerAndName(client, obj, recordId);
-  const { rows } = await client.query(
-    `select to_jsonb(t) as row from crm.${obj.object_type_id} t where t.${obj.id_column} = $1 and t.record_status in ('active', 'archived')`, [recordId]);
-  if (!rec || !rows[0]) throw notFound(`This ${obj.label_singular.toLowerCase()} was not found. It may have been deleted.`);
-  const row = rows[0].row as Record<string, unknown>;
+  const byAddress = map.unit === 'county' || map.useAddress;
+  const group = byAddress || map.fillAddress ? await addressGroupOf(map, obj) : null;
+  const trackProperty = map.tracks.some((t) => t.key === opts.track) ? null : map.trackProperty;
+  const rec = await ownershipRecord(client, obj, recordId, source === 'record' ? null : principal, [
+    map.keyProperty, trackProperty,
+    ...(group && byAddress ? [group.street_1, group.city, group.province, group.postal_code, group.country] : []),
+    ...(group && map.fillAddress ? [group.city, group.province, group.county] : [])
+  ]);
+  const { row } = rec;
   const zipRaw = plainValue(row[map.keyProperty]);
   // by address: the street address's point, when Google places the address
   // itself and the map has shapes; anything else falls back to the zip
@@ -288,14 +298,12 @@ export async function routeRecord(
   let county: County | null = null;
   let countyNote: string | null = null;
   if (map.unit === 'county') {
-    const group = await addressGroupOf(map, obj);
     address = group ? addressLine(group, row) : null;
     const placed = await countyOf(client, address, normalizeZip(zipRaw));
     county = placed.county;
     countyNote = placed.note;
     if (placed.lat !== null && placed.lng !== null) point = { lat: placed.lat, lng: placed.lng };
   } else if (map.useAddress) {
-    const group = await addressGroupOf(map, obj);
     address = group ? addressLine(group, row) : null;
     const { rows: any } = address ? await client.query(
       'select 1 from auth.territory_shapes s join auth.territories t on t.id = s.territory_id where t.map_id = $1 limit 1', [map.id]) : { rows: [] };
@@ -309,7 +317,7 @@ export async function routeRecord(
       }
     }
   }
-  const found = await lookup(client, map, zipRaw, { track: opts.track, trackValue: map.trackProperty ? row[map.trackProperty] : null, point, county });
+  const found = await lookup(client, map, zipRaw, { track: opts.track, trackValue: trackProperty ? row[trackProperty] : null, point, county });
   if (map.unit === 'county') {
     if (county) countyNote = found.matched ? `In ${county.name}, ${county.state}.` : `${county.name}, ${county.state} is not in a territory.`;
   } else if (found.matchedBy === 'point') pointNote = 'Placed by its address, inside a drawn shape.';
@@ -324,7 +332,7 @@ export async function routeRecord(
     const id = await logRoute(client, map.id, { ...base, status, owner, reason, rotationId });
     return {
       id, status, zip: found.zip, matched: found.matched, territory_id: base.territoryId, territory: base.territoryName, track: found.track,
-      fallback: found.fallback, owner, owner_name: await userName(client, owner), booking_page_id: base.bookingPageId, reason
+      fallback: found.fallback, owner, owner_name: canReadOwnerName(principal) ? await userName(client, owner) : null, booking_page_id: base.bookingPageId, reason
     };
   };
 
@@ -332,7 +340,7 @@ export async function routeRecord(
   // it is used, the territory's (which win), and city and state
   const extras = {
     ...(found.fallback || !found.territory ? map.fallbackStamps : {}), ...(found.territory?.stamps ?? {}),
-    ...(await addressFill(client, map, obj, row, found.zip))
+    ...(await addressFill(client, map.fillAddress ? group : null, obj, row, found.zip))
   };
   const write = async (properties: Record<string, unknown>): Promise<string | null> => {
     if (!Object.keys(properties).length) return null;

@@ -48,6 +48,7 @@ ${HANDOFF_TEMPLATE}
 ## Who it acts as
 - Runs started by triggers act as the automation user ("Automations" in the users table), which has no power of its own: only the scopes the automation declares. An object scope covers every record of that object.
 - Runs started by a person (test_automation, run_automation, a view) act as that person, limited to the scopes. Nobody does more than they could alone.
+- Record and criteria triggers need the scope <object>:read for the trigger's object. Their filters, and the unenrollment filters, use properties of that object, lists, automations or email campaign activity, not associated records.
 - Publishing and turning on need access that covers every scope. Sending email as other people needs a Super Admin.
 
 ## Not available yet
@@ -96,7 +97,7 @@ export default async function run(ctx) {
   - A dry run shows the text and sends nothing. It does not check the opt-out, the number or the Twilio settings.
 - Surveys (CSAT and NPS forms): api.post('/v1/objects/forms/<form id or slug>/survey-link', {contact_id, about: {object, id}}) returns {url, buttons_html, due} for that contact: a personal link and one-click score buttons to put in a sendEmail html. about is the record the survey is about (the ticket for a CSAT after it closes): the answer is associated with it and its csat_score shows the result. due is false when the contact answered a survey of that type inside the form's re-survey window: skip the email then. To text a survey, put url in a sendText body, or write {{ survey.<form page address>.url }} in it, which is filled in with the contact's own link (buttons_html is for emails only). Answers are form_submissions with survey_type, score, score_group (promoter, passive, detractor, satisfied, neutral, dissatisfied) and comment, so following up on low scores is an automation with a record trigger on form_submissions (event created, filter score_group in detractor, dissatisfied) that creates a task for the contact owner.
 - runAutomation(key, input, {wait}): runs another (published) automation; wait (default true) returns its return value. Needs scope automation:<key>.
-- scheduleRun(at, payload): runs this automation again later with ctx.input = payload.
+- scheduleRun(at, payload): runs this automation again later with ctx.input = payload. It can schedule itself again each time; for a job at fixed times, a schedule trigger is simpler. The runs that one run leads to through scheduleRun and runAutomation are at most 2,000 in 24 hours.
 - sleep(ms): up to 30 seconds. log(...) and console.log go to the run's history.
 - return value: the run's output (shown in history; returned to views and run_automation).
 

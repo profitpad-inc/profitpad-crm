@@ -28,6 +28,28 @@ export function quoteAmountDue(total: number | null, depositType: string | null,
   return { amount: deposit, kind: 'deposit' };
 }
 
+// The invoice's own amount, else the sum of its lines.
+export function invoiceTotal(amount: string | number | null, lines: readonly (string | number | null)[]): number | null {
+  if (amount !== null) return Number(amount);
+  return lines.length ? lines.reduce<number>((total, line) => total + Number(line), 0) : null;
+}
+
+export const payableCurrency = (currency: string | null) => (currency ?? 'USD').toUpperCase();
+
+export interface PaymentTerms {
+  amountMinor: number | null;
+  currency: string | null;
+}
+
+// Whether a payment pays the whole invoice as it is now, in its currency.
+// Paying more than is due covers it; nothing due (no amount) is covered too.
+export function coversInvoice(total: number | null, currency: string | null, payment: PaymentTerms): boolean {
+  const due = invoiceAmountDue(total);
+  return payment.amountMinor !== null && Number.isSafeInteger(payment.amountMinor)
+    && payment.amountMinor >= (due ? toMinor(due.amount) : 0)
+    && payableCurrency(payment.currency) === payableCurrency(currency);
+}
+
 export function invoiceAmountDue(total: number | null): AmountDue | null {
   if (total === null || !Number.isFinite(total) || total < 0.5) return null;
   return { amount: round2(total), kind: 'full' };

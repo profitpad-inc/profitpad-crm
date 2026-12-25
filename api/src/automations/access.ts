@@ -1,7 +1,10 @@
-import { FULL_OBJECT_ACCESS, hasPermission, isSuperAdmin, propertyAccess, userPrincipal, type ObjectPermission, type Permissions, type Principal } from '../auth.js';
-import { activeProperties, getRegistry, type Registry } from '../registry.js';
-import { forbidden } from '../errors.js';
-import { parseScope, scopeText, sendsAsOthers, type Scope } from './model.js';
+import { FULL_OBJECT_ACCESS, hasPermission, isSignerBearerKey, isSuperAdmin, propertyAccess, recordFilter, requireScope, userPrincipal, type AccessMode, type ObjectPermission, type Permissions, type Principal } from '../auth.js';
+import { activeProperties, getProperty, getRegistry, type Registry } from '../registry.js';
+import { AUTOMATION_MEMBERSHIP, LIST_MEMBERSHIP, type Filter } from '../search.js';
+import { isCampaignActivity } from '../campaign-activity-filter.js';
+import { pool } from '../db.js';
+import { badRequest, forbidden } from '../errors.js';
+import { parseScope, scopeText, sendsAsOthers, type AutomationConfig, type Scope, type Trigger } from './model.js';
 import { automationUserId } from './user.js';
 
 // Who a run acts as, and who may change what (docs/automations.md,
@@ -93,13 +96,32 @@ export async function automationIdentity(automationName: string, rawScopes: stri
   };
 }
 
+// Nobody has approved a draft, so running one that uses stored connections
+// needs the permission that manages them.
+export function requireDraftConnectionAccess(person: Principal, scopes: Scope[]): void {
+  if (scopes.some((s) => s.kind === 'connection') && !hasPermission(person, 'integrations')) {
+    throw forbidden(person.oauth && person.permissions?.granted.has('integrations')
+      ? 'a draft that uses stored connections cannot be run from a connected app, except by a Super Admin: test it in the CRM'
+      : 'running a draft with stored connections needs the Integrations permission');
+  }
+}
+
+// The CRM scopes a person's credential brings into a run. Admin implies both,
+// but the run never gets admin itself.
+export type PersonRunScope = 'read' | 'write';
+
+export function personRunScopes(person: Principal): PersonRunScope[] {
+  return (['read', 'write'] as const).filter((scope) => person.scopes.has('admin') || person.scopes.has(scope));
+}
+
 // A person, limited by the automation's scopes. Their sharing rules and hidden
 // properties still apply; role permissions (Integrations and the like) do not
 // carry over.
-export async function personIdentity(person: Principal, rawScopes: string[]): Promise<RunIdentity> {
+export async function personIdentity(person: Principal, rawScopes: string[], draft: boolean): Promise<RunIdentity> {
   if (!person.userId) throw forbidden('only a signed-in person can run an automation as themselves');
-  const reg = await getRegistry();
   const scopes = rawScopes.map(parseScope);
+  if (draft) requireDraftConnectionAccess(person, scopes);
+  const reg = await getRegistry();
   const allowed = scopeObjects(reg, scopes);
   const own = person.permissions;
   const objects = new Map<string, ObjectPermission>();
@@ -116,7 +138,7 @@ export async function personIdentity(person: Principal, rawScopes: string[]): Pr
     principal: {
       keyId: null,
       name: person.name,
-      scopes: new Set(['read', 'write']),
+      scopes: new Set(personRunScopes(person)),
       userId: person.userId,
       actor: `user:${person.userId}`,
       permissions,
@@ -155,6 +177,75 @@ export async function requireEditAutomations(p: Principal, action: 'create' | 'e
   const obj = await automationsObject();
   const perm = p.permissions.objects.get(obj.object_type_id);
   if (!perm?.[action]) throw forbidden(`your role cannot ${action} automations`);
+}
+
+// Apply after the object permission check. Keep the same Own/All and sharing
+// rules as the ordinary automation record API.
+export async function automationRecordFilter(p: Principal, params: unknown[], alias: string, mode: AccessMode = 'read'): Promise<string> {
+  if (!p.permissions) return 'true';
+  return recordFilter(p, await automationsObject(), params, alias, mode);
+}
+
+// Which of these automations the caller has record access to (their role's
+// permission on automations is checked by the caller).
+export async function accessibleAutomations(p: Principal, ids: string[], mode: AccessMode = 'read'): Promise<Set<string>> {
+  if (!ids.length) return new Set();
+  const params: unknown[] = [ids];
+  const access = await automationRecordFilter(p, params, 'a', mode);
+  const { rows } = await pool.query(`select a.pc_0065_id as id from crm.pc_0065 a where a.pc_0065_id = any($1) and a.record_status <> 'deleted' and ${access}`, params);
+  return new Set(rows.map((r) => r.id));
+}
+
+type RecordTrigger = Extract<Trigger, { type: 'record' | 'criteria' }>;
+export const isRecordTrigger = (t: Trigger | undefined): t is RecordTrigger => t?.type === 'record' || t?.type === 'criteria';
+
+const triggerFilters = (config: AutomationConfig, t: RecordTrigger): Filter[] =>
+  [...(t.filter_groups ?? []), ...(config.enrollment?.unenroll_filter_groups ?? [])].flatMap((g) => g?.filters ?? []);
+
+// Why a record or criteria trigger may not be published, or null. Matching
+// reads every record of the object, and what fires says which records matched,
+// so the automation needs the object's read scope, whose approval covers all
+// its records and properties (missingCoverage).
+export function recordTriggerIssue(reg: Registry, config: AutomationConfig, t: RecordTrigger): string | null {
+  const obj = reg.byKey.get(t.object);
+  if (!obj) return `the trigger's object "${t.object}" no longer exists`;
+  const reads = config.scopes.map(parseScope).some((s) => s.kind === 'object' && s.action === 'read' && reg.byKey.get(s.object) === obj);
+  if (!reads) return `the trigger on "${obj.api_name}" needs the scope "${obj.api_name}:read"`;
+  // unenrollment filters and re-enrollment properties are shared by all
+  // triggers, so they may name a property of another trigger's object
+  const others = config.triggers.filter(isRecordTrigger).map((x) => reg.byKey.get(x.object)).filter((o) => o && o !== obj);
+  for (const f of triggerFilters(config, t)) {
+    if (f?.association !== undefined) return 'trigger and unenrollment filters cannot be on associated records';
+    if (f?.property === LIST_MEMBERSHIP || f?.property === AUTOMATION_MEMBERSHIP || isCampaignActivity(f?.property)) continue;
+    const prop = typeof f?.property === 'string' ? getProperty(obj, f.property) ?? others.map((o) => getProperty(o!, f.property)).find(Boolean) : undefined;
+    if (prop?.record_status !== 'active' || isSignerBearerKey(prop)) return `a trigger or unenrollment filter uses "${f?.property}", which is not a property of "${obj.api_name}" that can be read`;
+  }
+  // archived or unknown names here do nothing (engine.ts), so they are fine
+  for (const name of [...(t.type === 'record' ? t.properties ?? [] : []), ...(config.enrollment?.reenroll_properties ?? [])]) {
+    const prop = obj.byName.get(name);
+    if (prop && isSignerBearerKey(prop)) return `a trigger cannot watch "${name}"`;
+  }
+  return null;
+}
+
+// Checked when an automation is published or turned on, and when records that
+// meet a trigger are enrolled by hand. Never while it runs: automations
+// published before this check keep running until their next publish.
+export async function requireRecordTriggers(p: Principal, config: AutomationConfig, triggers: Trigger[] = config.triggers): Promise<void> {
+  const reg = await getRegistry();
+  for (const t of triggers) {
+    if (!isRecordTrigger(t)) continue;
+    requireScope(p, 'read');
+    const issue = recordTriggerIssue(reg, config, t);
+    if (issue) throw badRequest(issue);
+    // who is in a list is only for people who can read the list
+    for (const f of triggerFilters(config, t)) {
+      if (f.property !== LIST_MEMBERSHIP) continue;
+      const ids = f.values ?? (Array.isArray(f.value) ? f.value : []);
+      const { listFor } = await import('../lists/members.js');
+      for (const id of ids) await listFor(p, String(id));
+    }
+  }
 }
 
 // What a scope needs from whoever publishes it, or null when they have it.
@@ -213,6 +304,12 @@ export async function missingCoverage(p: Principal, scopes: Scope[], seen = new 
     }
   }
   return missing;
+}
+
+// For history: the scopes come from the versions that ran, children's
+// included, so one that names another automation is not looked up.
+export async function coversHistoricalScopes(p: Principal, scopes: Scope[]): Promise<boolean> {
+  return !scopes.some((s) => s.kind === 'automation') && (await missingCoverage(p, scopes)).length === 0;
 }
 
 export async function requireCoverage(p: Principal, scopes: Scope[], doing: string): Promise<void> {

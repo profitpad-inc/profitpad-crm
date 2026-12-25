@@ -4,12 +4,12 @@ import { noneHidden, type Principal } from '../auth.js';
 import { getRegistry, type ObjectDef } from '../registry.js';
 import { compileFilterGroups, type FilterGroup } from '../search.js';
 import { queueApiEmail } from '../notifications/emails.js';
-import { currentVersionId, loadAutomation, type AutomationRow } from './store.js';
+import { currentVersionId, loadAutomation, loadVersion, type AutomationRow } from './store.js';
 import { storedConfig, type AutomationConfig, type Trigger } from './model.js';
 import { executeRun, loadRun, type RunOutcome, type RunRow } from './runtime.js';
 import { sandboxBusy, sandboxCapacity } from './sandbox.js';
 import { nextRun } from './schedule.js';
-import { requireCoverage } from './access.js';
+import { personRunScopes, requireCoverage, requireDraftConnectionAccess, type PersonRunScope } from './access.js';
 import { parseScope } from './model.js';
 import type { RunIdentity } from './access.js';
 
@@ -97,6 +97,7 @@ export interface EnqueueInput {
   trigger: string;
   actsAs: string;
   startedBy?: string | null;
+  personScopes?: PersonRunScope[] | null;
   draft?: boolean;
   dryRun?: boolean;
   triggerDetail?: Record<string, unknown>;
@@ -104,7 +105,6 @@ export interface EnqueueInput {
   recordId?: string | null;
   input?: unknown;
   runAt?: Date;
-  chainDepth?: number;
   parentRunId?: string | null;
   enrollmentId?: string | null;
   versionId?: string;
@@ -118,14 +118,18 @@ export async function enqueueRun(i: EnqueueInput): Promise<string> {
   if (!versionId) versionId = await currentVersionId(await loadAutomation(i.automationId), !!i.draft);
   const { rows } = await db.query<{ id: string }>(
     `insert into auth.automation_runs (automation_id, version_id, draft, dry_run, trigger, trigger_detail, object_type_id, record_id, acts_as, started_by,
-       status, run_at, chain_depth, parent_run_id, enrollment_id, input, started_at, locked_until)
-     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-       case when $11 = 'running' then now() end, case when $11 = 'running' then now() + interval '20 minutes' end)
+       status, run_at, parent_run_id, enrollment_id, input, started_at, locked_until, person_scopes, child_history_scopes)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
+       case when $11 = 'running' then now() end, case when $11 = 'running' then now() + interval '20 minutes' end, $16, '{}')
      returning id::text as id`,
     [i.automationId, versionId, !!i.draft, !!i.dryRun, i.trigger, JSON.stringify(i.triggerDetail ?? {}), i.objectTypeId ?? null, i.recordId ?? null,
-      i.actsAs, i.startedBy ?? null, i.status ?? 'queued', i.runAt ?? new Date(), i.chainDepth ?? 0, i.parentRunId ?? null, i.enrollmentId ?? null,
-      i.input === undefined ? null : JSON.stringify(i.input)]
-  );
+      i.actsAs, i.startedBy ?? null, i.status ?? 'queued', i.runAt ?? new Date(), i.parentRunId ?? null, i.enrollmentId ?? null,
+      i.input === undefined ? null : JSON.stringify(i.input), i.personScopes ?? null]
+  ).catch((err: { code?: string; message: string }) => {
+    // the chain limits (auth.admit_child_run, migration 0233), which also sets chain_depth
+    if (err.code === 'PCA01') throw badRequest(err.message);
+    throw err;
+  });
   if ((i.status ?? 'queued') === 'queued') wake();
   return rows[0].id;
 }
@@ -196,11 +200,11 @@ async function maybePause(automationId: string, log?: Log) {
 
 // Runs a run now, in this request (views, the MCP, tests and child runs that
 // wait), and returns how it ended.
-export async function runNow(i: EnqueueInput, nested = false): Promise<{ run_id: string; status: string; output: unknown; error: string | null; until?: Date }> {
+export async function runNow(i: EnqueueInput, historyParents: readonly string[] = []): Promise<{ run_id: string; status: string; output: unknown; error: string | null; until?: Date }> {
   const id = await enqueueRun({ ...i, status: 'running' });
   const run = await loadRun(id);
   await noteRun(run);
-  const { outcome, exec } = await executeRun(run, { nested });
+  const { outcome, exec } = await executeRun(run, historyParents);
   await finish(run, outcome, exec);
   return {
     run_id: id,
@@ -213,18 +217,18 @@ export async function runNow(i: EnqueueInput, nested = false): Promise<{ run_id:
 
 // runAutomation(key) from inside a run: the other automation runs with its
 // own published version and scopes, as the same person or the automation user.
-export async function startChildRun(parent: RunRow, parentId: RunIdentity, key: string, input: unknown, wait: boolean) {
+export async function startChildRun(parent: RunRow, parentId: RunIdentity, key: string, input: unknown, wait: boolean, historyParents: readonly string[]) {
   const target = await loadAutomation(key);
   if (!target.published_config) throw badRequest(`automation "${key}" is not published`);
   const { max_chain_depth } = await settings();
   if (parent.chain_depth + 1 > max_chain_depth) throw badRequest(`automations calling automations stopped at depth ${max_chain_depth} (Settings > Automations)`);
   const base: EnqueueInput = {
     automationId: target.id, trigger: 'automation', actsAs: parentId.actsAs === 'automation' ? 'automation' : parentId.actsAs,
-    startedBy: parent.started_by, dryRun: parent.dry_run, triggerDetail: { from_automation: parent.automation_id, from_run: parent.id },
-    input, chainDepth: parent.chain_depth + 1, parentRunId: parent.id
+    personScopes: parent.person_scopes, startedBy: parent.started_by, dryRun: parent.dry_run, triggerDetail: { from_automation: parent.automation_id, from_run: parent.id },
+    input, parentRunId: parent.id
   };
   if (!wait) return { run_id: await enqueueRun(base), status: 'queued', output: null, error: null };
-  const r = await runNow(base, true);
+  const r = await runNow(base, [...historyParents, parent.id]);
   if (r.status === 'failed') throw new ApiError(502, `automation "${key}" failed: ${r.error}`, 'automation_failed', { run_id: r.run_id });
   return r;
 }
@@ -234,6 +238,13 @@ export async function runAsPerson(p: Principal, a: AutomationRow, opts: { trigge
   if (!p.userId) throw forbidden('a person must be signed in to run an automation');
   const config = opts.draft ? a.draft_config : a.published_config;
   if (!config) throw badRequest('this automation has not been published; run its draft with test_automation');
+  let versionId: string | undefined;
+  if (opts.draft) {
+    // Authorize the exact draft that will run, using the initiating credential.
+    versionId = await currentVersionId(a, true);
+    const version = await loadVersion(versionId);
+    requireDraftConnectionAccess(p, version.config.scopes.map(parseScope));
+  }
   let objectTypeId: string | null = null;
   if (opts.record) {
     const obj = (await getRegistry()).byKey.get(opts.record.object);
@@ -241,7 +252,7 @@ export async function runAsPerson(p: Principal, a: AutomationRow, opts: { trigge
     objectTypeId = obj.object_type_id;
   }
   return runNow({
-    automationId: a.id, trigger: opts.trigger, actsAs: p.userId, startedBy: p.actor, draft: !!opts.draft, dryRun: !!opts.dryRun,
+    automationId: a.id, versionId, trigger: opts.trigger, actsAs: p.userId, personScopes: personRunScopes(p), startedBy: p.actor, draft: !!opts.draft, dryRun: !!opts.dryRun,
     triggerDetail: opts.detail ?? {}, objectTypeId, recordId: opts.record?.id ?? null, input: opts.input ?? null
   });
 }
@@ -266,11 +277,14 @@ export async function runForTemplate(key: string, input: unknown, template: { id
 // A test that acts as the automation user (as a trigger would), with its
 // draft scopes: only for people whose access covers those scopes.
 export async function testAsAutomation(p: Principal, a: AutomationRow, opts: { dryRun: boolean; input?: unknown; record?: { object: string; id: string } | null }) {
-  await requireCoverage(p, a.draft_config.scopes.map(parseScope), 'test this automation as the automation user');
+  // Authorize the saved version that will run, even if the draft changes afterward.
+  const versionId = await currentVersionId(a, true);
+  const version = await loadVersion(versionId);
+  await requireCoverage(p, version.config.scopes.map(parseScope), 'test this automation as the automation user');
   let objectTypeId: string | null = null;
   if (opts.record) objectTypeId = (await getRegistry()).byKey.get(opts.record.object)?.object_type_id ?? null;
   return runNow({
-    automationId: a.id, trigger: 'test', actsAs: 'automation', startedBy: p.actor, draft: true, dryRun: opts.dryRun,
+    automationId: a.id, versionId, trigger: 'test', actsAs: 'automation', startedBy: p.actor, draft: true, dryRun: opts.dryRun,
     objectTypeId, recordId: opts.record?.id ?? null, input: opts.input ?? null
   });
 }
@@ -497,7 +511,7 @@ async function processOutbox(log: Log): Promise<number> {
           const runId = await enqueueRun({
             automationId: a.id, trigger: t.type, actsAs: 'automation', objectTypeId: obj.object_type_id, recordId,
             triggerDetail: { trigger_index: index, events: [...events], changed, changed_by: g[0].changed_by, ...(byAutomation ? { from_automation: byAutomation } : {}) },
-            chainDepth: depth, parentRunId: byRun, enrollmentId
+            parentRunId: byRun, enrollmentId
           });
           if (enrollmentId) await pool.query('update auth.automation_enrollments set run_id = $2 where id = $1', [enrollmentId, runId]);
         } catch (err) {

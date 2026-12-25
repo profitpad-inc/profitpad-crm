@@ -5,8 +5,8 @@ import { getRegistry, type ObjectDef } from '../registry.js';
 import { compileFilterGroups, type FilterGroup } from '../search.js';
 import { assertAccessible } from '../records.js';
 import { currentMembersSql, listFor, listedObject } from '../lists/members.js';
-import { requireEditAutomations } from './access.js';
-import { currentVersionId, loadAutomation } from './store.js';
+import { requireCoverage, requireRecordTriggers } from './access.js';
+import { currentVersionId, loadAccessibleAutomation, loadVersion } from './store.js';
 import { wake } from './engine.js';
 
 // Enrolling records by hand (Enroll records on an automation's page): each
@@ -87,12 +87,13 @@ function filterSql(obj: ObjectDef, groups: FilterGroup[] | undefined, params: un
 }
 
 export async function enrollRecords(p: Principal, key: string, input: EnrollInput): Promise<EnrollResult> {
-  await requireEditAutomations(p);
+  const a = await loadAccessibleAutomation(p, key, 'edit');
   const mode = readMode(input.mode);
-  const a = await loadAutomation(key);
-  const config = a.published_config;
-  if (!config) throw badRequest('publish this automation before enrolling records');
+  if (!a.published_config) throw badRequest('publish this automation before enrolling records');
   if (a.state !== 'on') throw badRequest('turn this automation on before enrolling records: enrolled records run only while it is on');
+  // the version checked here is the one the runs use
+  const versionId = await currentVersionId(a, false);
+  const { config } = await loadVersion(versionId);
   const index = pickTrigger(config.triggers, input.trigger);
   const trigger = config.triggers[index] as { type: 'record' | 'criteria'; object: string; filter_groups?: FilterGroup[] };
   const obj = (await getRegistry()).byKey.get(trigger.object);
@@ -103,6 +104,10 @@ export async function enrollRecords(p: Principal, key: string, input: EnrollInpu
   let source: string;
   let list: string | null = null;
   if (mode === 'criteria') {
+    // the counts say how many records meet the filters, whoever can read them;
+    // the other modes only reach records or lists the caller can read
+    await requireRecordTriggers(p, config, [config.triggers[index]]);
+    await requireCoverage(p, [{ kind: 'object', object: obj.api_name, action: 'read' }], 'enroll every record that meets the trigger');
     source = `select t.${quoteIdent(obj.id_column)} as id from crm.${quoteIdent(obj.object_type_id)} t
       where t.record_status = 'active' and ${filterSql(obj, trigger.filter_groups, params)}`;
   } else if (mode === 'records') {
@@ -146,7 +151,6 @@ export async function enrollRecords(p: Principal, key: string, input: EnrollInpu
 
   // enroll: an enrollment (matching: whether the record meets the trigger now,
   // watched values for re-enrollment) and a queued run for each record
-  const versionId = await currentVersionId(a, false);
   const watch = (config.enrollment?.reenroll_properties ?? []).filter((prop) => obj.byName.has(prop));
   const watchSql = watch.length ? `jsonb_build_object(${watch.map((prop) => `'${prop.replace(/'/g, "''")}', t.${quoteIdent(prop)}`).join(', ')})` : `'{}'::jsonb`;
   const detail = { trigger_index: index, enrolled_by: p.actor, how: mode, ...(list ? { list } : {}) };
@@ -168,8 +172,8 @@ export async function enrollRecords(p: Principal, key: string, input: EnrollInpu
            where auth.automation_enrollments.status <> 'active'
          returning id, record_id
        )
-       insert into auth.automation_runs (automation_id, version_id, draft, dry_run, trigger, trigger_detail, object_type_id, record_id, acts_as, started_by, status, run_at, enrollment_id)
-       select ${aP}, ${vP}, false, false, 'enroll', ${dP}::jsonb, ${oP}, e.record_id, 'automation', ${byP}, 'queued', now(), e.id from e
+       insert into auth.automation_runs (automation_id, version_id, draft, dry_run, trigger, trigger_detail, object_type_id, record_id, acts_as, started_by, status, run_at, enrollment_id, child_history_scopes)
+       select ${aP}, ${vP}, false, false, 'enroll', ${dP}::jsonb, ${oP}, e.record_id, 'automation', ${byP}, 'queued', now(), e.id, '{}' from e
        returning id::text as run, enrollment_id::text as enrollment`,
       q
     );

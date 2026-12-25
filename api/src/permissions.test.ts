@@ -2,9 +2,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import Fastify from 'fastify';
 import { combinePropertyAccess, hasPermission, optionChangeByEditor, recordFilter, type ObjectPermission, type Permissions, type Principal, type PropertyAccessLevel } from './auth.js';
-import { pool } from './db.js';
+import { pool, withTx } from './db.js';
 import { ApiError } from './errors.js';
+import { createRecordWithUserAssociations, onWrite } from './records.js';
 import { adminRoutes, normalizeObjectSwitches } from './routes/admin.js';
+import { createProperty, setPropertyArchived, testCalculation, updateProperty } from './routes/schema.js';
 import type { ObjectDef } from './registry.js';
 
 const NONE: ObjectPermission = { read: false, create: false, edit: false, delete: false, readAll: false, editAll: false, deleteAll: false };
@@ -30,6 +32,56 @@ const contacts = {
   object_type_id: 'pc_0010', id_column: 'pc_0010_id', api_name: 'contacts',
   byName: new Map([['owner', { type: 'dropdown' }]])
 } as unknown as ObjectDef;
+
+test('calculation SQL requires Super Admin access as well as the existing credential scope', async (t) => {
+  const manager = user(perms({ granted: new Set(['properties']) }));
+  const schemaKey: Principal = { ...superAdmin, keyId: 4, userId: null, scopes: new Set(['schema']) };
+  const formula = { calc_sql: '1', calc_output_type: 'number' };
+  const input = { api_name: 'score', label: 'Score', type: 'calculation', ...formula };
+  const trial = { record_id: '0000000001', ...formula };
+  const query = t.mock.method(pool, 'query', async () => { throw new Error('unexpected database query'); });
+  const denied = (err: unknown) => err instanceof ApiError && err.status === 403;
+  for (const p of [manager, schemaKey]) {
+    await assert.rejects(testCalculation(p, 'contacts', trial), denied);
+    await assert.rejects(createProperty(p, 'contacts', input), denied);
+    await assert.rejects(updateProperty(p, 'contacts', 'score', { calc_sql: formula.calc_sql }), denied);
+    await assert.rejects(updateProperty(p, 'contacts', 'score', { calc_output_type: 'text' }), denied);
+    await assert.rejects(updateProperty(p, 'contacts', 'name', { type: 'calculation', calc_sql: "'Name'" }), denied);
+  }
+  await assert.rejects(testCalculation({ ...superAdmin, scopes: new Set(['read']) }, 'contacts', trial), denied);
+  assert.equal(query.mock.callCount(), 0);
+});
+
+test('restoring an archived calculation needs Super Admin access; property metadata stays delegated', async (t) => {
+  const manager = user(perms({ granted: new Set(['properties']) }));
+  t.mock.method(pool, 'query', async (sql: string) => {
+    if (sql.includes('max(id)')) return { rows: [{ v: 'calculation-permissions-test' }] };
+    if (sql.includes('from meta.pc_0001 o where')) return { rows: [{
+      object_type_id: contacts.object_type_id, api_name: 'contacts', kind: 'custom',
+      activity_types: [], search_properties: []
+    }] };
+    if (sql.includes('from meta.pc_0002 order by')) return { rows: [{
+      object_type_id: contacts.object_type_id, pc_0002_id: '1', api_name: 'score',
+      type: 'calculation', record_status: 'archived', calc_sql: '1', calc_output_type: 'number'
+    }] };
+    return { rows: [] };
+  });
+  const writes: string[] = [];
+  const connect = t.mock.method(pool, 'connect', async () => ({
+    query: async (sql: string) => { if (sql.startsWith('select meta.')) writes.push(sql); },
+    release() {}
+  }));
+  await assert.rejects(setPropertyArchived(manager, 'contacts', 'score', false),
+    (err: unknown) => err instanceof ApiError && err.status === 403);
+  assert.equal(connect.mock.callCount(), 0);
+
+  await updateProperty(manager, 'contacts', 'score', { label: 'Updated score' });
+  await setPropertyArchived(superAdmin, 'contacts', 'score', false);
+  assert.deepEqual(writes, [
+    'select meta.update_property($1, $2, $3, $4, $5)',
+    'select meta.unarchive_property($1, $2)'
+  ]);
+});
 
 test('Super Admins have every permission; others only what a role gives', () => {
   assert.equal(hasPermission(superAdmin, 'roles'), true);
@@ -57,6 +109,26 @@ test('Super Admin API keys need the credential scope for role permissions', () =
     assert.equal(hasPermission(writeOnlyKey, permission, { write: false }), false);
     assert.equal(hasPermission(writeOnlyKey, permission), true);
     assert.equal(hasPermission(bootstrapKey, permission), true);
+  }
+});
+
+test('the database membership guard receives the caller’s role grant authority', async (t) => {
+  const query = t.mock.fn(async (_sql: string, _values?: unknown[]) => ({ rows: [] }));
+  t.mock.method(pool, 'connect', async () => ({ query, release() {} }));
+  const granted = perms({ granted: new Set(['users']) });
+  const stale = user(granted, { session: { id: '1', signedInAt: new Date(0) } });
+  for (const [principal, expected] of [
+    [user(perms()), ''],
+    [app(null), ''],
+    [stale, 'reauth'],
+    [user(granted), 'on'],
+    [superAdmin, 'on']
+  ] as const) {
+    await withTx({ principal }, async () => undefined);
+    const config = query.mock.calls.find(({ arguments: [sql] }) => sql.includes('crm.team_membership_grant'));
+    assert.ok(config);
+    assert.equal(config.arguments[1]?.[7], expected);
+    query.mock.resetCalls();
   }
 });
 
@@ -162,4 +234,57 @@ test('property access: role rows win over the default, most permissive role wins
   assert.deepEqual([...combinePropertyAccess(['r1', 'r2'], defaults, overrides)].sort(), [['p_view', 'read_only']]);
   // no roles: the defaults
   assert.deepEqual([...combinePropertyAccess([], defaults, overrides)].sort(), [['p_hidden', 'hidden'], ['p_view', 'read_only']]);
+});
+
+test('record creation checks every association before running creation hooks or writing', async (t) => {
+  const target = {
+    ...contacts, api_name: 'association_targets', label_plural: 'Targets', record_status: 'active',
+    associates_with: [], activity_types: []
+  };
+  const source = {
+    ...contacts, object_type_id: 'pc_0030', id_column: 'pc_0030_id',
+    api_name: 'association_test_source', system_associations: []
+  };
+  t.mock.method(pool, 'query', async (sql: string) => ({
+    rows: sql.includes('meta.schema_changes') ? [{ v: 'association-test' }]
+      : sql.includes('from meta.pc_0001 o') ? [target] : []
+  }));
+  let visible = 0;
+  const recordChecks = t.mock.fn(async (sql: string, params: unknown[]) => {
+    assert.match(sql, /t\.created_by = any/);
+    assert.deepEqual(params, [['first', 'second'], ['user:u1']]);
+    return { rows: [{ n: visible }] };
+  });
+  const writes = t.mock.fn(async (sql: string, _params: unknown[]) => ({
+    rows: [{ id: sql.startsWith('insert') ? 'created' : 'association' }]
+  }));
+  t.mock.method(pool, 'connect', async () => ({
+    release() {},
+    async query(sql: string, params: unknown[]) {
+      if (sql.includes('count(*)')) return recordChecks(sql, params);
+      if (sql.startsWith('insert') || sql.includes('meta.associate')) return writes(sql, params);
+      return { rows: [] };
+    }
+  }));
+
+  const hook = t.mock.fn(async () => ({}));
+  onWrite(source.api_name, hook);
+  const objects = new Map([[source.object_type_id, { ...NONE, create: true }]]);
+  const principal = user(perms({ objects }));
+  const associations = [{ object: target.api_name, id: 'first' }, { object: target.object_type_id, id: 'second', label_id: 'label' }];
+  const create = () => createRecordWithUserAssociations(source, principal, {}, associations);
+
+  await assert.rejects(create(), { status: 403 });
+  assert.equal(recordChecks.mock.callCount(), 0);
+  objects.set(target.object_type_id, { ...NONE, read: true });
+  visible = 1;
+  await assert.rejects(create(), { status: 404 });
+  assert.equal(hook.mock.callCount(), 0);
+  assert.equal(writes.mock.callCount(), 0);
+
+  visible = 2;
+  assert.equal(await create(), 'created');
+  assert.equal(hook.mock.callCount(), 1);
+  assert.equal(writes.mock.callCount(), 3);
+  assert.deepEqual(writes.mock.calls[2].arguments[1], [source.object_type_id, 'created', target.object_type_id, 'second', 'label']);
 });

@@ -83,10 +83,14 @@ export function vttToMarkdown(vtt: string): string {
 async function zoomMedia(job: Job): Promise<Found> {
   const z = await loadZoom();
   if (!zoomReady(z)) throw new Error('Zoom is not connected (Settings > Calendars)');
-  const { rows } = await pool.query<{ id: string | null }>('select external_meeting_id as id from crm.pc_0030 where pc_0030_id = $1', [job.call_id]);
-  const id = rows[0]?.id ?? zoomMeetingId(job.join_url);
+  // the meeting its booking made, else the one in the calendar event's link:
+  // never the call's own fields, which people can change
+  const { rows } = await pool.query<{ zoom_id: string; zoom_account_id: string | null }>(
+    'select zoom_id, zoom_account_id from auth.call_provider_bindings where call_id = $1 and zoom_id is not null', [job.call_id]
+  );
+  const id = rows[0]?.zoom_id ?? zoomMeetingId(job.join_url);
   if (!id) return { recordingUrl: null, transcript: null, more: false };
-  const rec = await zoomRecording(z, id);
+  const rec = await zoomRecording(z, { id, accountId: rows[0]?.zoom_account_id ?? null });
   if (!rec) return { recordingUrl: null, transcript: null, more: true };
   return { recordingUrl: rec.shareUrl, transcript: rec.transcriptVtt ? vttToMarkdown(rec.transcriptVtt) : null, more: rec.processing || !rec.transcriptVtt };
 }

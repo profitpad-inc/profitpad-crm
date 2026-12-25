@@ -2,6 +2,8 @@
 // (.xls, .xlsx). The first row of every sheet holds the column headings.
 // Excel is read with SheetJS, loaded only when a workbook is picked.
 
+import { unescapeFormula } from './csv-text';
+
 // A date cell from a workbook, kept as its parts so no time zone shifts it.
 export interface SheetDate { kind: 'date'; y: number; m: number; d: number; h: number; mi: number; s: number; hasTime: boolean }
 export type Cell = string | number | boolean | SheetDate;
@@ -73,8 +75,13 @@ export function toSheet(name: string, grid: Cell[][]): Sheet {
   return { name, headers, rows };
 }
 
+// Pasted or CSV text, with the apostrophes our CSV exports add taken off.
+function textSheet(name: string, text: string, sep: string): Sheet {
+  return toSheet(name, parseDelimited(text, sep).map((r) => r.map(unescapeFormula)));
+}
+
 export function parseText(text: string, name = 'Pasted rows'): Sheet {
-  return toSheet(name, parseDelimited(text, sniffSeparator(text)));
+  return textSheet(name, text, sniffSeparator(text));
 }
 
 export async function parseFile(file: File): Promise<Sheet[]> {
@@ -83,7 +90,7 @@ export async function parseFile(file: File): Promise<Sheet[]> {
   if (ext === 'csv' || ext === 'tsv' || ext === 'txt') {
     const text = await file.text();
     const sep = ext === 'tsv' ? '\t' : ext === 'csv' ? (firstLine(text).includes('\t') && !firstLine(text).includes(',') ? '\t' : ',') : sniffSeparator(text);
-    return [toSheet(file.name, parseDelimited(text, sep))];
+    return [textSheet(file.name, text, sep)];
   }
   throw new Error('Pick a .csv, .tsv, .xls or .xlsx file.');
 }

@@ -1,12 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Script } from 'node:vm';
+import { createHash, createHmac } from 'node:crypto';
+import Fastify from 'fastify';
 
 // addresses are read when the module loads
 process.env.UI_URL = 'https://crm.example.com';
 process.env.PAGES_URL = 'https://pages.example.com';
 process.env.PUBLIC_API_URL = 'https://api.example.com';
 process.env.CORS_ORIGINS = 'https://app.example.com';
+process.env.MASTER_ENCRYPTION_KEY = Buffer.alloc(32, 1).toString('base64');
 const lp = await import('./landing-pages.js');
 
 const row = (over: Partial<import('./landing-pages.js').LandingPageRow> = {}) => ({
@@ -55,18 +58,81 @@ test('preparePageHtml: helper script goes first in <head>, or at the top', () =>
   assert.match(lp.preparePageHtml('<header>x</header>'), /^<script data-pcrm-page>/);
 });
 
-test('draft links: signed for the page, refused when changed or for another page', () => {
+test('draft links: signed for the page, refused when changed or for another page', async () => {
   const page = row();
   const url = new URL(lp.draftHtmlUrl(page));
   assert.equal(url.origin, 'https://pages.example.com');
   assert.equal(url.pathname, '/v1/public/pages/acme-demo/html');
   const token = url.searchParams.get('draft')!;
-  assert.equal(lp.draftTokenOk(page, token), true);
-  assert.equal(lp.draftTokenOk(row({ id: '00000000bb' }), token), false);
+  assert.equal(await lp.draftTokenOk(page, token), true);
+  assert.equal(await lp.draftTokenOk(row({ id: '00000000bb' }), token), false);
   const [exp, sig] = token.split('.');
-  assert.equal(lp.draftTokenOk(page, `${Number(exp) + 60}.${sig}`), false);
-  assert.equal(lp.draftTokenOk(page, `${Math.floor(Date.now() / 1000) - 10}.${sig}`), false);
-  assert.equal(lp.draftTokenOk(page, 'garbage'), false);
+  assert.equal(await lp.draftTokenOk(page, `${Number(exp) + 60}.${sig}`), false);
+  assert.equal(await lp.draftTokenOk(page, `${Math.floor(Date.now() / 1000) - 10}.${sig}`), false);
+  assert.equal(await lp.draftTokenOk(page, 'garbage'), false);
+  const { deriveKey } = await import('./secret-box.js');
+  const legacy = createHmac('sha256', deriveKey('landing-page-draft')!).update(`${page.id}:${exp}`).digest('base64url');
+  assert.equal(await lp.draftTokenOk(page, `${exp}.${legacy}`), false);
+});
+
+test('shared preview HTML requires its original link to remain active', async (t) => {
+  const { pool } = await import('./db.js');
+  const { landingPageRoutes } = await import('./routes/landing-pages.js');
+  const page = row();
+  const started = Date.now();
+  const clock = t.mock.method(Date, 'now', () => started);
+  const link = { id: '9007199254740993', page_id: page.id, expires_at: new Date(started + 120_000) };
+  const shareToken = 'example-test-preview-token-value';
+  const tokenHash = createHash('sha256').update(shareToken).digest('hex');
+  let revoked = false;
+  let dbNow = started;
+  t.mock.method(pool, 'query', async (sql: string, args: string[]) => {
+    if (sql.includes('crm.pc_0059')) return { rows: args[0] === page.id || args[0] === page.slug ? [page] : [] };
+    assert.match(sql, /revoked_at is null and expires_at > now\(\)/);
+    const active = !revoked && link.expires_at.getTime() > dbNow;
+    if (sql.startsWith('update')) {
+      assert.deepEqual(args, [tokenHash]);
+      return { rows: active ? [link] : [] };
+    }
+    assert.match(sql, /where id = \$1 and page_id = \$2/);
+    return { rows: active && args[0] === link.id && args[1] === page.id ? [{}] : [] };
+  });
+  const app = Fastify();
+  t.after(() => app.close());
+  await app.register(landingPageRoutes);
+  const path = `/v1/public/pages/${page.slug}`;
+  const exchange = () => app.inject(`${path}/preview?token=${shareToken}`);
+  const response = await exchange();
+  assert.equal(response.statusCode, 200);
+  const url = new URL(response.json().html_url);
+  const draft = url.searchParams.get('draft')!;
+  const [exp, sig] = draft.split('.');
+  assert.ok(Number(exp) * 1000 <= link.expires_at.getTime());
+  const fetchDraft = (token = draft) => app.inject(`${path}/html?draft=${token}`);
+
+  const allowed = await fetchDraft();
+  assert.equal(allowed.statusCode, 200);
+  assert.equal(allowed.headers['cache-control'], 'private, no-store');
+  assert.match(allowed.body, /<p>draft<\/p>/);
+  assert.equal((await fetchDraft(`${exp}.${sig}`)).statusCode, 404);
+
+  revoked = true;
+  page.draft_html = '<p>later edit</p>';
+  assert.equal((await exchange()).statusCode, 404);
+  const denied = await fetchDraft();
+  assert.equal(denied.statusCode, 404);
+  assert.equal(denied.headers['cache-control'], 'private, no-store');
+  assert.doesNotMatch(denied.body, /later edit/);
+  const adminDraft = new URL(lp.draftHtmlUrl(page)).searchParams.get('draft')!;
+  assert.match((await fetchDraft(adminDraft)).body, /later edit/);
+  assert.match((await app.inject(`${path}/html`)).body, /<p>live<\/p>/);
+
+  revoked = false;
+  dbNow = link.expires_at.getTime();
+  assert.equal((await fetchDraft()).statusCode, 404); // parent expired on the DB clock
+  dbNow = started;
+  clock.mock.mockImplementation(() => link.expires_at.getTime());
+  assert.equal((await fetchDraft()).statusCode, 404); // delegated token expired on the API clock
 });
 
 test('pageTitle: the <title>, else the name', () => {
@@ -201,7 +267,7 @@ test('links, mailto: and tel: included, open in the whole window, not the sandbo
   assert.equal(click('mailto:a@b.com', '_blank'), '_blank');
 });
 
-test('form preview value: good for its page for an hour, not for another page, not as a draft link', () => {
+test('form preview value: good for its page for an hour, not for another page, not as a draft link', async () => {
   const page = row();
   const token = lp.formPreviewToken(page);
   assert.equal(lp.formPreviewTokenOk(page, token), true);
@@ -210,9 +276,9 @@ test('form preview value: good for its page for an hour, not for another page, n
   assert.equal(lp.formPreviewTokenOk(page, `1.${token.split('.')[1]}`), false);
   assert.equal(lp.formPreviewTokenOk(page, ''), false);
   // the two signed values do not stand in for each other
-  assert.equal(lp.draftTokenOk(page, token), false);
+  assert.equal(await lp.draftTokenOk(page, token), false);
   const draftToken = new URL(lp.draftHtmlUrl(page)).searchParams.get('draft')!;
-  assert.equal(lp.draftTokenOk(page, draftToken), true);
+  assert.equal(await lp.draftTokenOk(page, draftToken), true);
   assert.equal(lp.formPreviewTokenOk(page, draftToken), false);
   // the draft's page info carries it; the published page's does not
   assert.equal(lp.formPreviewTokenOk(page, lp.draftPageOut(page).form_preview), true);

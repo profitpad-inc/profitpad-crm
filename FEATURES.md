@@ -9,8 +9,8 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Each custom object chooses which activities its records show: calls, emails, text messages and form submissions are switches, off to begin with; notes and tasks are always on
 - Typed properties (text, numbers, dates, dropdowns, phone, address, files, multi-value and more), each a real database column
 - Shared option lists that several dropdowns can use
-- Calculated properties, recalculated live and in a nightly full run at a time the admin picks
-- Associations between any records, with association labels
+- Calculated properties, recalculated live and in a nightly full run at a time the admin picks; only Super Admins write, change or test formulas
+- Associations between any records you can read, with association labels
 - Line items on quotes, invoices and deals
 - Multi-currency: any currency as the base, exchange rates kept up to date
 - Phone numbers checked and formatted with Google's libphonenumber
@@ -19,7 +19,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Merge duplicate records, side by side
 - Archived records, clone, bulk edit and bulk delete (in the background for large sets)
 - Import from CSV or Excel, with import history
-- Export to CSV or Excel, with export history
+- Export to CSV or Excel (up to 10,000 records and 100 MB), with export history; text a spreadsheet would run as a formula is made safe in CSV
 - Static and dynamic lists (filters on fields you can read, refreshed on a schedule)
 - Owner rotations (round robin assignment with a log and report)
 - Territories: route records by zip code to a person or an owner rotation, per kind of lead (tracks), with a fallback, values stamped on the record, a test box, unmatched zips and a log of every routing
@@ -60,6 +60,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Customizable navigation: default menu, menus per group, personal menus, menu groups, More menu, mobile hotbar
 - Object and property settings, icons, aliases
 - Packages that add a whole industry setup at once (Defense, Healthcare)
+- Defense Travel ops: trips with a budget and expenses, approved by the trip's approver or a Super Admin
 
 ## Automations
 
@@ -68,7 +69,10 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Saved connections to outside services, called from automation code
 - Webhook URL connections for Slack, Teams, Discord, Zapier and Make: paste the webhook address once in Settings > Connections, and automations post to it without ever seeing it
 - General AI action (Anthropic, OpenAI or Gemini, with the tenant's own key)
-- Sandboxed runs, execution history, replay for runs whose details you can view, versions and restore, flowchart of each automation
+- Sandboxed runs with limits on size and on how many others a run can start, execution history (details of a run as a person only for that person and Super Admins, otherwise by access to what the automation and those it called can read), replay for runs whose details you can view, versions and restore, flowchart of each automation
+- Automations, runs and history follow the role's record access; runs started by a person keep the read and write scopes of the key or app that started them
+- Automations that start from records need read access to that object to be published
+- Daily history export to S3, to a bucket and key a Super Admin approved
 - Field permissions limit who may test as the automation user, publish, turn on automations, or view protected run details
 - Only Super Admins can live test a draft that sends email as another user
 - Automations shown on the record pages they act on
@@ -140,7 +144,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 
 - Meetings booker: public booking pages with several meeting lengths, buffers, notice and daily limits, before and after questions
 - Google Calendar and Microsoft 365 calendar connections, with Meet, Teams and Zoom links
-- Cancel and reschedule links for booked meetings
+- Cancel and reschedule links for booked meetings, which keep working when the host connects their calendar again
 - Reminders to the visitor: up to three emails from the host's mailbox and up to three texts before the meeting. Text reminders need a form that requires the phone number and agreeing to texts
 - Booking pages embeddable on other websites
 - Meetings with contacts logged automatically from everyone's calendar
@@ -154,7 +158,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Document templates (Liquid HTML) for quotes, with PDFs, barcodes and QR codes
 - Invoices with a customer link
 - Native Stripe integration (Stripe Connect): cards, bank debits, deposits or full payment
-- Interac e-Transfer payments confirmed by staff
+- Interac e-Transfer payments confirmed by staff, who are told when a payment does not cover the invoice
 - Paid quotes create their invoice automatically
 
 ## Marketing and website
@@ -193,8 +197,8 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 ## Security and compliance
 
 - Google and Microsoft sign-in
-- Roles, teams, permissions and sharing rules
-- API keys and OAuth for connected apps
+- Roles, teams, permissions and sharing rules; changing how someone signs in or who is in a team needs the right permission and a recent sign-in, and Super Admins are changed only by Super Admins
+- API keys and OAuth for connected apps; disconnecting your own app with an API key needs write or admin access
 - Admin approval before any integration sends data out
 - Security log
 - Strict mode for sensitive data: vendor agreements, allowed hosts, access log, PHI fields hidden until revealed, break-glass emergency access

@@ -1,4 +1,6 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { FastifyInstance } from 'fastify';
+import { requireScope, USER_CAN_SIGN_IN } from '../auth.js';
 import { pool } from '../db.js';
 import { ApiError, badRequest, forbidden } from '../errors.js';
 import { getRegistry } from '../registry.js';
@@ -8,9 +10,9 @@ import { fetchPublic, publicHttpsUrl } from '../safe-fetch.js';
 import { sendText } from '../sms/send.js';
 import { readText, textOnce, TEXT_SCOPES } from './text.js';
 import { compileAutomation } from './compile.js';
-import { automationIdentity, personById, personIdentity, type RunIdentity } from './access.js';
+import { automationIdentity, personById, personIdentity, type PersonRunScope, type RunIdentity } from './access.js';
 import { loadAutomation, loadVersion, type AutomationRow, type VersionParts } from './store.js';
-import { scopeText, type Scope } from './model.js';
+import { parseScope, scopeText, type Scope } from './model.js';
 import { runInSandbox } from './sandbox.js';
 import { AUTOMATION_HEADER, issueRunToken, revokeRunToken } from './tokens.js';
 import { hostAllowed, scrubWebhookUrl, useConnection, webhookTarget, withCredentials } from './connections.js';
@@ -42,11 +44,13 @@ export interface RunRow {
   object_type_id: string | null;
   record_id: string | null;
   acts_as: string;
+  person_scopes: PersonRunScope[] | null;
   started_by: string | null;
   status: string;
   attempt: number;
   chain_depth: number;
   parent_run_id: string | null;
+  child_history_scopes: string[] | null;
   enrollment_id: string | null;
   input: unknown;
   state: RunState;
@@ -69,6 +73,7 @@ const MAX_DETAIL = 256_000;
 const MAX_OUTPUT = 1_000_000;
 const MAX_LOGS = 300;
 const MAX_CALLS = 2000;
+const MAX_STATE = 20_000_000;
 
 // Not for automations: their own management, sign-in, public pages.
 const BLOCKED_PATHS = [/^\/v1\/automations\b/, /^\/v1\/automation-/, /^\/v1\/auth\//, /^\/v1\/public\//, /^\/v1\/api-keys\b/, /^\/v1\/roles\b/, /^\/v1\/connections\b/, /^\/v1\/inbound-webhooks\b/];
@@ -88,7 +93,7 @@ function capped(v: unknown): unknown {
 export async function loadRun(id: string): Promise<RunRow> {
   const { rows } = await pool.query(
     `select id::text as id, automation_id, version_id::text as version_id, draft, dry_run, trigger, trigger_detail, object_type_id, record_id,
-       acts_as, started_by, status, attempt, chain_depth, parent_run_id::text as parent_run_id, enrollment_id::text as enrollment_id, input, state, created_at
+       acts_as, person_scopes, child_history_scopes, started_by, status, attempt, chain_depth, parent_run_id::text as parent_run_id, enrollment_id::text as enrollment_id, input, state, created_at
      from auth.automation_runs where id = $1`,
     [id]
   );
@@ -106,6 +111,10 @@ class Exec {
   touched = new Map<string, { object: string; id: string; action: string }>();
   scopesUsed = new Set<string>();
   calls = 0;
+  // size of the saved state as JSON (null until measured), and the last save:
+  // one at a time, so steps side by side keep each other's results
+  stateSize: number | null = null;
+  saving: Promise<unknown> = Promise.resolve();
   aiTokens = 0;
   aiCost = 0;
   // a call failed in a way worth retrying later (a 5xx, 429 or timeout)
@@ -126,7 +135,7 @@ class Exec {
     public version: VersionParts,
     public id: RunIdentity,
     public state: RunState,
-    public nested: boolean
+    public historyParents: readonly string[]
   ) {
     this.token = issueRunToken(id.principal);
   }
@@ -146,6 +155,7 @@ class Exec {
     if (!outside && this.run.trigger_detail?.read_only === true) {
       throw forbidden(`${what} changes something in the CRM, and this automation is read-only (callable.read_only), so it was called without asking`);
     }
+    if (!outside) requireScope(this.id.principal, 'write');
     if (this.suspendedUntil) throw badRequest('the run is waiting (after a delay); nothing more runs until it wakes');
     if (this.current === null) throw badRequest(`${what} changes something, so it must be inside a step: await step('Name', async () => ...). Steps are not repeated after a delay or retry.`);
   }
@@ -165,8 +175,22 @@ function sendKey(e: Exec, kind: 'email' | 'notify', from: { step: string; attemp
   };
 }
 
-async function saveState(e: Exec) {
-  await pool.query('update auth.automation_runs set state = $2 where id = $1', [e.run.id, JSON.stringify(e.state)]);
+// Saves one finished step, delay or branch. Only that entry goes to the
+// database, so a save never puts back an older state. store: false keeps it
+// for this attempt only.
+async function saveState(e: Exec, part: keyof RunState, key: string, value: unknown, signal: AbortSignal, store = true) {
+  if (signal.aborted) throw badRequest('the run is over');
+  const json = JSON.stringify(value);
+  const size = (e.stateSize ??= JSON.stringify(e.state).length) + json.length + key.length + 20;
+  if (size > MAX_STATE) throw badRequest(`the results of this run's steps are over ${MAX_STATE / 1e6} MB together: return only what later steps need`);
+  if (store) {
+    await pool.query(
+      `update auth.automation_runs set state = jsonb_set(state, array[$2::text], coalesce(state -> $2::text, '{}') || jsonb_build_object($3::text, $4::jsonb)) where id = $1`,
+      [e.run.id, part, key, json]
+    );
+  }
+  ((e.state[part] ??= {}) as Record<string, unknown>)[key] = value;
+  e.stateSize = size;
 }
 
 async function writeStep(e: Exec, row: { seq?: number; name: string; kind: string; status: string; ms?: number | null; summary?: Record<string, unknown>; detail?: unknown; kept?: unknown; error?: string | null }) {
@@ -234,11 +258,21 @@ function apiScope(method: string, path: string): { object: string; action: strin
   return { object, action: method === 'POST' ? 'update' : 'read', id };
 }
 
-async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unknown> {
-  if (e.suspendedUntil && op !== 'log') throw badRequest('the run is waiting (after a delay); nothing more runs until it wakes');
-  const steps = (e.state.steps ??= {});
+// Steps ending, delays and branches wait for each other: each saves state.
+function dispatch(e: Exec, op: string, args: unknown, signal: AbortSignal): Promise<unknown> {
+  const run = () => handle(e, op, (args ?? {}) as Record<string, any>, signal);
+  if (op !== 'step_end' && op !== 'delay' && op !== 'branch') return run();
+  const work = e.saving.then(run);
+  e.saving = work.catch(() => undefined);
+  return work;
+}
+
+async function handle(e: Exec, op: string, a: Record<string, any>, signal: AbortSignal): Promise<unknown> {
+  // a step that was already going when another part of the run reached a delay still ends
+  if (e.suspendedUntil && op !== 'log' && op !== 'step_end') throw badRequest('the run is waiting (after a delay); nothing more runs until it wakes');
   switch (op) {
     case 'step_begin': {
+      const steps = e.state.steps ?? {};
       if (a.key in steps) return { replay: true, result: steps[a.key] };
       const seq = ++e.seq;
       e.stepStarts.set(a.key, { seq, t0: Date.now() });
@@ -248,12 +282,10 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
     case 'step_end': {
       const s = e.stepStarts.get(a.key);
       if (!s) return null;
+      // first the save: when it fails, the step ends again as failed
+      if (a.ok) await saveState(e, 'steps', a.key, a.value ?? null, signal);
       e.stepStarts.delete(a.key);
       e.open = e.open.filter((x) => x !== s.seq);
-      if (a.ok) {
-        steps[a.key] = a.value ?? null;
-        await saveState(e);
-      }
       await writeStep(e, {
         seq: s.seq, name: String(a.name), kind: 'step', status: a.ok ? (e.run.dry_run ? 'dry_run' : 'ok') : 'failed', ms: Date.now() - s.t0,
         summary: { attempt: a.attempt ?? 1, ...(a.ok ? {} : { status: a.status ?? null, code: a.code ?? null }) },
@@ -262,31 +294,29 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
       return null;
     }
     case 'delay': {
-      const delays = (e.state.delays ??= {});
-      const due = delays[a.key];
+      const due = e.state.delays?.[a.key];
       if (due && new Date(due).getTime() <= Date.now()) return { done: true };
       const until = due ? new Date(due) : wakeTime(a.wait);
       if (e.run.dry_run || e.run.trigger === 'test') {
         // tests do not wait: the delay is noted and the run goes on
-        delays[a.key] = new Date().toISOString();
+        await saveState(e, 'delays', a.key, new Date().toISOString(), signal, false);
         await writeStep(e, { name: String(a.name), kind: 'delay', status: 'dry_run', summary: { would_wait_until: until.toISOString() } });
         return { done: true };
       }
-      delays[a.key] = until.toISOString();
-      await saveState(e);
+      await saveState(e, 'delays', a.key, until.toISOString(), signal);
       await writeStep(e, { name: String(a.name), kind: 'delay', status: 'waiting', summary: { until: until.toISOString() } });
       e.suspendedUntil = until;
       return { suspend: true };
     }
     case 'branch': {
-      const branches = (e.state.branches ??= {});
+      const branches = e.state.branches ?? {};
       if (a.key in branches) return branches[a.key];
-      branches[a.key] = !!a.value;
-      await saveState(e);
+      await saveState(e, 'branches', a.key, !!a.value, signal);
       await writeStep(e, { name: String(a.name), kind: 'branch', status: 'ok', summary: { taken: a.value ? 'yes' : 'no' } });
       return !!a.value;
     }
     case 'query': {
+      requireScope(e.id.principal, 'read');
       const name = String(a.name);
       const spec = (e.version.queries as Queries)[name];
       if (!spec) throw badRequest(`no query "${name}"; this automation's queries: ${Object.keys(e.version.queries).join(', ') || 'none'}`);
@@ -360,10 +390,22 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
     }
     case 'fetch': {
       const method = String(a.method ?? 'GET').toUpperCase();
+      const headers: Record<string, string> = {};
+      let sentHost: unknown;
+      if (a.headers && typeof a.headers === 'object') {
+        for (const [k, v] of Object.entries(a.headers)) {
+          const name = k.toLowerCase();
+          if (name === 'host') sentHost = v;
+          else if (typeof v === 'string') headers[name] = v;
+        }
+      }
       let conn: Awaited<ReturnType<typeof useConnection>> | null = null;
       if (a.connection) {
         e.need({ kind: 'connection', name: String(a.connection) }, `connection('${a.connection}')`);
         conn = await useConnection(String(a.connection));
+        if (conn.type === 'header' && conn.settings.header_name?.toLowerCase() === 'host') {
+          throw badRequest('a connection cannot use Host as its secret header; Host comes from the URL');
+        }
       }
       // a webhook_url connection: the stored secret is the address, so the
       // code gives none (connection(name).post) and never learns it
@@ -373,8 +415,9 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
       const url = hook ? webhookTarget(hook) : publicHttpsUrl(String(a.url ?? ''));
       if (!url) throw badRequest('fetch needs a public https URL');
       const host = url.hostname.toLowerCase();
-      const headers: Record<string, string> = {};
-      if (a.headers && typeof a.headers === 'object') for (const [k, v] of Object.entries(a.headers)) if (typeof v === 'string') headers[k.toLowerCase()] = v;
+      // Node takes the TLS server name from a Host header too, so another one
+      // would send the request, and a connection's key, to another site
+      if (sentHost !== undefined && String(sentHost).toLowerCase() !== url.host.toLowerCase()) throw badRequest('fetch cannot set another Host header: it comes from the address');
       let body: string | undefined;
       if (a.json !== undefined) {
         body = JSON.stringify(a.json);
@@ -524,7 +567,7 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
       e.inStep(`runAutomation('${key}')`);
       const { startChildRun } = await import('./engine.js');
       return call(e, 'run_automation', `Run ${key}`, async () => {
-        const r = await startChildRun(e.run, e.id, key, a.input ?? null, a.wait !== false);
+        const r = await startChildRun(e.run, e.id, key, a.input ?? null, a.wait !== false, e.historyParents);
         return { value: r, summary: { run_id: r.run_id, status: r.status } };
       });
     }
@@ -535,15 +578,15 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
       const { enqueueRun } = await import('./engine.js');
       return call(e, 'schedule_run', 'Schedule a run', async () => {
         const id = await enqueueRun({
-          automationId: e.run.automation_id, trigger: 'scheduled_run', actsAs: e.run.acts_as, startedBy: e.run.started_by, runAt: at,
-          input: a.payload ?? null, chainDepth: e.run.chain_depth, parentRunId: e.run.id, objectTypeId: e.run.object_type_id, recordId: e.run.record_id
+          automationId: e.run.automation_id, trigger: 'scheduled_run', actsAs: e.run.acts_as, personScopes: e.run.person_scopes, startedBy: e.run.started_by, runAt: at,
+          input: a.payload ?? null, parentRunId: e.run.id, objectTypeId: e.run.object_type_id, recordId: e.run.record_id
         });
         return { value: { run_id: id, at }, summary: { run_id: id, at } };
       });
     }
     case 'wait': {
       const ms = Math.max(0, Math.min(30_000, Number(a.ms) || 0));
-      await new Promise((r) => setTimeout(r, ms));
+      await sleep(ms, undefined, { signal });
       return null;
     }
     case 'log': {
@@ -579,8 +622,12 @@ async function identityFor(run: RunRow, a: AutomationRow, scopes: string[]): Pro
   let id: RunIdentity;
   if (run.acts_as === 'automation') id = await automationIdentity(a.name ?? a.key, scopes);
   else {
+    const { rows } = await pool.query(
+      `select 1 from crm.pc_0000 u where u.pc_0000_id = $1 and ${USER_CAN_SIGN_IN('u')}`, [run.acts_as]
+    );
+    if (!rows.length) throw forbidden('the person who started this run can no longer sign in');
     const person = await personById(run.acts_as);
-    id = await personIdentity(person, scopes);
+    id = await personIdentity({ ...person, scopes: new Set(run.person_scopes) }, scopes, run.draft);
   }
   id.principal.automation = { id: a.id, runId: run.id, name: a.name ?? a.key };
   return id;
@@ -588,10 +635,27 @@ async function identityFor(run: RunRow, a: AutomationRow, scopes: string[]): Pro
 
 // Runs (or resumes) a run already marked running. The caller (engine.ts)
 // writes the outcome.
-export async function executeRun(run: RunRow, opts: { nested?: boolean } = {}): Promise<{ outcome: RunOutcome; exec: Exec | null }> {
+export async function executeRun(run: RunRow, historyParents: readonly string[] = []): Promise<{ outcome: RunOutcome; exec: Exec | null }> {
+  if (run.acts_as !== 'automation' && !run.person_scopes) {
+    return { outcome: { status: 'canceled', reason: 'this run has no saved credential scopes; start a new run' }, exec: null };
+  }
   const a = await loadAutomation(run.automation_id);
   if (!run.version_id) return { outcome: { status: 'failed', error: 'the run has no version', retryable: false }, exec: null };
   const version = await loadVersion(run.version_id);
+  if (historyParents.length) {
+    // The runs waiting on this one get its data, so whoever reads their
+    // details needs this version's scopes too. Added before it can answer;
+    // runs from before migration 0232 (null) stay unknown.
+    const scopes = version.config.scopes.map(parseScope).filter((s) => s.kind !== 'automation').map(scopeText);
+    if (scopes.length) {
+      await pool.query(
+        `update auth.automation_runs
+         set child_history_scopes = array(select distinct unnest(child_history_scopes || $2::text[]))
+         where id = any($1::bigint[]) and child_history_scopes is not null`,
+        [historyParents, scopes]
+      );
+    }
+  }
   let code: string;
   try {
     code = compileAutomation(version.source);
@@ -605,7 +669,7 @@ export async function executeRun(run: RunRow, opts: { nested?: boolean } = {}): 
     return { outcome: { status: 'failed', error: (err as Error).message, retryable: false }, exec: null };
   }
   const { rows } = await pool.query<{ seq: number }>('select coalesce(max(seq), 0) as seq from auth.automation_steps where run_id = $1', [run.id]);
-  const e = new Exec(run, a, version, id, run.state ?? {}, !!opts.nested);
+  const e = new Exec(run, a, version, id, run.state ?? {}, historyParents);
   e.seq = rows[0].seq;
   e.resumed = e.seq > 0;
   try {
@@ -616,8 +680,8 @@ export async function executeRun(run: RunRow, opts: { nested?: boolean } = {}): 
       code,
       ctx,
       timeoutMs: version.config.timeout_seconds * 1000,
-      onCall: (op, args) => handle(e, op, (args ?? {}) as Record<string, any>)
-    }, !!opts.nested);
+      onCall: (op, args, signal) => dispatch(e, op, args, signal)
+    }, historyParents.length > 0);
     if (res.ok) {
       let output = res.value;
       if (JSON.stringify(output ?? null).length > MAX_OUTPUT) output = { truncated: true, note: 'the return value was larger than 1 MB' };

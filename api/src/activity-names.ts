@@ -1,6 +1,6 @@
 import type pg from 'pg';
 import { quoteIdent } from './db.js';
-import { propertyAccess } from './auth.js';
+import { propertyAccess, recordFilter } from './auth.js';
 import { onWrite, type CreateContext } from './records.js';
 import { cachedObject } from './registry.js';
 
@@ -69,23 +69,29 @@ function mayWriteName(objectKey: string, create: CreateContext | undefined): boo
 }
 
 // The name of the first contact the new call is associated with, else the
-// first company; null when there is none (or the registry is not loaded).
-async function callWith(client: pg.PoolClient, associations: { object: string; id: string }[]): Promise<string | null> {
+// first company; null when there is none (or the registry is not loaded), or
+// when the caller may not see the record or its name.
+async function callWith(client: pg.PoolClient, { principal, associations }: CreateContext): Promise<string | null> {
   for (const key of ['contacts', 'companies']) {
     const obj = cachedObject(key);
-    if (!obj) continue;
+    const name = obj?.byName.get('name');
+    if (!obj || !name || propertyAccess(principal, name) === 'hidden') continue;
+    if (principal.permissions && !principal.permissions.objects.get(obj.object_type_id)?.read) continue;
     const a = associations.find((x) => cachedObject(x.object)?.object_type_id === obj.object_type_id);
     if (!a) continue;
+    const params: unknown[] = [a.id];
+    const access = recordFilter(principal, obj, params);
     const { rows } = await client.query<{ name: string | null }>(
-      `select nullif(btrim(name), '') as name from crm.${quoteIdent(obj.object_type_id)} where ${quoteIdent(obj.id_column)} = $1`, [a.id]);
+      `select nullif(btrim(t.name), '') as name from crm.${quoteIdent(obj.object_type_id)} t
+       where t.${quoteIdent(obj.id_column)} = $1 and t.record_status <> 'deleted' and ${access}`, params);
     if (rows[0]?.name) return rows[0].name.slice(0, 80);
   }
   return null;
 }
 
 onWrite('calls', async (client, properties, existing, create) => {
-  if (existing || !isBlank(properties.name) || !mayWriteName('calls', create)) return properties;
-  return { ...properties, name: callName(properties, new Date(), await callWith(client, create?.associations ?? [])) };
+  if (existing || !create || !isBlank(properties.name) || !mayWriteName('calls', create)) return properties;
+  return { ...properties, name: callName(properties, new Date(), await callWith(client, create)) };
 });
 
 onWrite('notes', async (_client, properties, existing, create) => {

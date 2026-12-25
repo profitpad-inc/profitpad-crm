@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { invoiceAmountDue, quoteAmountDue, toMinor } from './amounts.js';
+import { coversInvoice, invoiceAmountDue, invoiceTotal, quoteAmountDue, toMinor } from './amounts.js';
 
 test('no deposit asks for the full total', () => {
   assert.deepEqual(quoteAmountDue(1234.5, null, null), { amount: 1234.5, kind: 'full' });
@@ -40,4 +40,24 @@ test('invoices ask for the whole amount, at least 0.50', () => {
 test('minor units', () => {
   assert.equal(toMinor(19.99), 1999);
   assert.equal(toMinor(0.1 + 0.2), 30);
+});
+
+test('a payment of at least what is due now, in the invoice currency, covers it', () => {
+  const paid = { amountMinor: 10000, currency: 'usd' };
+  assert.equal(coversInvoice(100, 'USD', paid), true);
+  assert.equal(coversInvoice(120, 'USD', paid), false);
+  assert.equal(coversInvoice(80, 'USD', paid), true);
+  assert.equal(coversInvoice(100, 'CAD', paid), false);
+  // no currency means USD, as at checkout
+  assert.equal(coversInvoice(100, 'USD', { ...paid, currency: null }), true);
+  assert.equal(coversInvoice(100, 'CAD', { ...paid, currency: null }), false);
+  assert.equal(coversInvoice(100, 'USD', { ...paid, amountMinor: null }), false);
+});
+
+test('invoice settlement uses the checkout rounding, line fallback and default currency', () => {
+  const paid = { amountMinor: 1001, currency: 'USD' };
+  assert.equal(coversInvoice(invoiceTotal(null, ['5.004', '5.002', null]), null, paid), true);
+  assert.equal(coversInvoice(invoiceTotal('11', ['10.01']), null, paid), false);
+  // nothing is due
+  assert.equal(coversInvoice(invoiceTotal(null, []), null, paid), true);
 });

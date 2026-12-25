@@ -2,6 +2,7 @@ import type pg from 'pg';
 import type { Principal } from '../auth.js';
 import { getObject } from '../registry.js';
 import { createRecord, updateRecord } from '../records.js';
+import { coversInvoice, invoiceTotal, toMinor, type PaymentTerms } from './amounts.js';
 
 // Payment records made by the system: Stripe webhooks and e-Transfers a
 // customer reports from a public page. Payments are associated with the quote or
@@ -49,17 +50,32 @@ export interface AssociatedPayment {
   paid_at: string | null;
 }
 
-// Payments made through these features (they have a purpose), newest first.
-export async function associatedPayments(db: pg.PoolClient | pg.Pool, object: Payable, recordId: string): Promise<AssociatedPayment[]> {
+// Payments made through these features for this quote or invoice, newest first:
+// started for it, or associated with it and with a purpose (also ones added by
+// hand). Only for showing and for not asking twice; what a payment settles is
+// markPaymentSucceeded's business.
+export async function paymentsForPayable(db: pg.PoolClient | pg.Pool, object: Payable, recordId: string): Promise<AssociatedPayment[]> {
+  const { table, id } = TABLE[object];
   const { rows } = await db.query(
-    `select p.pc_0024_id as id, p.status[1] as status, p.method[1] as method, p.purpose[1] as purpose, p.amount, p.paid_at
-     from crm.associations_both a
-     join crm.pc_0024 p on p.pc_0024_id = a.other_record_id and p.record_status = 'active'
-     where a.object_type_id = $1 and a.record_id = $2 and a.other_object_type_id = 'pc_0024' and p.purpose is not null
+    `select p.pc_0024_id as id, p.status[1] as status, p.method[1] as method, coalesce(t.purpose, p.purpose[1]) as purpose, p.amount, p.paid_at
+     from crm.pc_0024 p left join auth.payment_targets t on t.payment_id = p.pc_0024_id
+     where p.record_status = 'active' and p.pc_0024_id in (
+       select b.payment_id from auth.payment_targets b
+       where b.object = $1 and (b.record_id = $2 or b.record_id in (select m.${id} from crm.${table} m where m.merged_into_id = $2))
+       union
+       select a.other_record_id from crm.associations_both a join crm.pc_0024 x on x.pc_0024_id = a.other_record_id
+       where a.object_type_id = $3 and a.record_id = $2 and a.other_object_type_id = 'pc_0024' and x.purpose is not null)
      order by p.created_at desc`,
-    [TABLE[object].table, recordId]
+    [object, recordId, table]
   );
   return rows.map((r) => ({ ...r, amount: r.amount === null ? null : Number(r.amount), paid_at: r.paid_at ? new Date(r.paid_at).toISOString() : null }));
+}
+
+// The record itself, or the one it was merged into. Null when it is deleted.
+export async function currentRecordId(db: pg.PoolClient | pg.Pool, object: Payable, recordId: string): Promise<string | null> {
+  const { table, id } = TABLE[object];
+  const { rows } = await db.query(`select coalesce(merged_into_id, ${id}) as id from crm.${table} where ${id} = $1`, [recordId]);
+  return rows[0]?.id ?? null;
 }
 
 export interface NewPayment {
@@ -82,16 +98,19 @@ export interface NewPayment {
 // companies on it.
 export async function createPayment(client: pg.PoolClient, p: NewPayment): Promise<string> {
   const { table } = TABLE[p.object];
+  // merged since the checkout started: the other record. Deleted: the payment is
+  // recorded all the same.
+  const recordId = await currentRecordId(client, p.object, p.recordId);
   const { rows: people } = await client.query(
     `select other_object_type_id, other_record_id from crm.associations_both
      where object_type_id = $1 and record_id = $2 and other_object_type_id in ('pc_0010', 'pc_0011')`,
-    [table, p.recordId]
+    [table, recordId]
   );
   const associations = [
-    { object: p.object, id: p.recordId },
+    ...(recordId ? [{ object: p.object, id: recordId }] : []),
     ...people.map((r) => ({ object: r.other_object_type_id === 'pc_0010' ? 'contacts' : 'companies', id: r.other_record_id as string }))
   ];
-  return createRecord(
+  const paymentId = await createRecord(
     client,
     await getObject('payments'),
     PAYMENT_PRINCIPAL,
@@ -110,6 +129,16 @@ export async function createPayment(client: pg.PoolClient, p: NewPayment): Promi
       ...(p.status === 'succeeded' ? { paid_at: new Date().toISOString() } : {})
     },
     associations
+  );
+  await bindPayment(client, paymentId, p.object, recordId ?? p.recordId, p.purpose);
+  return paymentId;
+}
+
+// Keeps what the payment is for, once.
+export async function bindPayment(client: pg.PoolClient, paymentId: string, object: Payable, recordId: string, purpose: Purpose): Promise<void> {
+  await client.query(
+    'insert into auth.payment_targets (payment_id, object, record_id, purpose) values ($1, $2, $3, $4) on conflict do nothing',
+    [paymentId, object, recordId, purpose]
   );
 }
 
@@ -157,51 +186,115 @@ async function invoiceForQuotePayment(
   return invoiceId;
 }
 
-// The money has arrived: the payment is succeeded, its invoice paid, and a
-// quote that is paid instead of signed is accepted (the payer is the
-// responder). A paid quote also gets a paid invoice. Safe to call twice.
-export async function markPaymentSucceeded(client: pg.PoolClient, paymentId: string): Promise<void> {
+type Found = { object: Payable; recordId: string; purpose: Purpose };
+
+// What the payment was started for. A payment made before targets were kept
+// (migration 0228) whose original is not certain has a row without one: it
+// counts for the single quote or invoice it is associated with. A payment with
+// no row at all was made by the version before while the update ran, or by hand.
+async function targetOf(client: pg.PoolClient, paymentId: string, pay: { target_id: string | null; object: Payable | null; record_id: string; target_purpose: Purpose; purpose: string | null }): Promise<Found | null> {
+  if (pay.object) return { object: pay.object, recordId: pay.record_id, purpose: pay.target_purpose };
+  if (!pay.target_id) {
+    const { rows } = await client.query('select object, record_id, purpose from auth.original_payment_target($1)', [paymentId]);
+    return rows[0] ? { object: rows[0].object, recordId: rows[0].record_id, purpose: rows[0].purpose } : null;
+  }
   const { rows } = await client.query(
-    `select status[1] as status, payer_name, payer_email, paid_at, amount, currency[1] as currency, purpose[1] as purpose
-     from crm.pc_0024 where pc_0024_id = $1 for update`,
+    `select distinct other_object_type_id as type, other_record_id as id from crm.associations_both
+     where object_type_id = 'pc_0024' and record_id = $1 and other_object_type_id in ('pc_0022', 'pc_0023')`,
+    [paymentId]
+  );
+  // its purpose, when it has one, says which of the two it pays
+  const wanted = pay.purpose === 'invoice' ? ['pc_0023'] : pay.purpose?.startsWith('quote_') ? ['pc_0022'] : ['pc_0022', 'pc_0023'];
+  const found = rows.filter((r) => wanted.includes(r.type));
+  if (found.length !== 1) return null;
+  return found[0].type === 'pc_0023'
+    ? { object: 'invoices', recordId: found[0].id, purpose: 'invoice' }
+    : { object: 'quotes', recordId: found[0].id, purpose: pay.purpose === 'quote_deposit' ? 'quote_deposit' : 'quote_full' };
+}
+
+// settled: the invoice is paid, or the quote has its paid invoice. If not,
+// message tells staff why.
+export interface Settlement {
+  settled: boolean;
+  message: string | null;
+}
+
+const SETTLED: Settlement = { settled: true, message: null };
+
+// The money has arrived: the payment is succeeded, whatever happens to what it
+// paid. Its invoice is paid if this covers what is due now; a quote that is
+// paid instead of signed is accepted (the payer is the responder) and gets a
+// paid invoice. Safe to call twice. asked: what the Stripe checkout charged,
+// else the amount on the payment counts.
+export async function markPaymentSucceeded(client: pg.PoolClient, paymentId: string, asked?: PaymentTerms): Promise<Settlement> {
+  const { rows } = await client.query(
+    `select p.status[1] as status, p.payer_name, p.payer_email, p.paid_at, p.amount, p.currency[1] as currency, p.purpose[1] as purpose,
+            t.payment_id as target_id, t.object, t.record_id, t.purpose as target_purpose, t.fulfilled
+     from crm.pc_0024 p left join auth.payment_targets t on t.payment_id = p.pc_0024_id
+     where p.pc_0024_id = $1 for update of p`,
     [paymentId]
   );
   const pay = rows[0];
-  if (!pay || pay.status === 'succeeded' || pay.status === 'refunded') return;
-  await setPaymentStatus(client, paymentId, 'succeeded', pay.paid_at ? {} : { paid_at: new Date().toISOString() });
+  if (!pay || pay.status === 'succeeded' || pay.status === 'refunded') return SETTLED;
+  const paidAt = pay.paid_at ? new Date(pay.paid_at).toISOString() : new Date().toISOString();
+  await setPaymentStatus(client, paymentId, 'succeeded', pay.paid_at ? {} : { paid_at: paidAt });
+  if (pay.fulfilled) return SETTLED;
 
-  const { rows: invoices } = await client.query(
-    `select i.pc_0023_id as id, i.status[1] as status from crm.associations_both a
-     join crm.pc_0023 i on i.pc_0023_id = a.other_record_id and i.record_status = 'active'
-     where a.object_type_id = 'pc_0024' and a.record_id = $1 and a.other_object_type_id = 'pc_0023'
-     for update of i`,
-    [paymentId]
-  );
-  const invoiceObj = await getObject('invoices');
-  for (const inv of invoices) {
-    if (inv.status !== 'paid' && inv.status !== 'void') await updateRecord(client, invoiceObj, PAYMENT_PRINCIPAL, inv.id, { status: 'paid' });
-  }
+  const target = await targetOf(client, paymentId, pay);
+  const id = target && (await currentRecordId(client, target.object, target.recordId));
+  const out = !target || !id
+    ? { settled: false, message: 'The payment is recorded, but it is not certain which quote or invoice it pays. If it pays an invoice, mark that invoice as paid.' }
+    : target.object === 'invoices'
+      ? await settleInvoice(client, id, asked ?? { amountMinor: pay.amount === null ? null : toMinor(Number(pay.amount)), currency: pay.currency })
+      : await settleQuote(client, id, paymentId, { ...pay, purpose: target.purpose, paid_at: paidAt });
+  if (out.settled) await client.query('update auth.payment_targets set fulfilled = true where payment_id = $1', [paymentId]);
+  return out;
+}
 
-  const { rows: quotes } = await client.query(
-    `select q.pc_0022_id as id, q.status[1] as status, q.online_payment[1] as online_payment from crm.associations_both a
-     join crm.pc_0022 q on q.pc_0022_id = a.other_record_id and q.record_status = 'active'
-     where a.object_type_id = 'pc_0024' and a.record_id = $1 and a.other_object_type_id = 'pc_0022'
-     for update of q`,
-    [paymentId]
+async function settleInvoice(client: pg.PoolClient, id: string, received: PaymentTerms): Promise<Settlement> {
+  const { rows: [inv] } = await client.query(
+    `select status[1] as status, amount, currency[1] as currency from crm.pc_0023
+     where pc_0023_id = $1 and record_status = 'active' for update`,
+    [id]
   );
-  const quoteObj = await getObject('quotes');
-  for (const q of quotes) {
-    if (q.online_payment === 'without_signing' && q.status === 'sent') {
-      await updateRecord(client, quoteObj, PAYMENT_PRINCIPAL, q.id, {
-        status: 'accepted',
-        responded_at: new Date().toISOString(),
-        responder_name: pay.payer_name,
-        responder_email: pay.payer_email
-      });
-    }
-    if (pay.purpose?.startsWith('quote_') && invoices.length === 0) {
-      const { rows: now } = await client.query('select paid_at from crm.pc_0024 where pc_0024_id = $1', [paymentId]);
-      await invoiceForQuotePayment(client, q.id, paymentId, { ...pay, paid_at: now[0]?.paid_at ?? null });
-    }
+  if (!inv) return { settled: false, message: 'The payment is recorded, but its invoice is archived and was not marked as paid.' };
+  if (inv.status === 'paid') return SETTLED;
+  if (inv.status === 'void') return { settled: false, message: 'The payment is recorded, but its invoice is void and stays void.' };
+  // the same lines as the public invoice, read under the invoice's lock
+  const lines = inv.amount === null ? (await client.query<{ amount: string | null }>(
+    `select l.amount from crm.associations_both a
+     join crm.pc_0020 l on l.pc_0020_id = a.other_record_id and l.record_status = 'active'
+     where a.object_type_id = 'pc_0023' and a.record_id = $1 and a.other_object_type_id = 'pc_0020'
+     order by l.pc_0020_id`,
+    [id]
+  )).rows : [];
+  if (!coversInvoice(invoiceTotal(inv.amount, lines.map((l) => l.amount)), inv.currency, received)) {
+    return { settled: false, message: 'The payment is recorded, but the invoice is still open: the payment is less than the invoice asks for now, or in another currency. Mark the invoice as paid yourself if that is right.' };
   }
+  await updateRecord(client, await getObject('invoices'), PAYMENT_PRINCIPAL, id, { status: 'paid' });
+  return SETTLED;
+}
+
+async function settleQuote(
+  client: pg.PoolClient,
+  id: string,
+  paymentId: string,
+  pay: { amount: string | number; currency: string | null; purpose: string; paid_at: string; payer_name: string | null; payer_email: string | null }
+): Promise<Settlement> {
+  const { rows: [q] } = await client.query(
+    `select status[1] as status, online_payment[1] as online_payment from crm.pc_0022
+     where pc_0022_id = $1 and record_status = 'active' for update`,
+    [id]
+  );
+  if (!q) return { settled: false, message: 'The payment is recorded, but its quote is archived, so no invoice was made for it.' };
+  if (q.online_payment === 'without_signing' && q.status === 'sent') {
+    await updateRecord(client, await getObject('quotes'), PAYMENT_PRINCIPAL, id, {
+      status: 'accepted',
+      responded_at: new Date().toISOString(),
+      responder_name: pay.payer_name,
+      responder_email: pay.payer_email
+    });
+  }
+  await invoiceForQuotePayment(client, id, paymentId, pay);
+  return SETTLED;
 }

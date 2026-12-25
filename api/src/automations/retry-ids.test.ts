@@ -13,6 +13,8 @@ interface StepRow { seq: number; name: string; kind: string; status: string; sum
 const ids = new Map<string, IdRow>();
 const steps = new Map<number, StepRow>();
 let state = '{}';
+let saves = 0;
+let mostSaves = 0;
 let source = '';
 const adminId = '00000000a2';
 const editorId = '00000000a3';
@@ -44,8 +46,14 @@ const { pool } = await import('../db.js');
     return answer();
   }
   if (/from auth\.automation_steps/.test(sql)) return answer([...steps.values()].sort((a, b) => a.seq - b.seq));
-  if (/update auth\.automation_runs set state/.test(sql)) {
-    state = params[1];
+  if (/update auth\.automation_runs set state = jsonb_set/.test(sql)) {
+    mostSaves = Math.max(mostSaves, ++saves);
+    await new Promise((resolve) => setImmediate(resolve));
+    saves--;
+    const [, part, key, json] = params;
+    const saved = JSON.parse(state);
+    (saved[part] ??= {})[key] = JSON.parse(json);
+    state = JSON.stringify(saved);
     return answer();
   }
   if (/from crm\.pc_0065/.test(sql)) return answer([{ id: '0000000001', key: 'test', name: 'Test' }]);
@@ -114,6 +122,7 @@ beforeEach(() => {
   ids.clear();
   steps.clear();
   state = '{}';
+  mostSaves = 0;
   made = [];
   failing = {};
   mail = [];
@@ -124,7 +133,7 @@ beforeEach(() => {
 async function attempt(n = 1, over: Partial<RunRow> = {}) {
   const run = {
     id: '7', automation_id: '0000000001', version_id: '1', draft: false, dry_run: false, trigger: 'record', trigger_detail: {}, object_type_id: null,
-    record_id: null, acts_as: 'automation', started_by: null, status: 'running', attempt: n, chain_depth: 0, parent_run_id: null, enrollment_id: null,
+    record_id: null, acts_as: 'automation', person_scopes: over.acts_as ? ['read', 'write'] : null, started_by: null, status: 'running', attempt: n, chain_depth: 0, parent_run_id: null, enrollment_id: null,
     input: null, state: JSON.parse(state), created_at: new Date(), ...over
   } as RunRow;
   return (await executeRun(run)).outcome;
@@ -292,6 +301,7 @@ test('an older run stopped by a restart does not repeat a write that is not in i
   ids.clear();
   steps.clear();
   state = '{}';
+  mostSaves = 0;
   oldWrite(1, 'b', false);
   const r = await attempt(2);
   assert.match((r as { error: string }).error, /whether it saved anything is unknown/);
@@ -306,6 +316,20 @@ const failed = (o: Awaited<ReturnType<typeof attempt>>, error: RegExp) => {
   assert.equal(o.status, 'failed', JSON.stringify(o));
   assert.match((o as { error: string }).error, error);
 };
+
+test('a person-started run retains its credential write limit when it wakes', async () => {
+  code(`await delay('Wait', '1 day'); return await step('Write', () => task('later'));`);
+  const run: Partial<RunRow> = { acts_as: adminId, person_scopes: ['read'], trigger: 'view' };
+  assert.equal((await attempt(1, run)).status, 'waiting');
+  wake();
+  failed(await attempt(1, run), /needs the "write" scope/);
+  assert.deepEqual(await attempt(1, { ...run, person_scopes: null }), {
+    status: 'canceled', reason: 'this run has no saved credential scopes; start a new run'
+  });
+  assert.deepEqual(made, []);
+  assert.equal(output(await attempt(1, { ...run, person_scopes: ['read', 'write'] })), 'id of later');
+  assert.deepEqual(made, ['later']);
+});
 
 test('a live personal draft test needs a Super Admin before switching senders', async () => {
   for (const as of ['00000000b1', 'record_owner']) {
@@ -460,4 +484,28 @@ test('an older run still sends in later steps what a finished step sent before',
   oldSend(4, 'email', 'ana@x.com', 3);
   output(await attempt(3));
   assert.deepEqual(mail, ['email ana@x.com', 'email ana@x.com']);
+});
+
+test('steps side by side save one at a time and both results are kept', async () => {
+  code(`return Promise.all([step('First', () => 1), step('Second', () => 2)]);`);
+  assert.deepEqual(output(await attempt(1, { draft: true, dry_run: true, trigger: 'test' })), [1, 2]);
+  assert.equal(mostSaves, 1);
+  assert.deepEqual(JSON.parse(state).steps, { 'step:First#1': 1, 'step:Second#1': 2 });
+});
+
+test('a step result of several MB is saved and not made again', async () => {
+  code(`const big = await step('Big', () => 'x'.repeat(3000000));
+        for (let i = 0; i < 60; i++) await branch('Branch', true);
+        return big.length;`);
+  assert.equal(output(await attempt()), 3000000);
+  code(`return (await step('Big', () => { throw new Error('ran again'); })).length;`);
+  assert.equal(output(await attempt(2)), 3000000);
+});
+
+test('results over 20 MB together fail with a clear message and keep the earlier ones', async () => {
+  code(`await step('First', () => 'x'.repeat(12000000));
+        await step('Second', () => 'x'.repeat(12000000));`);
+  const r = await attempt();
+  assert.match(r.status === 'failed' ? r.error : '', /over 20 MB together/);
+  assert.deepEqual(Object.keys(JSON.parse(state).steps), ['step:First#1']);
 });

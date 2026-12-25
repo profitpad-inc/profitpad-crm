@@ -1,5 +1,5 @@
 import { pool } from './db.js';
-import { propertyAccess, userPrincipal } from './auth.js';
+import { propertyAccess, USER_CAN_SIGN_IN, userPrincipal } from './auth.js';
 import { getRegistry } from './registry.js';
 
 // The reporting login (reporting_reader, a database login for reporting
@@ -23,7 +23,7 @@ const NONE = { access: 'none', owner_ids: [], rule_ids: [], readable_objects: []
 // What the user may read, in the shape of auth.reporting_scope.
 async function scopeFor(userId: string | null): Promise<typeof NONE> {
   if (!userId) return NONE;
-  const { rows } = await pool.query(`select 1 from crm.pc_0000 where pc_0000_id = $1 and record_status = 'active'`, [userId]);
+  const { rows } = await pool.query(`select 1 from crm.pc_0000 u where u.pc_0000_id = $1 and ${USER_CAN_SIGN_IN('u')}`, [userId]);
   if (!rows.length) return NONE;
   const p = await userPrincipal(userId);
   const { rows: phi } = await pool.query(

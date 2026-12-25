@@ -1,9 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 import { pool, quoteIdent, withTx } from './db.js';
 import { ApiError, badRequest, forbidden, notFound } from './errors.js';
-import { requireObjectPermission, requireScope, USER_CAN_SIGN_IN, userPrincipal, type Principal, type Scope } from './auth.js';
-import { getObject, type ObjectDef } from './registry.js';
-import { assertAccessible, BULK_MAX, bulkUpdateRecords, drainCalcQueue, matchingIdsSql, objectForWrite, type MultiMode } from './records.js';
+import { requireObjectPermission, requireScope, requireUserSignInChange, USER_CAN_SIGN_IN, userPrincipal, type Principal, type Scope } from './auth.js';
+import { getObject, getProperty, type ObjectDef } from './registry.js';
+import { assertAccessible, BULK_MAX, bulkUpdateRecords, drainCalcQueue, isUserSignInProperty, matchingIdsSql, objectForWrite, type MultiMode } from './records.js';
 import type { SearchRequest } from './search.js';
 import { checkBulkOptIn } from './email/campaigns.js';
 
@@ -56,6 +56,7 @@ export async function applyBulk(obj: ObjectDef, p: Principal, action: BulkAction
   }
   await assertAccessible(pool, obj, p, ids, 'delete');
   const n = await withTx({ principal: p }, async (c) => {
+    if (obj.object_type_id === 'pc_0000') await requireUserSignInChange(c, p, ...ids);
     const { rows } = await c.query('select meta.set_record_status($1, $2, $3) as n', [obj.object_type_id, ids, action === 'archive' ? 'archived' : 'active']);
     return rows[0].n as number;
   });
@@ -68,6 +69,18 @@ export async function applyBulk(obj: ObjectDef, p: Principal, action: BulkAction
 const KEEP_ERRORS = 20;
 // how long one job may hold the worker per tick before the next job gets a turn
 const SLICE_MS = 10_000;
+
+// A job rebuilds its starter without their session or connected app, so it
+// cannot check for a recent sign-in: how users sign in is not changed this way.
+function requireBackgroundAction(obj: ObjectDef, action: BulkAction, changes: BulkChanges): void {
+  if (obj.object_type_id === 'pc_0000' && (action === 'archive' || action === 'restore')) {
+    throw badRequest('pick at most 500 users at a time to archive or restore them');
+  }
+  if (action === 'update' && Object.keys(changes.properties ?? {}).some((key) =>
+    isUserSignInProperty(obj, getProperty(obj, key)?.api_name ?? ''))) {
+    throw badRequest('pick at most 500 users at a time to change their status or type');
+  }
+}
 
 interface JobRow {
   id: string;
@@ -126,6 +139,7 @@ async function authorizeJob(job: JobRow, obj: ObjectDef): Promise<Principal> {
     ...(job.channel ? { channel: job.channel } : {})
   };
   requireBulkAction(p, obj, job.action, job.changes);
+  requireBackgroundAction(obj, job.action, job.changes);
   return p;
 }
 
@@ -289,6 +303,7 @@ export async function bulkJobRoutes(app: FastifyInstance) {
     if (!p.userId) throw badRequest('bulk jobs need a user: use an API key that belongs to one');
     const changes: BulkChanges = b.action === 'update' ? { properties: b.properties ?? {}, modes: b.modes ?? {} } : {};
     requireBulkAction(p, obj, b.action, changes);
+    requireBackgroundAction(obj, b.action, changes);
     const hasIds = b.ids !== undefined;
     if (hasIds === (b.search !== undefined)) throw badRequest('send either ids or search');
     let ids: string[] = [];

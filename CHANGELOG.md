@@ -17,6 +17,39 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 - Error messages no longer show other values of a record. They name the property that needs fixing
 - Connecting a calendar has to start and finish in the same signed-in browser session, not from a connected app
 - **Breaking:** Landing pages on their own address keep browser storage for embeds only when that address is set as `PAGES_URL` and differs from the CRM's and the API's addresses. Installs with one address are not affected
+- **Breaking:** Changing a user's email, status or type, and archiving, restoring or merging users, needs the Users permission and a sign-in within the last 4 hours. Only Super Admins can do it to a Super Admin. Connected apps and automations cannot
+- **Breaking:** Adding people to a team, taking them out, or merging teams that have members needs the Roles or Users permission and a recent sign-in; for a team with a Super Admin role, a Super Admin
+- **Breaking:** Only Super Admins can create, change, test or remove formulas, or unarchive a calculation
+- **Breaking:** Assigning owners through a rotation or routing through a territory map from the API or a connected app needs read and write access, and only works on records and properties you can see
+- **Breaking:** API keys and connected apps need the schema scope to change the theme, logo, shared menus or menu groups, and the write scope to change saved table views or their own menu
+- **Breaking:** API keys need write or admin access to disconnect their user's connected apps
+- **Breaking:** Read-only API keys and connected apps can no longer call automations that change records
+- **Breaking:** Automations can no longer send a Host header other than the address they call
+- **Breaking:** Publishing or turning on an automation that starts from records now needs it to have read access to that object. Automations that are already on keep running until you publish them again
+- **Breaking:** On calls, the meeting ID, meeting platform, calendar and booking key fields are read only, also for the API and imports
+- Payments only settle the quote or invoice they were started for, also when someone changes what the payment is associated with
+- An invoice is marked paid only when the payment covers what it asks for now, in its currency. If it is less, the payment is recorded, the invoice stays open, and the customer is asked to contact you. Confirming such an e-Transfer tells you so
+- A payment for an invoice that was merged or deleted meanwhile is recorded
+- Cancel and reschedule links always act on the meeting that was booked, also after the host connects their calendar again or the call gets another owner
+- Automations, their runs and history now follow the record access of your role (own, team or all)
+- When an automation runs as a person, only that person and Super Admins see the details of the run or can replay it
+- Run details also check access to the data of other automations it called. Older runs that called others show only a summary, except to Super Admins
+- Testing an automation draft that uses a stored connection needs the Integrations permission
+- Automation runs started by someone stop when that person can no longer sign in
+- Daily history export: a change of bucket or key pauses the export until a Super Admin approves it in Settings > Automations. Exports that are on now continue
+- Automations: steps that run side by side no longer lose each other's results, so a retry does not repeat them
+- Automations: one run can lead to at most 2,000 others in 24 hours, and very large runs wait their turn instead of slowing the CRM
+- Users can no longer be archived, restored or given a new status through "Select all"; pick up to 500 at a time
+- New records can only be associated with records you can read, and unnamed calls only use a contact or company name you can see
+- Territory routing leaves archived address properties alone
+- CSV exports put an apostrophe in front of text a spreadsheet would run as a formula (not phone numbers); importing the file takes it off
+- Exports list each property once and can be up to 100 MB
+- The reporting login loses access when its user is deactivated
+- Travel ops (Defense): only a trip's approver or a Super Admin can approve or reject it. Super Admins can add past trips as approved or completed
+- Turning on a webhook asks you to review it again if it changed since you opened the page
+- Turning off a landing page preview link, or letting it expire, also stops the draft's own HTML address
+- Disconnecting a connected app while it renews its access now always works
+- Very long phone numbers full of spaces no longer slow down the CRM
 
 ## v0.4.1 (2026-12-25)
 

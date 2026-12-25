@@ -13,8 +13,9 @@ test('replay requires access to details of the original run', async (t) => {
       teamUserIds: [], granted: new Set(), sharingRules: [], knowledgeAccess: 'none'
     }
   };
-  const source = { automation_id: 'source', version_id: '17', acts_as: 'automation', input: { value: 'retained' }, record_id: 'record' };
+  const source = { automation_id: 'source', version_id: '17', acts_as: 'automation', input: { value: 'retained' }, record_id: 'record', child_history_scopes: null as string[] | null };
   let versionExists = true;
+  let scopes = ['webhook_source:inbound'];
   let targetLookups = 0;
   t.mock.method(pool, 'query', async (sql: string, args?: unknown[]) => {
     if (sql.includes('from meta.schema_changes')) return { rows: [{ v: '1' }] };
@@ -23,7 +24,7 @@ test('replay requires access to details of the original run', async (t) => {
     if (sql.includes('from auth.automation_runs')) return { rows: [source] };
     if (sql.includes('from ui.automation_versions')) {
       assert.deepEqual(args, [source.version_id]);
-      return { rows: versionExists ? [{ config: { scopes: ['webhook_source:inbound'] } }] : [] };
+      return { rows: versionExists ? [{ config: { scopes } }] : [] };
     }
     if (sql.includes('from crm.pc_0065')) {
       targetLookups++;
@@ -53,4 +54,19 @@ test('replay requires access to details of the original run', async (t) => {
   editor.permissions!.granted.add('integrations');
   await assert.rejects(replayRun(editor, '42', {}), missingTarget);
   assert.equal(targetLookups, 3);
+  source.acts_as = 'another-user';
+  await assert.rejects(replayRun(editor, '42', {}), { status: 403, code: 'forbidden' });
+  assert.equal(targetLookups, 3);
+  source.acts_as = 'automation';
+
+  scopes = ['automation:child'];
+  // The saved child's requirement still applies to replay, even when the
+  // editor covers the parent and has Integrations.
+  source.child_history_scopes = ['mailbox:send:any_user'];
+  await assert.rejects(replayRun(editor, '42', {}), { status: 403 });
+  source.child_history_scopes = null;
+  await assert.rejects(replayRun(editor, '42', {}), { status: 403 });
+  assert.equal(targetLookups, 3);
+  source.child_history_scopes = ['webhook_source:inbound'];
+  await assert.rejects(replayRun(editor, '42', {}), missingTarget);
 });

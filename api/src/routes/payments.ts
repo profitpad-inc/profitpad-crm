@@ -11,8 +11,9 @@ import { assertAccessible, updateRecord } from '../records.js';
 import { loadPublicInvoice, loadPublicQuote, rateLimit } from './public.js';
 import { toMinor } from '../payments/amounts.js';
 import {
+  bindPayment,
   createPayment,
-  associatedPayments,
+  paymentsForPayable,
   markPaymentSucceeded,
   setPaymentStatus,
   TABLE,
@@ -127,6 +128,7 @@ async function loadPaying(object: Payable, key: string): Promise<Paying> {
 
 function refuseUnlessPayable(p: PublicPayment): void {
   if (p.status === 'paid') throw new ApiError(409, 'this is already paid', 'conflict');
+  if (p.status === 'review') throw new ApiError(409, 'a payment is awaiting review', 'conflict');
   if (p.status === 'pending') throw new ApiError(409, 'a payment for this is already waiting to clear', 'conflict');
   if (!p.can_pay) throw new ApiError(409, 'this cannot be paid right now', 'conflict');
 }
@@ -167,6 +169,8 @@ async function paymentForSession(
   status: 'pending' | 'succeeded' | 'failed'
 ): Promise<string> {
   if (row.payment_record_id) {
+    // made by the version before while the update ran (migration 0228)
+    await bindPayment(client, row.payment_record_id, row.object, row.record_id, row.purpose);
     if (status === 'failed') await setPaymentStatus(client, row.payment_record_id, 'failed');
     return row.payment_record_id;
   }
@@ -197,6 +201,10 @@ async function paymentForSession(
   return id;
 }
 
+// What the checkout charged, from our own row: Stripe may show the customer
+// another currency.
+const askedFor = (row: CheckoutRow) => ({ amountMinor: Number(row.amount_minor), currency: row.currency });
+
 async function paymentByIntent(client: pg.PoolClient, piId: string | null): Promise<string | null> {
   if (!piId) return null;
   const { rows } = await client.query(
@@ -222,7 +230,7 @@ async function applySession(client: pg.PoolClient, row: CheckoutRow, session: St
   if (row.status === 'complete' && !paid) return false;
   const paymentId = await paymentForSession(client, row, session, paid ? 'succeeded' : 'pending');
   if (row.status !== 'complete') await client.query("update auth.stripe_checkout_sessions set status = 'complete' where session_id = $1", [row.session_id]);
-  if (paid) await markPaymentSucceeded(client, paymentId);
+  if (paid) await markPaymentSucceeded(client, paymentId, askedFor(row));
   return true;
 }
 
@@ -235,10 +243,11 @@ async function syncCheckouts(object: Payable, recordId: string): Promise<boolean
   if (!stripeConfigured()) return false;
   const conn = await currentConnection();
   if (!conn) return false;
+  const { table, id } = TABLE[object];
   const { rows } = await pool.query(
     `select s.session_id from auth.stripe_checkout_sessions s
      left join crm.pc_0024 p on p.pc_0024_id = s.payment_record_id
-     where s.object = $1 and s.record_id = $2 and s.account_id = $3 and s.created_at > now() - interval '30 days'
+     where s.object = $1 and (s.record_id = $2 or s.record_id in (select m.${id} from crm.${table} m where m.merged_into_id = $2)) and s.account_id = $3 and s.created_at > now() - interval '30 days'
        and (s.status = 'open' or (s.status = 'complete' and p.status[1] = 'pending'))`,
     [object, recordId, conn.account_id]
   );
@@ -274,7 +283,7 @@ async function handleEvent(client: pg.PoolClient, event: Stripe.Event): Promise<
       const paid = event.type === 'checkout.session.async_payment_succeeded' || session.payment_status !== 'unpaid';
       const paymentId = await paymentForSession(client, row, session, paid ? 'succeeded' : 'pending');
       await client.query("update auth.stripe_checkout_sessions set status = 'complete' where session_id = $1", [row.session_id]);
-      if (paid) await markPaymentSucceeded(client, paymentId);
+      if (paid) await markPaymentSucceeded(client, paymentId, askedFor(row));
       return;
     }
     case 'charge.refunded': {
@@ -379,7 +388,7 @@ export async function paymentRoutes(app: FastifyInstance) {
       const p = req.principal!;
       requireScope(p, 'write');
       const obj = await getObject('payments');
-      await withTx({ principal: p, source: 'payments' }, async (client) => {
+      const result = await withTx({ principal: p, source: 'payments' }, async (client) => {
         const { rows } = await client.query(
           "select status[1] as status, method[1] as method from crm.pc_0024 where pc_0024_id = $1 and record_status = 'active' for update",
           [req.params.id]
@@ -392,12 +401,13 @@ export async function paymentRoutes(app: FastifyInstance) {
         // quote follows as a system change
         if (action === 'reject') {
           await updateRecord(client, obj, p, req.params.id, { status: 'failed' });
-        } else {
-          await updateRecord(client, obj, p, req.params.id, { paid_at: new Date().toISOString() });
-          await markPaymentSucceeded(client, req.params.id);
+          return {};
         }
+        await updateRecord(client, obj, p, req.params.id, { paid_at: new Date().toISOString() });
+        // settled and message: shown to staff when the invoice stays open
+        return markPaymentSucceeded(client, req.params.id);
       });
-      return { ok: true };
+      return { ok: true, ...result };
     });
   }
 
@@ -495,7 +505,7 @@ export async function paymentRoutes(app: FastifyInstance) {
         if (!et) throw new ApiError(409, 'e-Transfer is not available', 'conflict');
         await withTx({ actor: 'public', source: 'public_page' }, async (client) => {
           await lockRecord(client, object, paying.id);
-          const existing = await associatedPayments(client, object, paying.id);
+          const existing = await paymentsForPayable(client, object, paying.id);
           if (existing.some((x) => x.status === 'pending' || x.status === 'succeeded')) {
             throw new ApiError(409, 'a payment for this is already recorded', 'conflict');
           }

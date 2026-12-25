@@ -12,6 +12,7 @@ import { addressBlocks, addressFields, applySubmission, cleanAnswers, publicDefi
 import { placeAddress, suggestAddresses } from '../address.js';
 import { renderPdf, renderTemplate, templateFor, type TemplateRow } from '../templates.js';
 import { invoicePayable, publicPayment, quotePayable, type PublicPayment } from '../payments/state.js';
+import { invoiceTotal } from '../payments/amounts.js';
 import { GMAIL_TYPO_MESSAGE, isGmailTypo } from '../email-typo.js';
 import { readVisitorId } from '../page-views.js';
 import { nextInvoiceNumber, splitInvoiceNumber } from '../invoice-number.js';
@@ -434,8 +435,7 @@ export async function loadPublicInvoice(key: string): Promise<PublicInvoice> {
   if (!i || !['open', 'paid'].includes(i.status)) throw notFound('invoice not found');
   const { lines: withIds, company, contact } = await associatedParts('pc_0023', i.id);
   const lines = withIds.map(({ id: _id, ...l }) => l);
-  const lineTotal = lines.reduce((s, l) => s + (l.amount ?? 0), 0);
-  const amount = i.amount !== null ? Number(i.amount) : lines.length ? lineTotal : null;
+  const amount = invoiceTotal(i.amount, lines.map((l) => l.amount));
   return {
     id: i.id,
     name: i.name,

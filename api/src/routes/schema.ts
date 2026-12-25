@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { pool, withTx } from '../db.js';
-import { badRequest, notFound } from '../errors.js';
-import { isSignerBearerKey, optionChangeByEditor, propertyAccess, requireObjectPermission, requirePermission, requirePropertyChange, requireScope, type Principal } from '../auth.js';
+import { badRequest, forbidden, notFound } from '../errors.js';
+import { isSignerBearerKey, isSuperAdmin, optionChangeByEditor, propertyAccess, requireObjectPermission, requirePermission, requirePropertyChange, requireScope, type Principal } from '../auth.js';
 import { propertyUsage } from '../property-usage.js';
 import { getObject, getProperty, getRegistry, type ObjectDef, type PropertyDef } from '../registry.js';
 import { createForm } from '../native-ui.js';
@@ -82,6 +82,11 @@ async function findProperty(objectKey: string, name: string): Promise<[ObjectDef
 
 // ---- property changes, shared with the MCP server's admin tools (mcp.ts) ----------
 
+// Calculation SQL runs as the database function owner without the caller's CRM read permissions.
+function requireCalculationAdmin(p: Principal): void {
+  if (!isSuperAdmin(p)) throw forbidden('only Super Admins can create, change, test or restore calculations');
+}
+
 export interface PropertyInput {
   api_name: string; label: string; type: string; description?: string; options?: Record<string, unknown>;
   dropdown_options?: { api_value: string; label: string; description?: string; display_order?: number }[];
@@ -90,6 +95,7 @@ export interface PropertyInput {
 
 export async function createProperty(p: Principal, objectKey: string, b: PropertyInput, source?: string) {
   requirePropertyChange(p);
+  if (b.type === 'calculation') requireCalculationAdmin(p);
   const obj = await getObject(objectKey);
   await withTx({ principal: p, source }, (c) =>
     c.query(
@@ -108,9 +114,12 @@ export async function updateProperty(
   source?: string
 ) {
   requirePropertyChange(p);
+  if (b.type === 'calculation' || b.calc_sql !== undefined || b.calc_output_type !== undefined) requireCalculationAdmin(p);
   const [obj, prop] = await findProperty(objectKey, name);
   // only name changes type: text <-> calculation (text output)
   const retype = b.type !== undefined && b.type !== prop.type;
+  // back to text drops the formula
+  if (retype && prop.type === 'calculation') requireCalculationAdmin(p);
   if (retype) {
     if (prop.api_name !== 'name' || !['text', 'calculation'].includes(b.type!)) throw badRequest('only name can change type, between text and calculation');
     if (b.type === 'calculation' && !b.calc_sql) throw badRequest('a calculated name needs calc_sql');
@@ -136,6 +145,7 @@ export async function updateProperty(
 export async function setPropertyArchived(p: Principal, objectKey: string, name: string, archived: boolean, source?: string) {
   requirePropertyChange(p);
   const [obj, prop] = await findProperty(objectKey, name);
+  if (!archived && prop.type === 'calculation') requireCalculationAdmin(p);
   await withTx({ principal: p, source }, async (c) => {
     // a searched property rebuilds the search column, which rewrites the table (0144)
     if (obj.search_properties.includes(prop.api_name) || ['first_name', 'last_name'].includes(prop.api_name)) {
@@ -212,6 +222,7 @@ export async function updateOption(
 // tries a calculation on one record without saving anything (always rolled back)
 export async function testCalculation(p: Principal, objectKey: string, b: { calc_sql: string; calc_output_type: string; record_id: string }) {
   requirePropertyChange(p);
+  requireCalculationAdmin(p);
   const obj = await getObject(objectKey);
   if (!b.record_id) throw badRequest('record_id is required');
   const client = await pool.connect();

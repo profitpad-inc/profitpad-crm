@@ -8,6 +8,9 @@ import { securitySettings, sessionLimits, type SessionLimits } from './strict-mo
 import { shouldLogFailure } from './rate-limit.js';
 import { logEvent } from './audit.js';
 import { AUTOMATION_HEADER, principalForToken } from './automations/tokens.js';
+import { canAssignRoles, hasPermission, hasRecentSignIn, isSuperAdmin, REAUTH_HOURS } from './access-rules.js';
+
+export { canAssignRoles, hasPermission, hasRecentSignIn, isSuperAdmin, REAUTH_HOURS };
 
 export type Scope = 'read' | 'write' | 'schema' | 'admin';
 
@@ -130,7 +133,6 @@ export const SESSION_POLICY = {
   user: { idleHours: 7 * 24, maxHours: 30 * 24 },
   admin: { idleHours: 24, maxHours: 7 * 24 }
 } as const;
-export const REAUTH_HOURS = 4;
 const HOUR = 3600_000;
 
 // When a session stops working, given when it signed in and was last used.
@@ -342,15 +344,38 @@ export async function authenticateOAuthToken(token: string, resource: string, ip
 // forgotten session cannot hand out access. API keys are exempt (not
 // interactive; creating and rotating them is itself such a change).
 export function requireRecentSignIn(p: Principal): void {
-  if (!p.session) return;
-  if (Date.now() - p.session.signedInAt.getTime() <= REAUTH_HOURS * HOUR) return;
+  if (hasRecentSignIn(p)) return;
   throw new ApiError(403, `sign in again to do this: admin changes need a sign-in within the last ${REAUTH_HOURS} hours`, 'reauth_required');
 }
 
 // Whether a user (not a key) has an admin role, for session limits shown in
 // sign-in history.
-export async function userIsAdmin(userId: string): Promise<boolean> {
-  return (await loadPermissions(pool, userId)) === null;
+export async function userIsAdmin(userId: string, db: Db = pool): Promise<boolean> {
+  return (await loadPermissions(db, userId)) === null;
+}
+
+// Changing how someone signs in, or whether they can: their sign-in email,
+// status and user type, archiving, restoring and merging them. A first sign-in
+// is matched on the email, so whoever changes it could become that user.
+export async function requireUserSignInChange(db: Db, p: Principal, ...userIds: string[]): Promise<void> {
+  requirePermission(p, 'users');
+  requireRecentSignIn(p);
+  if (!isSuperAdmin(p)) {
+    for (const id of userIds) {
+      if (await userIsAdmin(id, db)) throw forbidden('only Super Admins can change sign-in settings for a Super Admin');
+    }
+  }
+}
+
+// Taking people out of a team, or merging it away, takes its roles from them.
+// (Adding them is checked in the database, migration 0227.)
+export async function requireTeamChange(db: Db, p: Principal, ...teamIds: string[]): Promise<void> {
+  if (!canAssignRoles(p)) throw forbidden('changing who is in a team needs the Roles or Users permission');
+  requireRecentSignIn(p);
+  if (isSuperAdmin(p)) return;
+  const { rows } = await db.query(
+    'select 1 from auth.role_assignments a join auth.roles r on r.id = a.role_id where a.team_id = any ($1) and r.is_admin limit 1', [teamIds]);
+  if (rows.length) throw forbidden('only Super Admins can change who is in a Super Admin team');
 }
 
 // A user acting as themselves, for reads done on their behalf with no request
@@ -488,31 +513,10 @@ export function requireObjectPermission(p: Principal, obj: ObjectDef, action: 'r
   if (!perm || !perm[action]) throw forbidden(`your role cannot ${action} ${obj.api_name}`);
 }
 
-// A Super Admin: a user with an admin role (any credential but an OAuth app
-// limited otherwise by its route), or a key with the admin scope.
-export const isSuperAdmin = (p: Principal): boolean => p.scopes.has('admin') || (p.userId !== null && p.permissions === null);
-
-// Permissions that hand out access or show who did what: never through a
-// connected app (OAuth), as the admin scope never was. The others reach
-// connected apps of Super Admins only (as before; their routes may also ask
-// for the schema scope).
-const NEVER_FOR_APPS = new Set<RolePermission>(['api_keys', 'users', 'roles', 'security_log']);
-const ONLY_FOR_ADMIN_APPS = new Set<RolePermission>(['integrations', 'properties']);
-
 const PERMISSION_LABELS: Record<RolePermission, string> = {
   api_keys: 'API keys', integrations: 'Integrations', users: 'Users', roles: 'Roles',
   import: 'Import', export: 'Export', properties: 'Properties', security_log: 'Security log', owner_rotations: 'Owner rotations', views: 'Views'
 };
-
-// Super Admins have every role permission, but credentials still need the
-// right scope: write for changes, read for looking (write: false), or admin.
-export function hasPermission(p: Principal, perm: RolePermission, opts: { write?: boolean } = {}): boolean {
-  if (p.oauth && NEVER_FOR_APPS.has(perm)) return false;
-  if (!p.scopes.has('admin') && !p.scopes.has(opts.write === false ? 'read' : 'write')) return false;
-  if (p.permissions === null) return isSuperAdmin(p);
-  if (p.oauth && ONLY_FOR_ADMIN_APPS.has(perm)) return false;
-  return p.permissions.granted.has(perm);
-}
 
 export function requirePermission(p: Principal, perm: RolePermission, opts: { write?: boolean } = {}): void {
   if (!hasPermission(p, perm, opts)) throw forbidden(`this needs the ${PERMISSION_LABELS[perm]} permission`);

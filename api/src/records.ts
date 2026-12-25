@@ -1,7 +1,8 @@
+import { isDeepStrictEqual } from 'node:util';
 import type pg from 'pg';
-import { channelOf, pool, quoteIdent, type Db } from './db.js';
+import { channelOf, pool, quoteIdent, withTx, type Db } from './db.js';
 import { badRequest, forbidden, notFound } from './errors.js';
-import { isSignerBearerKey, propertyAccess, recordFilter, requireObjectPermission, type AccessMode, type Principal } from './auth.js';
+import { isSignerBearerKey, propertyAccess, recordFilter, requireObjectPermission, requireUserSignInChange, type AccessMode, type Principal } from './auth.js';
 import { activeProperties, getObject, getProperty, getRegistry, isSingleValue, type ObjectDef, type PropertyDef } from './registry.js';
 import { compileSearch, filterAssociationObjects, nextCursor, type AssociationFilterContext, type FilterGroup, type SearchRequest } from './search.js';
 import { emailValueProblem, fromDb, isWritable, toDb } from './values.js';
@@ -405,6 +406,10 @@ export function canonicalWriteProperties(obj: ObjectDef, input: Record<string, u
   return Object.fromEntries(properties);
 }
 
+export function isUserSignInProperty(obj: ObjectDef, column: string): boolean {
+  return obj.object_type_id === 'pc_0000' && (column === 'email' || column === 'status' || column === 'user_type');
+}
+
 // Validates and converts input properties; creates dropdown options on the
 // fly where the property allows it.
 async function planWrite(
@@ -499,12 +504,43 @@ export function onCreate(objectApiName: string, extra: CreateExtra): void {
   createExtras.set(objectApiName, extra);
 }
 
+type RecordAssociation = { object: string; id: string; label_id?: string };
+
+// Generic API creates accept caller-selected targets. Other workflows (such as
+// comments and form submissions) supply associations under their own rules.
+export async function createRecordWithUserAssociations(
+  obj: ObjectDef,
+  principal: Principal,
+  properties: Record<string, unknown>,
+  associations: RecordAssociation[] = [],
+  source?: string
+): Promise<string> {
+  requireObjectPermission(principal, obj, 'create');
+  if (!Array.isArray(associations) || associations.some((a) => !a || typeof a.object !== 'string' || typeof a.id !== 'string')) {
+    throw badRequest('associations must be a list of {object, id}');
+  }
+  const targets = new Map<ObjectDef, string[]>();
+  if (associations.length) {
+    for (const a of associations) {
+      const to = await objectForWrite(a.object);
+      assertUserAssociable(obj, to);
+      const ids = targets.get(to) ?? [];
+      ids.push(a.id);
+      targets.set(to, ids);
+    }
+  }
+  return withTx({ principal, source }, async (client) => {
+    for (const [to, ids] of targets) await assertAssociationTargetReadable(client, to, principal, ids);
+    return createRecord(client, obj, principal, properties, associations);
+  });
+}
+
 export async function createRecord(
   client: pg.PoolClient,
   obj: ObjectDef,
   principal: Principal,
   properties: Record<string, unknown>,
-  associations: { object: string; id: string; label_id?: string }[] = []
+  associations: RecordAssociation[] = []
 ): Promise<string> {
   requireObjectPermission(principal, obj, 'create');
   // a comment goes on exactly one record (migration 0085 checks it at commit)
@@ -566,6 +602,16 @@ export async function updateRecord(
   if (hook) properties = await hook(client, properties, rows[0], undefined, principal);
   const plan = await planWrite(client, obj, principal, properties, rows[0]);
   if (plan.columns.length === 0) return;
+  // An upsert can echo a user's existing email as its lookup key. Compare
+  // converted values so only changes need the account management checks.
+  if (plan.columns.some((column, i) => {
+    if (!isUserSignInProperty(obj, column)) return false;
+    const value = plan.values[i];
+    // pg reads jsonb as an object; toDb sends it as serialized JSON.
+    return !isDeepStrictEqual(rows[0][column], column === 'email' && typeof value === 'string' ? JSON.parse(value) : value);
+  })) {
+    await requireUserSignInChange(client, principal, id);
+  }
   const sets = plan.columns.map((c, i) => `${quoteIdent(c)} = $${i + 2}`).join(', ');
   await client.query(`update crm.${quoteIdent(obj.object_type_id)} set ${sets} where ${quoteIdent(obj.id_column)} = $1`, [id, ...plan.values]);
   for (const l of afterWriteListeners) await l(client, obj, principal, id, plan.columns, rows[0]);
@@ -636,6 +682,11 @@ export async function assertAccessible(db: Db, obj: ObjectDef, principal: Princi
     params
   );
   if (rows[0].n !== new Set(ids).size) throw notFound(`One or more of these ${obj.label_plural.toLowerCase()} were not found. They may have been deleted, or you may not have access to them.`);
+}
+
+export async function assertAssociationTargetReadable(db: Db, obj: ObjectDef, principal: Principal, ids: string[]): Promise<void> {
+  requireObjectPermission(principal, obj, 'read');
+  await assertAccessible(db, obj, principal, ids);
 }
 
 // Whether the caller may edit this record: write scope, the role's edit
@@ -716,8 +767,7 @@ export async function drainCalcQueue(maxRounds = 1, maxPriority: 1 | 2 = 1): Pro
 
 // Callers may not add or remove associations the system manages (a form and its
 // submissions). Pairs that cannot be associated at all are refused by the database.
-export async function assertUserAssociable(from: ObjectDef, toKey: string): Promise<void> {
-  const to = await getObject(toKey);
+export function assertUserAssociable(from: ObjectDef, to: ObjectDef): void {
   if (from.system_associations.includes(to.api_name)) {
     throw badRequest(`associations between ${from.api_name} and ${to.api_name} are made by the system and cannot be changed`);
   }

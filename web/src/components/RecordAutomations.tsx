@@ -21,6 +21,8 @@ interface Changed {
   last_change: string;
   last_run_id: string | null;
   last_run_status: string | null;
+  // the viewer may open the automation
+  linked: boolean;
 }
 
 interface Enrollment {
@@ -36,13 +38,13 @@ interface Enrollment {
   run_status: string | null;
   next_wake: string | null;
   current_step: string | null;
+  linked: boolean;
+  can_edit: boolean;
 }
 
 interface Answer {
   changed_by: Changed[];
   enrollments: Enrollment[];
-  can_view_automations: boolean;
-  can_edit_automations: boolean;
 }
 
 const cache = new Map<string, Promise<Answer>>();
@@ -91,7 +93,7 @@ export function RecordAutomations({ object, id }: { object: string; id: string }
 
   if (error) return <div className="error">{error}</div>;
   if (!data) return <Loading />;
-  const name = (aid: string, n: string | null) => (data.can_view_automations ? <Link to={`/objects/automations/${aid}`}>{n ?? 'Automation'}</Link> : <span>{n ?? 'Automation'}</span>);
+  const name = (aid: string, n: string | null, linked: boolean) => (linked ? <Link to={`/objects/automations/${aid}`}>{n ?? 'Automation'}</Link> : <span>{n ?? 'Automation'}</span>);
   const active = data.enrollments.filter((e) => e.status === 'active');
   return (
     <div className="record-automations">
@@ -110,12 +112,12 @@ export function RecordAutomations({ object, id }: { object: string; id: string }
             <tbody>
               {data.changed_by.map((c) => (
                 <tr key={c.automation_id}>
-                  <td>{name(c.automation_id, c.name)}</td>
+                  <td>{name(c.automation_id, c.name, c.linked)}</td>
                   <td>{new Date(c.last_change).toLocaleString()}</td>
                   <td>{c.runs}</td>
                   <td>
                     {c.last_run_status && <RunStatus status={c.last_run_status} />}{' '}
-                    {c.last_run_id && data.can_view_automations && <Link to={`/objects/automations/${c.automation_id}?run=${c.last_run_id}`}>run {c.last_run_id}</Link>}
+                    {c.last_run_id && c.linked && <Link to={`/objects/automations/${c.automation_id}?run=${c.last_run_id}`}>run {c.last_run_id}</Link>}
                   </td>
                 </tr>
               ))}
@@ -130,11 +132,11 @@ export function RecordAutomations({ object, id }: { object: string; id: string }
           <tbody>
             {data.enrollments.map((e) => (
               <tr key={e.id}>
-                <td>{name(e.automation_id, e.name)}{e.times > 1 && <span className="muted small"> ({e.times} times)</span>}</td>
+                <td>{name(e.automation_id, e.name, e.linked)}{e.times > 1 && <span className="muted small"> ({e.times} times)</span>}</td>
                 <td>{e.status === 'active' ? <RunStatus status={e.run_status ?? 'queued'} /> : <span className="muted small">{e.status}{e.reason ? `: ${e.reason}` : ''}</span>}</td>
                 <td>{e.current_step ?? ''}</td>
                 <td>{e.status === 'active' && e.run_status === 'waiting' && e.next_wake ? new Date(e.next_wake).toLocaleString() : ''}</td>
-                <td>{e.status === 'active' && data.can_edit_automations && <button className="btn small ghost" onClick={() => void unenroll(e)}>Unenroll</button>}</td>
+                <td>{e.status === 'active' && e.can_edit && <button className="btn small ghost" onClick={() => void unenroll(e)}>Unenroll</button>}</td>
               </tr>
             ))}
           </tbody>

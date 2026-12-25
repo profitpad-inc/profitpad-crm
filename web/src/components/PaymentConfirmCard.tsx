@@ -2,12 +2,12 @@ import { useState } from 'react';
 import { Banknote } from 'lucide-react';
 import { api, type CrmRecord } from '../lib/api';
 import { useApp } from '../lib/app-context';
-import { confirmDialog } from './confirm';
+import { alertDialog, confirmDialog } from './confirm';
 
 // Record page card for a payment a customer reported as an Interac e-Transfer.
 // Staff mark it received once the money is in the bank (the invoice becomes
-// paid, a quote paid instead of signed is accepted) or not received (the
-// customer can pay again).
+// paid if the payment covers it, a quote paid instead of signed is accepted) or
+// not received (the customer can pay again).
 export function PaymentConfirmCard({ record, onChanged }: { record: CrmRecord; onChanged: (r: CrmRecord) => void }) {
   const { toast } = useApp();
   const [error, setError] = useState<string | null>(null);
@@ -21,9 +21,10 @@ export function PaymentConfirmCard({ record, onChanged }: { record: CrmRecord; o
     setError(null);
     setBusy(true);
     try {
-      await api('POST', `/v1/objects/payments/${record.id}/${action}`);
+      const done = await api<{ settled?: boolean; message?: string | null }>('POST', `/v1/objects/payments/${record.id}/${action}`);
       onChanged(await api<CrmRecord>('GET', `/v1/objects/payments/${record.id}`));
       toast(action === 'confirm' ? 'Marked as received' : 'Marked as not received');
+      if (done.settled === false && done.message) await alertDialog(done.message, { title: 'Invoice not marked as paid' });
     } catch (err) {
       setError((err as Error).message);
     } finally {

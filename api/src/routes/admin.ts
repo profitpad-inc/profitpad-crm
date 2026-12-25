@@ -3,9 +3,9 @@ import { parse as parseCsv } from 'csv-parse/sync';
 import { stringify as toCsv } from 'csv-stringify/sync';
 import type pg from 'pg';
 import { pool, quoteIdent, withTx, type Db } from '../db.js';
-import { badRequest, notFound } from '../errors.js';
+import { ApiError, badRequest, notFound } from '../errors.js';
 import {
-  generateKey, hashKey, hasPermission, isSuperAdmin, noneHidden, requireObjectPermission, requirePermission, requireRecentSignIn, requireScope,
+  canAssignRoles, generateKey, hashKey, hasPermission, isSuperAdmin, noneHidden, requireObjectPermission, requirePermission, requireRecentSignIn, requireScope,
   ROLE_PERMISSIONS, sharingClauses, USER_CAN_SIGN_IN, type Principal, type PropertyAccessLevel, type RolePermission, type Scope, type SharingRule
 } from '../auth.js';
 import { forbidden } from '../errors.js';
@@ -13,9 +13,14 @@ import { logEvent } from '../audit.js';
 import { createRecord, drainCalcQueue, findIdByUnique, objectForWrite, searchRecords, updateRecord, upsertProperties, visibleProperties } from '../records.js';
 import { getObject, getProperty, getRegistry, type ObjectDef, type PropertyDef } from '../registry.js';
 import { importValueProblem, matchDropdownInput } from '../values.js';
+import { escapeFormula, unescapeFormula } from '../csv-text.js';
 import { multiText } from '../multi-values.js';
 import { compileFilterGroups, type FilterGroup, type SearchRequest } from '../search.js';
 import { isAdmin } from './ui.js';
+
+// what one export may hold; the cap on properties is for a list of names, not for "every property"
+const MAX_EXPORT_PROPERTIES = 200;
+const MAX_EXPORT_MIB = 100;
 
 const SCOPES: Scope[] = ['read', 'write', 'schema', 'admin'];
 
@@ -70,7 +75,7 @@ async function roleIsAdmin(db: Db, roleId: string): Promise<boolean> {
 // Roles are listed on the Roles and Users pages, and assigned from both
 const canSeeRoles = (p: Principal) => hasPermission(p, 'roles', { write: false }) || hasPermission(p, 'users', { write: false });
 function requireAssign(p: Principal): void {
-  if (!hasPermission(p, 'roles') && !hasPermission(p, 'users')) throw forbidden('this needs the Roles or Users permission');
+  if (!canAssignRoles(p)) throw forbidden('this needs the Roles or Users permission');
   requireRecentSignIn(p);
 }
 
@@ -741,7 +746,7 @@ export async function adminRoutes(app: FastifyInstance) {
     let rows: Record<string, unknown>[];
     if (b.format === 'csv') {
       if (typeof b.data !== 'string') throw badRequest('csv imports send data as a string');
-      rows = parseCsv(b.data, { columns: true, skip_empty_lines: true, trim: true });
+      rows = parseCsv(b.data, { columns: (names: string[]) => names.map(unescapeFormula), cast: unescapeFormula, skip_empty_lines: true, trim: true });
     } else if (b.format === 'json') {
       if (!Array.isArray(b.data)) throw badRequest('json imports send data as an array of objects');
       rows = b.data;
@@ -1012,7 +1017,7 @@ export async function adminRoutes(app: FastifyInstance) {
   });
 
   // Same body as search; returns CSV of up to 10000 records: Record ID, then
-  // the requested properties in order (all the caller can see when none).
+  // the distinct requested properties in order (all the caller can see when none).
   // headings: "labels" uses property labels and dropdown choice labels (an
   // import matches both); "names" (the default) internal names and values.
   // format: "xlsx" returns the rows as JSON ({ columns, rows }) for the UI to
@@ -1028,8 +1033,32 @@ export async function adminRoutes(app: FastifyInstance) {
       if (headings !== 'names' && headings !== 'labels') throw badRequest('headings must be names or labels');
       if (format !== 'csv' && format !== 'xlsx') throw badRequest('format must be csv or xlsx');
       const labels = headings === 'labels';
-      const props = visibleProperties(obj, p, search.properties).filter((x) => x.api_name !== obj.id_column);
-      const body: SearchRequest = { ...search, properties: props.map((x) => x.api_name), associations: undefined, limit: 200 };
+      requireObjectPermission(p, obj, 'read');
+      const visible = new Set(visibleProperties(obj, p));
+      const requested = search.properties;
+      if (requested !== undefined && !Array.isArray(requested)) throw badRequest('properties must be a list of names');
+      const selected = new Set<PropertyDef>();
+      const add = (prop: PropertyDef) => {
+        if (prop.api_name === obj.id_column) return;
+        selected.add(prop);
+        if (requested?.length && selected.size > MAX_EXPORT_PROPERTIES) throw badRequest(`Export at most ${MAX_EXPORT_PROPERTIES} properties at a time. Choose fewer columns.`);
+      };
+      if (requested?.length) {
+        for (const name of requested) {
+          if (typeof name !== 'string') throw badRequest('properties must be a list of names');
+          const prop = getProperty(obj, name);
+          if (!prop || !visible.has(prop)) throw badRequest(`unknown property "${name}"`);
+          add(prop);
+        }
+      } else {
+        for (const prop of visible) add(prop);
+      }
+      const props = [...selected];
+      const names = props.map((x) => x.api_name);
+      // An empty projection falls back to all properties in searchRecords.
+      const idProp = getProperty(obj, 'id');
+      const properties = !names.length && idProp && visible.has(idProp) ? [obj.id_column] : names;
+      const body: SearchRequest = { ...search, properties, associations: undefined, limit: 200 };
       const cell = (prop: PropertyDef, v: unknown): unknown => {
         if (v === null || v === undefined) return null;
         const list = Array.isArray(v) ? v : null;
@@ -1041,19 +1070,6 @@ export async function adminRoutes(app: FastifyInstance) {
         if (prop.type === 'email' || prop.type === 'phone') return multiText(v) || null;
         return list ? list.join(';') : v;
       };
-      const rows: unknown[][] = [];
-      let after: string | undefined;
-      do {
-        const page = await searchRecords(obj, p, { ...body, after });
-        for (const r of page.results) rows.push([r.id, ...props.map((x) => cell(x, r.properties[x.api_name]))]);
-        after = page.next ?? undefined;
-      } while (after && rows.length < 10000);
-      const audit = { ...search, headings, format };
-      await logEvent(req, 'export', { target: { type: 'object', id: obj.api_name }, details: { rows: rows.length, filters: audit } });
-      await pool.query(
-        'insert into meta.export_jobs (object_type_id, format, row_count, filters, created_by, user_id) values ($1, $2, $3, $4, $5, $6)',
-        [obj.object_type_id, format, rows.length, JSON.stringify(audit), p.actor, p.userId]
-      );
       const columns = [
         { key: 'id', label: labels ? 'Record ID' : 'id', type: 'text' },
         ...props.map((x) => ({
@@ -1061,10 +1077,53 @@ export async function adminRoutes(app: FastifyInstance) {
           type: x.type === 'calculation' ? x.calc_output_type ?? 'text' : ['number', 'date', 'datetime'].includes(x.type) ? x.type : 'text'
         }))
       ];
-      if (format === 'xlsx') return { columns, rows };
-      reply.header('content-type', 'text/csv; charset=utf-8');
-      reply.header('content-disposition', `attachment; filename="${obj.api_name}.csv"`);
-      return toCsv([columns.map((c) => c.label), ...rows.map((r) => r.map((v) => (v === null ? '' : v)))]);
+      // Keep only bounded, encoded chunks. Count the actual UTF-8 bytes after
+      // escaping, including the headings and the JSON framing.
+      const chunks: string[] = [];
+      const xlsx = format === 'xlsx';
+      let remaining = MAX_EXPORT_MIB * 1024 ** 2 - (xlsx ? 2 : 0); // closing ]}
+      const tooLarge = () => new ApiError(413, `This export is over ${MAX_EXPORT_MIB} MB. Filter to fewer records or choose fewer columns.`, 'too_large');
+      const append = (chunk: string) => {
+        remaining -= Buffer.byteLength(chunk);
+        if (remaining < 0) throw tooLarge();
+        chunks.push(chunk);
+      };
+      if (xlsx) append(`{"columns":${JSON.stringify(columns)},"rows":[`);
+      else append(toCsv([columns.map((c) => escapeFormula(c.label))]));
+      let rowCount = 0;
+      let after: string | undefined;
+      do {
+        const page = await searchRecords(obj, p, { ...body, after });
+        for (const r of page.results) {
+          const row: unknown[] = [r.id];
+          let textLength = r.id.length;
+          for (const prop of props) {
+            const value = cell(prop, r.properties[prop.api_name]);
+            // A lower bound that avoids encoding a row whose text alone exceeds the budget.
+            if (typeof value === 'string') textLength += value.length;
+            if (textLength > remaining) throw tooLarge();
+            row.push(value);
+          }
+          if (xlsx) append((rowCount ? ',' : '') + JSON.stringify(row));
+          // phone numbers start with +, and are only digits: they stay as they are
+          else append(toCsv([row.map((v, i) => (typeof v === 'string' && props[i - 1]?.type !== 'phone' ? escapeFormula(v) : v))]));
+          rowCount++;
+        }
+        after = page.next ?? undefined;
+      } while (after && rowCount < 10000);
+      if (xlsx) chunks.push(']}');
+      const audit = { ...search, properties: requested?.length ? names : requested, headings, format };
+      await logEvent(req, 'export', { target: { type: 'object', id: obj.api_name }, details: { rows: rowCount, filters: audit } });
+      await pool.query(
+        'insert into meta.export_jobs (object_type_id, format, row_count, filters, created_by, user_id) values ($1, $2, $3, $4, $5, $6)',
+        [obj.object_type_id, format, rowCount, JSON.stringify(audit), p.actor, p.userId]
+      );
+      if (xlsx) reply.type('application/json');
+      else {
+        reply.type('text/csv; charset=utf-8');
+        reply.header('content-disposition', `attachment; filename="${obj.api_name}.csv"`);
+      }
+      return chunks.join('');
     }
   );
 }

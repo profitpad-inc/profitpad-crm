@@ -1,9 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 import { pool, withTx } from '../db.js';
 import { badRequest, notFound } from '../errors.js';
-import { propertyAccess, requireObjectPermission, requireScope, type Principal } from '../auth.js';
+import { propertyAccess, requireObjectPermission, requireScope, requireTeamChange, requireUserSignInChange, type Principal } from '../auth.js';
 import {
-  assertAccessible, assertUserAssociable, batchReadRecords, BULK_MAX, canEditRecord, createRecord, drainCalcQueue, findIdByUnique, getRecord, objectForWrite, upsertProperties,
+  assertAccessible, assertAssociationTargetReadable, assertUserAssociable, batchReadRecords, BULK_MAX, canEditRecord, createRecord, createRecordWithUserAssociations, drainCalcQueue, findIdByUnique, getRecord, objectForWrite, upsertProperties,
   parseAssociationQuery, searchRecords, updateRecord, type AssociationSpec, type MultiMode
 } from '../records.js';
 import type { SearchRequest } from '../search.js';
@@ -13,6 +13,7 @@ import { decodeOffset, encodeOffset, ASSOCIATED_DEFAULT, ASSOCIATED_MAX, associa
 import { logRecordRead } from '../access-log.js';
 import { copyCloneContent } from '../clone-content.js';
 import { actorLabel } from '../actor-label.js';
+import { checkTripMerge, isPackageTrips, isTripApprovalField } from '../trip-approval.js';
 
 type ObjParams = { object: string };
 type RecParams = { object: string; id: string };
@@ -115,8 +116,7 @@ export async function recordRoutes(app: FastifyInstance) {
       const obj = await objectForWrite(req.params.object);
       // a comment is always on a record: made through that record's comments route
       if (obj.object_type_id === 'pc_0034') throw badRequest('add comments with POST /v1/objects/<object>/<record id>/comments');
-      for (const a of req.body?.associations ?? []) await assertUserAssociable(obj, a.object);
-      const id = await withTx({ principal: p }, (c) => createRecord(c, obj, p, req.body?.properties ?? {}, req.body?.associations ?? []));
+      const id = await createRecordWithUserAssociations(obj, p, req.body?.properties ?? {}, req.body?.associations ?? []);
       await drainCalcQueue();
       reply.code(201);
       return getRecord(pool, obj, p, id);
@@ -140,6 +140,7 @@ export async function recordRoutes(app: FastifyInstance) {
     requireObjectPermission(p, obj, 'delete');
     await assertAccessible(pool, obj, p, [req.params.id], 'delete');
     const n = await withTx({ principal: p }, async (c) => {
+      if (obj.object_type_id === 'pc_0000') await requireUserSignInChange(c, p, req.params.id);
       const { rows } = await c.query('select meta.set_record_status($1, $2, $3) as n', [obj.object_type_id, [req.params.id], 'archived']);
       return rows[0].n as number;
     });
@@ -153,7 +154,10 @@ export async function recordRoutes(app: FastifyInstance) {
     const obj = await objectForWrite(req.params.object);
     requireObjectPermission(p, obj, 'delete');
     await assertAccessible(pool, obj, p, [req.params.id], 'delete');
-    await withTx({ principal: p }, (c) => c.query('select meta.set_record_status($1, $2, $3)', [obj.object_type_id, [req.params.id], 'active']));
+    await withTx({ principal: p }, async (c) => {
+      if (obj.object_type_id === 'pc_0000') await requireUserSignInChange(c, p, req.params.id);
+      await c.query('select meta.set_record_status($1, $2, $3)', [obj.object_type_id, [req.params.id], 'active']);
+    });
     return getRecord(pool, obj, p, req.params.id);
   });
 
@@ -178,6 +182,11 @@ export async function recordRoutes(app: FastifyInstance) {
     if (properties !== undefined && (typeof properties !== 'object' || properties === null || Array.isArray(properties))) throw badRequest('properties must be an object');
     await assertAccessible(pool, obj, p, [winner_id, loser_id], 'delete');
     await withTx({ principal: p, source: 'merge' }, async (c) => {
+      // The SQL merge transfers email addresses and changes the loser's
+      // sign-in eligibility even when no properties are supplied.
+      if (obj.object_type_id === 'pc_0000') await requireUserSignInChange(c, p, winner_id, loser_id);
+      if (obj.object_type_id === 'pc_0006') await requireTeamChange(c, p, winner_id, loser_id);
+      if (obj.api_name === 'trips') await checkTripMerge(c, obj, p, winner_id, loser_id);
       await c.query('select meta.merge_records($1, $2, $3)', [obj.object_type_id, winner_id, loser_id]);
       // the loser is merged by now, so its unique values (email, ...) are free for the winner
       if (properties && Object.keys(properties).length > 0) await updateRecord(c, obj, p, winner_id, properties);
@@ -199,7 +208,10 @@ export async function recordRoutes(app: FastifyInstance) {
     const source = await getRecord(pool, obj, p, req.params.id);
     if (source.record_status !== 'active') throw badRequest('only active records can be cloned');
     const properties: Record<string, unknown> = {};
+    // a copied trip is a new one: nobody has approved it yet
+    const newTrip = await isPackageTrips(pool, obj);
     for (const prop of obj.properties) {
+      if (newTrip && isTripApprovalField(prop.api_name)) continue;
       if (prop.record_status !== 'active' || prop.type === 'calculation' || prop.type === 'file' || prop.type === 'actor') continue;
       if (prop.is_base ? prop.api_name !== 'name' : prop.read_only) continue;
       if (prop.options.unique === true) continue;
@@ -224,12 +236,12 @@ export async function recordRoutes(app: FastifyInstance) {
       const byType = new Map<string, { to: Awaited<ReturnType<typeof objectForWrite>>; ids: Set<string> }>();
       for (const a of keep) {
         const to = await objectForWrite(a.object);
-        await assertUserAssociable(obj, to.api_name);
+        assertUserAssociable(obj, to);
         const g = byType.get(to.object_type_id) ?? { to, ids: new Set<string>() };
         g.ids.add(a.id);
         byType.set(to.object_type_id, g);
       }
-      for (const { to, ids } of byType.values()) await assertAccessible(pool, to, p, [...ids]);
+      for (const { to, ids } of byType.values()) await assertAssociationTargetReadable(pool, to, p, [...ids]);
       // only associations the source really has, with every label it has them under
       const { rows } = await pool.query<{ object_type_id: string; record_id: string; label_id: string }>(
         `select other_object_type_id as object_type_id, other_record_id as record_id, label_id
@@ -472,11 +484,11 @@ export async function recordRoutes(app: FastifyInstance) {
       requireScope(p, 'write');
       const obj = await objectForWrite(req.params.object);
       const to = await objectForWrite(req.params.toObject);
-      await assertUserAssociable(obj, to.api_name);
+      assertUserAssociable(obj, to);
       requireObjectPermission(p, obj, 'edit');
       await assertAccessible(pool, obj, p, [req.params.id], 'edit');
-      await assertAccessible(pool, to, p, [req.params.toId]);
       const id = await withTx({ principal: p }, async (c) => {
+        await assertAssociationTargetReadable(c, to, p, [req.params.toId]);
         const { rows } = await c.query('select meta.associate($1, $2, $3, $4, $5) as id', [
           obj.object_type_id, req.params.id, to.object_type_id, req.params.toId, req.body?.label_id ?? null
         ]);
@@ -494,10 +506,13 @@ export async function recordRoutes(app: FastifyInstance) {
       requireScope(p, 'write');
       const obj = await objectForWrite(req.params.object);
       const to = await objectForWrite(req.params.toObject);
-      await assertUserAssociable(obj, to.api_name);
+      assertUserAssociable(obj, to);
       requireObjectPermission(p, obj, 'edit');
       await assertAccessible(pool, obj, p, [req.params.id], 'edit');
       const removed = await withTx({ principal: p }, async (c) => {
+        const team = obj.object_type_id === 'pc_0006' && to.object_type_id === 'pc_0000' ? req.params.id
+          : obj.object_type_id === 'pc_0000' && to.object_type_id === 'pc_0006' ? req.params.toId : null;
+        if (team) await requireTeamChange(c, p, team);
         const { rows } = await c.query('select meta.dissociate($1, $2, $3, $4, $5) as n', [
           obj.object_type_id, req.params.id, to.object_type_id, req.params.toId, req.query.label_id ?? null
         ]);

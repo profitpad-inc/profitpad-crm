@@ -18,3 +18,14 @@ test('an e that is not an extension changes nothing', () => {
   assert.equal(checkPhone('613-222 e900').valid, false);
   assert.equal(checkPhone('613-222-0328 e').extension, null);
 });
+
+test('the length limit applies after normalizing extension spacing', () => {
+  const spaces = ' '.repeat(80);
+  for (const marker of ['e:', '×', '✕', '✖']) {
+    const input = `${spaces}+1 613-222-0328${spaces}${marker}${spaces}900${spaces}`;
+    const phone = checkPhone(input);
+    assert.equal(phone.value, '+16132220328ext900', marker);
+    assert.equal(phone.input, input);
+  }
+  assert.equal(checkPhone(`+1${spaces}613-222-0328`).reason, 'the number is too long');
+});

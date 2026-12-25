@@ -1,6 +1,6 @@
 import { pool } from '../db.js';
-import { invoiceAmountDue, quoteAmountDue, type AmountDue } from './amounts.js';
-import { associatedPayments, type Payable } from './fulfil.js';
+import { invoiceAmountDue, payableCurrency, quoteAmountDue, type AmountDue } from './amounts.js';
+import { paymentsForPayable, type Payable } from './fulfil.js';
 import { currentConnection } from './stripe.js';
 
 // What the public quote and invoice pages show about paying: how much, whether
@@ -29,7 +29,8 @@ export interface PublicPayment {
   kind: AmountDue['kind'];
   amount_due: number;
   currency: string;
-  status: 'unpaid' | 'pending' | 'paid';
+  // review: a payment arrived, but it did not cover the invoice
+  status: 'unpaid' | 'pending' | 'paid' | 'review';
   pending_method: string | null;
   paid_at: string | null;
   // the record's rules allow paying now and nothing is paid or waiting
@@ -53,10 +54,10 @@ export interface PayableRecord {
 
 export async function publicPayment(r: PayableRecord): Promise<PublicPayment | null> {
   if (!r.due) return null;
-  const [payments, conn, settings] = await Promise.all([associatedPayments(pool, r.object, r.id), currentConnection(), paymentSettings()]);
+  const [payments, conn, settings] = await Promise.all([paymentsForPayable(pool, r.object, r.id), currentConnection(), paymentSettings()]);
   const paid = payments.find((p) => p.status === 'succeeded');
   const pending = payments.find((p) => p.status === 'pending');
-  const status = paid || r.markedPaid ? 'paid' : pending ? 'pending' : 'unpaid';
+  const status = r.markedPaid ? 'paid' : paid ? (r.object === 'invoices' ? 'review' : 'paid') : pending ? 'pending' : 'unpaid';
   const online = conn?.status === 'active';
   const etransfer = settings.etransfer.enabled && settings.etransfer.email
     ? { email: settings.etransfer.email, instructions: settings.etransfer.instructions, reference: r.reference }
@@ -64,7 +65,7 @@ export async function publicPayment(r: PayableRecord): Promise<PublicPayment | n
   return {
     kind: r.due.kind,
     amount_due: r.due.amount,
-    currency: (r.currency ?? 'USD').toUpperCase(),
+    currency: payableCurrency(r.currency),
     status,
     pending_method: status === 'pending' ? pending!.method : null,
     paid_at: paid?.paid_at ?? null,

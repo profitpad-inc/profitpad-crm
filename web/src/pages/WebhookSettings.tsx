@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { MoreHorizontal, Plus, Webhook, X } from 'lucide-react';
-import { api, getSchema, type AssociationLabel, type FilterGroup, type ObjectDef } from '../lib/api';
+import { api, ApiError, getSchema, type AssociationLabel, type FilterGroup, type ObjectDef } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { FilterBuilder, describeFilterGroups, emptyGroup, filtersComplete } from '../components/FilterBuilder';
 import { Menu } from '../components/ui';
@@ -26,6 +26,7 @@ type EventName =
   | 'association_added' | 'association_removed' | 'property_changed' | 'property_cleared';
 
 interface Subscription extends Approval {
+  approval_revision: string;
   id: number;
   endpoint_id: number;
   object: string;
@@ -43,6 +44,7 @@ interface Subscription extends Approval {
 }
 
 interface Endpoint extends Approval {
+  approval_revision: string;
   id: number;
   name: string;
   description: string | null;
@@ -100,6 +102,7 @@ const when = (iso: string | null) => (iso ? friendlyDate(iso, true) : '');
 
 interface EndpointDraft {
   editing: number | null;
+  approval_revision?: string;
   name: string;
   description: string;
   url: string;
@@ -114,6 +117,7 @@ const EMPTY_ENDPOINT: EndpointDraft = { editing: null, name: '', description: ''
 
 interface SubscriptionDraft {
   editing: number | null;
+  approval_revision?: string;
   endpoint_id: number;
   object: string;
   event: EventName;
@@ -147,6 +151,14 @@ export function WebhookSettings() {
     load().catch((e) => setError((e as Error).message));
   }, [load]);
 
+  async function reloadReview(err: ApiError) {
+    setEndpointDraft(null);
+    setSubDraft(null);
+    setList(null);
+    setError(err.message);
+    await load().catch((e) => setError((e as Error).message));
+  }
+
   async function run(fn: () => Promise<unknown>, message?: string) {
     setError(null);
     try {
@@ -154,12 +166,14 @@ export function WebhookSettings() {
       if (message) toast(message);
       await load();
     } catch (e) {
-      setError((e as Error).message);
+      if (e instanceof ApiError && e.code === 'approval_review_required') await reloadReview(e);
+      else setError((e as Error).message);
     }
   }
 
   function saveEndpoint(d: EndpointDraft) {
     const body: Record<string, unknown> = { name: d.name, description: d.description, url: d.url, enabled: d.enabled, batch_max: Number(d.batch_max) };
+    if (d.editing && d.enabled) body.approval_revision = d.approval_revision;
     const header = d.secret_header.trim();
     if (!header) {
       if (d.had_secret) body.secret_header = null;
@@ -201,13 +215,13 @@ export function WebhookSettings() {
   // turning one on sends CRM data out (an admin's approval when it was added outside the CRM)
   async function turnOnEndpoint(e: Endpoint) {
     if (!(await confirmDialog(`Its subscriptions that are on will send CRM data to ${e.url}.`, { title: `Turn on "${e.name}"?`, confirmLabel: 'Turn on' }))) return;
-    run(() => api('PATCH', `/v1/webhooks/endpoints/${e.id}`, { enabled: true }), e.awaiting_approval ? 'Endpoint approved and turned on' : 'Endpoint turned on');
+    run(() => api('PATCH', `/v1/webhooks/endpoints/${e.id}`, { enabled: true, approval_revision: e.approval_revision }), e.awaiting_approval ? 'Endpoint approved and turned on' : 'Endpoint turned on');
   }
 
   async function turnOnSubscription(e: Endpoint, s: Subscription) {
     const sends = s.send_properties.length ? `record IDs, changes and ${s.send_properties.join(', ')}` : 'record IDs and changes';
     if (!(await confirmDialog(`It sends ${sends} to ${e.url}.`, { title: `Turn on "${s.summary}"?`, confirmLabel: 'Turn on' }))) return;
-    run(() => api('PATCH', `/v1/webhooks/subscriptions/${s.id}`, { enabled: true }), s.awaiting_approval ? 'Subscription approved and turned on' : 'Subscription turned on');
+    run(() => api('PATCH', `/v1/webhooks/subscriptions/${s.id}`, { enabled: true, approval_revision: s.approval_revision }), s.awaiting_approval ? 'Subscription approved and turned on' : 'Subscription turned on');
   }
 
   return (
@@ -303,7 +317,7 @@ export function WebhookSettings() {
                   </button>
                 )}
                 <button className="btn small" onClick={() => setEndpointDraft({
-                  editing: e.id, name: e.name, description: e.description ?? '', url: e.url, enabled: e.enabled, batch_max: String(e.batch_max),
+                  editing: e.id, approval_revision: e.approval_revision, name: e.name, description: e.description ?? '', url: e.url, enabled: e.enabled, batch_max: String(e.batch_max),
                   secret_header: e.secret_header ?? '', secret_value: '', had_secret: e.has_secret
                 })}>Edit</button>
                 <button className="btn small" onClick={() => sendTest(e)}>Send test</button>
@@ -351,7 +365,7 @@ export function WebhookSettings() {
                           <td className="row-actions">
                             <span className="row-actions-inner">
                               <button className="btn small ghost" onClick={() => setSubDraft({
-                                editing: s.id, endpoint_id: e.id, object: s.object, event: s.event, properties: s.properties, send_properties: s.send_properties,
+                                editing: s.id, approval_revision: s.approval_revision, endpoint_id: e.id, object: s.object, event: s.event, properties: s.properties, send_properties: s.send_properties,
                                 target_object: s.target_object ?? '', label_id: s.label_id ?? '', filter_groups: s.filter_groups,
                                 description: s.description ?? '', enabled: s.enabled
                               })}>Edit</button>
@@ -372,7 +386,7 @@ export function WebhookSettings() {
                 </div>
               )}
               {subDraft?.endpoint_id === e.id ? (
-                <SubscriptionForm draft={subDraft} onChange={setSubDraft} onCancel={() => setSubDraft(null)}
+                <SubscriptionForm draft={subDraft} onChange={setSubDraft} onCancel={() => setSubDraft(null)} onReviewRequired={reloadReview}
                   onSaved={async (message) => { setSubDraft(null); toast(message); await load(); }} />
               ) : (
                 <div className="actions">
@@ -407,10 +421,11 @@ export function WebhookSettings() {
   );
 }
 
-function SubscriptionForm({ draft, onChange, onCancel, onSaved }: {
+function SubscriptionForm({ draft, onChange, onCancel, onReviewRequired, onSaved }: {
   draft: SubscriptionDraft;
   onChange: (d: SubscriptionDraft) => void;
   onCancel: () => void;
+  onReviewRequired: (err: ApiError) => Promise<void>;
   onSaved: (message: string) => Promise<void>;
 }) {
   const { objects, objectByName } = useApp();
@@ -454,12 +469,14 @@ function SubscriptionForm({ draft, onChange, onCancel, onSaved }: {
       description: d.description,
       enabled: d.enabled
     };
+    if (d.editing && d.enabled) body.approval_revision = d.approval_revision;
     try {
       if (d.editing) await api('PATCH', `/v1/webhooks/subscriptions/${d.editing}`, body);
       else await api('POST', '/v1/webhooks/subscriptions', { ...body, endpoint_id: d.endpoint_id, object: d.object });
       await onSaved(d.editing ? 'Subscription saved' : 'Subscription added');
     } catch (e) {
-      setError((e as Error).message);
+      if (e instanceof ApiError && e.code === 'approval_review_required') await onReviewRequired(e);
+      else setError((e as Error).message);
     }
   }
 

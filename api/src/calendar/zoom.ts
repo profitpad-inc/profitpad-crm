@@ -101,8 +101,21 @@ export async function testZoom(z: ZoomSettings): Promise<{ users: number }> {
   return { users: data.total_records ?? 0 };
 }
 
-export interface ZoomMeeting {
+// A meeting and the Zoom account it was made in: another account connected
+// since must not be asked about it. accountId is null when it is not known.
+export interface ZoomBinding {
+  accountId: string | null;
   id: string;
+}
+
+export const sameZoomAccount = (z: ZoomSettings, binding: ZoomBinding) => !binding.accountId || binding.accountId === z.zoom_account_id;
+
+function boundId(z: ZoomSettings, binding: ZoomBinding): string {
+  if (!sameZoomAccount(z, binding) || !/^\d+$/.test(binding.id)) throw new ZoomError('the meeting was made in another Zoom account');
+  return binding.id;
+}
+
+export interface ZoomMeeting extends ZoomBinding {
   joinUrl: string;
 }
 
@@ -117,15 +130,15 @@ export async function createZoomMeeting(z: ZoomSettings, host: string, m: { topi
     timezone: 'UTC'
   });
   if (status === 404 || !data.id || !data.join_url) throw new ZoomError(`Zoom has no user ${host} in this account`, 404);
-  return { id: String(data.id), joinUrl: data.join_url };
+  return { accountId: z.zoom_account_id!, id: String(data.id), joinUrl: data.join_url };
 }
 
-export async function moveZoomMeeting(z: ZoomSettings, id: string, start: Date, minutes: number): Promise<void> {
-  await call(z, 'PATCH', `/meetings/${encodeURIComponent(id)}`, { start_time: start.toISOString().replace(/\.\d{3}Z$/, 'Z'), duration: minutes, timezone: 'UTC' });
+export async function moveZoomMeeting(z: ZoomSettings, binding: ZoomBinding, start: Date, minutes: number): Promise<void> {
+  await call(z, 'PATCH', `/meetings/${boundId(z, binding)}`, { start_time: start.toISOString().replace(/\.\d{3}Z$/, 'Z'), duration: minutes, timezone: 'UTC' });
 }
 
-export async function deleteZoomMeeting(z: ZoomSettings, id: string): Promise<void> {
-  await call(z, 'DELETE', `/meetings/${encodeURIComponent(id)}`);
+export async function deleteZoomMeeting(z: ZoomSettings, binding: ZoomBinding): Promise<void> {
+  await call(z, 'DELETE', `/meetings/${boundId(z, binding)}`);
 }
 
 // The numeric meeting ID in a join link (https://x.zoom.us/j/123456789?pwd=...).
@@ -142,9 +155,9 @@ export interface ZoomRecording {
 
 // The cloud recording of the meeting's latest occurrence, or null when there
 // is none (yet).
-export async function zoomRecording(z: ZoomSettings, meetingId: string): Promise<ZoomRecording | null> {
+export async function zoomRecording(z: ZoomSettings, binding: ZoomBinding): Promise<ZoomRecording | null> {
   const { status, data } = await call<{ share_url?: string; recording_files?: { file_type?: string; download_url?: string; status?: string }[] }>(
-    z, 'GET', `/meetings/${encodeURIComponent(meetingId)}/recordings`
+    z, 'GET', `/meetings/${boundId(z, binding)}/recordings`
   );
   if (status === 404) return null;
   const files = data.recording_files ?? [];
