@@ -20,7 +20,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Archived records, clone, bulk edit and bulk delete (in the background for large sets)
 - Import from CSV or Excel, with import history
 - Export to CSV or Excel, with export history
-- Static and dynamic lists (filters, refreshed on a schedule)
+- Static and dynamic lists (filters use fields you can read, with scheduled refresh for dynamic lists)
 - Owner rotations (round robin assignment with a log and report)
 - Territories: route records by zip code to a person or an owner rotation, per kind of lead (tracks), with a fallback, values stamped on the record, a test box, unmatched zips and a log of every routing
 - Territory maps built from zip lists (typed, pasted or imported from CSV), counties, or shapes drawn on a Google map; zips shown on the map in their territory's colour (picked from the theme's dropdown colours); zip and county outlines appear once zoomed in; a stamped dropdown property is picked from its options

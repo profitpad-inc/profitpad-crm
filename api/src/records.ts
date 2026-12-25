@@ -433,13 +433,12 @@ async function planWrite(
 // Object-specific checks run before a create or update is planned, whatever
 // route the write comes from (forms check their custom HTML, see forms.ts).
 // A hook gets the incoming properties and the current row (null on create)
-// and returns the properties to write, or throws. On create it also gets who
-// is creating it and the associations it is about to be made with (a call's
-// contact), so defaults can be filled in only where that person may write.
+// and returns the properties to write, or throws. It gets the caller on
+// every write. On create it also gets the planned associations for defaults.
 export type CreateContext = { principal: Principal; associations: { object: string; id: string }[] };
 type WriteHook = (
   client: pg.PoolClient, properties: Record<string, unknown>, existing: Record<string, unknown> | null,
-  create?: CreateContext
+  create: CreateContext | undefined, principal: Principal
 ) => Promise<Record<string, unknown>>;
 const writeHooks = new Map<string, WriteHook>();
 // a page address the user picked (slug): /p/quote/#acme-roof
@@ -507,7 +506,7 @@ export async function createRecord(
     }
   }
   const hook = writeHooks.get(obj.api_name);
-  if (hook) properties = await hook(client, properties ?? {}, null, { principal, associations });
+  if (hook) properties = await hook(client, properties ?? {}, null, { principal, associations }, principal);
   const plan = await planWrite(client, obj, principal, properties ?? {});
   const cols = plan.columns.map(quoteIdent).join(', ');
   const vals = plan.values.map((_, i) => `$${i + 1}`).join(', ');
@@ -547,7 +546,7 @@ export async function updateRecord(
     throw forbidden('only the person who wrote a comment can change it');
   }
   const hook = writeHooks.get(obj.api_name);
-  if (hook) properties = await hook(client, properties, rows[0]);
+  if (hook) properties = await hook(client, properties, rows[0], undefined, principal);
   const plan = await planWrite(client, obj, principal, properties, rows[0]);
   if (plan.columns.length === 0) return;
   const sets = plan.columns.map((c, i) => `${quoteIdent(c)} = $${i + 2}`).join(', ');
