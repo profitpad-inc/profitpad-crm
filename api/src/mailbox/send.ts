@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type pg from 'pg';
 import { pool, quoteIdent, withTx, type Db } from '../db.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
-import { recordFilter, type Principal } from '../auth.js';
+import { recordFilter, requireObjectPermission, type Principal } from '../auth.js';
 import { getObject, type ObjectDef } from '../registry.js';
 import { assertAccessible, createRecord, visibleProperties } from '../records.js';
 import { fileSummaries, readFileBytesForJob } from '../files.js';
@@ -399,7 +399,9 @@ export async function retrySend(p: Principal, emailId: string, admin: boolean): 
 // What the record page shows about a sent email: status, when, the error.
 export async function sendStatus(p: Principal, emailId: string) {
   if (!/^[0-9a-f]{10}$/.test(emailId)) throw notFound('email not found');
-  await assertAccessible(pool, await getObject('emails'), p, [emailId]);
+  const emails = await getObject('emails');
+  requireObjectPermission(p, emails, 'read');
+  await assertAccessible(pool, emails, p, [emailId]);
   const { rows } = await pool.query(
     `select status, provider, mailbox, from_address, scheduled_at, next_attempt_at, attempts, last_error, sent_at, user_id, track
      from auth.mailbox_sends where email_id = $1`,

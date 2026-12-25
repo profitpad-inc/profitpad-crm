@@ -4,7 +4,17 @@ What changed in each release, newest first, in plain words. The full list of fea
 
 Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the working log.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:b3dba9ebdc6da74707c2681f5ac755901bb3420511b97552c41fe88c913ba269 -->
+
 ## Unreleased
+
+- Viewing mailbox attachment details or send status, or fetching attachments, now requires permission to read emails.
+
+
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## v0.3.58 (2026-12-25)
 
