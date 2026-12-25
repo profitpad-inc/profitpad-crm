@@ -193,6 +193,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 ## Security and compliance
 
 - Google and Microsoft sign-in
+- Changes to user sign-in emails or account status, including imports and merges, require the Users permission and a recent browser sign-in for browser sessions. Only Super Admins can make these changes for Super Admins.
 - Roles, teams, permissions and sharing rules
 - API keys and OAuth for connected apps
 - Admin approval before any integration sends data out

@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { pool, withTx } from '../db.js';
 import { badRequest, notFound } from '../errors.js';
-import { propertyAccess, requireObjectPermission, requireScope, type Principal } from '../auth.js';
+import { propertyAccess, requireObjectPermission, requireScope, requireUserSignInChange, type Principal } from '../auth.js';
 import {
   assertAccessible, assertUserAssociable, batchReadRecords, BULK_MAX, canEditRecord, createRecord, drainCalcQueue, findIdByUnique, getRecord, objectForWrite, upsertProperties,
   parseAssociationQuery, searchRecords, updateRecord, type AssociationSpec, type MultiMode
@@ -178,6 +178,9 @@ export async function recordRoutes(app: FastifyInstance) {
     if (properties !== undefined && (typeof properties !== 'object' || properties === null || Array.isArray(properties))) throw badRequest('properties must be an object');
     await assertAccessible(pool, obj, p, [winner_id, loser_id], 'delete');
     await withTx({ principal: p, source: 'merge' }, async (c) => {
+      // The SQL merge transfers email addresses and changes the loser's
+      // sign-in eligibility even when no properties are supplied.
+      if (obj.object_type_id === 'pc_0000') await requireUserSignInChange(c, p, winner_id, loser_id);
       await c.query('select meta.merge_records($1, $2, $3)', [obj.object_type_id, winner_id, loser_id]);
       // the loser is merged by now, so its unique values (email, ...) are free for the winner
       if (properties && Object.keys(properties).length > 0) await updateRecord(c, obj, p, winner_id, properties);

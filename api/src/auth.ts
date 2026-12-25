@@ -349,8 +349,18 @@ export function requireRecentSignIn(p: Principal): void {
 
 // Whether a user (not a key) has an admin role, for session limits shown in
 // sign-in history.
-export async function userIsAdmin(userId: string): Promise<boolean> {
-  return (await loadPermissions(pool, userId)) === null;
+export async function userIsAdmin(userId: string, db: Db = pool): Promise<boolean> {
+  return (await loadPermissions(db, userId)) === null;
+}
+
+export async function requireUserSignInChange(db: Db, p: Principal, ...userIds: string[]): Promise<void> {
+  requirePermission(p, 'users');
+  requireRecentSignIn(p);
+  if (!isSuperAdmin(p)) {
+    for (const id of userIds) {
+      if (await userIsAdmin(id, db)) throw forbidden('only Super Admins can change sign-in settings for a Super Admin');
+    }
+  }
 }
 
 // A user acting as themselves, for reads done on their behalf with no request

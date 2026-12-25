@@ -2,8 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import { pool, quoteIdent, withTx } from './db.js';
 import { ApiError, badRequest, notFound } from './errors.js';
 import { requireObjectPermission, requireScope, userPrincipal, type Principal, type Scope } from './auth.js';
-import { getObject, type ObjectDef } from './registry.js';
-import { assertAccessible, BULK_MAX, bulkUpdateRecords, drainCalcQueue, matchingIdsSql, objectForWrite, type MultiMode } from './records.js';
+import { getObject, getProperty, type ObjectDef } from './registry.js';
+import { assertAccessible, BULK_MAX, bulkUpdateRecords, drainCalcQueue, isUserSignInProperty, matchingIdsSql, objectForWrite, type MultiMode } from './records.js';
 import type { SearchRequest } from './search.js';
 import { checkBulkOptIn } from './email/campaigns.js';
 
@@ -68,6 +68,14 @@ export async function applyBulk(obj: ObjectDef, p: Principal, action: BulkAction
 const KEEP_ERRORS = 20;
 // how long one job may hold the worker per tick before the next job gets a turn
 const SLICE_MS = 10_000;
+
+function requireBackgroundAction(obj: ObjectDef, action: BulkAction, changes: BulkChanges): void {
+  // Jobs rebuild the caller without the original session or OAuth grant.
+  if (action === 'update' && Object.keys(changes.properties ?? {}).some((key) =>
+    isUserSignInProperty(obj, getProperty(obj, key)?.api_name ?? ''))) {
+    throw badRequest('change user sign-in settings on the user record or through an import');
+  }
+}
 
 interface JobRow {
   id: string;
@@ -189,6 +197,7 @@ async function step(job: JobRow, p: Principal, obj: ObjectDef): Promise<boolean>
 
 async function runJob(job: JobRow): Promise<void> {
   const obj = await getObject(job.object_type_id);
+  requireBackgroundAction(obj, job.action, job.changes);
   const p = await jobPrincipal(job);
   // a job whose starter can no longer do this at all fails here
   requireBulkAction(p, obj, job.action, job.changes);
@@ -265,6 +274,7 @@ export async function bulkJobRoutes(app: FastifyInstance) {
     if (!p.userId) throw badRequest('bulk jobs need a user: use an API key that belongs to one');
     const changes: BulkChanges = b.action === 'update' ? { properties: b.properties ?? {}, modes: b.modes ?? {} } : {};
     requireBulkAction(p, obj, b.action, changes);
+    requireBackgroundAction(obj, b.action, changes);
     const hasIds = b.ids !== undefined;
     if (hasIds === (b.search !== undefined)) throw badRequest('send either ids or search');
     let ids: string[] = [];

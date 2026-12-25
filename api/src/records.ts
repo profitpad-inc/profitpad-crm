@@ -1,7 +1,8 @@
+import { isDeepStrictEqual } from 'node:util';
 import type pg from 'pg';
 import { channelOf, pool, quoteIdent, type Db } from './db.js';
 import { badRequest, forbidden, notFound } from './errors.js';
-import { isSignerBearerKey, propertyAccess, recordFilter, requireObjectPermission, type AccessMode, type Principal } from './auth.js';
+import { isSignerBearerKey, propertyAccess, recordFilter, requireObjectPermission, requireUserSignInChange, type AccessMode, type Principal } from './auth.js';
 import { activeProperties, getObject, getProperty, getRegistry, isSingleValue, type ObjectDef, type PropertyDef } from './registry.js';
 import { compileSearch, filterAssociationObjects, nextCursor, type AssociationFilterContext, type FilterGroup, type SearchRequest } from './search.js';
 import { emailValueProblem, fromDb, isWritable, toDb } from './values.js';
@@ -392,6 +393,10 @@ interface WritePlan {
   values: unknown[];
 }
 
+export function isUserSignInProperty(obj: ObjectDef, column: string): boolean {
+  return obj.object_type_id === 'pc_0000' && (column === 'email' || column === 'status' || column === 'user_type');
+}
+
 // Validates and converts input properties; creates dropdown options on the
 // fly where the property allows it.
 async function planWrite(
@@ -550,6 +555,16 @@ export async function updateRecord(
   if (hook) properties = await hook(client, properties, rows[0]);
   const plan = await planWrite(client, obj, principal, properties, rows[0]);
   if (plan.columns.length === 0) return;
+  // An upsert can echo a user's existing email as its lookup key. Compare
+  // converted values so only changes need the account management checks.
+  if (plan.columns.some((column, i) => {
+    if (!isUserSignInProperty(obj, column)) return false;
+    const value = plan.values[i];
+    // pg reads jsonb as an object; toDb sends it as serialized JSON.
+    return !isDeepStrictEqual(rows[0][column], column === 'email' && typeof value === 'string' ? JSON.parse(value) : value);
+  })) {
+    await requireUserSignInChange(client, principal, id);
+  }
   const sets = plan.columns.map((c, i) => `${quoteIdent(c)} = $${i + 2}`).join(', ');
   await client.query(`update crm.${quoteIdent(obj.object_type_id)} set ${sets} where ${quoteIdent(obj.id_column)} = $1`, [id, ...plan.values]);
   for (const l of afterWriteListeners) await l(client, obj, principal, id, plan.columns, rows[0]);
