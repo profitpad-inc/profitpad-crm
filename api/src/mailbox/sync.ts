@@ -36,8 +36,9 @@ import {
 // It becomes an emails record (pc_0031) owned by the mailbox's user, associated
 // with the matching contacts, their companies and whatever the thread's email
 // was associated with. The same message seen in a second mailbox (a colleague was
-// on it too) is not logged twice: it is found by message_id and only gains
-// associations. An email sent from the CRM composer is found by message_id (Gmail)
+// on it too) is not logged twice: it is found by message_id and left as it is,
+// except that the sender's own copy adds its people (only it shows a Bcc). An
+// email sent from the CRM composer is found by message_id (Gmail)
 // or matched in Sent Items (Microsoft) and gets its message_id.
 
 const SOURCE = 'mailbox_sync';
@@ -358,20 +359,25 @@ async function associateAll(c: pg.PoolClient, emailId: string, pairs: [string, s
   for (const [code, ids] of pairs) for (const id of ids) await c.query('select meta.associate($1, $2, $3, $4)', ['pc_0031', emailId, code, id]);
 }
 
-// Associates an email already in the CRM with the contacts among these people
-// and their companies; false when there is none with this Message-ID.
-async function joinLogged(c: pg.PoolClient, messageId: string, people: string[]): Promise<boolean> {
+// The email already in the CRM with this message's Message-ID, or null. Anyone
+// can write a Message-ID into a message, and associations can grant access
+// (sharing rules), so a copy changes nothing on the email it matches. Only the
+// copy in the Sent folder of the mailbox the logged email came from adds its
+// people: a Bcc is only there, and that user wrote the email.
+async function joinLogged(c: pg.PoolClient, ctx: LogContext, m: MailMessage, messageId: string, people: string[]): Promise<'associated' | 'skipped' | null> {
   const { rows } = await c.query(
-    `select pc_0031_id as id from crm.pc_0031 where lower(message_id) = lower($1) and record_status in ('active', 'archived') limit 1`,
+    `select pc_0031_id as id, lower(coalesce(substring(from_address from '<([^<>]+)>\\s*$'), trim(from_address))) as sender
+     from crm.pc_0031 where lower(message_id) = lower($1) and record_status in ('active', 'archived') limit 1`,
     [messageId]
   );
-  if (!rows[0]) return false;
+  if (!rows[0]) return null;
+  if (!m.outbound || rows[0].sender !== ctx.mailbox.toLowerCase()) return 'skipped';
   const contacts = await contactsOf(c, people);
   await associateAll(c, rows[0].id, [['pc_0010', contacts], ['pc_0011', await companiesOf(c, contacts)]]);
-  return true;
+  return 'associated';
 }
 
-// Logs one message (or adds associations to it, when another mailbox logged it).
+// Logs one message, unless another mailbox or the composer already did (joinLogged).
 export async function logMessage(ctx: LogContext, m: MailMessage): Promise<LogOutcome> {
   if (ctx.mode === 'off') return 'skipped';
   const people = outsiders(ctx, m);
@@ -400,8 +406,8 @@ export async function logMessage(ctx: LogContext, m: MailMessage): Promise<LogOu
 
   // already in the CRM: a colleague's mailbox or the composer logged it
   if (m.messageId) {
-    const gained = await withTx({ actor: `user:${ctx.userId}`, source: SOURCE }, (c) => joinLogged(c, m.messageId!, people));
-    if (gained) return 'associated';
+    const known = await withTx({ actor: `user:${ctx.userId}`, source: SOURCE }, (c) => joinLogged(c, ctx, m, m.messageId!, people));
+    if (known) return known;
   }
 
   // sent from the CRM composer through Microsoft (Graph keeps its own
@@ -457,12 +463,8 @@ export async function logMessage(ctx: LogContext, m: MailMessage): Promise<LogOu
         m.outbound ? 'outbound' : 'inbound', m.outbound ? 'sent' : 'received', m.date.toISOString(), threadId, ctx.userId, messageId]
     );
     // logged meanwhile by another mailbox (they are read side by side). The
-    // insert waited for it, so its email is there to add this mailbox's people
-    // to: a Bcc is only on the sender's copy
-    if (!made[0]) {
-      await joinLogged(c, messageId, people);
-      return 'associated' as const;
-    }
+    // insert waited for it, so its email is there to find
+    if (!made[0]) return await joinLogged(c, ctx, m, messageId, people) ?? 'skipped' as const;
     const id = made[0].id as string;
     // where it came from, for fetching its attachments later
     await c.query(

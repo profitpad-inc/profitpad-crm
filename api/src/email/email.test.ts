@@ -1,6 +1,10 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
+import type pg from 'pg';
+import type { Principal } from '../auth.js';
+import { pool } from '../db.js';
+import type { ObjectDef, PropertyDef } from '../registry.js';
 
 process.env.MASTER_ENCRYPTION_KEY ||= randomBytes(32).toString('base64');
 
@@ -79,15 +83,86 @@ test('subscription type values come from the name and never repeat', () => {
   assert.match(topicValue('x'.repeat(80), new Set()), /^[A-Za-z0-9._]{1,63}$/);
 });
 
-test('opting contacts back in to marketing email needs a written reason', async () => {
-  const { checkBulkOptIn } = await import('./campaigns.js');
-  const code = (fn: () => void) => { try { fn(); return null; } catch (e) { return (e as { code?: string }).code; } };
-  assert.equal(code(() => checkBulkOptIn({ email_opt_out: 'false' })), 'opt_in_reason_required');
-  assert.equal(code(() => checkBulkOptIn({ email_opt_out: ['false'], email_opt_in_reason: '   ' })), 'opt_in_reason_required');
-  assert.equal(code(() => checkBulkOptIn({ email_opt_out: null })), 'opt_in_reason_required');
-  assert.equal(code(() => checkBulkOptIn({ email_opt_out: 'false', email_opt_in_reason: 'Asked at the booth' })), null);
-  assert.equal(code(() => checkBulkOptIn({ email_opt_out: ['true'] })), null);
-  assert.equal(code(() => checkBulkOptIn({ first_name: 'Ann' })), null);
+const writer: Principal = {
+  keyId: 1, name: 'test writer', scopes: new Set(['write']), userId: null, actor: 'api:test', permissions: null
+};
+
+function writeObject(object_type_id: string, api_name: string, fields: Record<string, Partial<PropertyDef>>): ObjectDef {
+  const properties = Object.entries(fields).map(([api_name, def]) => ({
+    object_type_id, api_name, type: 'text', record_status: 'active', options: {}, ...def
+  }) as PropertyDef);
+  return {
+    object_type_id, api_name, id_column: object_type_id + '_id', properties,
+    byName: new Map(properties.map((prop) => [prop.api_name, prop]))
+  } as ObjectDef;
+}
+
+const contacts = writeObject('pc_0010', 'contacts', {
+  email_opt_out: {
+    type: 'dropdown', options: { single_value: true },
+    dropdown_options: [{ api_value: 'true' }, { api_value: 'false' }] as PropertyDef['dropdown_options']
+  },
+  email_opt_in_reason: {}, email_opt_out_reason: {}, email_opt_out_at: {}
+});
+
+function writeClient(t: TestContext, existing: Record<string, unknown>) {
+  // The write listener checks for territory maps after an update.
+  t.mock.method(pool, 'query', async (sql: string) => {
+    assert.match(sql, /from auth\.territory_maps/);
+    return { rows: [] };
+  });
+  const writes: { sql: string; params: unknown[] }[] = [];
+  const client = {
+    async query(sql: string, params: unknown[]) {
+      if (sql.startsWith('select * ')) return { rows: [existing] };
+      writes.push({ sql, params });
+      return { rows: [] };
+    }
+  } as unknown as pg.PoolClient;
+  return { client, writes };
+}
+
+test('bulk contact updates require a written opt-in reason regardless of field casing', async () => {
+  const { requireBulkAction } = await import('../bulk-jobs.js');
+  const check = (properties: Record<string, unknown>) => requireBulkAction(writer, contacts, 'update', { properties });
+  assert.throws(() => check({ email_opt_out: 'false' }), { code: 'opt_in_reason_required' });
+  assert.throws(() => check({ Email_Opt_Out: ['false'], EMAIL_OPT_IN_REASON: '   ' }), { code: 'opt_in_reason_required' });
+  assert.throws(() => check({ EMAIL_OPT_OUT: null }), { code: 'opt_in_reason_required' });
+  assert.throws(() => check({ email_opt_out: 'true', EMAIL_OPT_OUT: 'false' }), /supplied more than once/);
+  assert.doesNotThrow(() => check({ Email_Opt_Out: 'false', Email_Opt_In_Reason: 'Asked at the booth' }));
+  assert.doesNotThrow(() => check({ EMAIL_OPT_OUT: ['true'] }));
+  assert.doesNotThrow(() => check({ first_name: 'Ann' }));
+});
+
+test('the campaign content lock recognizes case variants and still allows draft edits', async (t) => {
+  const { updateRecord } = await import('../records.js');
+  await import('./campaigns.js');
+  const campaigns = writeObject('pc_0058', 'email_campaigns', { subject: {} });
+  const sending = writeClient(t, { status: ['sending'] });
+  await assert.rejects(updateRecord(sending.client, campaigns, writer, 'fixture', { Subject: 'New subject' }), /email can no longer change/);
+  assert.deepEqual(sending.writes, []);
+
+  const draft = writeClient(t, { status: ['draft'] });
+  await updateRecord(draft.client, campaigns, writer, 'fixture', { Subject: 'New subject' });
+  assert.match(draft.writes[0].sql, /set "subject" =/);
+  assert.deepEqual(draft.writes[0].params, ['fixture', 'New subject']);
+});
+
+test('a contact returning to marketing email must give a reason in the same update', async (t) => {
+  const { updateRecord } = await import('../records.js');
+  await import('./campaigns.js');
+  const { client, writes } = writeClient(t, { email_opt_out: ['true'] });
+  await assert.rejects(updateRecord(client, contacts, writer, 'fixture', { EMAIL_OPT_OUT: null }), { code: 'opt_in_reason_required' });
+  await assert.rejects(updateRecord(client, contacts, writer, 'fixture', {
+    email_opt_out: 'true', EMAIL_OPT_OUT: 'false', email_opt_in_reason: 'Asked at the booth'
+  }), /supplied more than once/);
+  assert.equal(writes.length, 0);
+
+  await updateRecord(client, contacts, writer, 'fixture', {
+    Email_Opt_Out: 'false', Email_Opt_In_Reason: '  Asked at the booth  '
+  });
+  assert.match(writes[0].sql, /set "email_opt_out" = .*"email_opt_in_reason" =/);
+  assert.deepEqual(writes[0].params, ['fixture', ['false'], 'Asked at the booth', null, null]);
 });
 
 test('marketing email comes from the campaign, else the marketing default, else the one-to-one sender', () => {

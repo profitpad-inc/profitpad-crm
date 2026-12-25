@@ -1,11 +1,12 @@
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type IncomingMessage } from 'node:http';
 import { generateKeyPairSync, randomBytes } from 'node:crypto';
 import type { AddressInfo } from 'node:net';
+import { pool } from '../db.js';
 import { forgetProvider, MailReadDenied, type ProviderRow } from './providers.js';
 import {
-  effectiveMode, emailBody, fetchMessageAttachments, gmailMessage, isAutomated, outsiders, parseIds, readGmail, readGraph, type LogContext, type MailMessage, type SyncState
+  effectiveMode, emailBody, fetchMessageAttachments, gmailMessage, isAutomated, logMessage, outsiders, parseIds, readGmail, readGraph, type LogContext, type MailMessage, type SyncState
 } from './sync.js';
 
 process.env.MASTER_ENCRYPTION_KEY ??= randomBytes(32).toString('base64');
@@ -69,6 +70,49 @@ const gmailRaw = (id: string, over: { labels?: string[]; headers?: Record<string
     ]
   }
 });
+
+const logContext: LogContext = {
+  provider: 'google', mailbox: 'sam@example.com', userId: '0000000001', mode: 'all', internal: ['example.com'], exclude: []
+};
+
+// A pool whose transactions find (or, for a race, only find after the insert)
+// the email already logged, sent by `sender`.
+function loggedEmail(t: TestContext, sender: string, race = false) {
+  const associated: unknown[][] = [];
+  let inserted = false;
+  t.mock.method(pool, 'connect', async () => ({
+    release() {},
+    async query(sql: string, params: unknown[] = []) {
+      if (/^(begin|commit|rollback|select set_config)/.test(sql)) return { rows: [] };
+      if (sql.includes('from auth.mailbox_sends')) return { rows: [], rowCount: 0 };
+      if (sql.includes('as sender')) return { rows: race && !inserted ? [] : [{ id: '0000000009', sender }] };
+      if (sql.includes('from crm.contact_emails')) return { rows: [{ id: '0000000002' }] };
+      if (sql.includes('from crm.associations_both')) return { rows: [{ id: '0000000003' }] };
+      if (sql.startsWith('select meta.associate')) { associated.push(params); return { rows: [] }; }
+      if (sql.startsWith('insert into crm.pc_0031')) { inserted = true; return { rows: [] }; }
+      assert.fail(`unexpected query during duplicate import: ${sql}`);
+    }
+  }));
+  return associated;
+}
+const noThread = { 'In-Reply-To': '', References: '' };
+
+for (const race of [false, true]) {
+  const when = race ? 'logged at the same moment' : 'already logged';
+  test(`an email ${when} is left as it is by another copy`, async (t) => {
+    const associated = loggedEmail(t, 'someone@example.com', race);
+    assert.equal(await logMessage(logContext, gmailMessage(gmailRaw('in', { headers: noThread }))), 'skipped');
+    // a Sent copy with the same Message-ID, but the logged email is not from this mailbox
+    assert.equal(await logMessage(logContext, gmailMessage(gmailRaw('forged', { labels: ['SENT'], headers: noThread }))), 'skipped');
+    assert.deepEqual(associated, []);
+  });
+
+  test(`the sender's own copy of an email ${when} adds its people`, async (t) => {
+    const associated = loggedEmail(t, 'sam@example.com', race);
+    assert.equal(await logMessage(logContext, gmailMessage(gmailRaw('sent', { labels: ['SENT'], headers: noThread }))), 'associated');
+    assert.deepEqual(associated, [['pc_0031', '0000000009', 'pc_0010', '0000000002'], ['pc_0031', '0000000009', 'pc_0011', '0000000003']]);
+  });
+}
 
 test('message ids and automated mail are recognized', () => {
   assert.deepEqual(parseIds('<a@b> <c@d>\r\n <e@f>'), ['<a@b>', '<c@d>', '<e@f>']);

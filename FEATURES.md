@@ -20,7 +20,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Archived records, clone, bulk edit and bulk delete (in the background for large sets)
 - Import from CSV or Excel, with import history
 - Export to CSV or Excel, with export history
-- Static and dynamic lists (filters, refreshed on a schedule)
+- Static and dynamic lists (filters on fields you can read, refreshed on a schedule)
 - Owner rotations (round robin assignment with a log and report)
 - Territories: route records by zip code to a person or an owner rotation, per kind of lead (tracks), with a fallback, values stamped on the record, a test box, unmatched zips and a log of every routing
 - Territory maps built from zip lists (typed, pasted or imported from CSV), counties, or shapes drawn on a Google map; zips shown on the map in their territory's colour (picked from the theme's dropdown colours); zip and county outlines appear once zoomed in; a stamped dropdown property is picked from its options
@@ -86,7 +86,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Clicking an email opens it on its own screen, like the Gmail app: a back button, the subject, and the whole thread oldest to newest with the newest open, the middle of a thread of more than four folded behind a circle with their count, a "to ... ⌄" box with From, To, Cc and Date, and quoted replies hidden behind "•••"
 - Email signatures, with a prompt to have your AI write one and save it
 - Email templates
-- Email campaigns through Postmark: multi-step, A/B variants, previews and test sends that respect record and field permissions, audience counts, tracking
+- Email campaigns through Postmark: multi-step, A/B variants, activity per contact, audience counts, tracking; all of it, previews and test sends included, respects access to campaigns, lists, templates, contacts and fields
 - Email subscription types and unsubscribe pages
 
 ## Text messages
@@ -159,7 +159,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 
 ## Marketing and website
 
-- Website and landing pages: drafts, versions, preview links, publishing, assets
+- Website and landing pages: drafts, versions, preview links, publishing, assets; embeds that need browser storage need a separate page address
 - Draft forms show inside a landing page's draft and preview links with a "Draft form" notice, to check their look; they take answers only once published
 - Forms that ask for a phone number also ask for consent to text it: an optional box, off to begin with, with the rates, HELP and STOP wording; the answer is saved on the contact and in the submission. A separate box links to the terms and privacy policy and must be ticked to send the form; each form can require the text one too
 - Forms: form builder, conditions, custom HTML, hosted page or embedded on any website, spam protection

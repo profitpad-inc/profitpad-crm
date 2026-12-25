@@ -9,6 +9,14 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 - Weekly maintenance is on by default (off in Strict mode), also for CRMs that already exist. Super Admins can turn it off in Settings > ProfitPad
 - Weekly maintenance uses the time zone of your team; it used UTC when nobody had a time zone set, which could be in the evening
 - Settings > ProfitPad: a tidier progress line while the CRM updates
+- Email campaigns: people with limited access only open, preview, test and edit the campaigns they have access to, including who opened and clicked. Audience counts and example contacts only use lists you can read, and you can only pick email templates you can read
+- Lists: filters can only use fields you can read when you preview, save or refresh a list by hand
+- The lock on emails already sent, and the reason needed to opt a contact back in to marketing email, now also hold when the API is sent field names in capitals. Sending the same field twice is refused
+- Bulk changes in the background stop when the person who started them loses access or is deactivated, or when their API key is revoked
+- A second copy of a logged email no longer changes which contacts and companies it is associated with, except the sender's own copy, which adds the people in Bcc
+- Error messages no longer show other values of a record. They name the property that needs fixing
+- Connecting a calendar has to start and finish in the same signed-in browser session, not from a connected app
+- **Breaking:** Landing pages on their own address keep browser storage for embeds only when that address is set as `PAGES_URL` and differs from the CRM's and the API's addresses. Installs with one address are not affected
 
 ## v0.4.1 (2026-12-25)
 

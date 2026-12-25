@@ -164,7 +164,7 @@ export async function landingPageRoutes(app: FastifyInstance) {
     const strictDomains = await strictSourceDomains();
     reply
       .header('content-type', 'text/html; charset=utf-8')
-      .header('content-security-policy', pageCsp(sameOriginAllowed(req.headers.host), draft, strictDomains))
+      .header('content-security-policy', pageCsp(sameOriginAllowed(req.headers.host, req.protocol), draft, strictDomains))
       // embeds such as YouTube need to know which site they are on
       .header('referrer-policy', 'strict-origin-when-cross-origin')
       .header('cache-control', draft ? 'private, no-store' : 'public, max-age=30');

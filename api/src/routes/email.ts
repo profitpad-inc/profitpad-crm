@@ -10,10 +10,10 @@ import { sendEmail } from '../email/send.js';
 import { handleEvent, handleInbound, optOut } from '../email/events.js';
 import { readUnsubscribeToken } from '../email/links.js';
 import { checkFooter, renderFooter, previewContactData, loadCampaign, renderCampaignEmail, transactionalLayout, campaignText } from '../email/render.js';
-import { campaignLists, cancelCampaign, checkCampaign, countAudience, listIds, recentAudience, refreshCounts, sampleAudience, sendToMore, startCampaign } from '../email/campaigns.js';
+import { cancelCampaign, checkCampaign, listIds, previewAudience, recentAudience, refreshCounts, sendToMore, startCampaign } from '../email/campaigns.js';
 import { EMAIL_ACTOR } from '../email/send.js';
 import { campaignActivity, recipientTimeline } from '../email/activity.js';
-import { loadSteps, pickWinnerNow, removeStep, saveStep, stepsOut, variantCampaign, variantTemplate } from '../email/steps.js';
+import { loadSteps, pickWinnerNow, previewVariantTemplate, removeStep, requireCampaignAccess, saveStep, stepsOut, variantCampaign } from '../email/steps.js';
 import { addTopic, contactTopics, leaveTopic, listTopics, setContactTopics, topicCounts, updateTopic } from '../email/topics.js';
 
 // Email through Postmark (api/src/email/*):
@@ -55,7 +55,7 @@ const campaignId = (id: string) => {
 // Draws one of the campaign's emails (step, variant: default email 1, variant
 // A) for one readable contact (given, else the newest in the audience).
 export async function previewCampaign(p: Principal, id: string, contactId: unknown, stepId?: unknown, variantId?: unknown) {
-  requireScope(p, 'read');
+  await requireCampaignAccess(p, id);
   const loaded = await loadCampaign(id);
   if (!loaded) throw notFound(`email campaign ${id} not found`);
   const steps = await loadSteps(pool, id);
@@ -64,12 +64,12 @@ export async function previewCampaign(p: Principal, id: string, contactId: unkno
   const variant = variantId === undefined || variantId === null || variantId === '' ? step.variants[0] : step.variants.find((v) => v.id === String(variantId));
   if (!variant) throw badRequest('variant_id must be a variant of that email');
   const campaign = variantCampaign(loaded, variant);
-  const { template, problem } = await variantTemplate(pool, id, variant);
+  const { template, problem } = await previewVariantTemplate(pool, id, variant, p);
   if (!template) throw badRequest(`Email ${step.position}${step.variants.length > 1 ? `, variant ${variant.label}` : ''}: ${problem}.`);
   let cid = typeof contactId === 'string' && ID.test(contactId) ? contactId : null;
   if (!cid) {
     try {
-      cid = (await recentAudience(p, (await campaignLists(pool, id)).map((l) => l.id), 1, campaign.subscription_type))[0]?.id ?? null;
+      cid = (await recentAudience(p, id, 1, campaign.subscription_type))[0]?.id ?? null;
     } catch (err) {
       // Draft campaigns can have no lists or the wrong kind of list.
       if (!(err instanceof ApiError) || err.status !== 400) throw err;
@@ -88,6 +88,7 @@ export async function previewCampaign(p: Principal, id: string, contactId: unkno
 // caller. Never to the contact. The CRM's "Send a test" and the MCP tool
 // send_email_campaign_test.
 export async function sendCampaignTest(p: Principal, id: string, contactId: unknown, userIds: unknown, stepId?: unknown, variantId?: unknown) {
+  await requireCampaignAccess(p, id, 'edit');
   let to: string[];
   if (userIds === undefined || userIds === null) to = [await myEmail(p)];
   else {
@@ -204,37 +205,33 @@ export async function emailRoutes(app: FastifyInstance) {
 
   // how many contacts some lists reach (the campaign editor, while its lists change)
   app.post<{ Body: { list_ids?: unknown; subscription_type?: unknown } }>('/v1/email/audience', async (req) => {
-    await requireCampaignEdit(req.principal!);
+    const p = req.principal!;
+    await requireCampaignEdit(p);
     const { list_ids, subscription_type: topic } = req.body ?? {};
-    const ids = listIds(list_ids);
-    const [count, sample] = await Promise.all([countAudience(ids, topic), sampleAudience(req.principal!, ids, 5, topic)]);
-    return { count, sample };
+    return previewAudience(p, listIds(list_ids), topic);
   });
 
   app.get<{ Params: { id: string } }>('/v1/email/campaigns/:id/check', async (req) => {
-    requireScope(req.principal!, 'read');
-    requireObjectPermission(req.principal!, await getObject('email_campaigns'), 'read');
-    const c = await checkCampaign(campaignId(req.params.id));
+    const id = campaignId(req.params.id);
+    await requireCampaignAccess(req.principal!, id);
+    const c = await checkCampaign(id);
     return { ready: c.problems.length === 0, problems: c.problems, recipients: c.recipients, can_send: canApprove(req.principal!) };
   });
 
   app.post<{ Params: { id: string }; Body: { contact_id?: unknown; step_id?: unknown; variant_id?: unknown } }>('/v1/email/campaigns/:id/preview', async (req) => {
-    requireScope(req.principal!, 'read');
-    requireObjectPermission(req.principal!, await getObject('email_campaigns'), 'read');
     return previewCampaign(req.principal!, campaignId(req.params.id), req.body?.contact_id, req.body?.step_id, req.body?.variant_id);
   });
 
   // ---- a campaign's emails (steps) and A/B variants: email/steps.ts ----
 
   app.get<{ Params: { id: string } }>('/v1/email/campaigns/:id/steps', async (req) => {
-    requireScope(req.principal!, 'read');
-    requireObjectPermission(req.principal!, await getObject('email_campaigns'), 'read');
-    return { steps: await stepsOut(campaignId(req.params.id)) };
+    const id = campaignId(req.params.id);
+    await requireCampaignAccess(req.principal!, id);
+    return { steps: await stepsOut(id) };
   });
 
   app.post<{ Params: { id: string }; Body: Record<string, unknown> }>('/v1/email/campaigns/:id/steps', async (req) => {
     const p = req.principal!;
-    await requireCampaignEdit(p);
     const id = campaignId(req.params.id);
     const out = await saveStep(id, null, req.body ?? {}, p);
     return { ...out, steps: await stepsOut(id) };
@@ -242,7 +239,6 @@ export async function emailRoutes(app: FastifyInstance) {
 
   app.patch<{ Params: { id: string; stepId: string }; Body: Record<string, unknown> }>('/v1/email/campaigns/:id/steps/:stepId', async (req) => {
     const p = req.principal!;
-    await requireCampaignEdit(p);
     const id = campaignId(req.params.id);
     const out = await saveStep(id, req.params.stepId, req.body ?? {}, p);
     return { ...out, steps: await stepsOut(id) };
@@ -250,7 +246,6 @@ export async function emailRoutes(app: FastifyInstance) {
 
   app.delete<{ Params: { id: string; stepId: string } }>('/v1/email/campaigns/:id/steps/:stepId', async (req) => {
     const p = req.principal!;
-    await requireCampaignEdit(p);
     const id = campaignId(req.params.id);
     const out = await removeStep(id, req.params.stepId, p);
     return { ...out, steps: await stepsOut(id) };
@@ -270,14 +265,13 @@ export async function emailRoutes(app: FastifyInstance) {
   // The newest contacts in the campaign's audience, to pick who the Preview
   // tab draws the email for (any other contact can be found by searching).
   app.get<{ Params: { id: string } }>('/v1/email/campaigns/:id/preview-contacts', async (req) => {
-    requireScope(req.principal!, 'read');
-    requireObjectPermission(req.principal!, await getObject('email_campaigns'), 'read');
-    requireObjectPermission(req.principal!, await getObject('contacts'), 'read');
     const id = campaignId(req.params.id);
+    await requireCampaignAccess(req.principal!, id);
+    requireObjectPermission(req.principal!, await getObject('contacts'), 'read');
     const campaign = await loadCampaign(id);
     if (!campaign) throw notFound(`email campaign ${id} not found`);
     try {
-      return { contacts: await recentAudience(req.principal!, (await campaignLists(pool, id)).map((l) => l.id), 10, campaign.subscription_type) };
+      return { contacts: await recentAudience(req.principal!, id, 10, campaign.subscription_type) };
     } catch (err) {
       // no lists yet, or a list that holds something other than contacts
       if (!(err instanceof ApiError) || err.status !== 400) throw err;
@@ -290,7 +284,6 @@ export async function emailRoutes(app: FastifyInstance) {
   // user. Never to the contact it is drawn for.
   app.post<{ Params: { id: string }; Body: { contact_id?: unknown; user_ids?: unknown; step_id?: unknown; variant_id?: unknown } }>('/v1/email/campaigns/:id/test', async (req) => {
     const p = req.principal!;
-    await requireCampaignEdit(p);
     return sendCampaignTest(p, campaignId(req.params.id), req.body?.contact_id, req.body?.user_ids, req.body?.step_id, req.body?.variant_id);
   });
 
@@ -327,8 +320,8 @@ export async function emailRoutes(app: FastifyInstance) {
   });
 
   app.post<{ Params: { id: string } }>('/v1/email/campaigns/:id/refresh', async (req) => {
-    requireScope(req.principal!, 'read');
     const id = campaignId(req.params.id);
+    await requireCampaignAccess(req.principal!, id);
     await refreshCounts([id]);
     return { refreshed: true };
   });
@@ -336,18 +329,18 @@ export async function emailRoutes(app: FastifyInstance) {
   // Who did what: a row per recipient, and one recipient's events in order
   // (email/activity.ts). Only contacts the caller may read are listed.
   app.get<{ Params: { id: string }; Querystring: { filter?: string; s?: string; limit?: string; offset?: string; step?: string } }>('/v1/email/campaigns/:id/activity', async (req) => {
-    requireScope(req.principal!, 'read');
-    requireObjectPermission(req.principal!, await getObject('email_campaigns'), 'read');
+    const id = campaignId(req.params.id);
+    await requireCampaignAccess(req.principal!, id);
     requireObjectPermission(req.principal!, await getObject('contacts'), 'read');
     const q = req.query ?? {};
-    return campaignActivity(req.principal!, campaignId(req.params.id), { filter: q.filter, search: q.s, limit: q.limit, offset: q.offset, step: q.step });
+    return campaignActivity(req.principal!, id, { filter: q.filter, search: q.s, limit: q.limit, offset: q.offset, step: q.step });
   });
 
   app.get<{ Params: { id: string; contactId: string }; Querystring: { step?: string } }>('/v1/email/campaigns/:id/activity/:contactId', async (req) => {
-    requireScope(req.principal!, 'read');
-    requireObjectPermission(req.principal!, await getObject('email_campaigns'), 'read');
+    const id = campaignId(req.params.id);
+    await requireCampaignAccess(req.principal!, id);
     requireObjectPermission(req.principal!, await getObject('contacts'), 'read');
-    return recipientTimeline(req.principal!, campaignId(req.params.id), req.params.contactId, req.query?.step);
+    return recipientTimeline(req.principal!, id, req.params.contactId, req.query?.step);
   });
 
   // ---- Postmark's calls ----

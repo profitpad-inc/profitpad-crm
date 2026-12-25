@@ -16,7 +16,7 @@ const first = (v: unknown): unknown => (Array.isArray(v) ? v[0] : v);
 // minute). Both kinds keep their filters (definition): a static list's are
 // applied once when someone fills it from them (refreshList with a person),
 // and kept so it can become dynamic again.
-onWrite('lists', async (client, properties, existing) => {
+onWrite('lists', async (client, properties, existing, _create, principal) => {
   const out = { ...properties };
   if (existing) {
     if ('list_object' in out && out.list_object !== existing.list_object) {
@@ -48,13 +48,18 @@ onWrite('lists', async (client, properties, existing) => {
       throw badRequest('A list can\'t include or leave out its own members. Pick other lists.', { property: 'definition' });
     }
     // compiling checks every property, operator and association
-    await definitionSql(await listedObject(objectName), def, []);
+    await definitionSql(await listedObject(objectName), def, [], principal);
     out.definition = JSON.stringify(def);
   }
   if (existing && type === 'dynamic') {
     const changed = (k: string) => k in out && JSON.stringify(out[k]) !== JSON.stringify(existing[k]);
     const becameDynamic = 'list_type' in out && first(existing.list_type) === 'static';
-    if (becameDynamic || changed('definition') || ('refresh_schedule' in out && first(out.refresh_schedule) !== first(existing.refresh_schedule))) {
+    const rescheduled = 'refresh_schedule' in out && first(out.refresh_schedule) !== first(existing.refresh_schedule);
+    const startsRefresh = becameDynamic || (rescheduled && schedule !== 'manual');
+    if (!('definition' in out) && startsRefresh && typeof existing.definition === 'string' && existing.definition.trim()) {
+      await definitionSql(await listedObject(objectName), parseDefinition(existing.definition), [], principal);
+    }
+    if (becameDynamic || changed('definition') || rescheduled) {
       await markStale(client, existing.pc_0064_id as string);
     }
   }

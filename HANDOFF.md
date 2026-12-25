@@ -35,7 +35,7 @@ ProfitPad CRM (working name): an object-based, AI-customizable CRM in the spirit
 
 ## Where we're at (2026-12-25)
 
-Newest release: v0.4.1 (weekly maintenance, the stable marker, the Update button only for a newer version, a prompt for an AI to write the email signature; not deployed to any CRM in the table). Before deploying it to defense or health: check there that API keys of Super Admins used by integrations have the scopes they need, and that no custom view for non-admins reads a signer's `public_key`. PRs 33 to 42 are still open on GitHub; their fixes are in v0.4.0. Highest migration in the repo: 0226.
+Newest release: v0.4.1 (weekly maintenance, the stable marker, the Update button only for a newer version, a prompt for an AI to write the email signature; not deployed to any CRM in the table). Before deploying it to defense or health: check there that API keys of Super Admins used by integrations have the scopes they need, and that no custom view for non-admins reads a signer's `public_key`. PRs 33 to 42 are still open on GitHub; their fixes are in v0.4.0. The fixes of CodeRabbit PRs 43 to 54 are on main as one change with corrections (not released or deployed): saving a campaign email only checks newly picked templates, the sender's own copy of an email still adds Bcc'd contacts (main address only, not aliases), database rule errors name the property, and bulk jobs stop when their API key is revoked (a disconnected AI app does not stop its jobs: `meta.bulk_jobs` does not store the grant). Not tried in a browser or with real calendars and mailboxes. Highest migration in the repo: 0226.
 
 | CRM | Address | Runs |
 |---|---|---|

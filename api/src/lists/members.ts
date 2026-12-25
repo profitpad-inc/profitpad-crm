@@ -2,7 +2,7 @@ import type pg from 'pg';
 import { pool, quoteIdent, withTx, type Db } from '../db.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
 import { noneHidden, propertyAccess, recordFilter, requireObjectPermission, type AccessMode, type Principal } from '../auth.js';
-import { getObject, type ObjectDef } from '../registry.js';
+import { getObject, type ObjectDef, type PropertyDef } from '../registry.js';
 import { associationContext, attachAssociations, matchingIdsSql, selectList, serialize, visibleProperties } from '../records.js';
 import { compileSearch, nextCursor, type SearchRequest } from '../search.js';
 import { compileDefinition, definitionObjects, parseDefinition, type ListDefinition } from './compile.js';
@@ -69,16 +69,16 @@ export async function listedObject(name: unknown): Promise<ObjectDef> {
   return obj;
 }
 
-// SQL selecting the ids ("id") of the records a definition matches, as the
-// system. Checks the definition's shape and properties on the way.
-export async function definitionSql(obj: ObjectDef, def: ListDefinition, params: unknown[]): Promise<string> {
+// SQL selecting the ids ("id") a definition matches system-wide. For a
+// caller-controlled definition, check object and property access while
+// compiling, but use the same record scope as the scheduled worker.
+export async function definitionSql(obj: ObjectDef, def: ListDefinition, params: unknown[], author: Principal | null): Promise<string> {
+  if (author) requireObjectPermission(author, obj, 'read');
   const names = definitionObjects(def);
-  for (const name of names) {
-    const other = await getObject(name).catch(() => null);
-    if (!other) throw badRequest(`unknown object "${name}" in a condition's association`);
-  }
-  const ctx = names.length ? await associationContext(obj, names, null) : undefined;
-  const where = compileDefinition(obj, def, params, noneHidden, 't', ctx);
+  const assoc = names.length ? await associationContext(obj, names, author) : undefined;
+  const ctx = assoc && { ...assoc, access: () => 'true' };
+  const hidden = author ? (p: PropertyDef) => propertyAccess(author, p) === 'hidden' : noneHidden;
+  const where = compileDefinition(obj, def, params, hidden, 't', ctx);
   return `select t.${quoteIdent(obj.id_column)} as id from crm.${quoteIdent(obj.object_type_id)} t where t.record_status = 'active'${where ? ` and ${where}` : ''}`;
 }
 
@@ -86,7 +86,7 @@ export async function definitionSql(obj: ObjectDef, def: ListDefinition, params:
 // definition run live (campaigns sending), a static list's stored members.
 export async function currentMembersSql(list: ListRow, params: unknown[]): Promise<string> {
   const obj = await listedObject(list.list_object);
-  if (list.list_type === 'dynamic') return definitionSql(obj, parseDefinition(list.definition), params);
+  if (list.list_type === 'dynamic') return definitionSql(obj, parseDefinition(list.definition), params, null);
   params.push(list.id);
   return `select lm.record_id as id from meta.list_members lm join crm.${quoteIdent(obj.object_type_id)} t
           on t.${quoteIdent(obj.id_column)} = lm.record_id and t.record_status = 'active' where lm.list_id = $${params.length}`;
@@ -95,7 +95,7 @@ export async function currentMembersSql(list: ListRow, params: unknown[]): Promi
 // The readable SQL of a definition (View SQL).
 export async function definitionText(obj: ObjectDef, def: ListDefinition): Promise<string> {
   const params: unknown[] = [];
-  const sql = await definitionSql(obj, def, params);
+  const sql = await definitionSql(obj, def, params, null);
   return formatSql(renderSql(sql, params));
 }
 
@@ -140,7 +140,7 @@ export async function refreshList(id: string, by?: Principal, opts: { keepAddedB
       // records the filters add have no added_by: added_by marks members added by hand
       const keep = list.list_type === 'static' && opts.keepAddedByHand === true;
       const params: unknown[] = [id, 'refresh', by?.userId ?? null, keep];
-      const sql = await definitionSql(await listedObject(list.list_object), def, params);
+      const sql = await definitionSql(await listedObject(list.list_object), def, params, by ?? null);
       const { rows } = await c.query(
         // Only records not already in the list are inserted (an insert that
         // bounces off the primary key costs nearly as much as one that
@@ -325,15 +325,9 @@ export async function memberChanges(p: Principal, listId: string, limit = 50, be
 // few of them the caller may open, and its SQL: the list editor's preview.
 export async function previewDefinition(p: Principal, objectName: unknown, rawDefinition: unknown) {
   const obj = await listedObject(objectName);
-  requireObjectPermission(p, obj, 'read');
   const def = parseDefinition(rawDefinition);
-  for (const name of definitionObjects(def)) {
-    const other = await getObject(name).catch(() => null);
-    if (!other) throw badRequest(`unknown object "${name}" in a condition's association`);
-    requireObjectPermission(p, other, 'read');
-  }
   const params: unknown[] = [];
-  const sql = await definitionSql(obj, def, params);
+  const sql = await definitionSql(obj, def, params, p);
   const sampleParams = [...params];
   const access = recordFilter(p, obj, sampleParams, 's');
   const client = await pool.connect();

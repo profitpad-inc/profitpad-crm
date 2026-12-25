@@ -11,8 +11,8 @@ import { isMachineEvent } from './events.js';
 //                      replied, unsubscribed, bounced, marked as spam
 //   recipientTimeline  one recipient's events in order, from Postmark's calls
 //                      (auth.email_events) plus the send and the unsubscribe
-// Only contacts the caller may read are listed (recordFilter); the campaign's
-// counts still include everyone.
+// The caller must be able to read the campaign and the contacts listed
+// (recordFilter); the campaign's counts still include everyone.
 
 export const ACTIVITY_FILTERS = [
   'all', 'delivered', 'opened', 'clicked', 'replied', 'unsubscribed', 'bounced', 'complained', 'not_opened', 'not_clicked', 'failed'
@@ -64,6 +64,18 @@ export interface ActivityRow {
 const ID = /^[0-9a-f]{10}$/;
 export const MAX_ACTIVITY_LIMIT = 200;
 
+async function requireReadableCampaign(p: Principal, campaignId: string): Promise<void> {
+  const campaigns = await getObject('email_campaigns');
+  const params: unknown[] = [campaignId];
+  const access = recordFilter(p, campaigns, params);
+  const { rows } = await pool.query(
+    `select 1 from crm.pc_0058 t
+     where t.pc_0058_id = $1 and t.record_status <> 'deleted' and ${access}`,
+    params
+  );
+  if (!rows[0]) throw notFound(`email campaign ${campaignId} not found`);
+}
+
 // The recipients the caller may read: the send's contact, or the contact it
 // was merged into. sql reads outbox o, email e and contact c; params grows.
 async function scope(p: Principal, campaignId: string, params: unknown[], step?: number | null): Promise<{ from: string; where: string }> {
@@ -96,8 +108,7 @@ export async function campaignActivity(p: Principal, campaignId: string, opts: {
   if (!(ACTIVITY_FILTERS as readonly string[]).includes(filter)) throw badRequest(`filter must be one of ${ACTIVITY_FILTERS.join(', ')}`);
   const limit = Math.min(Math.max(Number(opts.limit) || 50, 1), MAX_ACTIVITY_LIMIT);
   const offset = Math.max(Number(opts.offset) || 0, 0);
-  const { rows: exists } = await pool.query('select 1 from crm.pc_0058 where pc_0058_id = $1', [campaignId]);
-  if (!exists[0]) throw notFound(`email campaign ${campaignId} not found`);
+  await requireReadableCampaign(p, campaignId);
 
   const step = stepOf(opts.step);
   const params: unknown[] = [];
@@ -146,6 +157,7 @@ function where(payload: Record<string, unknown>): string | null {
 
 export async function recipientTimeline(p: Principal, campaignId: string, contactId: string, step?: unknown) {
   if (!ID.test(campaignId) || !ID.test(contactId)) throw notFound('not found');
+  await requireReadableCampaign(p, campaignId);
   const params: unknown[] = [];
   const s = await scope(p, campaignId, params, stepOf(step));
   params.push(contactId);

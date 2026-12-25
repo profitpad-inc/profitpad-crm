@@ -1,11 +1,11 @@
 import type pg from 'pg';
 import { pool, withTx, type Db } from '../db.js';
 import { ApiError, badRequest } from '../errors.js';
-import { recordFilter, requireObjectPermission, type Principal } from '../auth.js';
-import { onWrite, visibleProperties } from '../records.js';
-import { getObject } from '../registry.js';
+import { recordFilter, requireObjectPermission, requireScope, type Principal } from '../auth.js';
+import { canonicalWriteProperties, onWrite, visibleProperties } from '../records.js';
+import { getObject, type ObjectDef } from '../registry.js';
 import { securitySettings } from '../strict-mode.js';
-import { currentMembersSql, loadList, type ListRow } from '../lists/members.js';
+import { currentMembersSql, listFor, loadList, type ListRow } from '../lists/members.js';
 import { fromHeader, loadEmailSettings, marketingSender, missing, readySettings, replyDomain, replyToFor, type EmailSettings } from './settings.js';
 import { newReplyToken, oneClickUrl, unsubscribePageUrl, unsubscribeToken } from './links.js';
 import { BATCH_MAX, PostmarkError, sendBatch, type PostmarkMessage } from './postmark.js';
@@ -44,15 +44,22 @@ const MAX_AUDIENCE = 100_000;
 // older campaigns went to.
 
 // The active lists associated with a campaign.
-export async function campaignLists(db: Db, campaignId: string): Promise<ListRow[]> {
+export async function campaignLists(db: Db, campaignId: string, reader?: Principal): Promise<ListRow[]> {
+  const params: unknown[] = [campaignId];
+  let access = 'true';
+  if (reader) {
+    const lists = await getObject('lists');
+    if (reader.permissions && !reader.permissions.objects.get(lists.object_type_id)?.read) return [];
+    access = recordFilter(reader, lists, params);
+  }
   const { rows } = await db.query(
     `select t.pc_0064_id as id from crm.pc_0064 t
-     where t.record_status = 'active' and exists (
+     where t.record_status = 'active' and (${access}) and exists (
        select 1 from crm.pc_0005 a
        where (a.from_object_type = 'pc_0058' and a.from_id = $1 and a.to_object_type = 'pc_0064' and a.to_id = t.pc_0064_id)
           or (a.to_object_type = 'pc_0058' and a.to_id = $1 and a.from_object_type = 'pc_0064' and a.from_id = t.pc_0064_id))
      order by t.name, t.pc_0064_id`,
-    [campaignId]);
+    params);
   return loadLists(db, rows.map((r) => r.id as string));
 }
 
@@ -106,33 +113,49 @@ export function listIds(raw: unknown): string[] {
   return raw as string[];
 }
 
-export async function countAudience(ids: string[], topic?: unknown): Promise<number> {
+async function countAudience(lists: ListRow[], topic: string | null): Promise<number> {
   const params: unknown[] = [];
-  const sql = await audienceSql(await loadLists(pool, ids), params, topicOf(topic));
+  const sql = await audienceSql(lists, params, topic);
   const { rows } = await pool.query(`select count(*)::int as n from (${sql}) a`, params);
   return rows[0].n;
 }
 
-// Example addresses, only from contacts the caller can read (none when their
-// role hides contacts or the email property; the count still works).
-export async function sampleAudience(p: Principal, ids: string[], limit = 5, topic?: unknown): Promise<{ id: string; email: string }[]> {
+async function sampleAudience(p: Principal, lists: ListRow[], topic: string | null): Promise<{ id: string; email: string }[]> {
   const contacts = await getObject('contacts');
-  if (p.permissions && !p.permissions.objects.get(contacts.object_type_id)?.read) return [];
   if (!visibleProperties(contacts, p).some((prop) => prop.api_name === 'email')) return [];
   const params: unknown[] = [];
-  const sql = await audienceSql(await loadLists(pool, ids), params, topicOf(topic), p);
-  const { rows } = await pool.query(`select contact_id as id, email from (${sql}) a limit ${Math.min(Math.max(limit, 1), 50)}`, params);
+  const sql = await audienceSql(lists, params, topic, p);
+  const { rows } = await pool.query(`select contact_id as id, email from (${sql}) a limit 5`, params);
   return rows;
+}
+
+// The delivery estimate covers the selected lists; examples only include
+// contacts and fields the caller can read. Authorize all lists before either query.
+export async function previewAudience(p: Principal, ids: string[], topic?: unknown) {
+  requireScope(p, 'read');
+  requireObjectPermission(p, await getObject('contacts'), 'read');
+  requireObjectPermission(p, await getObject('lists'), 'read');
+  const lists: ListRow[] = [];
+  for (const id of new Set(ids)) {
+    const list = await listFor(p, id);
+    if (list.record_status !== 'active') throw badRequest(`list ${id} not found`);
+    lists.push(list);
+  }
+  const subscription = topicOf(topic);
+  const [count, sample] = await Promise.all([countAudience(lists, subscription), sampleAudience(p, lists, subscription)]);
+  return { count, sample };
 }
 
 // The newest contacts in the audience (by when the contact was created), with
 // their names: the Preview tab's "Drawn for" picker and its default contact.
-export async function recentAudience(p: Principal, ids: string[], limit = 10, topic?: unknown): Promise<{ id: string; name: string | null; email: string | null }[]> {
+export async function recentAudience(p: Principal, campaignId: string, limit = 10, topic?: unknown): Promise<{ id: string; name: string | null; email: string | null }[]> {
   const contacts = await getObject('contacts');
   requireObjectPermission(p, contacts, 'read');
   const visible = new Set(visibleProperties(contacts, p).map((prop) => prop.api_name));
   const params: unknown[] = [];
-  const sql = await audienceSql(await loadLists(pool, ids), params, topicOf(topic), p);
+  const lists = await campaignLists(pool, campaignId, p);
+  if (!lists.length) return [];
+  const sql = await audienceSql(lists, params, topicOf(topic), p);
   const { rows } = await pool.query(
     `select a.contact_id as id, ${visible.has('name') ? 'c.name' : 'null'} as name, ${visible.has('email') ? 'a.email' : 'null'} as email
      from (${sql}) a join crm.pc_0010 c on c.pc_0010_id = a.contact_id
@@ -177,7 +200,8 @@ export function optInReasonError(): ApiError {
 
 // Bulk edits are checked up front (a bulk job runs later, record by record):
 // setting the field to No for many contacts needs the reason too.
-export function checkBulkOptIn(properties: Record<string, unknown>): void {
+export function checkBulkOptIn(obj: ObjectDef, input: Record<string, unknown>): void {
+  const properties = canonicalWriteProperties(obj, input);
   if ('email_opt_out' in properties && optingIn(properties.email_opt_out) && !reasonOf(properties.email_opt_in_reason)) throw optInReasonError();
 }
 
@@ -234,7 +258,7 @@ export async function checkCampaign(id: string, firstAt: Date = new Date()): Pro
   let recipients = 0;
   const lists = await campaignLists(pool, id);
   try {
-    recipients = await countAudience(lists.map((l) => l.id), campaign.subscription_type);
+    recipients = await countAudience(lists, campaign.subscription_type);
     if (recipients === 0) problems.push('The audience has no contacts who can be emailed.');
     if (recipients > MAX_AUDIENCE) problems.push(`The audience has ${recipients} contacts; at most ${MAX_AUDIENCE} per campaign.`);
   } catch (err) {

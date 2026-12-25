@@ -4,9 +4,9 @@ import { pool } from '../db.js';
 import { ApiError, fromPg } from '../errors.js';
 import { requireObjectPermission, requireScope, type Principal } from '../auth.js';
 import { getObject } from '../registry.js';
-import { checkCampaign, countAudience, sampleAudience } from './campaigns.js';
+import { checkCampaign, previewAudience } from './campaigns.js';
 import { previewCampaign, sendCampaignTest } from '../routes/email.js';
-import { removeStep, saveStep, stepsOut } from './steps.js';
+import { removeStep, requireCampaignAccess, saveStep, stepsOut } from './steps.js';
 import { recordUrl } from '../record-url.js';
 
 // Email campaign tools for the MCP server (mcp.ts). Campaigns and email
@@ -44,11 +44,6 @@ async function run(fn: () => Promise<unknown>): Promise<CallToolResult> {
   }
 }
 
-async function canReadCampaigns(p: Principal) {
-  requireScope(p, 'read');
-  requireObjectPermission(p, await getObject('email_campaigns'), 'read');
-}
-
 const campaignArg = z.string().describe('The email campaign\'s record id');
 
 export function registerEmailTools(server: McpServer, p: Principal): void {
@@ -67,7 +62,7 @@ export function registerEmailTools(server: McpServer, p: Principal): void {
     inputSchema: z.object({ campaign: campaignArg }),
     annotations: { readOnlyHint: true }
   }, async ({ campaign }) => run(async () => {
-    await canReadCampaigns(p);
+    await requireCampaignAccess(p, campaign);
     const c = await checkCampaign(campaign);
     const { rows } = await pool.query(
       `select status[1] as status, scheduled_at, sent_at, recipient_count, delivered_count, opened_count, clicked_count, replied_count,
@@ -82,17 +77,11 @@ export function registerEmailTools(server: McpServer, p: Principal): void {
     title: 'Count email audience',
     description: 'How many contacts some contact lists reach together, as a campaign sent to them would (one copy per address, opted-out contacts and those without email left out, and with subscription_type, those who left that type), with a few example addresses from contacts you can read.',
     inputSchema: z.object({
-      list_ids: z.array(z.string()).min(1).describe('Ids of contact lists (object lists)'),
+      list_ids: z.array(z.string()).min(1).describe('Ids of contact lists you can read (object lists)'),
       subscription_type: z.string().optional().describe('A subscription type value (the campaign\'s subscription_type choices)')
     }),
     annotations: { readOnlyHint: true }
-  }, async ({ list_ids, subscription_type }) => run(async () => {
-    requireScope(p, 'read');
-    requireObjectPermission(p, await getObject('contacts'), 'read');
-    requireObjectPermission(p, await getObject('lists'), 'read');
-    const [count, sample] = await Promise.all([countAudience(list_ids, subscription_type), sampleAudience(p, list_ids, 5, subscription_type)]);
-    return { count, sample };
-  }));
+  }, async ({ list_ids, subscription_type }) => run(() => previewAudience(p, list_ids, subscription_type)));
 
   server.registerTool('preview_email_campaign', {
     title: 'Preview email campaign',
@@ -104,7 +93,6 @@ export function registerEmailTools(server: McpServer, p: Principal): void {
     }),
     annotations: { readOnlyHint: true }
   }, async ({ campaign, contact_id, step_id, variant_id }) => run(async () => {
-    await canReadCampaigns(p);
     return previewCampaign(p, campaign, contact_id, step_id, variant_id);
   }));
 
@@ -120,8 +108,6 @@ export function registerEmailTools(server: McpServer, p: Principal): void {
     }),
     scopeChallenge: writeChallenge
   }, async ({ campaign, contact_id, user_ids, step_id, variant_id }) => run(async () => {
-    requireScope(p, 'write');
-    requireObjectPermission(p, await getObject('email_campaigns'), 'edit');
     return sendCampaignTest(p, campaign, contact_id, user_ids, step_id, variant_id);
   }));
 
@@ -150,8 +136,6 @@ export function registerEmailTools(server: McpServer, p: Principal): void {
     }),
     scopeChallenge: writeChallenge
   }, async ({ campaign, step_id, ...input }) => run(async () => {
-    requireScope(p, 'write');
-    requireObjectPermission(p, await getObject('email_campaigns'), 'edit');
     const out = await saveStep(campaign, step_id ?? null, input, p);
     return { ...out, emails: await stepsOut(campaign), url: recordUrl('email_campaigns', campaign) };
   }));
@@ -162,8 +146,6 @@ export function registerEmailTools(server: McpServer, p: Principal): void {
     inputSchema: z.object({ campaign: campaignArg, step_id: z.string() }),
     scopeChallenge: writeChallenge
   }, async ({ campaign, step_id }) => run(async () => {
-    requireScope(p, 'write');
-    requireObjectPermission(p, await getObject('email_campaigns'), 'edit');
     const out = await removeStep(campaign, step_id, p);
     return { ...out, emails: await stepsOut(campaign), url: recordUrl('email_campaigns', campaign) };
   }));

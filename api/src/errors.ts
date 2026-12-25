@@ -34,7 +34,7 @@ export function fromPg(err: unknown): ApiError | null {
   const code = (err as { code?: string })?.code;
   if (!code || !PG_STATUS[code]) return null;
   const [status, kind] = PG_STATUS[code];
-  const pgErr = err as { message: string; detail?: string; constraint?: string };
+  const pgErr = err as { message: string; constraint?: string };
   // unique properties are enforced by indexes named pci_<property id>_uq
   const unique = code === '23505' && /^pci_(\w+)_uq$/.exec(pgErr.constraint ?? '');
   const found = unique ? cachedPropertyById(unique[1]) : null;
@@ -42,12 +42,21 @@ export function fromPg(err: unknown): ApiError | null {
     return new ApiError(status, `Another ${found.obj.label_singular.toLowerCase()} already uses this ${found.prop.label.toLowerCase()}. Choose a different one.`, kind,
       { property: found.prop.api_name });
   }
+  // PostgreSQL detail can contain entire rows or key values. Its visibility
+  // checks use the database role, not the caller's CRM property permissions.
+  if (code === '23514' && pgErr.constraint) {
+    // property rules are constraints named pcc_<property id>_<rule>: say which field, never its value
+    const broken = /^pcc_([0-9a-f]{10})_/.exec(pgErr.constraint);
+    const on = broken ? cachedPropertyById(broken[1]) : null;
+    if (on) return new ApiError(status, `The value of "${on.prop.label}" does not meet that property's rules. Check it and try again.`, kind, { property: on.prop.api_name });
+    return new ApiError(status, 'A value does not meet a record rule. Check the values you entered.', kind);
+  }
   const friendly = friendlyPgMessage(pgErr.message);
   if (friendly) {
     // the database's own wording stays in details.raw for scripts and logs
-    return new ApiError(status, friendly, kind, { raw: pgErr.message, ...(pgErr.detail ? { detail: pgErr.detail, constraint: pgErr.constraint } : {}) });
+    return new ApiError(status, friendly, kind, { raw: pgErr.message });
   }
-  return new ApiError(status, pgErr.message, kind, pgErr.detail ? { detail: pgErr.detail, constraint: pgErr.constraint } : undefined);
+  return new ApiError(status, pgErr.message, kind);
 }
 
 // "pc_0010" -> "contacts", falling back to the id before the registry loads

@@ -1,7 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { pool, withTx, type Db } from './db.js';
 import { ApiError, badRequest, notFound } from './errors.js';
-import { requireScope, type Principal } from './auth.js';
+import { browserOrigins, publicApiUrl, requireScope, type Principal } from './auth.js';
 import { getRegistry } from './registry.js';
 import { createRecord, onWrite, SLUG_RE, updateRecord } from './records.js';
 import { makeFilePublic, publicFilePath, saveFileBytes } from './files.js';
@@ -18,11 +18,9 @@ import { cspSources, hostAllowed, ownOrigins, STRICT_MODE } from './strict-mode.
 // The page shell (web/p/page/, web/src/public/page.ts) asks
 // GET /v1/public/pages/:slug where the HTML is and shows it in a full-window
 // iframe. The HTML itself comes from GET /v1/public/pages/:slug/html with a
-// CSP sandbox, so even opened on its own it never runs with the CRM's
-// origin: its scripts and embeds cannot read the CRM's storage or call the
-// API as the visitor. Served from another host (PAGES_URL, say
-// pages.crm.example.com), the sandbox also allows same-origin, which embeds
-// such as YouTube need; on the CRM's own host it never does.
+// CSP sandbox, so even opened on its own it cannot run with the CRM's
+// origin. Only a dedicated PAGES_URL origin can keep its own origin for
+// embeds that need storage.
 
 export const MAX_HTML = 1_000_000;
 
@@ -246,7 +244,8 @@ const trim = (s: string | undefined) => (s ?? '').replace(/\/$/, '');
 const uiBase = trim(process.env.UI_URL);
 // where the HTML is served from: PAGES_URL (another host, for full embeds),
 // else the API's public address, else the same origin as the shell
-const contentBase = trim(process.env.PAGES_URL) || trim(process.env.PUBLIC_API_URL);
+const pagesBase = trim(process.env.PAGES_URL);
+const contentBase = pagesBase || publicApiUrl;
 
 // /p/page/<slug>: the shell with the page's title, description and preview
 // image in its <head> (served by the API, pageShellHtml), so search engines
@@ -256,28 +255,33 @@ export const pageDraftUrl = (slug: string) => `${uiBase}/p/page/${slug}?draft=1`
 export const pagePreviewUrl = (slug: string, token: string) => `${uiBase}/p/page/${slug}?preview=${token}`;
 const htmlUrl = (slug: string) => `${contentBase}/v1/public/pages/${encodeURIComponent(slug)}/html`;
 
-const hostOf = (url: string) => {
+const httpUrl = (value: string) => {
   try {
-    return url ? new URL(url).host.toLowerCase() : '';
+    const url = new URL(value);
+    return (url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password ? url : null;
   } catch {
-    return '';
+    return null;
   }
 };
-const uiHost = hostOf(uiBase);
-const uiOrigin = (() => {
-  try {
-    return uiBase ? new URL(uiBase).origin : '';
-  } catch {
-    return '';
-  }
-})();
+const uiOrigin = httpUrl(uiBase)?.origin ?? '';
 
-// Whether the page may keep its own origin (allow-same-origin): only when it
-// is served on a host other than the CRM's. Without UI_URL (local
-// development) it never does.
-export function sameOriginAllowed(requestHost: string | undefined): boolean {
-  const host = (requestHost ?? '').toLowerCase();
-  return !!uiHost && !!host && host !== uiHost;
+export function dedicatedPageOrigin(pages: string, ui: string, api: string, allowedBrowsers: string[]): string {
+  const contentUrl = httpUrl(pages);
+  const uiUrl = httpUrl(ui);
+  const apiUrl = httpUrl(api);
+  if (!contentUrl || !uiUrl || !apiUrl) return '';
+  // Session cookies are scoped to a hostname, regardless of port.
+  const hostname = (url: URL) => url.hostname.replace(/\.$/, '');
+  const sessionHosts = [uiUrl, apiUrl, ...allowedBrowsers.map(httpUrl)];
+  return sessionHosts.some((url) => url && hostname(url) === hostname(contentUrl)) ? '' : contentUrl.origin;
+}
+
+const isolatedPageOrigin = dedicatedPageOrigin(pagesBase, uiBase, publicApiUrl, browserOrigins);
+
+// Use the actual Host header. A proxy serving PAGES_URL must preserve the
+// external authority and only route landing page HTML on that origin.
+export function sameOriginAllowed(requestHost: string | undefined, protocol: string): boolean {
+  return !!isolatedPageOrigin && `${protocol}://${requestHost?.toLowerCase()}` === isolatedPageOrigin;
 }
 
 // ---- draft links ---------------------------------------------------------------------
@@ -691,7 +695,7 @@ export function strictPageDirectives(domains: string[]): string[] {
 
 // Sandbox flags for the HTML: scripts, forms, popups that open normally,
 // links that leave the page (on a click), video and downloads. Never
-// allow-same-origin on the CRM's own host. strictDomains: in Strict mode the
+// allow-same-origin on the CRM's UI or API host. strictDomains: in Strict mode the
 // allowed domains (strictSourceDomains), which also limits what the page may
 // load; null (Strict mode off) leaves loading open, as before.
 export function pageCsp(sameOrigin: boolean, draft: boolean, strictDomains: string[] | null = null): string {
