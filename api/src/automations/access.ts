@@ -1,5 +1,5 @@
-import { FULL_OBJECT_ACCESS, hasPermission, isSuperAdmin, userPrincipal, type ObjectPermission, type Permissions, type Principal } from '../auth.js';
-import { getRegistry, type Registry } from '../registry.js';
+import { FULL_OBJECT_ACCESS, hasPermission, isSuperAdmin, propertyAccess, userPrincipal, type ObjectPermission, type Permissions, type Principal } from '../auth.js';
+import { activeProperties, getRegistry, type Registry } from '../registry.js';
 import { forbidden } from '../errors.js';
 import { parseScope, scopeText, sendsAsOthers, type Scope } from './model.js';
 import { automationUserId } from './user.js';
@@ -12,13 +12,15 @@ import { automationUserId } from './user.js';
 // - a run started by a person (a view, Run now, the MCP) acts as that person,
 //   limited object by object to what the scopes allow.
 // - publishing needs access that covers every scope: "all records" for each
-//   object scope, and the matching permission for each capability.
+//   object scope (where applicable), coverage of its properties, and the
+//   matching permission for each capability.
 
 export interface RunIdentity {
   principal: Principal;
   // automation (the automation user) or the person's user id
   actsAs: 'automation' | string;
   scopes: Scope[];
+  canSendAsOtherUsers: boolean;
 }
 
 const NONE: ObjectPermission = { read: false, create: false, edit: false, delete: false, readAll: false, editAll: false, deleteAll: false };
@@ -77,6 +79,8 @@ export async function automationIdentity(automationName: string, rawScopes: stri
   return {
     actsAs: 'automation',
     scopes,
+    // The declared scopes were approved at publish time or for this test.
+    canSendAsOtherUsers: true,
     principal: {
       keyId: null,
       name: `Automation: ${automationName}`,
@@ -106,6 +110,9 @@ export async function personIdentity(person: Principal, rawScopes: string[]): Pr
   return {
     actsAs: person.userId,
     scopes,
+    // Only matters for drafts: a Super Admin approved the published version.
+    // Read from the person before their principal is narrowed.
+    canSendAsOtherUsers: isSuperAdmin(person),
     principal: {
       keyId: null,
       name: person.name,
@@ -161,9 +168,21 @@ export async function missingCoverage(p: Principal, scopes: Scope[], seen = new 
       case 'object': {
         if (!p.permissions) break;
         const obj = reg.byKey.get(s.object);
-        const perm = obj ? p.permissions.objects.get(obj.object_type_id) : undefined;
+        const perm = obj && p.permissions.objects.get(obj.object_type_id);
         const has = s.action === 'read' ? perm?.readAll : s.action === 'create' ? perm?.create : s.action === 'update' ? perm?.editAll : perm?.deleteAll;
-        if (!has) missing.push(`${text} (needs "${s.action === 'create' ? 'create' : `${s.action === 'update' ? 'edit' : s.action} all records`}" on ${s.object})`);
+        if (!obj || !has) {
+          missing.push(`${text} (needs "${s.action === 'create' ? 'create' : `${s.action === 'update' ? 'edit' : s.action} all records`}" on ${s.object})`);
+          break;
+        }
+        // Every object scope grants some read access, including to records the
+        // automation user creates. Create and update also grant field writes,
+        // and the automation identity has no role-based property restrictions.
+        const writes = s.action === 'create' || s.action === 'update';
+        const restricted = activeProperties(obj).some((prop) => {
+          const access = propertyAccess(p, prop);
+          return access === 'hidden' || (writes && access === 'read_only');
+        });
+        if (restricted) missing.push(`${text} (needs access to read all properties${writes ? ' and write all editable properties' : ''} on ${s.object})`);
         break;
       }
       case 'connection':

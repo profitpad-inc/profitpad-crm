@@ -8,6 +8,13 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 - Set your email signature on Home, and search results for a section of Settings > Account, scroll all the way to that section
 - Account menu: Connect Claude is gone once you have connected it. The guide is still in Settings > Connected apps
+- **Breaking:** API keys of a Super Admin now need the right scope too: write to manage keys, roles, users and integrations, admin to change security or automation settings. A key can only create or rotate keys with scopes it has itself
+- **Breaking:** Signer records and their history no longer show the private signing link key, also in the API and, for anyone but Super Admins, in custom views. People who can edit the signing request still get the links there
+- Email attachments and send status need permission to read emails
+- Campaign previews, test emails and example addresses only use contacts, companies and fields you can see, with a sample unsubscribe link
+- Publishing or turning on an automation, or testing it as the automation user, needs access to every field its scopes reach
+- Only Super Admins can live test an automation draft that sends email as another user. Published automations work as before
+- Replaying an automation run needs access to that run's details, and the details stay hidden when the version that ran is no longer saved
 
 ## v0.3.60 (2026-12-25)
 

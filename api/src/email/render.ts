@@ -1,6 +1,8 @@
 import { Liquid } from 'liquidjs';
 import { pool } from '../db.js';
-import { badRequest } from '../errors.js';
+import { badRequest, notFound } from '../errors.js';
+import { recordFilter, requireObjectPermission, type Principal } from '../auth.js';
+import { selectList, visibleProperties } from '../records.js';
 import { getObject } from '../registry.js';
 import { liquidRecord, renderLiquid } from '../templates.js';
 import { primaryValue } from '../multi-values.js';
@@ -76,7 +78,54 @@ export interface ContactData {
   email: string | null;
 }
 
-// Contacts as templates see them, many at once (a campaign batch).
+// Interactive rendering reads only the records and columns the caller can see.
+export async function previewContactData(p: Principal, id: string | null): Promise<ContactData & { id: string }> {
+  const contacts = await getObject('contacts');
+  requireObjectPermission(p, contacts, 'read');
+  const params: unknown[] = id ? [id] : [];
+  const access = recordFilter(p, contacts, params);
+  const { rows: [row] } = await pool.query(
+    `select ${selectList(contacts, visibleProperties(contacts, p))} from crm.pc_0010 t
+     where ${id ? "t.pc_0010_id = $1 and t.record_status in ('active', 'archived')" : "t.record_status = 'active'"} and ${access}
+     order by t.created_at desc, t.pc_0010_id limit 1`, params
+  );
+  if (!row) {
+    if (id) throw notFound('Contact not found.');
+    throw badRequest('There are no readable contacts to draw the email for.');
+  }
+
+  const contactId = row.pc_0010_id as string;
+  let company: ContactData['company'] = null;
+  const companies = await getObject('companies');
+  if (!p.permissions || p.permissions.objects.get(companies.object_type_id)?.read) {
+    const params: unknown[] = [contactId];
+    const access = recordFilter(p, companies, params);
+    const { rows: [co] } = await pool.query(
+      `select ${selectList(companies, visibleProperties(companies, p))} from crm.associations_both a
+       join crm.pc_0011 t on t.pc_0011_id = a.other_record_id and t.record_status = 'active'
+       where a.object_type_id = 'pc_0010' and a.record_id = $1 and a.other_object_type_id = 'pc_0011' and ${access}
+       order by t.created_at, t.pc_0011_id limit 1`, params
+    );
+    if (co) company = liquidRecord(companies, co);
+  }
+
+  let owner: ContactData['owner'] = null;
+  const ownerId = Array.isArray(row.owner) ? row.owner[0] : null;
+  if (ownerId) {
+    const users = await getObject('users');
+    if (!p.permissions || p.permissions.objects.get(users.object_type_id)?.read) {
+      const fields = new Set(['name', 'first_name', 'last_name', 'email']);
+      const props = visibleProperties(users, p).filter((prop) => fields.has(prop.api_name));
+      const { rows: [user] } = await pool.query(
+        `select ${selectList(users, props)} from crm.pc_0000 t where t.pc_0000_id = $1 and t.record_status <> 'deleted'`, [ownerId]
+      );
+      if (user) owner = { name: user.name ?? null, first_name: user.first_name ?? null, last_name: user.last_name ?? null, email: primaryValue(user.email) };
+    }
+  }
+  return { id: contactId, contact: liquidRecord(contacts, row), company, owner, email: primaryValue(row.email) };
+}
+
+// Trusted background delivery loader for a campaign batch.
 export async function contactData(ids: string[]): Promise<Map<string, ContactData>> {
   const out = new Map<string, ContactData>();
   if (!ids.length) return out;

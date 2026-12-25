@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import { channelOf, pool, quoteIdent, type Db } from './db.js';
 import { badRequest, forbidden, notFound } from './errors.js';
-import { propertyAccess, recordFilter, requireObjectPermission, type AccessMode, type Principal } from './auth.js';
+import { isSignerBearerKey, propertyAccess, recordFilter, requireObjectPermission, type AccessMode, type Principal } from './auth.js';
 import { activeProperties, getObject, getProperty, getRegistry, isSingleValue, type ObjectDef, type PropertyDef } from './registry.js';
 import { compileSearch, filterAssociationObjects, nextCursor, type AssociationFilterContext, type FilterGroup, type SearchRequest } from './search.js';
 import { emailValueProblem, fromDb, isWritable, toDb } from './values.js';
@@ -302,7 +302,7 @@ export async function associationContext(obj: ObjectDef, names: string[], princi
     objects,
     directions,
     access: (other, alias, params) => (principal ? recordFilter(principal, other, params, alias) : 'true'),
-    isHidden: (p) => (principal ? propertyAccess(principal, p) === 'hidden' : false)
+    isHidden: (p) => principal ? propertyAccess(principal, p) === 'hidden' : isSignerBearerKey(p)
   };
 }
 
@@ -642,7 +642,7 @@ export async function canEditRecord(db: Db, obj: ObjectDef, principal: Principal
 
 export async function findIdByUnique(db: Db, obj: ObjectDef, propName: string, value: unknown): Promise<string | null> {
   const prop = getProperty(obj, propName);
-  if (!prop || (prop.type !== 'text' && !isMultiType(prop)) || prop.options.unique !== true) {
+  if (!prop || isSignerBearerKey(prop) || (prop.type !== 'text' && !isMultiType(prop)) || prop.options.unique !== true) {
     throw badRequest(`id_property "${propName}" must be a unique text, email or phone property`);
   }
   if (typeof value !== 'string' || value === '') throw badRequest(`missing "${prop.api_name}" value to match on`);

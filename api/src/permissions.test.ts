@@ -1,7 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import Fastify from 'fastify';
 import { combinePropertyAccess, hasPermission, optionChangeByEditor, recordFilter, type ObjectPermission, type Permissions, type Principal, type PropertyAccessLevel } from './auth.js';
-import { normalizeObjectSwitches } from './routes/admin.js';
+import { pool } from './db.js';
+import { ApiError } from './errors.js';
+import { adminRoutes, normalizeObjectSwitches } from './routes/admin.js';
 import type { ObjectDef } from './registry.js';
 
 const NONE: ObjectPermission = { read: false, create: false, edit: false, delete: false, readAll: false, editAll: false, deleteAll: false };
@@ -44,10 +47,51 @@ test('changes need the write scope; looking needs read', () => {
   assert.equal(hasPermission(readOnlyKey, 'api_keys'), false);
 });
 
+test('Super Admin API keys need the credential scope for role permissions', () => {
+  const readOnlyKey: Principal = { ...superAdmin, keyId: 3, scopes: new Set(['read']) };
+  const writeOnlyKey: Principal = { ...readOnlyKey, scopes: new Set(['write']) };
+  const bootstrapKey: Principal = { ...superAdmin, keyId: 4, userId: null };
+  for (const permission of ['api_keys', 'roles', 'users'] as const) {
+    assert.equal(hasPermission(readOnlyKey, permission, { write: false }), true);
+    assert.equal(hasPermission(readOnlyKey, permission), false);
+    assert.equal(hasPermission(writeOnlyKey, permission, { write: false }), false);
+    assert.equal(hasPermission(writeOnlyKey, permission), true);
+    assert.equal(hasPermission(bootstrapKey, permission), true);
+  }
+});
+
+test('key creation and rotation reject scopes outside the caller key', async (t) => {
+  const principal: Principal = { ...superAdmin, keyId: 3, scopes: new Set(['write']) };
+  const userId = '0000000001';
+  const query = t.mock.method(pool, 'query', async (sql: string) => {
+    assert.match(sql, /select id, name, user_id, scopes from auth\.api_keys/);
+    return { rows: [{ id: 1, user_id: userId, name: 'Existing key', scopes: ['read'] }] };
+  });
+  const server = Fastify();
+  t.after(() => server.close());
+  server.addHook('onRequest', async (req) => { req.principal = principal; });
+  server.setErrorHandler((err, _req, reply) => {
+    if (err instanceof ApiError) return reply.code(err.status).send({ error: err.code });
+    return reply.send(err);
+  });
+  await server.register(adminRoutes);
+
+  const created = await server.inject({
+    method: 'POST', url: '/v1/api-keys', payload: { user_id: userId, name: 'New key', scopes: ['read'] }
+  });
+  assert.equal(created.statusCode, 403);
+  assert.equal(query.mock.callCount(), 0);
+
+  const rotated = await server.inject({ method: 'POST', url: '/v1/api-keys/1/rotate' });
+  assert.equal(rotated.statusCode, 403);
+  assert.equal(query.mock.callCount(), 1);
+});
+
 test('connected apps never get access-handing permissions, and only admins\' apps get integrations', () => {
   assert.equal(hasPermission(app(null), 'roles'), false);
   assert.equal(hasPermission(app(null), 'api_keys'), false);
   assert.equal(hasPermission(app(null), 'integrations'), true);
+  assert.equal(hasPermission({ ...app(null), scopes: new Set(['read']) }, 'integrations'), false);
   const granted = perms({ granted: new Set(['integrations', 'properties', 'roles', 'import']) });
   assert.equal(hasPermission(app(granted), 'integrations'), false);
   assert.equal(hasPermission(app(granted), 'properties'), false);

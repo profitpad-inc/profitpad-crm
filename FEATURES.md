@@ -68,7 +68,9 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Saved connections to outside services, called from automation code
 - Webhook URL connections for Slack, Teams, Discord, Zapier and Make: paste the webhook address once in Settings > Connections, and automations post to it without ever seeing it
 - General AI action (Anthropic, OpenAI or Gemini, with the tenant's own key)
-- Sandboxed runs, execution history, replay, versions and restore, flowchart of each automation
+- Sandboxed runs, execution history, replay for runs whose details you can view, versions and restore, flowchart of each automation
+- Field permissions limit who may test as the automation user, publish, turn on automations, or view protected run details
+- Only Super Admins can live test a draft that sends email as another user
 - Automations shown on the record pages they act on
 - Outbound webhooks (endpoints and subscriptions, delivery log) and inbound webhook sources
 
@@ -84,7 +86,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Clicking an email opens it on its own screen, like the Gmail app: a back button, the subject, and the whole thread oldest to newest with the newest open, the middle of a thread of more than four folded behind a circle with their count, a "to ... ⌄" box with From, To, Cc and Date, and quoted replies hidden behind "•••"
 - Email signatures
 - Email templates
-- Email campaigns through Postmark: multi-step, A/B variants, test sends, audience counts, tracking
+- Email campaigns through Postmark: multi-step, A/B variants, previews and test sends that respect record and field permissions, audience counts, tracking
 - Email subscription types and unsubscribe pages
 
 ## Text messages

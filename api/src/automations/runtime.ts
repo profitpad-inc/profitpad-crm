@@ -469,6 +469,9 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
         e.need({ kind: 'mailbox_send', who: 'self' }, 'sendEmail as yourself');
         userId = e.id.actsAs;
       } else {
+        // A Super Admin approved the published version (requireCoverage); nobody
+        // has approved a draft.
+        if (e.run.draft && !e.run.dry_run && !e.id.canSendAsOtherUsers) throw forbidden('testing a draft that sends as other people needs a Super Admin');
         let target: string | null = null;
         if (as === 'record_owner') {
           if (!e.has({ kind: 'mailbox_send', who: 'record_owner' }) && !e.has({ kind: 'mailbox_send', who: 'any_user' })) e.need({ kind: 'mailbox_send', who: 'record_owner' }, 'sendEmail as the record owner');

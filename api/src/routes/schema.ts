@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { pool, withTx } from '../db.js';
 import { badRequest, notFound } from '../errors.js';
-import { optionChangeByEditor, propertyAccess, requireObjectPermission, requirePermission, requirePropertyChange, requireScope, type Principal } from '../auth.js';
+import { isSignerBearerKey, optionChangeByEditor, propertyAccess, requireObjectPermission, requirePermission, requirePropertyChange, requireScope, type Principal } from '../auth.js';
 import { propertyUsage } from '../property-usage.js';
 import { getObject, getProperty, getRegistry, type ObjectDef, type PropertyDef } from '../registry.js';
 import { createForm } from '../native-ui.js';
@@ -242,7 +242,7 @@ export async function schemaRoutes(app: FastifyInstance) {
     return {
       ...objectOut(obj),
       permissions: callerPermissions(p, obj),
-      properties: obj.properties.filter((pr) => pr.record_status === 'active').map((pr) => propertyOut(pr, p)),
+      properties: obj.properties.filter((pr) => pr.record_status === 'active' && !isSignerBearerKey(pr)).map((pr) => propertyOut(pr, p)),
       create_form: createForm(obj, p)
     };
   });

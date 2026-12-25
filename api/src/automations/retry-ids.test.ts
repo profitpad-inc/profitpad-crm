@@ -14,6 +14,8 @@ const ids = new Map<string, IdRow>();
 const steps = new Map<number, StepRow>();
 let state = '{}';
 let source = '';
+const adminId = '00000000a2';
+const editorId = '00000000a3';
 
 const answer = (rows: unknown[] = []) => ({ rows, rowCount: rows.length });
 const { pool } = await import('../db.js');
@@ -47,7 +49,8 @@ const { pool } = await import('../db.js');
     return answer();
   }
   if (/from crm\.pc_0065/.test(sql)) return answer([{ id: '0000000001', key: 'test', name: 'Test' }]);
-  if (/from ui\.automation_versions/.test(sql)) return answer([{ id: '1', source, queries: {}, config: { scopes: ['notify_users', 'mailbox:send:any_user', 'ai'] } }]);
+  if (/from ui\.automation_versions/.test(sql)) return answer([{ id: '1', source, queries: {}, config: { scopes: ['notify_users', 'mailbox:send:any_user', 'mailbox:send:self', 'ai'] } }]);
+  if (/from auth\.roles r/.test(sql) && params[0] === adminId) return answer([{ is_admin: true }]);
   if (/meta\.schema_changes/.test(sql)) return answer([{ v: '1' }]);
   // the automation user, and an empty registry
   if (/pc_0000/.test(sql) && !/record_status in/.test(sql)) return answer([{ id: '00000000a1', pc_0000_id: '00000000a1' }]);
@@ -303,6 +306,38 @@ const failed = (o: Awaited<ReturnType<typeof attempt>>, error: RegExp) => {
   assert.equal(o.status, 'failed', JSON.stringify(o));
   assert.match((o as { error: string }).error, error);
 };
+
+test('a live personal draft test needs a Super Admin before switching senders', async () => {
+  for (const as of ['00000000b1', 'record_owner']) {
+    code(`return await step('Tell', () => sendEmail({ as: '${as}', to: 'ana@example.com', subject: 'Hi', html: 'Hello', record: { object: 'deals', id: '00000000d1' } }));`);
+    failed(await attempt(1, { acts_as: editorId, draft: true, trigger: 'test' }), /sends as other people needs a Super Admin/);
+  }
+  assert.deepEqual(mail, []);
+});
+
+test('a personal draft dry run can preview a send as another user without dispatching email', async () => {
+  code(`${MAIL} return await step('Tell', () => email('ana@example.com'));`);
+  assert.deepEqual(output(await attempt(1, { acts_as: editorId, draft: true, trigger: 'test', dry_run: true })), { dry_run: true });
+  assert.deepEqual(mail, []);
+});
+
+test('a Super Admin can send as another user in a personal draft test', async () => {
+  code(`${MAIL} return await step('Tell', () => email('ana@example.com'));`);
+  output(await attempt(1, { acts_as: adminId, draft: true, trigger: 'test' }));
+  assert.deepEqual(mail, ['email ana@example.com']);
+});
+
+test('a published automation sends as another user for whoever runs it', async () => {
+  code(`${MAIL} return await step('Tell', () => email('ana@example.com'));`);
+  output(await attempt(1, { acts_as: editorId, draft: false, trigger: 'view' }));
+  assert.deepEqual(mail, ['email ana@example.com']);
+});
+
+test('an editor can send as themselves in a personal draft test', async () => {
+  code(`${MAIL.replace("as: '00000000b1'", "as: 'self'")} return await step('Tell', () => email('sam@example.com'));`);
+  output(await attempt(1, { acts_as: editorId, draft: true, trigger: 'test' }));
+  assert.deepEqual(mail, ['email sam@example.com']);
+});
 
 test('an email and a notification go out once when the run is tried again', async () => {
   code(`${MAIL} return await step('Tell', async () => { const e = await email('ana@x.com'); const n = await tell('sam'); return [e, n, await task('t')]; });`);

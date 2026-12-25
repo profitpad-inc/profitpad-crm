@@ -1,7 +1,7 @@
 import type { FastifyRequest } from 'fastify';
 import { pool } from '../db.js';
 import { badRequest, forbidden } from '../errors.js';
-import { isSuperAdmin, requireRecentSignIn, type Principal } from '../auth.js';
+import { isSuperAdmin, requireRecentSignIn, requireScope, type Principal } from '../auth.js';
 import { auditEvent } from './audit.js';
 import { AI_MODELS, monthSpend } from './ai.js';
 import { canViewAutomations } from './access.js';
@@ -42,6 +42,7 @@ export interface SettingsInput {
 export async function updateSettings(p: Principal, b: SettingsInput, req?: FastifyRequest) {
   if (!isSuperAdmin(p)) throw forbidden('only a Super Admin changes automation settings');
   if (p.oauth) throw forbidden('change automation settings in the CRM (Settings > Automations)');
+  requireScope(p, 'admin');
   requireRecentSignIn(p);
   const set: Record<string, unknown> = {};
   const int = (k: keyof SettingsInput, min: number, max: number, nullable = false) => {

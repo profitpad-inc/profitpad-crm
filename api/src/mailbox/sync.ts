@@ -563,7 +563,9 @@ async function sourceRow(emailId: string) {
 
 async function readableEmail(p: Principal, emailId: string) {
   if (!/^[0-9a-f]{10}$/.test(emailId)) throw notFound('email not found');
-  await assertAccessible(pool, await getObject('emails'), p, [emailId]);
+  const emails = await getObject('emails');
+  requireObjectPermission(p, emails, 'read');
+  await assertAccessible(pool, emails, p, [emailId]);
 }
 
 // What the email page needs for the Fetch attachments button.
