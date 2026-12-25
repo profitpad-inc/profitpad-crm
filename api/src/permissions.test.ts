@@ -5,6 +5,7 @@ import { combinePropertyAccess, hasPermission, optionChangeByEditor, recordFilte
 import { pool } from './db.js';
 import { ApiError } from './errors.js';
 import { adminRoutes, normalizeObjectSwitches } from './routes/admin.js';
+import { createProperty, setPropertyArchived, testCalculation, updateProperty } from './routes/schema.js';
 import type { ObjectDef } from './registry.js';
 
 const NONE: ObjectPermission = { read: false, create: false, edit: false, delete: false, readAll: false, editAll: false, deleteAll: false };
@@ -30,6 +31,56 @@ const contacts = {
   object_type_id: 'pc_0010', id_column: 'pc_0010_id', api_name: 'contacts',
   byName: new Map([['owner', { type: 'dropdown' }]])
 } as unknown as ObjectDef;
+
+test('calculation SQL requires Super Admin access as well as the existing credential scope', async (t) => {
+  const manager = user(perms({ granted: new Set(['properties']) }));
+  const schemaKey: Principal = { ...superAdmin, keyId: 4, userId: null, scopes: new Set(['schema']) };
+  const formula = { calc_sql: '1', calc_output_type: 'number' };
+  const input = { api_name: 'score', label: 'Score', type: 'calculation', ...formula };
+  const trial = { record_id: '0000000001', ...formula };
+  const query = t.mock.method(pool, 'query', async () => { throw new Error('unexpected database query'); });
+  const denied = (err: unknown) => err instanceof ApiError && err.status === 403;
+  for (const p of [manager, schemaKey]) {
+    await assert.rejects(testCalculation(p, 'contacts', trial), denied);
+    await assert.rejects(createProperty(p, 'contacts', input), denied);
+    await assert.rejects(updateProperty(p, 'contacts', 'score', { calc_sql: formula.calc_sql }), denied);
+    await assert.rejects(updateProperty(p, 'contacts', 'score', { calc_output_type: 'text' }), denied);
+    await assert.rejects(updateProperty(p, 'contacts', 'name', { type: 'calculation', calc_sql: "'Name'" }), denied);
+  }
+  await assert.rejects(testCalculation({ ...superAdmin, scopes: new Set(['read']) }, 'contacts', trial), denied);
+  assert.equal(query.mock.callCount(), 0);
+});
+
+test('restoring an archived calculation needs Super Admin access; property metadata stays delegated', async (t) => {
+  const manager = user(perms({ granted: new Set(['properties']) }));
+  t.mock.method(pool, 'query', async (sql: string) => {
+    if (sql.includes('max(id)')) return { rows: [{ v: 'calculation-permissions-test' }] };
+    if (sql.includes('from meta.pc_0001 o where')) return { rows: [{
+      object_type_id: contacts.object_type_id, api_name: 'contacts', kind: 'custom',
+      activity_types: [], search_properties: []
+    }] };
+    if (sql.includes('from meta.pc_0002 order by')) return { rows: [{
+      object_type_id: contacts.object_type_id, pc_0002_id: '1', api_name: 'score',
+      type: 'calculation', record_status: 'archived', calc_sql: '1', calc_output_type: 'number'
+    }] };
+    return { rows: [] };
+  });
+  const writes: string[] = [];
+  const connect = t.mock.method(pool, 'connect', async () => ({
+    query: async (sql: string) => { if (sql.startsWith('select meta.')) writes.push(sql); },
+    release() {}
+  }));
+  await assert.rejects(setPropertyArchived(manager, 'contacts', 'score', false),
+    (err: unknown) => err instanceof ApiError && err.status === 403);
+  assert.equal(connect.mock.callCount(), 0);
+
+  await updateProperty(manager, 'contacts', 'score', { label: 'Updated score' });
+  await setPropertyArchived(superAdmin, 'contacts', 'score', false);
+  assert.deepEqual(writes, [
+    'select meta.update_property($1, $2, $3, $4, $5)',
+    'select meta.unarchive_property($1, $2)'
+  ]);
+});
 
 test('Super Admins have every permission; others only what a role gives', () => {
   assert.equal(hasPermission(superAdmin, 'roles'), true);

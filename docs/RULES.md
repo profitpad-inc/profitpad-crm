@@ -48,6 +48,7 @@ Every call is logged in `meta.schema_changes` with the actor (`crm.actor`) and t
 
 ## 5. Calculations
 
+- In the API and MCP, creating, changing or testing a formula or restoring an archived calculation requires Super Admin access and the existing schema scope check. Review which fields the formula reads and who can see the result: calculation SQL runs with database owner privileges.
 - One property type covers same-record math and values from associated records.
 - Write one SQL expression. The current record is `r`, a row of `crm.<object>` (friendly view: dropdowns unwrapped, `__label` columns available). Example: `coalesce(r.quantity, 0) * coalesce(r.unit_price, 0)`.
 - To read other records, join through `crm.associations_both` and read `reporting.<object>` (active rows only) or `crm.<object>`. Example (contact's company domain):

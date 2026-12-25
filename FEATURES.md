@@ -9,7 +9,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Each custom object chooses which activities its records show: calls, emails, text messages and form submissions are switches, off to begin with; notes and tasks are always on
 - Typed properties (text, numbers, dates, dropdowns, phone, address, files, multi-value and more), each a real database column
 - Shared option lists that several dropdowns can use
-- Calculated properties, recalculated live and in a nightly full run at a time the admin picks
+- Calculated properties, recalculated live and in a nightly full run at a time the admin picks. Only Super Admins can create, change or test formulas or restore an archived calculation.
 - Associations between any records, with association labels
 - Line items on quotes, invoices and deals
 - Multi-currency: any currency as the base, exchange rates kept up to date
