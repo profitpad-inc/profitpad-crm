@@ -349,8 +349,8 @@ export function requireRecentSignIn(p: Principal): void {
 
 // Whether a user (not a key) has an admin role, for session limits shown in
 // sign-in history.
-export async function userIsAdmin(userId: string): Promise<boolean> {
-  return (await loadPermissions(pool, userId)) === null;
+export async function userIsAdmin(userId: string, db: Db = pool): Promise<boolean> {
+  return (await loadPermissions(db, userId)) === null;
 }
 
 // A user acting as themselves, for reads done on their behalf with no request
