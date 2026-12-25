@@ -5,8 +5,7 @@ import { getRegistry, type ObjectDef } from '../registry.js';
 import { compileFilterGroups, type FilterGroup } from '../search.js';
 import { assertAccessible } from '../records.js';
 import { currentMembersSql, listFor, listedObject } from '../lists/members.js';
-import { requireEditAutomations } from './access.js';
-import { currentVersionId, loadAutomation } from './store.js';
+import { currentVersionId, loadAccessibleAutomation } from './store.js';
 import { wake } from './engine.js';
 
 // Enrolling records by hand (Enroll records on an automation's page): each
@@ -87,9 +86,8 @@ function filterSql(obj: ObjectDef, groups: FilterGroup[] | undefined, params: un
 }
 
 export async function enrollRecords(p: Principal, key: string, input: EnrollInput): Promise<EnrollResult> {
-  await requireEditAutomations(p);
+  const a = await loadAccessibleAutomation(p, key, 'edit');
   const mode = readMode(input.mode);
-  const a = await loadAutomation(key);
   const config = a.published_config;
   if (!config) throw badRequest('publish this automation before enrolling records');
   if (a.state !== 'on') throw badRequest('turn this automation on before enrolling records: enrolled records run only while it is on');

@@ -6,10 +6,9 @@ import { sourceExcerpt } from '../views.js';
 import { clientRequestIdArg, once } from '../request-ids.js';
 import { AUTOMATION_GUIDE_TOPICS, automationGuide } from './guide.js';
 import {
-  archiveAutomation, automationOut, automationSummary, createAutomation, flowchart, getVersion, listAutomationRows, listVersions, loadAutomation, publishAutomation,
+  archiveAutomation, automationOut, automationSummary, createAutomation, flowchart, getVersion, listAutomationRows, listVersions, loadAccessibleAutomation, publishAutomation,
   restoreVersion, revertDraft, saveDraft, setAutomationState, updateAutomationSettings
 } from './store.js';
-import { requireViewAutomations } from './access.js';
 import { cancelRun, replayRun, runAutomationNow, testAutomation } from './routes.js';
 import { getRun, listRuns, recordAutomations } from './history.js';
 import { getSettings } from './settings.js';
@@ -54,12 +53,11 @@ export function registerAutomationTools(server: McpServer, p: Principal) {
 
   server.registerTool('list_automations', {
     title: 'List automations',
-    description: 'Every automation with its triggers (in words), scopes, state (off, on, paused) and folder. Call it before making a new one, to find one that already does it or has the same trigger.',
+    description: 'Accessible automations with their triggers (in words), scopes, state (off, on, paused) and folder. Call it before making a new one, to find one that already does it or has the same trigger.',
     inputSchema: z.object({ folder: z.string().optional(), state: z.enum(['off', 'on', 'paused']).optional() }),
     annotations: { readOnlyHint: true }
   }, async ({ folder, state }) => run(async () => {
-    await requireViewAutomations(p);
-    return (await listAutomationRows({ folder, state })).map(automationSummary);
+    return (await listAutomationRows(p, { folder, state })).map(automationSummary);
   }));
 
   server.registerTool('get_automation', {
@@ -73,8 +71,7 @@ export function registerAutomationTools(server: McpServer, p: Principal) {
     }),
     annotations: { readOnlyHint: true }
   }, async ({ automation, lines, search, context }) => run(async () => {
-    await requireViewAutomations(p);
-    const a = await loadAutomation(automation);
+    const a = await loadAccessibleAutomation(p, automation);
     const out: Record<string, unknown> = automationOut(a);
     if (lines || search !== undefined) {
       if (!a.draft_source) throw badRequest('the draft has no code');
@@ -148,8 +145,7 @@ export function registerAutomationTools(server: McpServer, p: Principal) {
     inputSchema: z.object({ automation: automationArg, version: z.enum(['draft', 'published']).optional() }),
     annotations: { readOnlyHint: true }
   }, async ({ automation, version }) => run(async () => {
-    await requireViewAutomations(p);
-    const a = await loadAutomation(automation);
+    const a = await loadAccessibleAutomation(p, automation);
     const draft = version === 'draft' || !a.source;
     const cfg = draft ? a.draft_config : a.published_config!;
     const chart = draft ? flowchart(a.draft_source, cfg) : flowchart(a.source, cfg);

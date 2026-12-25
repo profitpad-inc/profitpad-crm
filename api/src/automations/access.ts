@@ -1,4 +1,4 @@
-import { FULL_OBJECT_ACCESS, hasPermission, isSuperAdmin, propertyAccess, userPrincipal, type ObjectPermission, type Permissions, type Principal } from '../auth.js';
+import { FULL_OBJECT_ACCESS, hasPermission, isSuperAdmin, propertyAccess, recordFilter, userPrincipal, type AccessMode, type ObjectPermission, type Permissions, type Principal } from '../auth.js';
 import { activeProperties, getRegistry, type Registry } from '../registry.js';
 import { forbidden } from '../errors.js';
 import { parseScope, scopeText, sendsAsOthers, type Scope } from './model.js';
@@ -155,6 +155,13 @@ export async function requireEditAutomations(p: Principal, action: 'create' | 'e
   const obj = await automationsObject();
   const perm = p.permissions.objects.get(obj.object_type_id);
   if (!perm?.[action]) throw forbidden(`your role cannot ${action} automations`);
+}
+
+// Apply after the object permission check. Keep the same Own/All and sharing
+// rules as the ordinary automation record API.
+export async function automationRecordFilter(p: Principal, params: unknown[], alias: string, mode: AccessMode = 'read'): Promise<string> {
+  if (!p.permissions) return 'true';
+  return recordFilter(p, await automationsObject(), params, alias, mode);
 }
 
 // What a scope needs from whoever publishes it, or null when they have it.

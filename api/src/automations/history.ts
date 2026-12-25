@@ -6,9 +6,9 @@ import { badRequest, forbidden, notFound } from '../errors.js';
 import { isSuperAdmin, type Principal } from '../auth.js';
 import { getRegistry } from '../registry.js';
 import { assertAccessible } from '../records.js';
-import { canViewAutomations, missingCoverage, requireEditAutomations, requireViewAutomations } from './access.js';
+import { automationRecordFilter, canViewAutomations, missingCoverage, requireEditAutomations, requireViewAutomations } from './access.js';
 import { parseScope, storedConfig } from './model.js';
-import { loadAutomation } from './store.js';
+import { loadAccessibleAutomation } from './store.js';
 import { useConnection } from './connections.js';
 import { auditEvent } from './audit.js';
 
@@ -53,7 +53,7 @@ export async function listRuns(p: Principal, q: RunQuery) {
   const where: string[] = [];
   const params: unknown[] = [];
   if (q.automation) {
-    const a = await loadAutomation(q.automation);
+    const a = await loadAccessibleAutomation(p, q.automation);
     params.push(a.id);
     where.push(`r.automation_id = $${params.length}`);
   }
@@ -74,11 +74,12 @@ export async function listRuns(p: Principal, q: RunQuery) {
     params.push(q.before);
     where.push(`r.id < $${params.length}`);
   }
+  where.push(await automationRecordFilter(p, params, 'a'));
   const limit = Math.min(Math.max(Number(q.limit ?? 50) || 50, 1), 200);
   const { rows } = await pool.query(
     `select ${RUN_COLUMNS}, (select count(*)::int from auth.automation_steps s where s.run_id = r.id) as steps
      from auth.automation_runs r join crm.pc_0065 a on a.pc_0065_id = r.automation_id
-     ${where.length ? `where ${where.join(' and ')}` : ''} order by r.id desc limit ${limit}`,
+     where ${where.join(' and ')} order by r.id desc limit ${limit}`,
     params
   );
   const cache = new Map<string, boolean>();
@@ -93,7 +94,10 @@ export async function listRuns(p: Principal, q: RunQuery) {
 export async function getRun(p: Principal, runId: string) {
   await requireViewAutomations(p);
   if (!/^\d{1,18}$/.test(runId)) throw badRequest('run is a run id');
-  const { rows } = await pool.query(`select ${RUN_COLUMNS}, r.input, r.output from auth.automation_runs r join crm.pc_0065 a on a.pc_0065_id = r.automation_id where r.id = $1`, [runId]);
+  const params: unknown[] = [runId];
+  const access = await automationRecordFilter(p, params, 'a');
+  const { rows } = await pool.query(`select ${RUN_COLUMNS}, r.input, r.output from auth.automation_runs r
+    join crm.pc_0065 a on a.pc_0065_id = r.automation_id where r.id = $1 and ${access}`, params);
   const r = rows[0];
   if (!r) throw notFound(`no run ${runId}`);
   const detail = await canReadRunDetails(p, r);

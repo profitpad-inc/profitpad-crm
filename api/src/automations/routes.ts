@@ -4,10 +4,10 @@ import { ApiError, badRequest, forbidden } from '../errors.js';
 import { isSuperAdmin, type Principal } from '../auth.js';
 import { getRegistry } from '../registry.js';
 import {
-  automationOut, automationSummary, createAutomation, flowchart, getVersion, listAutomationRows, listVersions, loadAutomation, publishAutomation,
+  automationOut, automationSummary, createAutomation, flowchart, getVersion, listAutomationRows, listVersions, loadAccessibleAutomation, loadAutomation, publishAutomation,
   restoreVersion, revertDraft, saveDraft, setAutomationState, updateAutomationSettings, type AutomationInput, type DraftInput
 } from './store.js';
-import { requireEditAutomations, requireViewAutomations } from './access.js';
+import { automationRecordFilter, requireEditAutomations, requireViewAutomations } from './access.js';
 import { runAsPerson, testAsAutomation } from './engine.js';
 import { canReadRunDetails, exportRange, getRun, listRuns, recordAutomations } from './history.js';
 import { getSettings, updateSettings, type SettingsInput } from './settings.js';
@@ -38,8 +38,7 @@ function readRecord(r: unknown): { object: string; id: string } | null {
 // by default: writes, emails and outside calls that change things are
 // reported, not made.
 export async function testAutomation(p: Principal, key: string, b: RunInput) {
-  await requireEditAutomations(p);
-  const a = await loadAutomation(key);
+  const a = await loadAccessibleAutomation(p, key, 'edit');
   const dryRun = b.dry_run !== false;
   const record = readRecord(b.record);
   if (b.as === 'automation') return testAsAutomation(p, a, { dryRun, input: b.input, record });
@@ -48,8 +47,7 @@ export async function testAutomation(p: Principal, key: string, b: RunInput) {
 
 // Run the published version now, as yourself.
 export async function runAutomationNow(p: Principal, key: string, b: RunInput, trigger: 'manual' | 'mcp' = 'manual') {
-  await requireEditAutomations(p);
-  const a = await loadAutomation(key);
+  const a = await loadAccessibleAutomation(p, key, 'edit');
   return runAsPerson(p, a, { trigger, input: b.input, record: readRecord(b.record) });
 }
 
@@ -73,12 +71,11 @@ function rateLimit(p: Principal, key: string, limit: number): void {
 // only after asking, and a call without it is answered 428 confirm_needed
 // (so read-only ones, interactive ones above all, are never asked about).
 export async function callFromView(p: Principal, key: string, b: { input?: unknown; view?: string; draft?: boolean; confirmed?: boolean }) {
-  const a = await loadAutomation(key);
+  const a = b.draft ? await loadAccessibleAutomation(p, key, 'edit') : await loadAutomation(key);
   const cfg = b.draft ? a.draft_config : a.published_config;
   if (!cfg) throw badRequest(`automation "${key}" is not published`);
   if (!cfg.callable.from_views) throw forbidden(`automation "${key}" cannot be called from views (its settings: callable.from_views)`);
   if (cfg.callable.audience === 'admins' && !isSuperAdmin(p)) throw forbidden(`only admins can use automation "${key}" from views`);
-  if (b.draft) await requireEditAutomations(p);
   if (!cfg.callable.read_only && b.confirmed !== true) {
     throw new ApiError(428, `automation "${key}" may change records, so the viewer is asked first`, 'confirm_needed');
   }
@@ -91,10 +88,15 @@ export async function callFromView(p: Principal, key: string, b: { input?: unkno
 
 export async function cancelRun(p: Principal, runId: string) {
   await requireEditAutomations(p);
+  if (!/^\d{1,18}$/.test(runId)) throw badRequest('run is a run id');
+  const params: unknown[] = [runId, `canceled by ${p.actor}`];
+  const access = await automationRecordFilter(p, params, 'a', 'edit');
   const { rows } = await pool.query(
-    `update auth.automation_runs set status = 'canceled', error = $2, state = '{}', finished_at = now() where id = $1 and status in ('queued', 'waiting')
-     returning enrollment_id::text as e`,
-    [runId, `canceled by ${p.actor}`]
+    `update auth.automation_runs r set status = 'canceled', error = $2, state = '{}', finished_at = now()
+     from crm.pc_0065 a where r.id = $1 and r.status in ('queued', 'waiting')
+       and a.pc_0065_id = r.automation_id and a.record_status <> 'deleted' and ${access}
+     returning r.enrollment_id::text as e`,
+    params
   );
   if (!rows.length) throw badRequest('only queued or waiting runs can be canceled');
   if (rows[0].e) await pool.query(`update auth.automation_enrollments set status = 'unenrolled', left_at = now(), reason = 'run canceled' where id = $1`, [rows[0].e]);
@@ -108,7 +110,8 @@ export async function replayRun(p: Principal, runId: string, b: { draft?: boolea
   await requireViewAutomations(p);
   const run = await loadRun(runId);
   if (!(await canReadRunDetails(p, run))) throw forbidden('you cannot replay a run whose details you cannot view');
-  const a = await loadAutomation(run.automation_id);
+  const a = await loadAccessibleAutomation(p, run.automation_id, 'edit', true);
+  await loadAccessibleAutomation(p, a.id, 'read', true);
   const objDef = run.object_type_id ? (await getRegistry()).byKey.get(run.object_type_id) : null;
   return runAsPerson(p, a, {
     trigger: b.draft ? 'test' : 'manual', draft: !!b.draft, dryRun: b.dry_run !== false, input: run.input,
@@ -118,8 +121,7 @@ export async function replayRun(p: Principal, runId: string, b: { draft?: boolea
 
 export async function automationRoutes(app: FastifyInstance) {
   app.get<{ Querystring: { folder?: string; state?: string } }>('/v1/automations', async (req) => {
-    await requireViewAutomations(req.principal!);
-    return { results: (await listAutomationRows({ folder: req.query.folder, state: req.query.state })).map(automationSummary) };
+    return { results: (await listAutomationRows(req.principal!, { folder: req.query.folder, state: req.query.state })).map(automationSummary) };
   });
 
   app.post<{ Body: AutomationInput }>('/v1/automations', async (req, reply) => {
@@ -129,8 +131,7 @@ export async function automationRoutes(app: FastifyInstance) {
   });
 
   app.get<{ Params: KeyParams }>('/v1/automations/:key', async (req) => {
-    await requireViewAutomations(req.principal!);
-    return automationOut(await loadAutomation(req.params.key));
+    return automationOut(await loadAccessibleAutomation(req.principal!, req.params.key));
   });
 
   app.patch<{ Params: KeyParams; Body: { name?: string; key?: string; description?: string | null; folder?: string | null } }>('/v1/automations/:key', async (req) =>
@@ -162,7 +163,7 @@ export async function automationRoutes(app: FastifyInstance) {
   app.post<{ Params: KeyParams; Body: EnrollInput }>('/v1/automations/:key/enroll', async (req) => {
     const r = await enrollRecords(req.principal!, req.params.key, req.body ?? {});
     if (r.enrolled) {
-      const a = await loadAutomation(req.params.key);
+      const a = await loadAccessibleAutomation(req.principal!, req.params.key, 'edit');
       await auditEvent(req.principal!, 'automation.records_enrolled', { type: 'automation', id: a.id },
         { key: a.key, mode: req.body?.mode, object: r.object, enrolled: r.enrolled, list: req.body?.list ?? null }, req);
     }
@@ -177,8 +178,7 @@ export async function automationRoutes(app: FastifyInstance) {
   });
 
   app.get<{ Params: KeyParams; Querystring: { draft?: string } }>('/v1/automations/:key/flowchart', async (req) => {
-    await requireViewAutomations(req.principal!);
-    const a = await loadAutomation(req.params.key);
+    const a = await loadAccessibleAutomation(req.principal!, req.params.key);
     const draft = req.query.draft === '1' || !a.source;
     return { mermaid: draft ? flowchart(a.draft_source, a.draft_config) : flowchart(a.source, a.published_config!), draft };
   });
