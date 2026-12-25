@@ -754,6 +754,7 @@ export async function uiRoutes(app: FastifyInstance) {
 
   app.put<{ Params: { key: string }; Body: unknown }>('/v1/ui/settings/:key', async (req) => {
     const p = req.principal!;
+    requireScope(p, 'write');
     // embed domains (key "forms") are an integration; every other setting is Super Admins'
     if (req.params.key === 'forms') {
       requirePermission(p, 'integrations');
