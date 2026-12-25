@@ -19,7 +19,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Merge duplicate records, side by side
 - Archived records, clone, bulk edit and bulk delete (in the background for large sets)
 - Import from CSV or Excel, with import history
-- Export to CSV or Excel, with export history
+- Export to CSV or Excel, with export history. CSV adds an apostrophe before text that spreadsheets could interpret as a formula
 - Static and dynamic lists (filters, refreshed on a schedule)
 - Owner rotations (round robin assignment with a log and report)
 - Territories: route records by zip code to a person or an owner rotation, per kind of lead (tracks), with a fallback, values stamped on the record, a test box, unmatched zips and a log of every routing

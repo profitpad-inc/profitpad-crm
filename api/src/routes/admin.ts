@@ -1064,7 +1064,11 @@ export async function adminRoutes(app: FastifyInstance) {
       if (format === 'xlsx') return { columns, rows };
       reply.header('content-type', 'text/csv; charset=utf-8');
       reply.header('content-disposition', `attachment; filename="${obj.api_name}.csv"`);
-      return toCsv([columns.map((c) => c.label), ...rows.map((r) => r.map((v) => (v === null ? '' : v)))]);
+      return toCsv([columns.map((c) => c.label), ...rows.map((r) => r.map((v) => (v === null ? '' : v)))], {
+        escape_formulas: true,
+        // csv-stringify escapes a leading carriage return but does not cover a leading line feed.
+        cast: { string: (v) => v.startsWith('\n') ? `'${v}` : v }
+      });
     }
   );
 }
