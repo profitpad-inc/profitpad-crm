@@ -323,7 +323,7 @@ services:
     volumes:
       - pc_backup:/backup
       - pc_backup_status:/status
-      # GCS: a service account key file (path relative to this folder), or
+      # GCS: a service account key file (full path, or ./name in this folder), or
       # none for the VM's own service account
       - ${PCRM_BACKUP_GCS_KEY_FILE:-/dev/null}:/run/pcrm/gcs-key.json:ro
       # Drive and OneDrive: rclone.conf from "connect" (a folder, not a file:

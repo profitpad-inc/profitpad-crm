@@ -483,6 +483,17 @@ fi
 [[ -f db.env ]] || die "db.env is missing; it holds the database superuser password"
 drop_installer_pg_settings
 
+# The GCS key file, from the question above or typed into .env: Compose reads a
+# path with no ./ or / in front as a volume name and refuses to start
+gcs_key_path="$(env_value PCRM_BACKUP_GCS_KEY_FILE)"
+case "$gcs_key_path" in
+  ""|/*|./*|../*|"~"*|\"*|\'*) ;;
+  *)
+    sed -i.bak -E 's#^(PCRM_BACKUP_GCS_KEY_FILE=)#\1./#' .env && rm -f .env.bak
+    chmod 600 .env
+    ;;
+esac
+
 # Installs from before PCRM_CADDY_TLS that get their own certificate: turn on
 # the hardened TLS settings (web/Caddyfile)
 if [[ -z "$(grep -E '^PCRM_CADDY_TLS=' .env || true)" ]]; then

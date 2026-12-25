@@ -157,7 +157,7 @@ The installer asks where backups go on first setup. Later, set these in `.env` a
 | `PCRM_BACKUP_S3_REGION` | the bucket's region, e.g. `us-east-1` |
 | `PCRM_BACKUP_S3_ACCESS_KEY_ID`, `PCRM_BACKUP_S3_SECRET_ACCESS_KEY` | keys for the bucket. Empty uses the server's own role (an EC2 instance profile) |
 | `PCRM_BACKUP_S3_PROVIDER` | rclone's S3 provider name, if the guess (`AWS` without an endpoint, `Other` with one) is wrong |
-| `PCRM_BACKUP_GCS_KEY_FILE` | Google Cloud Storage: a service account key file in the install folder, e.g. `gcs-backup-key.json` (`chmod 600`). Empty uses the VM's own service account |
+| `PCRM_BACKUP_GCS_KEY_FILE` | Google Cloud Storage: a service account key file in the install folder, e.g. `./gcs-backup-key.json` (`chmod 600`). Keep the `./` or give the full path: Docker Compose refuses a bare file name (`install.sh` adds a missing `./`). Empty uses the VM's own service account |
 
 The bucket:
 

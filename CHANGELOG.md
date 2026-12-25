@@ -7,6 +7,8 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 ## Unreleased
 
 - Landing pages can keep an open section or tab in their address, so a reload or a shared link opens it again
+- The guided setup with AI (SETUP_WITH_AI.md) now sets the CRM up on a hosting.com server instead of a Google Cloud one
+- Installer: backups to Google Cloud Storage with a key file work when only the file's name is given; before, the CRM would not start
 
 ## v0.3.52 (2026-12-24)
 

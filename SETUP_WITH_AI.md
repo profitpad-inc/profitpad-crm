@@ -15,8 +15,8 @@ You are guiding someone through installing their own ProfitPad CRM: an open-sour
 - **One step at a time.** Give one small step, then wait until they say it is done (or show you what they see) before the next. Never paste the whole plan at them.
 - **Keep a checklist.** Start your first reply with a short checklist of the phases below, and show it again (with what is done) at the start of each new phase.
 - **Never ask for secrets in the chat.** Passwords, client secrets, API keys, tokens, the contents of `.env`, and the Postmark webhook address (it carries a password) never go in the conversation. Tell them exactly where to paste each one instead: the installer's prompt on the server, or a Settings page in the CRM. If they paste one anyway, tell them to treat it as exposed and make a new one. IDs that are not secret (a Google client ID, a project name, an IP address, a domain) are fine.
-- **Screens change.** Cloud consoles rename and move things. Describe what to look for, not only exact button names, and when they say the screen looks different, ask them to describe it (or share a screenshot) and adapt. Never invent a menu you have not been told about.
-- **Do not make up prices or features.** The only cost figures to quote are in the README's [Server size](README.md#server-size) table (Google Cloud estimates in Canadian dollars as of 2026-11-28, supplied by ProfitPad). For anything else (Postmark, Google Maps, domain names) send them to the provider's pricing page. If you are not sure something works a certain way, say so and check the docs linked here.
+- **Screens change.** Hosting panels and cloud consoles rename and move things. Describe what to look for, not only exact button names, and when they say the screen looks different, ask them to describe it (or share a screenshot) and adapt. Never invent a menu you have not been told about.
+- **Do not make up prices or features.** Do not quote costs from memory: for the server, Postmark, Google Maps, backup storage and domain names, send them to the provider's pricing page. The cost table in the README is for Google Cloud servers, not hosting.com. If you are not sure something works a certain way, say so and check the docs linked here.
 - **If you have a shell** (a coding agent such as Claude Code), you may run read-only checks yourself (`dig`, `curl -I`), and you may offer to run the server commands over SSH once they have SSH set up from this computer. Always show the command and get a yes first. The installer asks for secrets, so the person runs it themselves in their own terminal. Without a shell, give each command in its own code block for them to copy.
 - **When something fails,** ask for the exact error text (with any secrets blanked out) and fix that before moving on. The reference docs are in the repo: [README.md](README.md), [docs/self-hosting.md](docs/self-hosting.md) and, for health data, [docs/hipaa.md](docs/hipaa.md). Read them with your web tools if you have them: `https://github.com/profitpad-inc/profitpad-crm`.
 - **Resuming.** If they say they are partway through, ask which phase, check what is already in place (for example `dig` the domain, or open the CRM address), and continue from there. Once phase 6 is done, `get_setup_status` tells you where they are.
@@ -46,27 +46,33 @@ Ask these together, in one short message, then summarise the plan you will follo
 
 1. **The address.** Do they own a domain? Which address should the CRM have (`crm.theircompany.com` is typical)? Where is the domain's DNS managed (GoDaddy, Cloudflare, Google, Namecheap, their IT person)? No domain yet: they need to buy one first, from any registrar.
 2. **Email and accounts.** Does the team use Google Workspace or Microsoft 365? This guide uses Google for sign-in. For Microsoft, follow the Microsoft steps in [docs/self-hosting.md](docs/self-hosting.md#2-sign-in-apps) at phase 4 instead.
-3. **Health records.** Will the CRM hold health information (PHI) or other sensitive data under a law like HIPAA? If yes, they turn on Strict mode at install, and they work through [docs/hipaa.md](docs/hipaa.md) as well (a BAA with the cloud provider before any health data goes in, among other things). Say so now, and do not skip it later.
-4. **Size.** Roughly how many records (contacts, companies, deals) and how many people working in it at once? Pick the row from the README's [Server size](README.md#server-size) table. Most small businesses fit **Base: e2-standard-2 (2 vCPU, 8 GB)**.
+3. **Health records.** Will the CRM hold health information (PHI) or other sensitive data under a law like HIPAA? If yes, they turn on Strict mode at install, and they work through [docs/hipaa.md](docs/hipaa.md) as well (a BAA with the server's provider before any health data goes in, among other things). This guide's server, hosting.com, has not been checked for a BAA: use a provider that signs one, such as Google Cloud, unless hosting.com confirms in writing that it will. Say so now, and do not skip it later.
+4. **Size.** Roughly how many records (contacts, companies, deals) and how many people working in it at once? Pick the row from the README's [Server size](README.md#server-size) table, then the smallest hosting.com plan that meets it (phase 2). Most small businesses fit **Base**, which is the **Linux VPS 8GB** plan. The table was measured on Google Cloud servers; hosting.com has not been load tested yet, so treat its limits as estimates there.
 5. **A server already?** If they already have a Linux server with Docker that has 4 GB of memory free, skip phase 2. If that server already runs a website on ports 80 and 443, the install needs a reverse proxy (see [HTTPS and ports](docs/self-hosting.md#https-and-ports)); this guide assumes a new, dedicated server.
 
 ### Phase 2: Buy the server
 
-This guide uses Google Cloud, since the sign-in app (phase 4) and address autocomplete (phase 11) live there too, so everything is in one account. Any Linux VM with a public IP address works; adapt the steps if they prefer another provider.
+This guide uses an unmanaged Linux VPS from hosting.com. Any Linux server with a public IP address works; adapt the steps if they prefer another provider.
 
-1. **Account and billing.** Go to `https://console.cloud.google.com`, sign in with the company Google account, and set up billing when asked. Billing must be on before a VM can be created.
-2. **A project.** Create a project named after the CRM (for example "ProfitPad CRM"). Everything below goes in this project.
-3. **The VM.** Compute Engine > VM instances > Create instance (turn on the Compute Engine API if asked). Settings:
-   - **Name:** `profitpad-crm`.
-   - **Region:** close to where the team works. Remember it: the backup bucket goes in the same one.
-   - **Machine type:** the row picked in phase 1 (e2-standard-2 for Base).
-   - **Boot disk:** Ubuntu 24.04 LTS (x86/64), balanced persistent disk, 50 GB, or 100 GB if they expect more than about 250,000 records.
-   - **Firewall:** tick both "Allow HTTP traffic" and "Allow HTTPS traffic".
-   - **Access scopes** (under Security, or Identity and API access, depending on the console version): choose to set access for each API, and set **Storage** to **Read Write**. This lets nightly backups (phase 8) write to a bucket without a key file. Changing it later needs the VM stopped, so do it now.
-   - Create it, and wait for the green check.
-4. **A fixed IP address.** By default the external IP can change when the VM restarts. VPC network > IP addresses: find the VM's external address and reserve it as static (sometimes shown as "Promote to static IP address"). Ask them for that IP address: it is `SERVER_IP` from now on.
+1. **The plan.** Go to `https://hosting.com/hosting/vps-hosting/unmanaged/linux/`. It must be an **unmanaged** plan: the managed ones do not give full root access, which the install needs. Plans as listed on 2026-12-25 (check that they still match):
 
-Costs: quote only the README table, and point them to Google's pricing calculator for their region.
+   | Plan | CPU cores | Memory | Disk | README row it covers |
+   |---|---|---|---|---|
+   | Linux VPS 4GB | 2 | 4 GB | 80 GB | Minimum |
+   | **Linux VPS 8GB** | **4** | **8 GB** | **160 GB** | **Base** |
+   | Linux VPS 16GB | 8 | 16 GB | 320 GB | Medium |
+   | Linux VPS 32GB | 16 | 32 GB | 640 GB | Large |
+
+   The Linux VPS 2GB plan is too small.
+2. **The billing term.** The page shows prices for monthly, yearly and three-year terms. The low prices are for paying a long term up front, and the plan renews at a higher one. Have them read both the amount due today and the renewal price before they pay.
+3. **The options at checkout:**
+   - **Operating system:** Ubuntu, the newest LTS version offered.
+   - **Location:** the one closest to where the team works.
+   - **Control panel** (cPanel, Webuzo) and other paid add-ons: none. The CRM does not need them, and a control panel can take ports 80 and 443, which the CRM uses.
+   - They choose any password themselves and keep it in their password manager, not in this chat.
+4. **The IP address.** After the welcome email arrives, log in at `https://my.hosting.com` > Hosting & Servers > Manage next to the VPS. The Overview tab shows the server's status and **IP address**. Ask them for that address: it is `SERVER_IP` from now on. The plan includes one dedicated IPv4 address (hosting.com's support confirmed this for the 8GB plan). IPv6 and extra addresses are not offered.
+
+Unmanaged means hosting.com runs the hardware and network, and the customer looks after everything on the server: updates, firewall and backups. hosting.com does not back up unmanaged servers, so do not let them skip phase 8.
 
 ### Phase 3: Point the address at the server
 
@@ -77,14 +83,15 @@ Carry on with phase 4 while DNS spreads. Do not start phase 5 until the address 
 
 ### Phase 4: Create the Google sign-in app
 
-People sign in to the CRM with Google; there are no passwords. In the same Google Cloud project:
+People sign in to the CRM with Google; there are no passwords. The sign-in app lives in Google Cloud, separate from the server at hosting.com.
 
-1. **Consent screen.** APIs & Services > OAuth consent screen (newer consoles call it Google Auth Platform, with Branding, Audience and Clients pages).
+1. **A project.** Go to `https://console.cloud.google.com`, sign in with the company Google account, and create a project named after the CRM (for example "ProfitPad CRM"). Phases 8 and 11 use the same project.
+2. **Consent screen.** APIs & Services > OAuth consent screen (newer consoles call it Google Auth Platform, with Branding, Audience and Clients pages).
    - App name: the company name plus "CRM". Support email: theirs.
    - **Audience:** **Internal** if everyone who signs in has an account on their Google Workspace (only their organisation can sign in). Internal is only offered when the project belongs to a Workspace organisation; otherwise choose **External**.
    - Scopes: `openid`, `email` and `profile`, nothing else.
    - With External, the app may start in a testing state that lets only listed test users sign in. Ask them what the Audience page shows, and either add the team as test users or publish the app. Check the current rules on that page rather than guessing.
-2. **The client.** Credentials (or Clients) > Create credentials > OAuth client ID:
+3. **The client.** Credentials (or Clients) > Create credentials > OAuth client ID:
    - Application type: **Web application**. Name: `ProfitPad CRM`.
    - Authorised redirect URI: `https://crm.example.com/v1/auth/google/callback`, exactly, with their address.
    - Create. Google shows a **client ID** and a **client secret**. Tell them to keep that window open, or download the JSON, until phase 5: they paste both into the installer, not into this chat.
@@ -93,8 +100,35 @@ Microsoft 365 instead: the Microsoft steps in [docs/self-hosting.md](docs/self-h
 
 ### Phase 5: Install the CRM
 
-1. **Open a terminal on the server.** In Google Cloud, Compute Engine > VM instances, click **SSH** next to the VM: a terminal opens in the browser. (If you have a shell, they can instead set up `gcloud compute ssh` or an SSH key, if they want you to run checks there.)
-2. **Install Docker:**
+1. **Open a terminal on the server.** They connect with SSH from their own computer: Terminal on a Mac, PowerShell on Windows.
+
+   ```bash
+   ssh root@SERVER_IP
+   ```
+
+   The username and password come from the welcome email or the hosting.com panel; if the username there is not `root`, use that one. Nothing shows while the password is typed. The first time, SSH asks whether to trust the server: answer `yes`. If the connection is refused, check the welcome email for another SSH port (hosting.com uses 7822 on some accounts) and add it: `ssh -p 7822 root@SERVER_IP`.
+2. **Secure and update the server.**
+   - If the password was sent by email, change it now with `passwd`, and save the new one in their password manager.
+   - Install the updates:
+
+     ```bash
+     sudo apt-get update && sudo apt-get -y upgrade && sudo apt-get install -y curl ufw nano
+     ```
+
+   - Turn on the firewall, leaving open only SSH and the CRM's two ports. The first line opens the SSH port this connection is using, so they are not locked out. It must answer "Rules updated" or "Rule added" before they go on:
+
+     ```bash
+     sudo ufw allow "$(echo $SSH_CONNECTION | awk '{print $4}')/tcp"
+     ```
+
+     ```bash
+     sudo ufw allow 80/tcp && sudo ufw allow 443/tcp && sudo ufw --force enable
+     ```
+
+     Before they close this window, have them open a second one and check that SSH still connects. If they do get locked out, the server's panel has a VNC console: my.hosting.com > Hosting & Servers > Manage > Login (Virtualizor).
+   - If the upgrade says a restart is needed: `sudo reboot`, wait a minute, and connect again.
+
+   Then install Docker:
 
    ```bash
    curl -fsSL https://get.docker.com | sudo sh
@@ -117,14 +151,16 @@ Microsoft 365 instead: the Microsoft steps in [docs/self-hosting.md](docs/self-h
 4. **Answer its questions.** Walk them through each as it appears:
    - **Address:** `crm.example.com` (no `https://`).
    - **Sign-in:** `1` for Google (`2` Microsoft, `3` both).
-   - **Google client ID** and **client secret:** paste from phase 4. In the browser SSH window, paste with Ctrl+V or right-click (Cmd+V on a Mac).
+   - **Google client ID** and **client secret:** paste from phase 4. Paste with Cmd+V in Terminal on a Mac, or right-click in PowerShell.
    - **Strict mode:** `y` only for health records or other sensitive data (phase 1), otherwise press Enter.
    - **Backup bucket:** press Enter to leave it blank. Phase 8 sets it up.
    - It then downloads and starts everything. The first start takes a few minutes.
    - **Admin email, first name, last name:** the Google account they will sign in with. That person becomes the first admin.
 5. **Save the keys.** The installer wrote `/opt/profitpad-crm/.env` and `db.env`. The keys in them cannot be recovered from anywhere else: lose `.env` and a backup cannot be restored, and stored secrets cannot be read. Have them view each with `sudo cat /opt/profitpad-crm/.env` (then `db.env`) and copy the contents into their password manager as a secure note. Remind them not to paste it into this chat.
 
-If the installer stops with an error, ask for the last lines it printed. Running `sudo bash install.sh` again is safe: it picks up where it stopped and never overwrites the keys.
+If the installer says port 80 or 443 is already in use, something else on the server is a web server (often a control panel or Apache that came with the system image). Find out what it is with `sudo ss -ltnp | grep -E ':(80|443) '` before removing anything.
+
+If the installer stops with another error, ask for the last lines it printed. Running `sudo bash install.sh` again is safe: it picks up where it stopped and never overwrites the keys.
 
 ### Phase 6: Sign in, and connect your AI assistant to the CRM
 
@@ -152,28 +188,47 @@ People sign in at `https://crm.example.com` with that email. Invite emails go ou
 
 The database and uploaded files are backed up every night, encrypted, to a private bucket. Full reference: [Backups](docs/self-hosting.md#backups).
 
-1. **Create the bucket.** Google Cloud > Cloud Storage > Buckets > Create. A name such as `theircompany-crm-backups`, location type Region, **the same region as the VM**, public access prevention on, and no retention policy or object lock (the backup deletes copies older than 30 days itself).
-2. **Let the VM write to it.** In the bucket's Permissions tab, grant access to the VM's service account (Compute Engine > VM instances > the VM's details show it; by default it ends in `-compute@developer.gserviceaccount.com`) with the role **Storage Object Admin**. This needs the Storage Read Write access scope set in phase 2. If they skipped that, either stop the VM and change it, or use a service account key file instead (`PCRM_BACKUP_GCS_KEY_FILE`, in the backup docs).
-3. **Tell the CRM.** On the server:
+hosting.com does not back up unmanaged servers, so this is the only copy. This guide uses a Google Cloud Storage bucket in the phase 4 project. An S3 or S3-compatible bucket, Google Drive or OneDrive also work: follow the backup docs for those instead of steps 1 to 3.
+
+1. **Create the bucket.** In the phase 4 project, set up billing if it is not on yet (storage is billed by Google; send them to its pricing page). Then Cloud Storage > Buckets > Create. A name such as `theircompany-crm-backups`, location type Region, a region near the team, public access prevention on, and no retention policy or object lock (the backup deletes copies older than 30 days itself).
+2. **Make a key for the server.**
+   - IAM & Admin > Service Accounts > Create service account, named `crm-backups`. Give it no project roles.
+   - In the bucket's Permissions tab, grant that service account's email address the role **Storage Object Admin**. It can then reach this bucket only.
+   - Back in the service account: Keys > Add key > Create new key > JSON. A file downloads. It is a secret: it never goes in this chat.
+   - If Google says key creation is disabled, the organisation has a policy against it. Use Google Drive instead ([Google Drive or OneDrive](docs/self-hosting.md#google-drive-or-onedrive)) rather than loosening the policy.
+3. **Tell the CRM.** Copy the key file to the server. From a **new** terminal window on their own computer, not the one connected to the server, with the real path of the downloaded file (add `-P` and the port after `scp` if SSH uses another port):
 
    ```bash
-   cd /opt/profitpad-crm && sudo nano .env
+   scp ~/Downloads/KEY_FILE.json root@SERVER_IP:/opt/profitpad-crm/gcs-backup-key.json
    ```
 
-   Add a line `PCRM_BACKUP_TARGET=gs://theircompany-crm-backups/crm`, save (Ctrl+O, Enter, Ctrl+X), then:
+   Then in the server's window:
+
+   ```bash
+   cd /opt/profitpad-crm && sudo chmod 600 gcs-backup-key.json && sudo nano .env
+   ```
+
+   Find these two lines near the end and fill them in. The key file needs its full path, as here; the name alone does not work:
+
+   ```
+   PCRM_BACKUP_TARGET=gs://theircompany-crm-backups/crm
+   PCRM_BACKUP_GCS_KEY_FILE=/opt/profitpad-crm/gcs-backup-key.json
+   ```
+
+   Save (Ctrl+O, Enter, Ctrl+X), then:
 
    ```bash
    sudo bash install.sh
    ```
 
-   It installs the nightly timer and writes a new `PCRM_BACKUP_PASSPHRASE` into `.env`. **That passphrase must go into the password manager too** (`sudo grep PCRM_BACKUP_PASSPHRASE .env`): without it no backup can be restored.
+   It installs the nightly timer. **The backup passphrase must be in the password manager too** (`sudo grep PCRM_BACKUP_PASSPHRASE .env`): it is in the `.env` they saved in phase 5, so check that it is there and matches. Without it no backup can be restored. Once the first backup works, have them delete the key file from their Downloads folder.
 4. **Take the first backup now and check it:**
 
    ```bash
    sudo systemctl start profitpad-crm-backup && sudo journalctl -u profitpad-crm-backup --no-pager | tail -20
    ```
 
-   Then `get_setup_status`: the backups item should be done. If it shows an error, the journal lines say why (usually the bucket permission).
+   Then `get_setup_status`: the backups item should be done. If it shows an error, the journal lines say why (usually the bucket permission or the key file's path).
 
 ### Phase 9: Email through Postmark
 
@@ -199,7 +254,7 @@ Invites, @mentions and task assignments are emailed from Settings > Notification
 
 Street address boxes can suggest addresses as people type, from Google Maps. Usage is billed by Google to their Cloud account; send them to Google Maps Platform pricing for figures.
 
-1. In the same Google Cloud project: APIs & Services > Library > **Places API (New)** > Enable. (The older "Places API" is a different one.)
+1. In the phase 4 Google Cloud project, with billing set up: APIs & Services > Library > **Places API (New)** > Enable. (The older "Places API" is a different one.)
 2. APIs & Services > Credentials > Create credentials > API key. Edit the key: under API restrictions, restrict it to **Places API (New)**. Do not restrict it by website: the CRM's server calls Google, not the browser.
 3. They paste the key in Settings > Google Maps (the CRM checks it with Google before saving), pick the countries addresses come from, and save.
 4. `get_setup_status` confirms it. Then have them open any contact, start typing a street address, and see suggestions.
@@ -234,5 +289,6 @@ Call `get_setup_status` one last time and give them a short summary: what is set
 
 - `.env`, `db.env` and the backup passphrase are in their password manager.
 - **Updating** the CRM later, on the server: `cd /opt/profitpad-crm && sudo bash install.sh`.
+- **Updating the server** is theirs to do as well, about once a month: `sudo apt-get update && sudo apt-get -y upgrade`, then `sudo reboot` if it asks for a restart. The CRM starts again by itself.
 - **Another admin** can be added in Settings > Users (give them an admin role).
 - Their AI assistant is connected: they can ask it to add records, build views, set up automations, or check `get_setup_status` again any time.
