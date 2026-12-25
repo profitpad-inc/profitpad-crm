@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { dbLoginState, pool } from '../db.js';
 import { reportingScope, setReportingUser } from '../reporting-scope.js';
 import { badRequest, forbidden } from '../errors.js';
-import { hasPermission, isSuperAdmin, requireRecentSignIn, requireScope, type Principal } from '../auth.js';
+import { hasPermission, isSuperAdmin, requireRecentSignIn, requireScope, USER_CAN_SIGN_IN, type Principal } from '../auth.js';
 import { logEvent } from '../audit.js';
 import {
   STRICT_MODE, VENDORS, forgetSecuritySettings, isVendor, securitySettings, vendorsInUse, type Vendor
@@ -155,8 +155,8 @@ export async function strictModeRoutes(app: FastifyInstance) {
     const userId = req.body?.user_id;
     if (userId !== null && (typeof userId !== 'string' || !/^[0-9a-f]{10}$/.test(userId))) throw badRequest('user_id must be a user id, or null for nobody');
     if (userId) {
-      const { rows } = await pool.query(`select 1 from crm.pc_0000 where pc_0000_id = $1 and record_status = 'active'`, [userId]);
-      if (!rows.length) throw badRequest('no active user with that id');
+      const { rows } = await pool.query(`select 1 from crm.pc_0000 u where u.pc_0000_id = $1 and ${USER_CAN_SIGN_IN('u')}`, [userId]);
+      if (!rows.length) throw badRequest('pick an active user who can sign in');
     }
     await setReportingUser(userId, p.actor);
     await logEvent(req, 'settings.updated', { target: { type: 'setting', id: 'reporting_login' }, details: { user_id: userId } });
