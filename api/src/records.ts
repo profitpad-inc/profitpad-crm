@@ -392,6 +392,19 @@ interface WritePlan {
   values: unknown[];
 }
 
+// Use the same property lookup for business rules and SQL planning. Keep
+// unrecognized keys so the planner still reports them as unknown.
+export function canonicalWriteProperties(obj: ObjectDef, input: Record<string, unknown>): Record<string, unknown> {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw badRequest('properties must be an object');
+  const properties = new Map<string, unknown>();
+  for (const [key, value] of Object.entries(input)) {
+    const name = getProperty(obj, key)?.api_name ?? key;
+    if (properties.has(name)) throw badRequest(`property "${name}" was supplied more than once`, { property: name });
+    properties.set(name, value);
+  }
+  return Object.fromEntries(properties);
+}
+
 // Validates and converts input properties; creates dropdown options on the
 // fly where the property allows it.
 async function planWrite(
@@ -432,7 +445,7 @@ async function planWrite(
 
 // Object-specific checks run before a create or update is planned, whatever
 // route the write comes from (forms check their custom HTML, see forms.ts).
-// A hook gets the incoming properties and the current row (null on create)
+// A hook gets properties with canonical keys and the current row (null on create)
 // and returns the properties to write, or throws. On create it also gets who
 // is creating it and the associations it is about to be made with (a call's
 // contact), so defaults can be filled in only where that person may write.
@@ -507,7 +520,8 @@ export async function createRecord(
     }
   }
   const hook = writeHooks.get(obj.api_name);
-  if (hook) properties = await hook(client, properties ?? {}, null, { principal, associations });
+  properties = canonicalWriteProperties(obj, properties ?? {});
+  if (hook) properties = await hook(client, properties, null, { principal, associations });
   const plan = await planWrite(client, obj, principal, properties ?? {});
   const cols = plan.columns.map(quoteIdent).join(', ');
   const vals = plan.values.map((_, i) => `$${i + 1}`).join(', ');
@@ -547,6 +561,7 @@ export async function updateRecord(
     throw forbidden('only the person who wrote a comment can change it');
   }
   const hook = writeHooks.get(obj.api_name);
+  properties = canonicalWriteProperties(obj, properties);
   if (hook) properties = await hook(client, properties, rows[0]);
   const plan = await planWrite(client, obj, principal, properties, rows[0]);
   if (plan.columns.length === 0) return;

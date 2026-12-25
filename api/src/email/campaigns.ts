@@ -2,8 +2,8 @@ import type pg from 'pg';
 import { pool, withTx, type Db } from '../db.js';
 import { ApiError, badRequest } from '../errors.js';
 import { recordFilter, requireObjectPermission, type Principal } from '../auth.js';
-import { onWrite, visibleProperties } from '../records.js';
-import { getObject } from '../registry.js';
+import { canonicalWriteProperties, onWrite, visibleProperties } from '../records.js';
+import { getObject, type ObjectDef } from '../registry.js';
 import { securitySettings } from '../strict-mode.js';
 import { currentMembersSql, loadList, type ListRow } from '../lists/members.js';
 import { fromHeader, loadEmailSettings, marketingSender, missing, readySettings, replyDomain, replyToFor, type EmailSettings } from './settings.js';
@@ -177,7 +177,8 @@ export function optInReasonError(): ApiError {
 
 // Bulk edits are checked up front (a bulk job runs later, record by record):
 // setting the field to No for many contacts needs the reason too.
-export function checkBulkOptIn(properties: Record<string, unknown>): void {
+export function checkBulkOptIn(obj: ObjectDef, input: Record<string, unknown>): void {
+  const properties = canonicalWriteProperties(obj, input);
   if ('email_opt_out' in properties && optingIn(properties.email_opt_out) && !reasonOf(properties.email_opt_in_reason)) throw optInReasonError();
 }
 

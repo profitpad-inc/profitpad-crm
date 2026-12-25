@@ -28,7 +28,7 @@ export function requireBulkAction(p: Principal, obj: ObjectDef, action: BulkActi
   if (action === 'update') {
     requireObjectPermission(p, obj, 'edit');
     if (Object.keys(changes.properties ?? {}).length === 0) throw badRequest('properties must name at least one property');
-    if (obj.api_name === 'contacts') checkBulkOptIn(changes.properties ?? {});
+    if (obj.api_name === 'contacts') checkBulkOptIn(obj, changes.properties ?? {});
   } else {
     requireObjectPermission(p, obj, 'delete');
   }

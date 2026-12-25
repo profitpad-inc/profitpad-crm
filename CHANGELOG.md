@@ -6,6 +6,8 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+- Campaign content locks and contact opt-in reason checks now apply regardless of how API field names are capitalized.
+
 ## v0.4.1 (2026-12-25)
 
 - Email signature: the editor has a prompt to copy, so Claude can write your signature and save it for you
