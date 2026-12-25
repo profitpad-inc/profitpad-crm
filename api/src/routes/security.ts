@@ -3,7 +3,7 @@ import type { FastifyInstance } from 'fastify';
 import { dbLoginState, pool } from '../db.js';
 import { reportingScope, setReportingUser } from '../reporting-scope.js';
 import { badRequest, forbidden } from '../errors.js';
-import { hasPermission, isSuperAdmin, requireRecentSignIn, type Principal } from '../auth.js';
+import { hasPermission, isSuperAdmin, requireRecentSignIn, requireScope, type Principal } from '../auth.js';
 import { logEvent } from '../audit.js';
 import {
   STRICT_MODE, VENDORS, forgetSecuritySettings, isVendor, securitySettings, vendorsInUse, type Vendor
@@ -18,6 +18,7 @@ import {
 
 function requireSecurityAdmin(p: Principal): void {
   if (p.oauth || !isSuperAdmin(p)) throw forbidden('only Super Admins can change security settings');
+  requireScope(p, 'admin');
   requireRecentSignIn(p);
 }
 

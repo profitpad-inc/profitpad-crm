@@ -4,7 +4,15 @@ What changed in each release, newest first, in plain words. The full list of fea
 
 Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the working log.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:435df781c0034c2fe4291f3a496a29a75e7d663ff0d759075470090b0b104fc1 -->
+
 ## Unreleased
+
+- API keys need the admin scope to change security settings.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## v0.3.58 (2026-12-25)
 
