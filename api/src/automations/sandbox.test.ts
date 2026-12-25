@@ -5,7 +5,7 @@ import { compileAutomation } from './compile.js';
 
 after(() => stopSandboxes());
 
-const job = (source: string, onCall: (op: string, args: any) => Promise<unknown> = async () => null, extra: Partial<Parameters<typeof runInSandbox>[0]> = {}) =>
+const job = (source: string, onCall: (op: string, args: any, signal: AbortSignal) => Promise<unknown> = async () => null, extra: Partial<Parameters<typeof runInSandbox>[0]> = {}) =>
   runInSandbox({ runId: String(Math.random()), code: compileAutomation(source), ctx: { input: { n: 2 } }, timeoutMs: 10_000, onCall, ...extra });
 
 test('runs the default export with the context and returns its value', async () => {
@@ -98,4 +98,54 @@ test("connection(name).post sends a POST with no address: the host fills in the 
   assert.deepEqual(r.ok && r.value, [200, 200]);
   assert.deepEqual(sent[0], { url: null, method: 'POST', headers: { 'x-a': '1' }, json: { text: 'hi' }, connection: 'slack', webhook: true });
   assert.deepEqual(sent[1], { body: 'plain text', method: 'POST', url: null, connection: 'zap', webhook: true });
+});
+
+test('the host operation budget includes step lifecycle messages', async () => {
+  let calls = 0;
+  const r = await job(`
+    import { step } from '@pcrm/automation';
+    export default async function run() {
+      for (let i = 0; i < 1001; i++) await step('Checkpoint', () => null);
+    }`, async (op) => {
+    calls++;
+    return op === 'step_begin' ? { replay: false } : null;
+  });
+  assert.equal(calls, 2000);
+  assert.match(!r.ok ? r.error : '', /2000 host operations/);
+});
+
+test('the host caps concurrent dispatch and cancels accepted waits before settling', async () => {
+  let started = 0;
+  let canceled = 0;
+  const r = await job(`
+    import { sleep } from '@pcrm/automation';
+    export default async function run() {
+      await Promise.all(Array.from({ length: 17 }, () => sleep(100)));
+    }`, async (_op, _args, signal) => {
+    started++;
+    await new Promise<void>((resolve) => signal.addEventListener('abort', () => {
+      canceled++;
+      resolve();
+    }, { once: true }));
+  });
+  assert.ok(started > 0 && started <= 16);
+  assert.equal(canceled, started);
+  assert.match(!r.ok ? r.error : '', /16 host operations in flight/);
+});
+
+test('a completed sandbox waits for already submitted host I/O to settle', async () => {
+  let finished = false;
+  const r = await job(`
+    import { log } from '@pcrm/automation';
+    export default async function run() {
+      void log('background');
+      await log('barrier');
+    }`, async (_op, args, signal) => {
+    if (args.args[0] === 'barrier') return null;
+    await new Promise<void>((resolve) => signal.addEventListener('abort', resolve as () => void, { once: true }));
+    await new Promise((resolve) => setImmediate(resolve));
+    finished = true;
+  });
+  assert.equal(r.ok, true);
+  assert.equal(finished, true);
 });

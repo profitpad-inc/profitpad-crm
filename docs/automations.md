@@ -146,6 +146,7 @@ Writes go through the API's own routes in process (Fastify `app.inject` or the e
 
 - AI-written code runs in a separate `automations` worker container, never in the API process: a crash, an endless loop or a memory spike there cannot slow the API, which also runs the calculation, webhook and email workers.
 - Each run gets its own V8 isolate (`isolated-vm`), with memory and CPU time limits and a wall-clock limit per step. `node:vm` is not a security boundary and is not used.
+- Each execution attempt can use up to 2,000 host operations (including step starts and completions, replays, delays, waits and logs), with up to 16 in flight at once and a shared limit of 128. Each host request can carry up to 2 MB, and new checkpoints are limited to 1 MB of saved JSON per run, including across retries and delays. Each attempt can write up to 32 MB of checkpoint data in total, counting the stored JSON size at each update.
 - The worker container has no database credentials and no secrets. The isolate's only way out is the bridge (`query`, `api`, `connection`, `fetch`, `ai`, `delay`), whose calls go to the API over the internal Docker network with the run's token. The API runs the query, the write or the outside call.
 - Database access stays read-only, exactly as for views **(decided)**.
 

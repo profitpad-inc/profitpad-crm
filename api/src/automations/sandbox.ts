@@ -17,7 +17,7 @@ export interface SandboxJob {
   timeoutMs: number;
   memoryMb?: number;
   cpuMs?: number;
-  onCall: (op: string, args: unknown) => Promise<unknown>;
+  onCall: (op: string, args: unknown, signal: AbortSignal) => Promise<unknown>;
 }
 
 export type SandboxResult =
@@ -31,12 +31,24 @@ const MAX_SIZE = Math.max(BASE_SIZE, Number(process.env.AUTOMATION_SANDBOXES_MAX
 const DEFAULT_MEMORY_MB = Number(process.env.AUTOMATION_MEMORY_MB ?? 128);
 const DEFAULT_CPU_MS = Number(process.env.AUTOMATION_CPU_MS ?? 30_000);
 
+const MAX_OPERATIONS = 2000;
+const MAX_IN_FLIGHT = 16;
+const MAX_HOST_IN_FLIGHT = 128;
+let hostInFlight = 0;
+
+interface ActiveJob {
+  job: SandboxJob;
+  resolve: (r: SandboxResult) => void;
+  timer: NodeJS.Timeout;
+  abort: AbortController;
+  calls: number;
+  pending: Set<Promise<void>>;
+}
+
 interface Slot {
   child: ChildProcess;
   ready: Promise<void>;
-  job: SandboxJob | null;
-  finish: ((r: SandboxResult) => void) | null;
-  timer: NodeJS.Timeout | null;
+  active: ActiveJob | null;
   idleTimer: NodeJS.Timeout | null;
 }
 
@@ -53,19 +65,39 @@ function spawn(): Slot {
     stdio: ['ignore', 'inherit', 'inherit', 'ipc']
   });
   let markReady: () => void = () => undefined;
-  const slot: Slot = { child, ready: new Promise((r) => (markReady = r)), job: null, finish: null, timer: null, idleTimer: null };
+  const slot: Slot = { child, ready: new Promise((r) => (markReady = r)), active: null, idleTimer: null };
   child.on('message', (m: { type: string; runId?: string; callId?: number; op?: string; args?: unknown; ok?: boolean; value?: unknown; error?: string; suspended?: boolean; stack?: string; cpuMs?: number }) => {
     if (m.type === 'ready') return markReady();
-    if (!slot.job || m.runId !== slot.job.runId) return;
+    const active = slot.active;
+    if (!active || m.runId !== active.job.runId) return;
     if (m.type === 'call') {
-      const job = slot.job;
-      job.onCall(m.op!, m.args).then(
-        (value) => child.connected && child.send({ type: 'reply', callId: m.callId, ok: true, value: value ?? null }),
-        (err: Error & { code?: string; status?: number; details?: unknown }) => child.connected && child.send({
-          type: 'reply', callId: m.callId, ok: false,
-          error: { message: err?.message ?? String(err), code: err?.code, status: err?.status, details: err?.details }
+      const error = ++active.calls > MAX_OPERATIONS
+        ? `a run can make at most ${MAX_OPERATIONS} host operations`
+        : active.pending.size >= MAX_IN_FLIGHT
+          ? `a run can have at most ${MAX_IN_FLIGHT} host operations in flight`
+          : hostInFlight >= MAX_HOST_IN_FLIGHT ? 'too many automation host operations in flight' : null;
+      if (error) {
+        child.kill('SIGKILL');
+        settle(slot, { ok: false, error });
+        return;
+      }
+      hostInFlight++;
+      const reply = (msg: Record<string, unknown>) => {
+        if (slot.active === active && child.connected) child.send({ type: 'reply', callId: m.callId, ...msg }, () => {});
+      };
+      const work = Promise.resolve().then(() => {
+        active.abort.signal.throwIfAborted();
+        return active.job.onCall(m.op!, m.args, active.abort.signal);
+      }).then(
+        (value) => reply({ ok: true, value: value ?? null }),
+        (err: Error & { code?: string; status?: number; details?: unknown }) => reply({
+          ok: false, error: { message: err?.message ?? String(err), code: err?.code, status: err?.status, details: err?.details }
         })
-      );
+      ).finally(() => {
+        hostInFlight--;
+        active.pending.delete(work);
+      });
+      active.pending.add(work);
       return;
     }
     if (m.type === 'done') {
@@ -73,23 +105,25 @@ function spawn(): Slot {
     }
   });
   child.on('exit', () => {
-    settle(slot, { ok: false, error: 'the sandbox stopped unexpectedly (usually too much memory)', crashed: true });
     const i = slots.indexOf(slot);
     if (i >= 0) slots.splice(i, 1);
-    if (!stopped) pump();
+    settle(slot, { ok: false, error: 'the sandbox stopped unexpectedly (usually too much memory)', crashed: true });
+    pump();
   });
   slots.push(slot);
   return slot;
 }
 
 function settle(slot: Slot, r: SandboxResult) {
-  const finish = slot.finish;
-  if (slot.timer) clearTimeout(slot.timer);
-  slot.timer = null;
-  slot.job = null;
-  slot.finish = null;
-  if (finish) finish(r);
-  scheduleIdle(slot);
+  const active = slot.active;
+  if (!active) return;
+  clearTimeout(active.timer);
+  slot.active = null;
+  active.abort.abort();
+  // Cancel queued work and waits. Already submitted I/O must settle before the
+  // engine records the outcome, so a late checkpoint cannot restore cleared state.
+  void Promise.allSettled(active.pending).then(() => active.resolve(r));
+  if (!slot.child.killed && slot.child.connected) scheduleIdle(slot);
   pump();
 }
 
@@ -97,32 +131,28 @@ function settle(slot: Slot, r: SandboxResult) {
 function scheduleIdle(slot: Slot) {
   if (slot.idleTimer) clearTimeout(slot.idleTimer);
   slot.idleTimer = setTimeout(() => {
-    if (!slot.job && slots.length > BASE_SIZE) slot.child.kill();
+    if (!slot.active && slots.length > BASE_SIZE) slot.child.kill();
   }, 60_000);
   slot.idleTimer.unref();
 }
 
 function start(slot: Slot, job: SandboxJob, resolve: (r: SandboxResult) => void) {
-  slot.job = job;
-  slot.finish = resolve;
   if (slot.idleTimer) clearTimeout(slot.idleTimer);
-  slot.timer = setTimeout(() => {
-    // over its time: the process is killed and replaced
-    const finish = slot.finish;
-    slot.finish = null;
-    slot.job = null;
-    finish?.({ ok: false, error: `the run took longer than ${Math.round(job.timeoutMs / 1000)} seconds and was stopped`, timedOut: true });
+  const timer = setTimeout(() => {
     slot.child.kill('SIGKILL');
+    settle(slot, { ok: false, error: `the run took longer than ${Math.round(job.timeoutMs / 1000)} seconds and was stopped`, timedOut: true });
   }, job.timeoutMs);
+  const active = { job, resolve, timer, abort: new AbortController(), calls: 0, pending: new Set<Promise<void>>() };
+  slot.active = active;
   void slot.ready.then(() => {
-    if (slot.job !== job) return;
+    if (slot.active !== active) return;
     slot.child.send({ type: 'run', runId: job.runId, code: job.code, ctx: job.ctx, memoryMb: job.memoryMb ?? DEFAULT_MEMORY_MB, cpuMs: job.cpuMs ?? DEFAULT_CPU_MS });
   });
 }
 
 function pump() {
-  while (waiting.length) {
-    let slot = slots.find((s) => !s.job);
+  while (!stopped && waiting.length) {
+    let slot = slots.find((s) => !s.active && !s.child.killed && s.child.connected);
     const next = waiting[0];
     if (!slot && slots.length < (next.nested ? MAX_SIZE : BASE_SIZE)) slot = spawn();
     if (!slot) return;
@@ -142,7 +172,7 @@ export function runInSandbox(job: SandboxJob, nested = false): Promise<SandboxRe
   });
 }
 
-export const sandboxBusy = () => slots.filter((s) => s.job).length;
+export const sandboxBusy = () => slots.filter((s) => s.active).length;
 export const sandboxCapacity = () => BASE_SIZE;
 
 export function stopSandboxes() {

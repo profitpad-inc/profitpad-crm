@@ -13,6 +13,8 @@ interface StepRow { seq: number; name: string; kind: string; status: string; sum
 const ids = new Map<string, IdRow>();
 const steps = new Map<number, StepRow>();
 let state = '{}';
+let checkpointWrites = 0;
+let peakCheckpointWrites = 0;
 let source = '';
 const adminId = '00000000a2';
 const editorId = '00000000a3';
@@ -44,8 +46,14 @@ const { pool } = await import('../db.js');
     return answer();
   }
   if (/from auth\.automation_steps/.test(sql)) return answer([...steps.values()].sort((a, b) => a.seq - b.seq));
-  if (/update auth\.automation_runs set state/.test(sql)) {
-    state = params[1];
+  if (/update auth\.automation_runs\s+set state = jsonb_set/.test(sql)) {
+    peakCheckpointWrites = Math.max(peakCheckpointWrites, ++checkpointWrites);
+    await new Promise((resolve) => setImmediate(resolve));
+    checkpointWrites--;
+    const [, part, key, json] = params;
+    const checkpoint = JSON.parse(state);
+    (checkpoint[part] ??= {})[key] = JSON.parse(json);
+    state = JSON.stringify(checkpoint);
     return answer();
   }
   if (/from crm\.pc_0065/.test(sql)) return answer([{ id: '0000000001', key: 'test', name: 'Test' }]);
@@ -114,6 +122,7 @@ beforeEach(() => {
   ids.clear();
   steps.clear();
   state = '{}';
+  peakCheckpointWrites = 0;
   made = [];
   failing = {};
   mail = [];
@@ -460,4 +469,35 @@ test('an older run still sends in later steps what a finished step sent before',
   oldSend(4, 'email', 'ana@x.com', 3);
   output(await attempt(3));
   assert.deepEqual(mail, ['email ana@x.com', 'email ana@x.com']);
+});
+
+test('a checkpoint over the cumulative byte limit leaves earlier results intact', async () => {
+  code(`await step('First', () => 'é'.repeat(300000));
+        await step('Second', () => 'é'.repeat(300000));`);
+  const r = await attempt();
+  assert.equal(r.status, 'failed');
+  assert.match(r.status === 'failed' ? r.error : '', /saved automation state exceeds/);
+  const saved = JSON.parse(state).steps;
+  assert.deepEqual(Object.keys(saved), ['step:First#1']);
+  assert.equal(saved['step:First#1'].length, 300000);
+  code(`return (await step('First', () => { throw new Error('ran again'); })).length;`);
+  assert.equal(output(await attempt(2)), 300000);
+});
+
+test('small checkpoints cannot repeatedly rewrite a large saved state without limit', async () => {
+  code(`await step('Large', () => 'x'.repeat(800000));
+        for (let i = 0; i < 45; i++) await branch('Branch', true);`);
+  const r = await attempt();
+  assert.equal(r.status, 'failed');
+  assert.match(r.status === 'failed' ? r.error : '', /checkpoint write budget/);
+  const saved = JSON.parse(state);
+  assert.equal(saved.steps['step:Large#1'].length, 800000);
+  assert.equal(Object.keys(saved.branches).length, 38);
+});
+
+test('parallel dry run steps submit checkpoints one at a time and retain both results', async () => {
+  code(`return Promise.all([step('First', () => 1), step('Second', () => 2)]);`);
+  assert.deepEqual(output(await attempt(1, { draft: true, dry_run: true, trigger: 'test' })), [1, 2]);
+  assert.equal(peakCheckpointWrites, 1);
+  assert.deepEqual(JSON.parse(state).steps, { 'step:First#1': 1, 'step:Second#1': 2 });
 });

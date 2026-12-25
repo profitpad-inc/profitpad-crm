@@ -15,6 +15,9 @@ let nextCall = 1;
 const send = (m: unknown) => process.send!(m);
 
 function call(runId: string, op: string, argsJson: string): Promise<string> {
+  if (Buffer.byteLength(argsJson) > 2_000_000) {
+    return Promise.resolve(JSON.stringify({ error: { message: 'an automation host operation can send at most 2000000 bytes', status: 400 } }));
+  }
   const callId = nextCall++;
   return new Promise((resolve) => {
     pending.set(callId, (r) => resolve(JSON.stringify(r.ok ? { value: r.value ?? null } : { error: r.error })));

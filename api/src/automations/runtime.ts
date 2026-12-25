@@ -1,3 +1,4 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import type { FastifyInstance } from 'fastify';
 import { pool } from '../db.js';
 import { ApiError, badRequest, forbidden } from '../errors.js';
@@ -68,7 +69,8 @@ export type RunOutcome =
 const MAX_DETAIL = 256_000;
 const MAX_OUTPUT = 1_000_000;
 const MAX_LOGS = 300;
-const MAX_CALLS = 2000;
+const MAX_STATE_BYTES = 1_000_000;
+const MAX_CHECKPOINT_WRITE_BYTES = 32_000_000;
 
 // Not for automations: their own management, sign-in, public pages.
 const BLOCKED_PATHS = [/^\/v1\/automations\b/, /^\/v1\/automation-/, /^\/v1\/auth\//, /^\/v1\/public\//, /^\/v1\/api-keys\b/, /^\/v1\/roles\b/, /^\/v1\/connections\b/, /^\/v1\/inbound-webhooks\b/];
@@ -105,7 +107,9 @@ class Exec {
   logs: { at: string; level: string; text: string }[] = [];
   touched = new Map<string, { object: string; id: string; action: string }>();
   scopesUsed = new Set<string>();
-  calls = 0;
+  stateBytes: number | null = null;
+  checkpointWriteBytes = 0;
+  stateWork: Promise<unknown> = Promise.resolve();
   aiTokens = 0;
   aiCost = 0;
   // a call failed in a way worth retrying later (a 5xx, 429 or timeout)
@@ -165,8 +169,32 @@ function sendKey(e: Exec, kind: 'email' | 'notify', from: { step: string; attemp
   };
 }
 
-async function saveState(e: Exec) {
-  await pool.query('update auth.automation_runs set state = $2 where id = $1', [e.run.id, JSON.stringify(e.state)]);
+async function saveState(e: Exec, part: keyof RunState, key: string, value: unknown, persist = true) {
+  const json = JSON.stringify(value);
+  // Measure the original state once. Charge each new entry for its JSON key,
+  // value, and separators, including enough space for a new top-level map.
+  const added = Buffer.byteLength(JSON.stringify(key)) + Buffer.byteLength(json) + part.length + 10;
+  const size = (e.stateBytes ??= Buffer.byteLength(JSON.stringify(e.state))) + added;
+  if (size > MAX_STATE_BYTES) throw badRequest(`saved automation state exceeds ${MAX_STATE_BYTES} bytes`);
+
+  if (persist) {
+    // Postgres still rewrites the bounded JSONB value when applying the patch.
+    // Limit that cumulative work even if a large checkpoint is followed by
+    // many small ones. Charge before submitting, including failed writes.
+    if (e.checkpointWriteBytes + size > MAX_CHECKPOINT_WRITE_BYTES) {
+      throw badRequest('the run exceeded its checkpoint write budget');
+    }
+    e.checkpointWriteBytes += size;
+    await pool.query(
+      `update auth.automation_runs
+       set state = jsonb_set(state, array[$2::text],
+         coalesce(state -> $2::text, '{}'::jsonb) || jsonb_build_object($3::text, $4::jsonb))
+       where id = $1`,
+      [e.run.id, part, key, json]
+    );
+  }
+  Object.defineProperty(e.state[part] ??= {}, key, { value, enumerable: true, writable: true, configurable: true });
+  e.stateBytes = size;
 }
 
 async function writeStep(e: Exec, row: { seq?: number; name: string; kind: string; status: string; ms?: number | null; summary?: Record<string, unknown>; detail?: unknown; kept?: unknown; error?: string | null }) {
@@ -182,7 +210,6 @@ async function writeStep(e: Exec, row: { seq?: number; name: string; kind: strin
 }
 
 async function call(e: Exec, kind: string, name: string, fn: () => Promise<{ value: unknown; summary?: Record<string, unknown>; detail?: unknown; status?: string }>) {
-  if (++e.calls > MAX_CALLS) throw badRequest(`a run can make at most ${MAX_CALLS} calls`);
   const t0 = Date.now();
   const parent = e.current;
   try {
@@ -234,12 +261,25 @@ function apiScope(method: string, path: string): { object: string; action: strin
   return { object, action: method === 'POST' ? 'update' : 'read', id };
 }
 
-async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unknown> {
+function dispatch(e: Exec, op: string, args: unknown, signal: AbortSignal): Promise<unknown> {
+  const run = () => {
+    signal.throwIfAborted();
+    return handle(e, op, (args ?? {}) as Record<string, any>, signal);
+  };
+  if (op !== 'step_end' && op !== 'branch' && op !== 'delay') return run();
+  // Only one checkpoint can reserve state and write to the database at a time.
+  const work = e.stateWork.then(run);
+  e.stateWork = work.catch(() => {});
+  return work;
+}
+
+async function handle(e: Exec, op: string, a: Record<string, any>, signal: AbortSignal): Promise<unknown> {
   if (e.suspendedUntil && op !== 'log') throw badRequest('the run is waiting (after a delay); nothing more runs until it wakes');
-  const steps = (e.state.steps ??= {});
   switch (op) {
     case 'step_begin': {
-      if (a.key in steps) return { replay: true, result: steps[a.key] };
+      if (typeof a.key !== 'string') throw badRequest('invalid step key');
+      const steps = e.state.steps;
+      if (steps && Object.hasOwn(steps, a.key)) return { replay: true, result: steps[a.key] };
       const seq = ++e.seq;
       e.stepStarts.set(a.key, { seq, t0: Date.now() });
       e.open.push(seq);
@@ -248,12 +288,9 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
     case 'step_end': {
       const s = e.stepStarts.get(a.key);
       if (!s) return null;
+      if (a.ok) await saveState(e, 'steps', a.key, a.value ?? null);
       e.stepStarts.delete(a.key);
       e.open = e.open.filter((x) => x !== s.seq);
-      if (a.ok) {
-        steps[a.key] = a.value ?? null;
-        await saveState(e);
-      }
       await writeStep(e, {
         seq: s.seq, name: String(a.name), kind: 'step', status: a.ok ? (e.run.dry_run ? 'dry_run' : 'ok') : 'failed', ms: Date.now() - s.t0,
         summary: { attempt: a.attempt ?? 1, ...(a.ok ? {} : { status: a.status ?? null, code: a.code ?? null }) },
@@ -262,27 +299,27 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
       return null;
     }
     case 'delay': {
-      const delays = (e.state.delays ??= {});
-      const due = delays[a.key];
+      if (typeof a.key !== 'string') throw badRequest('invalid delay key');
+      const delays = e.state.delays;
+      const due = delays && Object.hasOwn(delays, a.key) ? delays[a.key] : undefined;
       if (due && new Date(due).getTime() <= Date.now()) return { done: true };
       const until = due ? new Date(due) : wakeTime(a.wait);
       if (e.run.dry_run || e.run.trigger === 'test') {
         // tests do not wait: the delay is noted and the run goes on
-        delays[a.key] = new Date().toISOString();
+        await saveState(e, 'delays', a.key, new Date().toISOString(), false);
         await writeStep(e, { name: String(a.name), kind: 'delay', status: 'dry_run', summary: { would_wait_until: until.toISOString() } });
         return { done: true };
       }
-      delays[a.key] = until.toISOString();
-      await saveState(e);
-      await writeStep(e, { name: String(a.name), kind: 'delay', status: 'waiting', summary: { until: until.toISOString() } });
+      await saveState(e, 'delays', a.key, until.toISOString());
       e.suspendedUntil = until;
+      await writeStep(e, { name: String(a.name), kind: 'delay', status: 'waiting', summary: { until: until.toISOString() } });
       return { suspend: true };
     }
     case 'branch': {
-      const branches = (e.state.branches ??= {});
-      if (a.key in branches) return branches[a.key];
-      branches[a.key] = !!a.value;
-      await saveState(e);
+      if (typeof a.key !== 'string') throw badRequest('invalid branch key');
+      const branches = e.state.branches;
+      if (branches && Object.hasOwn(branches, a.key)) return branches[a.key];
+      await saveState(e, 'branches', a.key, !!a.value);
       await writeStep(e, { name: String(a.name), kind: 'branch', status: 'ok', summary: { taken: a.value ? 'yes' : 'no' } });
       return !!a.value;
     }
@@ -543,7 +580,7 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
     }
     case 'wait': {
       const ms = Math.max(0, Math.min(30_000, Number(a.ms) || 0));
-      await new Promise((r) => setTimeout(r, ms));
+      await sleep(ms, undefined, { signal });
       return null;
     }
     case 'log': {
@@ -616,7 +653,7 @@ export async function executeRun(run: RunRow, opts: { nested?: boolean } = {}): 
       code,
       ctx,
       timeoutMs: version.config.timeout_seconds * 1000,
-      onCall: (op, args) => handle(e, op, (args ?? {}) as Record<string, any>)
+      onCall: (op, args, signal) => dispatch(e, op, args, signal)
     }, !!opts.nested);
     if (res.ok) {
       let output = res.value;
