@@ -124,7 +124,7 @@ beforeEach(() => {
 async function attempt(n = 1, over: Partial<RunRow> = {}) {
   const run = {
     id: '7', automation_id: '0000000001', version_id: '1', draft: false, dry_run: false, trigger: 'record', trigger_detail: {}, object_type_id: null,
-    record_id: null, acts_as: 'automation', started_by: null, status: 'running', attempt: n, chain_depth: 0, parent_run_id: null, enrollment_id: null,
+    record_id: null, acts_as: 'automation', person_scopes: over.acts_as ? ['read', 'write'] : null, started_by: null, status: 'running', attempt: n, chain_depth: 0, parent_run_id: null, enrollment_id: null,
     input: null, state: JSON.parse(state), created_at: new Date(), ...over
   } as RunRow;
   return (await executeRun(run)).outcome;
@@ -306,6 +306,20 @@ const failed = (o: Awaited<ReturnType<typeof attempt>>, error: RegExp) => {
   assert.equal(o.status, 'failed', JSON.stringify(o));
   assert.match((o as { error: string }).error, error);
 };
+
+test('a person-started run retains its credential write limit when it wakes', async () => {
+  code(`await delay('Wait', '1 day'); return await step('Write', () => task('later'));`);
+  const run: Partial<RunRow> = { acts_as: adminId, person_scopes: ['read'], trigger: 'view' };
+  assert.equal((await attempt(1, run)).status, 'waiting');
+  wake();
+  failed(await attempt(1, run), /needs the "write" scope/);
+  assert.deepEqual(await attempt(1, { ...run, person_scopes: null }), {
+    status: 'canceled', reason: 'this run has no saved credential scopes; start a new run'
+  });
+  assert.deepEqual(made, []);
+  assert.equal(output(await attempt(1, { ...run, person_scopes: ['read', 'write'] })), 'id of later');
+  assert.deepEqual(made, ['later']);
+});
 
 test('a live personal draft test needs a Super Admin before switching senders', async () => {
   for (const as of ['00000000b1', 'record_owner']) {

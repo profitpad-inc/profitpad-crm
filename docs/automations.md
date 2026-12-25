@@ -100,7 +100,7 @@ Keeping scopes minimal: runs and dry runs record the scopes they actually used; 
 ### Who a run acts as **(decided)**
 
 - Started by an event, criteria, schedule, inbound webhook or email: the automation user, limited to the declared scopes.
-- Started by a person (a view, Run now, the MCP): that person, limited to the automation's scopes. Their permissions are intersected with the scopes object by object, so neither can do more than it could alone. A run never switches to the automation user partway through.
+- Started by a person (a view, Run now, the MCP): that person, limited to the automation's scopes. Their permissions are intersected with the scopes object by object, so neither can do more than it could alone. A run never switches to the automation user partway through. Writable view calls require the write scope and confirmation; read-only view calls require the read scope. Person-started runs retain the initiating credential’s effective read and write scopes on resumption and in child or scheduled runs, and use the person’s current roles. Older pending runs that lack saved scopes must be started again.
 
 ### How reads are enforced **(recommended)**
 

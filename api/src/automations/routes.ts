@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { pool } from '../db.js';
 import { ApiError, badRequest, forbidden } from '../errors.js';
-import { isSuperAdmin, type Principal } from '../auth.js';
+import { isSuperAdmin, requireScope, type Principal } from '../auth.js';
 import { getRegistry } from '../registry.js';
 import {
   automationOut, automationSummary, createAutomation, flowchart, getVersion, listAutomationRows, listVersions, loadAutomation, publishAutomation,
@@ -79,6 +79,7 @@ export async function callFromView(p: Principal, key: string, b: { input?: unkno
   if (!cfg.callable.from_views) throw forbidden(`automation "${key}" cannot be called from views (its settings: callable.from_views)`);
   if (cfg.callable.audience === 'admins' && !isSuperAdmin(p)) throw forbidden(`only admins can use automation "${key}" from views`);
   if (b.draft) await requireEditAutomations(p);
+  requireScope(p, cfg.callable.read_only ? 'read' : 'write');
   if (!cfg.callable.read_only && b.confirmed !== true) {
     throw new ApiError(428, `automation "${key}" may change records, so the viewer is asked first`, 'confirm_needed');
   }

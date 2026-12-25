@@ -1,4 +1,5 @@
 import type { FastifyInstance } from 'fastify';
+import { requireScope, USER_CAN_SIGN_IN } from '../auth.js';
 import { pool } from '../db.js';
 import { ApiError, badRequest, forbidden } from '../errors.js';
 import { getRegistry } from '../registry.js';
@@ -8,7 +9,7 @@ import { fetchPublic, publicHttpsUrl } from '../safe-fetch.js';
 import { sendText } from '../sms/send.js';
 import { readText, textOnce, TEXT_SCOPES } from './text.js';
 import { compileAutomation } from './compile.js';
-import { automationIdentity, personById, personIdentity, type RunIdentity } from './access.js';
+import { automationIdentity, personById, personIdentity, type PersonRunScope, type RunIdentity } from './access.js';
 import { loadAutomation, loadVersion, type AutomationRow, type VersionParts } from './store.js';
 import { scopeText, type Scope } from './model.js';
 import { runInSandbox } from './sandbox.js';
@@ -42,6 +43,7 @@ export interface RunRow {
   object_type_id: string | null;
   record_id: string | null;
   acts_as: string;
+  person_scopes: PersonRunScope[] | null;
   started_by: string | null;
   status: string;
   attempt: number;
@@ -88,7 +90,7 @@ function capped(v: unknown): unknown {
 export async function loadRun(id: string): Promise<RunRow> {
   const { rows } = await pool.query(
     `select id::text as id, automation_id, version_id::text as version_id, draft, dry_run, trigger, trigger_detail, object_type_id, record_id,
-       acts_as, started_by, status, attempt, chain_depth, parent_run_id::text as parent_run_id, enrollment_id::text as enrollment_id, input, state, created_at
+       acts_as, person_scopes, started_by, status, attempt, chain_depth, parent_run_id::text as parent_run_id, enrollment_id::text as enrollment_id, input, state, created_at
      from auth.automation_runs where id = $1`,
     [id]
   );
@@ -146,6 +148,7 @@ class Exec {
     if (!outside && this.run.trigger_detail?.read_only === true) {
       throw forbidden(`${what} changes something in the CRM, and this automation is read-only (callable.read_only), so it was called without asking`);
     }
+    if (!outside) requireScope(this.id.principal, 'write');
     if (this.suspendedUntil) throw badRequest('the run is waiting (after a delay); nothing more runs until it wakes');
     if (this.current === null) throw badRequest(`${what} changes something, so it must be inside a step: await step('Name', async () => ...). Steps are not repeated after a delay or retry.`);
   }
@@ -287,6 +290,7 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
       return !!a.value;
     }
     case 'query': {
+      requireScope(e.id.principal, 'read');
       const name = String(a.name);
       const spec = (e.version.queries as Queries)[name];
       if (!spec) throw badRequest(`no query "${name}"; this automation's queries: ${Object.keys(e.version.queries).join(', ') || 'none'}`);
@@ -535,7 +539,7 @@ async function handle(e: Exec, op: string, a: Record<string, any>): Promise<unkn
       const { enqueueRun } = await import('./engine.js');
       return call(e, 'schedule_run', 'Schedule a run', async () => {
         const id = await enqueueRun({
-          automationId: e.run.automation_id, trigger: 'scheduled_run', actsAs: e.run.acts_as, startedBy: e.run.started_by, runAt: at,
+          automationId: e.run.automation_id, trigger: 'scheduled_run', actsAs: e.run.acts_as, personScopes: e.run.person_scopes, startedBy: e.run.started_by, runAt: at,
           input: a.payload ?? null, chainDepth: e.run.chain_depth, parentRunId: e.run.id, objectTypeId: e.run.object_type_id, recordId: e.run.record_id
         });
         return { value: { run_id: id, at }, summary: { run_id: id, at } };
@@ -579,8 +583,12 @@ async function identityFor(run: RunRow, a: AutomationRow, scopes: string[]): Pro
   let id: RunIdentity;
   if (run.acts_as === 'automation') id = await automationIdentity(a.name ?? a.key, scopes);
   else {
+    const { rows } = await pool.query(
+      `select 1 from crm.pc_0000 u where u.pc_0000_id = $1 and ${USER_CAN_SIGN_IN('u')}`, [run.acts_as]
+    );
+    if (!rows.length) throw forbidden('the person who started this run can no longer sign in');
     const person = await personById(run.acts_as);
-    id = await personIdentity(person, scopes);
+    id = await personIdentity({ ...person, scopes: new Set(run.person_scopes) }, scopes);
   }
   id.principal.automation = { id: a.id, runId: run.id, name: a.name ?? a.key };
   return id;
@@ -589,6 +597,9 @@ async function identityFor(run: RunRow, a: AutomationRow, scopes: string[]): Pro
 // Runs (or resumes) a run already marked running. The caller (engine.ts)
 // writes the outcome.
 export async function executeRun(run: RunRow, opts: { nested?: boolean } = {}): Promise<{ outcome: RunOutcome; exec: Exec | null }> {
+  if (run.acts_as !== 'automation' && !run.person_scopes) {
+    return { outcome: { status: 'canceled', reason: 'this run has no saved credential scopes; start a new run' }, exec: null };
+  }
   const a = await loadAutomation(run.automation_id);
   if (!run.version_id) return { outcome: { status: 'failed', error: 'the run has no version', retryable: false }, exec: null };
   const version = await loadVersion(run.version_id);

@@ -96,6 +96,14 @@ export async function automationIdentity(automationName: string, rawScopes: stri
 // A person, limited by the automation's scopes. Their sharing rules and hidden
 // properties still apply; role permissions (Integrations and the like) do not
 // carry over.
+// Only the CRM read and write scopes carry into a run. Admin implies both
+// on the initiating credential, but the run never receives admin itself.
+export type PersonRunScope = 'read' | 'write';
+
+export function personRunScopes(person: Principal): PersonRunScope[] {
+  return (['read', 'write'] as const).filter((scope) => person.scopes.has('admin') || person.scopes.has(scope));
+}
+
 export async function personIdentity(person: Principal, rawScopes: string[]): Promise<RunIdentity> {
   if (!person.userId) throw forbidden('only a signed-in person can run an automation as themselves');
   const reg = await getRegistry();
@@ -116,7 +124,7 @@ export async function personIdentity(person: Principal, rawScopes: string[]): Pr
     principal: {
       keyId: null,
       name: person.name,
-      scopes: new Set(['read', 'write']),
+      scopes: new Set(personRunScopes(person)),
       userId: person.userId,
       actor: `user:${person.userId}`,
       permissions,

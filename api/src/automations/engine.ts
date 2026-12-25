@@ -9,7 +9,7 @@ import { storedConfig, type AutomationConfig, type Trigger } from './model.js';
 import { executeRun, loadRun, type RunOutcome, type RunRow } from './runtime.js';
 import { sandboxBusy, sandboxCapacity } from './sandbox.js';
 import { nextRun } from './schedule.js';
-import { requireCoverage } from './access.js';
+import { personRunScopes, requireCoverage, type PersonRunScope } from './access.js';
 import { parseScope } from './model.js';
 import type { RunIdentity } from './access.js';
 
@@ -97,6 +97,7 @@ export interface EnqueueInput {
   trigger: string;
   actsAs: string;
   startedBy?: string | null;
+  personScopes?: PersonRunScope[] | null;
   draft?: boolean;
   dryRun?: boolean;
   triggerDetail?: Record<string, unknown>;
@@ -118,13 +119,13 @@ export async function enqueueRun(i: EnqueueInput): Promise<string> {
   if (!versionId) versionId = await currentVersionId(await loadAutomation(i.automationId), !!i.draft);
   const { rows } = await db.query<{ id: string }>(
     `insert into auth.automation_runs (automation_id, version_id, draft, dry_run, trigger, trigger_detail, object_type_id, record_id, acts_as, started_by,
-       status, run_at, chain_depth, parent_run_id, enrollment_id, input, started_at, locked_until)
+       status, run_at, chain_depth, parent_run_id, enrollment_id, input, started_at, locked_until, person_scopes)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16,
-       case when $11 = 'running' then now() end, case when $11 = 'running' then now() + interval '20 minutes' end)
+       case when $11 = 'running' then now() end, case when $11 = 'running' then now() + interval '20 minutes' end, $17)
      returning id::text as id`,
     [i.automationId, versionId, !!i.draft, !!i.dryRun, i.trigger, JSON.stringify(i.triggerDetail ?? {}), i.objectTypeId ?? null, i.recordId ?? null,
       i.actsAs, i.startedBy ?? null, i.status ?? 'queued', i.runAt ?? new Date(), i.chainDepth ?? 0, i.parentRunId ?? null, i.enrollmentId ?? null,
-      i.input === undefined ? null : JSON.stringify(i.input)]
+      i.input === undefined ? null : JSON.stringify(i.input), i.personScopes ?? null]
   );
   if ((i.status ?? 'queued') === 'queued') wake();
   return rows[0].id;
@@ -220,7 +221,7 @@ export async function startChildRun(parent: RunRow, parentId: RunIdentity, key: 
   if (parent.chain_depth + 1 > max_chain_depth) throw badRequest(`automations calling automations stopped at depth ${max_chain_depth} (Settings > Automations)`);
   const base: EnqueueInput = {
     automationId: target.id, trigger: 'automation', actsAs: parentId.actsAs === 'automation' ? 'automation' : parentId.actsAs,
-    startedBy: parent.started_by, dryRun: parent.dry_run, triggerDetail: { from_automation: parent.automation_id, from_run: parent.id },
+    personScopes: parent.person_scopes, startedBy: parent.started_by, dryRun: parent.dry_run, triggerDetail: { from_automation: parent.automation_id, from_run: parent.id },
     input, chainDepth: parent.chain_depth + 1, parentRunId: parent.id
   };
   if (!wait) return { run_id: await enqueueRun(base), status: 'queued', output: null, error: null };
@@ -241,7 +242,7 @@ export async function runAsPerson(p: Principal, a: AutomationRow, opts: { trigge
     objectTypeId = obj.object_type_id;
   }
   return runNow({
-    automationId: a.id, trigger: opts.trigger, actsAs: p.userId, startedBy: p.actor, draft: !!opts.draft, dryRun: !!opts.dryRun,
+    automationId: a.id, trigger: opts.trigger, actsAs: p.userId, personScopes: personRunScopes(p), startedBy: p.actor, draft: !!opts.draft, dryRun: !!opts.dryRun,
     triggerDetail: opts.detail ?? {}, objectTypeId, recordId: opts.record?.id ?? null, input: opts.input ?? null
   });
 }
