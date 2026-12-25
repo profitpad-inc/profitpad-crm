@@ -70,6 +70,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - General AI action (Anthropic, OpenAI or Gemini, with the tenant's own key)
 - Sandboxed runs, execution history, replay for runs whose details you can view, versions and restore, flowchart of each automation
 - Field permissions limit who may test as the automation user, publish, turn on automations, or view protected run details
+- Daily history exports to S3 pause until a Super Admin approves the bucket and key, and pause again if the destination or key changes or the connection is replaced
 - Only Super Admins can live test a draft that sends email as another user
 - Automations shown on the record pages they act on
 - Outbound webhooks (endpoints and subscriptions, delivery log) and inbound webhook sources

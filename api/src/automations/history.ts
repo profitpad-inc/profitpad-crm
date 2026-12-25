@@ -9,7 +9,7 @@ import { assertAccessible } from '../records.js';
 import { canViewAutomations, missingCoverage, requireEditAutomations, requireViewAutomations } from './access.js';
 import { parseScope, storedConfig } from './model.js';
 import { loadAutomation } from './store.js';
-import { useConnection } from './connections.js';
+import { useExportConnection } from './connections.js';
 import { auditEvent } from './audit.js';
 
 // Execution history (docs/automations.md): every run and step. Three tiers,
@@ -258,7 +258,7 @@ export function s3Put(c: { settings: Record<string, string>; secret: string }, k
 // Daily: each finished day since the last export goes to the bucket. The
 // cleanup waits for it (retentionSweep), so nothing is lost when it fails.
 export async function exportDue(): Promise<void> {
-  const { rows } = await pool.query('select export_enabled, export_connection, export_prefix, last_export_day::text as last from auth.automation_settings');
+  const { rows } = await pool.query('select export_enabled, export_connection, export_destination_revision, export_prefix, last_export_day::text as last from auth.automation_settings');
   const s = rows[0];
   if (!s?.export_enabled || !s.export_connection) return;
   const yesterday = new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
@@ -268,8 +268,7 @@ export async function exportDue(): Promise<void> {
     day = first[0].d;
   }
   try {
-    const conn = await useConnection(s.export_connection);
-    if (conn.type !== 's3') throw new Error(`connection "${conn.name}" is not an s3 connection`);
+    const conn = await useExportConnection(s.export_connection, s.export_destination_revision);
     for (let n = 0; day! <= yesterday && n < 31; n++) {
       const body = gzipSync(await dayLines(day!));
       await s3Put(conn, `${s.export_prefix}/${day!.slice(0, 4)}/${day!.slice(5, 7)}/${day}.jsonl.gz`, body, 'application/gzip');

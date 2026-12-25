@@ -46,6 +46,7 @@ interface ConnectionRow {
   settings: Record<string, string>;
   allowed_hosts: string[];
   secret: Buffer | null;
+  destination_revision: string;
   secret_hint: string | null;
   created_by: string | null;
   created_at: Date;
@@ -69,6 +70,7 @@ export function connectionOut(c: ConnectionRow) {
     settings: c.settings,
     allowed_hosts: c.allowed_hosts,
     ready: !!c.secret,
+    ...(c.type === 's3' ? { destination_revision: c.destination_revision } : {}),
     secret_hint: c.secret_hint,
     created_by: c.created_by,
     created_at: c.created_at,
@@ -308,7 +310,23 @@ export async function summaryConnection(): Promise<{ name: string; type: 'anthro
 
 // For the runtime: the connection with its secret opened.
 export async function useConnection(name: string): Promise<{ name: string; type: ConnectionType; settings: Record<string, string>; allowed_hosts: string[]; secret: string }> {
-  const c = await load(name);
+  return openConnection(await load(name));
+}
+
+export async function useExportConnection(name: string, revision: string | null) {
+  const message = 'Review and approve the history export destination in Settings > Automations.';
+  if (!revision) throw badRequest(message);
+  const { rows } = await pool.query<ConnectionRow>(
+    "select * from auth.automation_connections where name = $1 and destination_revision = $2 and type = 's3'",
+    [name, revision]
+  );
+  // Open the same row that matched approval, without looking it up again by name.
+  if (!rows[0]) throw badRequest(message);
+  return openConnection(rows[0]);
+}
+
+function openConnection(c: ConnectionRow) {
+  const { name } = c;
   if (!c.secret) throw badRequest(`connection "${name}" has no key yet. ${PASTE_WARNING} ${connectionUrl(name)}`);
   let secret: string;
   try {

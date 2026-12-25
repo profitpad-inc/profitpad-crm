@@ -206,6 +206,8 @@ Three tiers, with the lengths set in Settings > Automations:
 ### Export **(decided)**
 
 - Settings > Automations can export history to S3-compatible storage (AWS S3, Backblaze, MinIO), with the bucket's credentials on the Connections page.
+- A Super Admin approves the current bucket and key in Settings > Automations. Changing the destination or credentials, or replacing the connection, pauses uploads until it is approved again. Existing exports also need approval after upgrading. Leave the export on while it is paused so retention still waits for a successful upload.
+- API clients enabling export or selecting a different connection while export is on must send the reviewed S3 connection's `destination_revision` from `GET /v1/connections` as `export_destination_revision` in `PUT /v1/automation-settings`. To approve a paused export, send `export_destination_revision` alone.
 - A daily job writes each day's runs as gzipped JSON lines, by automation and tier, before they leave a tier. If the export fails, the cleanup waits: nothing is dropped without being exported when export is on.
 - A manual download for a date range.
 - Under strict mode: the bucket must have encryption on, and each export goes in the security log.

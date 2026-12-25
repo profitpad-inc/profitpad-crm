@@ -24,6 +24,7 @@ interface State {
   ai_spent_this_month_usd: number;
   max_chain_depth: number;
   export_enabled: boolean;
+  export_approved: boolean;
   export_connection: string | null;
   export_prefix: string;
   last_export_day: string | null;
@@ -36,7 +37,13 @@ type Draft = Pick<State, 'enabled' | 'full_days' | 'partial_days' | 'summary_day
 const KEYS: (keyof Draft)[] = ['enabled', 'full_days', 'partial_days', 'summary_days', 'ai_connection', 'ai_monthly_cap_usd', 'max_chain_depth', 'export_enabled', 'export_connection', 'export_prefix'];
 const pick = (s: State): Draft => Object.fromEntries(KEYS.map((k) => [k, s[k]])) as Draft;
 
-interface Conn { name: string; type: string; ready: boolean }
+interface Conn {
+  name: string;
+  type: string;
+  ready: boolean;
+  destination_revision?: string;
+  settings?: { bucket?: string; region?: string; endpoint?: string; access_key_id?: string };
+}
 const PROVIDER: Record<string, string> = { anthropic: 'Anthropic', openai: 'OpenAI', gemini: 'Gemini', s3: 'S3' };
 
 export function AutomationSettings() {
@@ -55,13 +62,19 @@ export function AutomationSettings() {
     api<{ results: Conn[] }>('GET', '/v1/connections').then((r) => setConns(r.results)).catch(() => undefined);
   }, []);
 
-  async function save() {
+  const exportTarget = conns.find((c) => c.name === draft?.export_connection && c.type === 's3');
+
+  async function save(approve = false) {
     if (!state || !draft) return;
     if (state.enabled && !draft.enabled && !(await confirmDialog('No automation starts new runs until this is on again. Runs already going finish.', { title: 'Stop all automations?', confirmLabel: 'Stop all', danger: true }))) return;
     setBusy(true);
     setError(null);
     try {
       const changed = Object.fromEntries(KEYS.filter((k) => draft[k] !== state[k]).map((k) => [k, draft[k]]));
+      if (draft.export_enabled && (approve || !state.export_enabled || draft.export_connection !== state.export_connection)) {
+        if (!exportTarget?.ready || !exportTarget.destination_revision) throw new Error('Choose an S3 connection with a key before approving history export.');
+        changed.export_destination_revision = exportTarget.destination_revision;
+      }
       const s = await api<State>('PUT', '/v1/automation-settings', changed);
       setState(s);
       setDraft(pick(s));
@@ -111,6 +124,12 @@ export function AutomationSettings() {
           <>
             <SettingRow label="Bucket" hint={<>An s3 connection (<Link to="/settings/connections">Connections</Link>).</>}>
               <Select value={draft.export_connection ?? ''} disabled={!admin} onChange={(v) => setDraft({ ...draft, export_connection: v || null })} options={options('s3')} />
+              {admin && exportTarget?.settings && (
+                <div className="small">{exportTarget.settings.bucket} · {exportTarget.settings.endpoint ?? 'AWS S3'} · {exportTarget.settings.region} · Key ID: {exportTarget.settings.access_key_id}</div>
+              )}
+              {admin && state.export_enabled && !state.export_approved && !dirty && (
+                <button className="btn" disabled={busy || !exportTarget?.ready} onClick={() => void save(true)}>Approve destination</button>
+              )}
             </SettingRow>
             <SettingRow label="Folder in the bucket" htmlFor="prefix">
               <input id="prefix" disabled={!admin} value={draft.export_prefix} onChange={(e) => setDraft({ ...draft, export_prefix: e.target.value })} />
@@ -120,6 +139,7 @@ export function AutomationSettings() {
         {state.export_enabled && (
           <SettingRow label="Last export">
             {state.last_export_day ? `Through ${state.last_export_day}` : 'Not yet'}
+            {!state.export_approved && <div className="error small">Export is paused until a Super Admin approves the destination.</div>}
             {state.last_export_error && <div className="error small">{state.last_export_error}</div>}
           </SettingRow>
         )}

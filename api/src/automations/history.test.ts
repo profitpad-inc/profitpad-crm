@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { Principal } from '../auth.js';
 import { pool } from '../db.js';
-import { getRun, listRuns } from './history.js';
+import { exportDue, getRun, listRuns } from './history.js';
 
 test('history hides protected fields when a run has no saved version', async (t) => {
   const reader: Principal = {
@@ -49,4 +49,31 @@ test('history hides protected fields when a run has no saved version', async (t)
   versionRows = [{ config: { scopes: [] } }];
   assert.equal((await getRun(reader, summary.id)).input, 'private input');
   assert.equal((await listRuns(reader, {})).results[0].record_id, summary.record_id);
+});
+
+test('a missing or stale export approval stops the job before reading any daily history', async (t) => {
+  let revision: string | null = null;
+  const errors: unknown[] = [];
+  const query = t.mock.method(pool, 'query', async (sql: string, values?: unknown[]) => {
+    if (sql.startsWith('select export_enabled')) {
+      return { rows: [{ export_enabled: true, export_connection: 'archive', export_destination_revision: revision, last: '2020-01-01' }] };
+    }
+    if (sql.includes('from auth.automation_connections')) {
+      assert.match(sql, /where name = \$1 and destination_revision = \$2 and type = 's3'/);
+      assert.deepEqual(values, ['archive', revision]);
+      return { rows: [] };
+    }
+    if (sql.startsWith('update auth.automation_settings set last_export_error')) {
+      errors.push(values?.[0]);
+      return { rows: [] };
+    }
+    assert.fail(`Unexpected query: ${sql}`);
+  });
+  await exportDue();
+  assert.equal(query.mock.callCount(), 2);
+  revision = '63a52f9b-78a6-4093-bbdb-497aeaf97834';
+  await exportDue();
+  assert.equal(query.mock.callCount(), 5);
+  assert.equal(errors.length, 2);
+  for (const error of errors) assert.match(String(error), /approve the history export destination/);
 });

@@ -15,8 +15,11 @@ export async function getSettings(p: Principal) {
   if (!(await canViewAutomations(p))) throw forbidden('your role cannot view automations');
   const { rows } = await pool.query(
     `select enabled, automation_user_id, full_days, partial_days, summary_days, ai_connection, ai_monthly_cap_usd::float as ai_monthly_cap_usd,
-       max_chain_depth, export_enabled, export_connection, export_prefix, last_export_day::text as last_export_day, last_export_error, updated_by, updated_at
-     from auth.automation_settings`
+       max_chain_depth, export_enabled, export_connection, export_prefix, last_export_day::text as last_export_day, last_export_error, updated_by, updated_at,
+       exists (select 1 from auth.automation_connections c
+         where c.name = s.export_connection and c.type = 's3'
+           and c.destination_revision = s.export_destination_revision) as export_approved
+     from auth.automation_settings s`
   );
   const { rows: stats } = await pool.query(
     `select count(*) filter (where status in ('queued', 'running', 'waiting'))::int as active_runs,
@@ -37,6 +40,7 @@ export interface SettingsInput {
   export_enabled?: unknown;
   export_connection?: unknown;
   export_prefix?: unknown;
+  export_destination_revision?: unknown;
 }
 
 export async function updateSettings(p: Principal, b: SettingsInput, req?: FastifyRequest) {
@@ -89,12 +93,27 @@ export async function updateSettings(p: Principal, b: SettingsInput, req?: Fasti
     if (typeof b.export_prefix !== 'string' || !/^[A-Za-z0-9._/-]{1,200}$/.test(b.export_prefix)) throw badRequest('export_prefix is a folder path inside the bucket');
     set.export_prefix = b.export_prefix.replace(/^\/+|\/+$/g, '');
   }
-  if (!Object.keys(set).length) throw badRequest('nothing to change');
+  if (!Object.keys(set).length && b.export_destination_revision === undefined) throw badRequest('nothing to change');
   const { rows: cur } = await pool.query('select full_days, partial_days, export_enabled, export_connection from auth.automation_settings');
   const merged = { ...cur[0], ...set };
   if (merged.partial_days < merged.full_days) throw badRequest('partial_days cannot be shorter than full_days');
   if (merged.export_enabled && !merged.export_connection) throw badRequest('pick an s3 connection (export_connection) before turning the export on');
+  if (merged.export_enabled && (b.export_enabled === true || b.export_connection !== undefined || b.export_destination_revision !== undefined)) {
+    const { rows } = await pool.query(
+      "select destination_revision, secret is not null as ready from auth.automation_connections where name = $1 and type = 's3'",
+      [merged.export_connection]
+    );
+    if (!rows[0]?.ready || rows[0].destination_revision !== b.export_destination_revision) {
+      throw badRequest('Review the current bucket and key in Settings > Connections before approving history export.');
+    }
+    // Bind both to the reviewed version, even if another settings save races this one.
+    set.export_connection = merged.export_connection;
+    set.export_destination_revision = rows[0].destination_revision;
+  } else if (b.export_enabled === false || b.export_connection !== undefined) {
+    set.export_destination_revision = null;
+  }
   const cols = Object.keys(set);
+  if (!cols.length) throw badRequest('nothing to change');
   await pool.query(`update auth.automation_settings set ${cols.map((c, i) => `${c} = $${i + 1}`).join(', ')}, updated_by = $${cols.length + 1}, updated_at = now()`,
     [...Object.values(set), p.actor]);
   await auditEvent(p, 'automation.settings_changed', { type: 'automation_settings', id: 1 }, set, req);
