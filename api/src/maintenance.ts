@@ -2,7 +2,7 @@ import { readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import type { FastifyInstance } from 'fastify';
 import { pool } from './db.js';
 import { badRequest } from './errors.js';
-import { requireRecentSignIn, requireScope } from './auth.js';
+import { isSuperAdmin, requireRecentSignIn, requireScope, type Principal } from './auth.js';
 import { logEvent } from './audit.js';
 import { tellSuperAdmins } from './break-glass.js';
 import { quietFor } from './idle.js';
@@ -17,9 +17,10 @@ import { featuresFile, maintenanceNote, requireUpdater, updateStatus, type Updat
 // ProfitPad marked stable. The API decides only when; see update.ts for why it
 // can do no more than that. A night that never gets quiet moves it to the next.
 //
-// Settings live in ui.settings: "maintenance" {enabled} once a Super Admin has
-// used the switch (until then PCRM_WEEKLY_MAINTENANCE in .env, which new
-// installs have on), and "maintenance_state" {since, last_run_at, reported}.
+// It is on unless turned off: by a Super Admin (ui.settings "maintenance"
+// {enabled}), by PCRM_WEEKLY_MAINTENANCE=off in .env, or by Strict mode, where a
+// Super Admin has to turn it on. ui.settings also holds "maintenance_state"
+// {since, last_run_at, reported} and "maintenance_zone" {time_zone}.
 
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
@@ -69,7 +70,7 @@ const saveSetting = (key: string, value: unknown, by: string) => pool.query(
 export async function maintenanceEnabled(): Promise<boolean> {
   const s = await setting<{ enabled?: unknown }>('maintenance');
   if (typeof s?.enabled === 'boolean') return s.enabled;
-  return !STRICT_MODE && process.env.PCRM_WEEKLY_MAINTENANCE === 'on';
+  return !STRICT_MODE && (process.env.PCRM_WEEKLY_MAINTENANCE ?? '').trim() !== 'off';
 }
 
 // The service on the server is new enough (it says so in a file of its own)
@@ -81,15 +82,33 @@ async function supported(): Promise<boolean> {
   }
 }
 
-// The zone most users have, else UTC: there is no zone for the whole CRM
-async function zone(): Promise<string> {
+const validZone = (v: unknown): string | null => {
+  if (typeof v !== 'string' || !v || v.length > 64) return null;
+  try {
+    return new Intl.DateTimeFormat('en-US', { timeZone: v }).resolvedOptions().timeZone;
+  } catch {
+    return null;
+  }
+};
+
+// The first zone a Super Admin's browser reported (GET /v1/me), for CRMs whose
+// users have no time zone on their record
+let zoneKnown = false;
+export async function noteTimeZone(p: Principal, value: unknown): Promise<void> {
+  const tz = validZone(value);
+  if (zoneKnown || !tz || !p.session || p.session.impersonatedBy || !isSuperAdmin(p)) return;
+  await pool.query(
+    `insert into ui.settings (key, value, updated_by) values ($1, $2, $3) on conflict (key) do nothing`,
+    ['maintenance_zone', JSON.stringify({ time_zone: tz }), p.actor]);
+  zoneKnown = true;
+}
+
+// The zone most users have, else that one. null: not known yet, and then
+// nothing runs, since night in UTC is the working day somewhere
+async function zone(): Promise<string | null> {
   const { rows } = await pool.query(
     "select timezone from crm.pc_0000 where record_status = 'active' and timezone <> '' group by timezone order by count(*) desc, timezone limit 1");
-  try {
-    return new Intl.DateTimeFormat('en-US', { timeZone: String(rows[0]?.timezone ?? 'UTC') }).resolvedOptions().timeZone;
-  } catch {
-    return 'UTC';
-  }
+  return validZone(rows[0]?.timezone) ?? validZone((await setting<{ time_zone?: unknown }>('maintenance_zone'))?.time_zone);
 }
 
 export async function maintenanceOut(now = Date.now()) {
@@ -100,7 +119,7 @@ export async function maintenanceOut(now = Date.now()) {
     enabled,
     time_zone: tz,
     last_run_at: state?.last_run_at ?? null,
-    next_run_at: enabled && can ? new Date(nextMaintenance(now, tz, Number.isNaN(last) ? now : last)).toISOString() : null
+    next_run_at: enabled && can && tz ? new Date(nextMaintenance(now, tz, Number.isNaN(last) ? now : last)).toISOString() : null
   };
 }
 
@@ -164,7 +183,8 @@ export async function maintenanceTick(now = Date.now(), quiet: (ms: number) => P
     await saveSetting('maintenance_state', { ...state, since: new Date(now).toISOString() }, 'system:maintenance');
     return;
   }
-  if (!maintenanceDue(now, await zone(), Date.parse(state.last_run_at ?? state.since!))) return;
+  const tz = await zone();
+  if (!tz || !maintenanceDue(now, tz, Date.parse(state.last_run_at ?? state.since!))) return;
   if (!(await quiet(QUIET)) || (await busyWith())) return;
   // saved before the note: a run that cannot be saved never repeats all night
   await saveSetting('maintenance_state', { ...state, last_run_at: new Date(now).toISOString() }, 'system:maintenance');

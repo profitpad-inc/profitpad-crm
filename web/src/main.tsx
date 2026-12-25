@@ -112,7 +112,7 @@ function App() {
   // signed in through a session cookie; 401 shows the login page
   const load = useCallback(async () => {
     try {
-      setMe(await api<Me>('GET', '/v1/me'));
+      setMe(await api<Me>('GET', `/v1/me?time_zone=${encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone ?? '')}`));
     } catch {
       setMe(null);
     } finally {

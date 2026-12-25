@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdir, mkdtemp, readdir, readFile, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, unlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -9,23 +9,23 @@ const notes = path.join(root, 'notes');
 await mkdir(notes);
 process.env.PCRM_UPDATE_DIR = notes;
 process.env.PCRM_UPDATE_STATUS_FILE = path.join(root, 'status.json');
-process.env.PCRM_WEEKLY_MAINTENANCE = 'on';
 
 // No database: ui.settings is this map, and the rest is recorded
 const { pool } = await import('./db.js');
 const settings = new Map<string, unknown>();
 let busy: string | null = null;
+let userZone: string | null = 'America/New_York';
 const wrote: { sql: string; params: unknown[] }[] = [];
 (pool as unknown as { query: unknown }).query = async (sql: string, params: unknown[] = []) => {
   if (/^select value from ui.settings/.test(sql)) return { rows: settings.has(String(params[0])) ? [{ value: settings.get(String(params[0])) }] : [] };
   if (/^insert into ui.settings/.test(sql)) settings.set(String(params[0]), JSON.parse(String(params[1])));
-  else if (/select timezone/.test(sql)) return { rows: [{ timezone: 'America/New_York' }] };
+  else if (/select timezone/.test(sql)) return { rows: userZone ? [{ timezone: userZone }] : [] };
   else if (/as what/.test(sql)) return { rows: [{ what: busy }] };
   else if (/^select distinct u/.test(sql.trim())) return { rows: [{ id: 'u1', name: 'A', email: 'a@example.com' }] };
   else wrote.push({ sql, params });
   return { rows: [], rowCount: 0 };
 };
-const { maintenanceDue, maintenanceSummary, maintenanceTick, nextMaintenance } = await import('./maintenance.js');
+const { maintenanceDue, maintenanceEnabled, maintenanceOut, maintenanceSummary, maintenanceTick, nextMaintenance, noteTimeZone } = await import('./maintenance.js');
 
 const at = (s: string) => Date.parse(s);
 const NY = 'America/New_York';
@@ -50,6 +50,35 @@ test('maintenance: when the next one can start', () => {
   assert.equal(new Date(nextMaintenance(at('2026-12-25T17:00:30Z'), NY, at('2026-12-25T16:00:00Z'))).toISOString(), '2026-12-28T06:00:00.000Z');
   // missed this week: the coming night
   assert.equal(new Date(nextMaintenance(at('2026-12-22T17:00:00Z'), NY, at('2026-12-20T00:00:00Z'))).toISOString(), '2026-12-23T06:00:00.000Z');
+});
+
+test('maintenance: on unless turned off', async () => {
+  assert.equal(await maintenanceEnabled(), true);
+  process.env.PCRM_WEEKLY_MAINTENANCE = 'off';
+  assert.equal(await maintenanceEnabled(), false);
+  delete process.env.PCRM_WEEKLY_MAINTENANCE;
+});
+
+test('maintenance: with no time zone on any user, the first Super Admin browser decides, and nothing runs before', async () => {
+  const p = (over: object) => ({ keyId: null, name: 's', scopes: new Set(['read', 'write']), userId: 'u1', actor: 'user:u1', permissions: null, session: { id: '1', signedInAt: new Date() }, ...over }) as never;
+  userZone = null;
+  await writeFile(path.join(root, 'features.json'), '{"maintenance": 1}');
+  await status({ state: 'ready' });
+  settings.set('maintenance_state', { since: '2026-12-01T00:00:00Z' });
+  for (let h = 0; h < 24; h++) await maintenanceTick(at('2026-12-21T00:05:00Z') + h * 3_600_000, quiet);
+  assert.deepEqual(await readdir(notes), []);
+  await noteTimeZone(p({}), 'not/a-zone');
+  await noteTimeZone(p({ permissions: {} }), 'Asia/Tokyo');
+  assert.equal((await maintenanceOut()).time_zone, null);
+  await noteTimeZone(p({}), NY);
+  assert.equal((await maintenanceOut(at('2026-12-25T17:33:00Z'))).next_run_at, '2026-12-26T06:00:00.000Z');
+  settings.clear();
+  settings.set('maintenance_state', { since: '2026-12-25T17:33:00Z' });
+  settings.set('maintenance_zone', { time_zone: NY });
+  assert.equal((await maintenanceOut(at('2026-12-25T17:33:00Z'))).next_run_at, '2026-12-28T06:00:00.000Z');
+  settings.clear();
+  userZone = NY;
+  await unlink(path.join(root, 'features.json'));
 });
 
 test('maintenance: waits for quiet, leaves one empty note, and runs once a week', async () => {

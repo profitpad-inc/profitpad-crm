@@ -132,13 +132,13 @@ Always update through compose (or the installer), never by restarting single con
 - The result is shown in Settings > ProfitPad; the full output is in `sudo journalctl -u profitpad-crm-update`. Each request is in Settings > Security log.
 - A server pinned to an exact version is left alone. `PCRM_REMOTE_UPDATE=off` in `.env`, then `sudo bash install.sh`, turns the feature off.
 
-**Weekly maintenance.** On the night after Sunday (1:00 to 5:00 in the time zone most users have), once nobody has used the CRM for 15 minutes and no call, automation, bulk change, campaign sending or backup is under way, the CRM asks the same service to:
+**Weekly maintenance.** On the night after Sunday (1:00 to 5:00 in the time zone most users have on their record, else the one of the first Super Admin who opened the CRM), once nobody has used the CRM for 15 minutes and no call, automation, bulk change, campaign sending or backup is under way, the CRM asks the same service to:
 
 1. install the server's own updates (`apt-get upgrade`), only on Debian or Ubuntu and only when this server runs nothing but this install: no other containers, and no reverse proxy of its own in front. `PCRM_SERVER_UPDATES=on` or `off` in `.env` decides it instead;
 2. install the release ProfitPad marked **stable**, if it is newer than the one here (it never goes back, and leaves a pinned install or `main` alone), after a copy of the database;
 3. restart the server, only if its own updates need that.
 
-A night that never gets quiet moves it to the next one. Super Admins get an email when something was installed or went wrong (through [notification emails](#optional-features), if set up), and it is in Settings > Security log. New installs have it on, except in Strict mode; a Super Admin turns it on or off in Settings > ProfitPad. Installs from before it start with it off.
+A night that never gets quiet moves it to the next one. Super Admins get an email when something was installed or went wrong (through [notification emails](#optional-features), if set up), and it is in Settings > Security log. It is on unless a Super Admin turns it off in Settings > ProfitPad or `.env` has `PCRM_WEEKLY_MAINTENANCE=off`. In Strict mode it is off until a Super Admin turns it on.
 
 **Stable and newest.** Weekly maintenance and new installs use the stable release (`deploy/install/stable.txt` on `main`). `sudo bash install.sh`, the Update button and the AI assistant install the newest. An install that got the stable release has `PCRM_IMAGE_TAG` in `.env`, so `docker compose pull` stays on it; running the installer takes it out again. `sudo PCRM_INSTALL_RELEASE=1.4.0 bash install.sh` installs one release without pinning it.
 

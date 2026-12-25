@@ -14,6 +14,7 @@ import { ICON_NAMES } from '../icons.js';
 import { readTrackingSettings, type TrackingSettings } from '../page-views.js';
 import { photoInfo } from '../user-photos.js';
 import { idleMinutesOverride, securitySettings, strictModeSummary, strictImageSources } from '../strict-mode.js';
+import { noteTimeZone } from '../maintenance.js';
 
 // Admins: keys with the admin scope, or user keys whose roles include an admin role.
 export function isAdmin(p: Principal): boolean {
@@ -700,7 +701,9 @@ export async function uiRoutes(app: FastifyInstance) {
     return rows[0];
   });
 
-  app.get('/v1/me', async (req) => {
+  // time_zone: the browser's, for the nights weekly maintenance may use (maintenance.ts)
+  app.get<{ Querystring: { time_zone?: string } }>('/v1/me', async (req) => {
+    await noteTimeZone(req.principal!, req.query.time_zone).catch((err) => req.log.error(err, 'could not note the time zone'));
     const p = req.principal!;
     const reg = await getRegistry();
     let user = null;

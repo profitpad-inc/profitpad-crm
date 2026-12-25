@@ -462,8 +462,8 @@ PCRM_SITE_ADDRESS=$site_address
 PCRM_CADDY_TLS=$caddy_tls
 # release to run: latest, a major version (1), an exact one (1.4.0) or main
 PCRM_VERSION=${version:-latest}
-# weekly maintenance on a quiet night, until a Super Admin changes it in
-# Settings > ProfitPad
+# weekly maintenance on a quiet night (on or off), until a Super Admin changes
+# it in Settings > ProfitPad
 PCRM_WEEKLY_MAINTENANCE=$([[ "$strict" == 1 ]] && echo off || echo on)
 # names this install's containers and volumes when a server has more than
 # one (empty: pc-api, pcrm_files). Never change it after the first start.

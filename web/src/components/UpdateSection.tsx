@@ -29,7 +29,7 @@ interface UpdateStatus {
 }
 
 // Weekly maintenance (api/src/maintenance.ts)
-interface Maintenance { supported: boolean; enabled: boolean; time_zone: string; last_run_at: string | null; next_run_at: string | null }
+interface Maintenance { supported: boolean; enabled: boolean; time_zone: string | null; last_run_at: string | null; next_run_at: string | null }
 
 const busyState = (s: UpdateStatus | null) => s?.state === 'requested' || s?.state === 'running';
 
@@ -101,9 +101,9 @@ export function UpdateSection() {
         <div className="key-row">
           <span>{status.version ? `Version ${status.version}` : 'Version unknown'}{status.update_available === false ? ' (newest)' : status.state !== 'unavailable' && !status.newest ? ' (could not check for a newer one)' : ''}</span>
           {/* only for a newer version; without an answer from GitHub the update could not run either */}
-          {status.state !== 'unavailable' && (busy || status.update_available) && (
-            <button type="button" className="btn" disabled={busy || starting} onClick={() => void update()}>
-              {busy ? 'Updating…' : `Update to ${status.newest}`}
+          {status.state !== 'unavailable' && !busy && status.update_available && (
+            <button type="button" className="btn" disabled={starting} onClick={() => void update()}>
+              Update to {status.newest}
             </button>
           )}
         </div>
@@ -122,8 +122,12 @@ export function UpdateSection() {
       )}
       {error && <div className="error">{error}</div>}
       {busy && (
-        <div className="callout" role="status">
-          <span><Spinner /> {away ? 'The CRM is restarting. This page keeps checking and says when it is back.' : `${status.step ?? 'Updating'}…`}</span>
+        <div className="update-progress" role="status">
+          <Spinner />
+          <div>
+            <strong>{away ? 'Restarting the CRM' : status.step ?? 'Updating'}</strong>
+            <span className="muted">This usually takes a minute or two. The page says when it is done.</span>
+          </div>
         </div>
       )}
       {!busy && watched && status.state === 'ok' && (
