@@ -6,6 +6,8 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+- Installed app on iPhone: your name and photo at the bottom of the menu no longer sit under the home bar
+
 ## v0.3.59 (2026-12-25)
 
 - Asking Claude to restart the CRM now installs the newest update, the same as asking it to update

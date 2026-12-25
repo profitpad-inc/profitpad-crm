@@ -712,6 +712,10 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
 .drawer-backdrop { position: fixed; inset: 0; z-index: 40; background: rgba(15, 18, 22, 0.45); animation: fade-in 0.15s ease; }
 .drawer { position: fixed; top: 0; bottom: 0; left: 0; width: min(300px, 85vw); animation: slide-in 0.2s ease; }
 .sidebar.drawer-menu { width: 100%; height: 100%; box-shadow: 0 0 40px rgba(0, 0, 0, 0.3); }
+/* installed app: your name and photo sit above the iPhone's home indicator, with the same room as .bottom-bar */
+@media (display-mode: standalone) {
+  .sidebar.drawer-menu { padding-bottom: max(calc(env(safe-area-inset-bottom) - 14px), 12px); }
+}
 @keyframes fade-in { from { opacity: 0; } }
 @keyframes slide-in { from { transform: translateX(-100%); } }
 @media (prefers-reduced-motion: reduce) {
