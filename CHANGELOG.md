@@ -6,6 +6,7 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+- For automations that run as a person, only that person and Super Admins can see the run details or replay the run
 - Weekly maintenance is on by default (off in Strict mode), also for CRMs that already exist. Super Admins can turn it off in Settings > ProfitPad
 - Weekly maintenance uses the time zone of your team; it used UTC when nobody had a time zone set, which could be in the evening
 - Settings > ProfitPad: a tidier progress line while the CRM updates

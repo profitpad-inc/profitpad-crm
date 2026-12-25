@@ -53,4 +53,7 @@ test('replay requires access to details of the original run', async (t) => {
   editor.permissions!.granted.add('integrations');
   await assert.rejects(replayRun(editor, '42', {}), missingTarget);
   assert.equal(targetLookups, 3);
+  source.acts_as = 'another-user';
+  await assert.rejects(replayRun(editor, '42', {}), { status: 403, code: 'forbidden' });
+  assert.equal(targetLookups, 3);
 });

@@ -16,19 +16,18 @@ import { auditEvent } from './audit.js';
 // lengths in Settings > Automations (an automation may only shorten them):
 // full (bodies, rows, prompts: steps.detail, runs.input/output/state), partial
 // (what keep() returned: steps.kept) and the summary (everything else). Detail
-// shows only to people whose access covers the automation's scopes, or who
-// ran it themselves.
+// for a person-run is private to that person and Super Admins. For runs as
+// the automation user, readers must cover the automation's scopes.
 
 const RUN_COLUMNS = `r.id::text as id, r.automation_id, a.key as automation_key, a.name as automation_name, r.version_id::text as version_id, r.draft, r.dry_run,
   r.trigger, r.trigger_detail, r.object_type_id, r.record_id, r.acts_as, r.started_by, r.status, r.attempt, r.chain_depth, r.parent_run_id::text as parent_run_id,
   r.error, r.scopes_used, r.records_touched, r.ai_tokens, r.ai_cost_usd::float as ai_cost_usd, r.full_purged, r.run_at, r.created_at, r.started_at, r.finished_at,
   round(extract(epoch from (r.finished_at - r.started_at)) * 1000)::int as ms`;
 
-// Whether p may see run details: access covering the scopes of the version that
-// ran, or a run they started themselves (it acted as them).
+// Person-run input can include data from outside the declared execution scopes.
 export async function canReadRunDetails(p: Principal, run: { acts_as: string; version_id: string | null }, cache = new Map<string, boolean>()): Promise<boolean> {
   if (isSuperAdmin(p)) return true;
-  if (p.userId && run.acts_as === p.userId) return true;
+  if (run.acts_as !== 'automation') return run.acts_as === p.userId;
   if (!run.version_id) return false;
   const hit = cache.get(run.version_id);
   if (hit !== undefined) return hit;
@@ -37,6 +36,12 @@ export async function canReadRunDetails(p: Principal, run: { acts_as: string; ve
   const ok = !!rows[0] && (await missingCoverage(p, storedConfig(rows[0].config).scopes.map(parseScope))).length === 0;
   cache.set(run.version_id, ok);
   return ok;
+}
+
+function hiddenReason(actsAs: string): string {
+  return actsAs === 'automation'
+    ? "Your access does not cover this automation's scopes"
+    : 'Only the person this run acted as and Super Admins can view its details';
 }
 
 export interface RunQuery {
@@ -85,7 +90,11 @@ export async function listRuns(p: Principal, q: RunQuery) {
   const out = [];
   for (const r of rows) {
     const detail = await canReadRunDetails(p, r, cache);
-    out.push(detail ? r : { ...r, record_id: null, records_touched: null, error: r.error ? 'details hidden: your access does not cover this automation\'s scopes' : null });
+    out.push(detail ? r : {
+      ...r, record_id: null, records_touched: null,
+      ...(r.acts_as !== 'automation' ? { object_type_id: null, trigger_detail: {} } : {}),
+      error: r.error ? `details hidden: ${hiddenReason(r.acts_as)}` : null
+    });
   }
   return { results: out, next_before: rows.length === limit ? rows[rows.length - 1].id : null };
 }
@@ -97,16 +106,19 @@ export async function getRun(p: Principal, runId: string) {
   const r = rows[0];
   if (!r) throw notFound(`no run ${runId}`);
   const detail = await canReadRunDetails(p, r);
+  // Step names and summaries can embed submitted data (e.g. recipients or API paths).
+  const privateSummary = !detail && r.acts_as !== 'automation';
   const { rows: steps } = await pool.query(
-    `select seq, name, kind, status, started_at, ms, summary, ${detail ? 'detail, kept,' : ''} error from auth.automation_steps where run_id = $1 order by seq`,
+    `select seq, ${privateSummary ? "kind as name, '{}'::jsonb as summary" : 'name, summary'}, kind, status, started_at, ms, ${detail ? 'detail, kept,' : ''} error from auth.automation_steps where run_id = $1 order by seq`,
     [runId]
   );
   if (!detail) {
     return {
       ...r, input: null, output: null, record_id: null, records_touched: null,
+      ...(privateSummary ? { object_type_id: null, trigger_detail: {} } : {}),
       error: r.error ? 'failed (details hidden)' : null,
       steps: steps.map((s) => ({ ...s, error: s.error ? 'failed' : null })),
-      details_hidden: 'Your access does not cover this automation\'s scopes, so only the summary shows.'
+      details_hidden: `${hiddenReason(r.acts_as)}, so only the summary shows.`
     };
   }
   return { ...r, steps };
