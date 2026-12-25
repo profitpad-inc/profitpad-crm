@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { findJoinUrl, googleEvent, graphEvent, platformOf, type Connection } from './providers.js';
-import { outsidePeople } from './meetings.js';
+import { inLanes, outsidePeople } from './meetings.js';
 import { vttToMarkdown } from './media.js';
 import { zoomMeetingId } from './zoom.js';
 
@@ -82,4 +82,23 @@ test('VTT transcripts become markdown turns', () => {
   assert.equal(vttToMarkdown(zoom), '**Sam Lee** (00:01): Hello there how are you\n\n**Pat** (01:10): Good, thanks');
   const teams = 'WEBVTT\n\n00:00:02.000 --> 00:00:03.000\n<v Pat Doe>Hi everyone</v>\n\n01:02:03.000 --> 01:02:04.000\n<v Sam>Bye</v>';
   assert.equal(vttToMarkdown(teams), '**Pat Doe** (00:02): Hi everyone\n\n**Sam** (01:02:03): Bye');
+});
+
+test('reading calendars: several at once, each once, and a slow one holds up nobody', async () => {
+  const left = Array.from({ length: 40 }, (_, i) => i);
+  const done: number[] = [];
+  let now = 0;
+  let most = 0;
+  await inLanes(8, async () => {
+    const i = left.shift();
+    if (i === undefined) return false;
+    most = Math.max(most, ++now);
+    await new Promise((r) => setTimeout(r, i === 0 ? 120 : 5));
+    now--;
+    done.push(i);
+    return true;
+  });
+  assert.equal(most, 8);
+  assert.deepEqual([...done].sort((a, b) => a - b), Array.from({ length: 40 }, (_, i) => i));
+  assert.equal(done.at(-1), 0);
 });

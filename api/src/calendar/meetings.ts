@@ -38,16 +38,24 @@ const SOURCE = 'calendar_sync';
 export const LOOKBACK_HOURS = 24;
 export const LOOKAHEAD_DAYS = 60;
 const FULL_EVERY_MS = 24 * 3600_000;
+// calendars read at the same time: most of a read is waiting for Google or
+// Microsoft, and the database pool (20, db.ts) is shared with everyone's requests
+export const CALENDARS_AT_ONCE = 5;
+
+// Runs `next` in `n` lanes until each has been told there is nothing left, so a
+// slow one holds up only its own lane.
+export async function inLanes(n: number, next: () => Promise<boolean>): Promise<void> {
+  await Promise.all(Array.from({ length: n }, async () => { while (await next()); }));
+}
 
 export interface MeetingSettings {
   log_enabled: boolean;
-  interval_min: number;
   recordings_enabled: boolean;
 }
 
 export async function loadMeetingSettings(): Promise<MeetingSettings> {
-  const { rows } = await pool.query<MeetingSettings>('select log_enabled, interval_min, recordings_enabled from auth.meeting_settings');
-  return rows[0] ?? { log_enabled: false, interval_min: 3, recordings_enabled: false };
+  const { rows } = await pool.query<MeetingSettings>('select log_enabled, recordings_enabled from auth.meeting_settings');
+  return rows[0] ?? { log_enabled: false, recordings_enabled: false };
 }
 
 // ---- service connections -------------------------------------------------------------
@@ -171,6 +179,8 @@ const mediaMailbox = (ctx: MarkContext, ev: CalendarEvent) =>
 export async function markEvent(ctx: MarkContext, ev: CalendarEvent): Promise<MarkOutcome> {
   const { conn } = ctx;
   return withTx({ actor: `user:${conn.user_id}`, source: SOURCE }, async (c) => {
+    // colleagues' calendars are read at the same time: one copy of a meeting at a time
+    await c.query("select pg_advisory_xact_lock(hashtext('calendar-event:' || $1))", [ev.key]);
     const { rows: found } = await c.query(
       `select pc_0030_id as id, logged_via[1] as via, calendar_event_key as key, meeting_platform[1] as platform
        from crm.pc_0030
@@ -307,34 +317,36 @@ async function completePast(): Promise<void> {
   );
 }
 
+// Runs every minute (startCalendarWorker) and reads every connected calendar
+// once. There is no setting for how often: auth.meeting_settings.interval_min
+// is left over from when there was, and nothing reads it.
 export async function runCalendarTick(log: { error: (o: unknown, m: string) => void }, isStopped: () => boolean = () => false): Promise<void> {
   await reconcileServiceCalendars();
   const settings = await loadMeetingSettings();
   if (settings.log_enabled) {
     // contacts added since: every calendar reads its whole window once more
-    const { rows: lb } = await pool.query<{ at: Date | null }>('select max(created_at) as at from auth.calendar_lookback');
+    const { rows: lb } = await pool.query<{ at: Date | null; started: Date }>('select max(created_at) as at, now() as started from auth.calendar_lookback');
     const lookbackAt = lb[0]?.at ?? null;
-    for (;;) {
+    await inLanes(CALENDARS_AT_ONCE, async () => {
+      if (isStopped()) return false;
       const { rows } = await pool.query<SyncRow & { full: boolean }>(
         `update auth.calendar_connections c set sync_run_at = now()
          where c.id in (
            select c2.id from auth.calendar_connections c2
            where c2.status = 'active'
-             and (c2.sync_run_at is null
-               or c2.sync_run_at <= now() - make_interval(mins => $1) + interval '10 seconds'
-               or ($2::timestamptz is not null and coalesce(c2.full_scan_at, '-infinity') < $2::timestamptz and c2.sync_run_at < now() - interval '50 seconds'))
-           order by c2.sync_run_at nulls first limit 5 for update of c2 skip locked)
+             -- not read yet in this run, so a run that takes over a minute still ends
+             and (c2.sync_run_at is null or c2.sync_run_at < $1::timestamptz)
+           order by c2.sync_run_at nulls first limit 1 for update of c2 skip locked)
          returning ${CONNECTION_COLUMNS.replace(/(^|, )(\w+)/g, '$1c.$2')}, c.synced_until, c.full_scan_at,
            (c.full_scan_at is null or c.full_scan_at < now() - make_interval(secs => $3)
              or ($2::timestamptz is not null and c.full_scan_at < $2::timestamptz)) as full`,
-        [settings.interval_min, lookbackAt, FULL_EVERY_MS / 1000]
+        [lb[0].started, lookbackAt, FULL_EVERY_MS / 1000]
       );
-      if (!rows.length || isStopped()) break;
-      for (const r of rows) {
-        const { full, ...conn } = r;
-        await syncCalendar(conn, full).catch((err) => log.error(err, `calendar sync: ${r.email} failed`));
-      }
-    }
+      if (!rows[0]) return false;
+      const { full, ...conn } = rows[0];
+      await syncCalendar(conn, full).catch((err) => log.error(err, `calendar sync: ${conn.email} failed`));
+      return true;
+    });
     // the look back is done once every working calendar read its whole window after it
     await pool.query(
       `delete from auth.calendar_lookback where created_at < now() - interval '2 days'

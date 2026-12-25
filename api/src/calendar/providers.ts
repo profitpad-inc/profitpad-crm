@@ -203,7 +203,9 @@ async function call<T>(conn: Connection, method: string, path: string, body?: un
   const res = await fetch(url, {
     method,
     headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'content-type': 'application/json' }), ...headers },
-    body: body === undefined ? undefined : JSON.stringify(body)
+    body: body === undefined ? undefined : JSON.stringify(body),
+    // one calendar that never answers must not hold up the others
+    signal: AbortSignal.timeout(30_000)
   });
   if (conn.via_service && (res.status === 401 || res.status === 403)) {
     const data = await res.json().catch(() => ({}));

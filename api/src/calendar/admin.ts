@@ -18,7 +18,6 @@ import { forgetZoomToken, loadZoom, testZoom, ZOOM_SCOPES, zoomComplete } from '
 // mailbox service accounts, marking meetings with contacts, recordings and
 // transcripts, and the Zoom app. See meetings.ts, media.ts and zoom.ts.
 
-const INTERVALS = [1, 2, 3, 5, 15, 30, 60];
 const GUIDISH_RE = /^[A-Za-z0-9_-]{6,100}$/;
 
 function requireAdmin(p: Principal): void {
@@ -28,7 +27,7 @@ function requireAdmin(p: Principal): void {
 async function settingsOut() {
   const providers = await loadProviders();
   const { rows: s } = await pool.query(
-    `select log_enabled, interval_min, recordings_enabled, zoom_enabled, zoom_account_id, zoom_client_id,
+    `select log_enabled, recordings_enabled, zoom_enabled, zoom_account_id, zoom_client_id,
        zoom_client_secret is not null as has_zoom_secret, zoom_secret_hint, zoom_status, zoom_last_error, zoom_last_checked_at
      from auth.meeting_settings`
   );
@@ -111,7 +110,7 @@ export async function meetingAdminRoutes(app: FastifyInstance) {
     return settingsOut();
   });
 
-  // log_enabled, interval_min (1, 2, 3, 5, 15, 30 or 60), recordings_enabled.
+  // log_enabled, recordings_enabled.
   app.put<{ Body: Record<string, unknown> }>('/v1/meetings/settings/meetings', async (req) => {
     const p = req.principal!;
     requireAdmin(p);
@@ -128,10 +127,6 @@ export async function meetingAdminRoutes(app: FastifyInstance) {
       if (b[f] === undefined) continue;
       if (typeof b[f] !== 'boolean') throw badRequest(`${f} must be true or false`, { property: f });
       set(f, b[f]);
-    }
-    if (b.interval_min !== undefined) {
-      if (!INTERVALS.includes(b.interval_min as number)) throw badRequest(`interval_min is one of ${INTERVALS.join(', ')}`, { property: 'interval_min' });
-      set('interval_min', b.interval_min);
     }
     if (sets.length) {
       params.push(p.actor);

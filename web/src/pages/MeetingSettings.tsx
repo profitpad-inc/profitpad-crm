@@ -2,7 +2,6 @@ import { useEffect, useState } from 'react';
 import { api } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { CopyField, EmptyState, GoogleApisLink, GoogleDelegationLink, SavedSecret, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
-import { Select } from '../components/Select';
 import { confirmDialog } from '../components/confirm';
 import { ServerNotes } from '../components/ServerNotes';
 import { SANDBOX_LOCKED, useSandbox } from '../lib/sandbox';
@@ -26,7 +25,6 @@ interface ProviderState {
 
 interface Meetings {
   log_enabled: boolean;
-  interval_min: number;
   recordings_enabled: boolean;
   zoom_enabled: boolean;
   zoom_account_id: string | null;
@@ -60,15 +58,6 @@ interface State {
 }
 
 const LABEL: Record<Provider, string> = { google: 'Google Workspace', microsoft: 'Microsoft 365' };
-const INTERVAL_OPTIONS = [
-  { value: '1', label: '1 min' },
-  { value: '2', label: '2 min' },
-  { value: '3', label: '3 min' },
-  { value: '5', label: '5 min' },
-  { value: '15', label: '15 min' },
-  { value: '30', label: '30 min' },
-  { value: '60', label: '1 hr' }
-];
 const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '');
 
 export function MeetingSettings() {
@@ -150,11 +139,8 @@ export function MeetingSettings() {
         title="Mark meetings with contacts"
         description="Reads each connected calendar and marks timed events with a contact invited (or organizing) as meetings, on those contacts and their companies. Events from 24 hours ago onward are read; when a contact is added, calendars are read again so their meetings from the last 24 hours show up. Meetings among colleagues only are never marked, nor events the calendar's owner declined."
       >
-        <SettingRow label="Marking" hint="Works on every connected calendar, whether the organization or the user connected it.">
+        <SettingRow label="Marking" hint="Works on every connected calendar, whether the organization or the user connected it. Calendars are checked every minute.">
           <label><input type="checkbox" role="switch" checked={m.log_enabled} disabled={busy} onChange={(e) => put('meetings', { log_enabled: e.target.checked }, e.target.checked ? 'Meetings will be marked.' : 'Marking turned off.')} /> {m.log_enabled ? 'On' : 'Off'}</label>
-        </SettingRow>
-        <SettingRow label="Check calendars every" htmlFor="meetings-interval">
-          <Select id="meetings-interval" value={String(m.interval_min)} disabled={busy} options={INTERVAL_OPTIONS} onChange={(v) => put('meetings', { interval_min: Number(v) }, 'Saved.')} />
         </SettingRow>
       </SettingsSection>
 
