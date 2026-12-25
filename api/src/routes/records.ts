@@ -3,7 +3,7 @@ import { pool, withTx } from '../db.js';
 import { badRequest, notFound } from '../errors.js';
 import { propertyAccess, requireObjectPermission, requireScope, type Principal } from '../auth.js';
 import {
-  assertAccessible, assertUserAssociable, batchReadRecords, BULK_MAX, canEditRecord, createRecord, drainCalcQueue, findIdByUnique, getRecord, objectForWrite, upsertProperties,
+  assertAccessible, assertAssociationTargetReadable, assertUserAssociable, batchReadRecords, BULK_MAX, canEditRecord, createRecord, createRecordWithUserAssociations, drainCalcQueue, findIdByUnique, getRecord, objectForWrite, upsertProperties,
   parseAssociationQuery, searchRecords, updateRecord, type AssociationSpec, type MultiMode
 } from '../records.js';
 import type { SearchRequest } from '../search.js';
@@ -115,8 +115,7 @@ export async function recordRoutes(app: FastifyInstance) {
       const obj = await objectForWrite(req.params.object);
       // a comment is always on a record: made through that record's comments route
       if (obj.object_type_id === 'pc_0034') throw badRequest('add comments with POST /v1/objects/<object>/<record id>/comments');
-      for (const a of req.body?.associations ?? []) await assertUserAssociable(obj, a.object);
-      const id = await withTx({ principal: p }, (c) => createRecord(c, obj, p, req.body?.properties ?? {}, req.body?.associations ?? []));
+      const id = await createRecordWithUserAssociations(obj, p, req.body?.properties ?? {}, req.body?.associations ?? []);
       await drainCalcQueue();
       reply.code(201);
       return getRecord(pool, obj, p, id);
@@ -224,12 +223,12 @@ export async function recordRoutes(app: FastifyInstance) {
       const byType = new Map<string, { to: Awaited<ReturnType<typeof objectForWrite>>; ids: Set<string> }>();
       for (const a of keep) {
         const to = await objectForWrite(a.object);
-        await assertUserAssociable(obj, to.api_name);
+        assertUserAssociable(obj, to);
         const g = byType.get(to.object_type_id) ?? { to, ids: new Set<string>() };
         g.ids.add(a.id);
         byType.set(to.object_type_id, g);
       }
-      for (const { to, ids } of byType.values()) await assertAccessible(pool, to, p, [...ids]);
+      for (const { to, ids } of byType.values()) await assertAssociationTargetReadable(pool, to, p, [...ids]);
       // only associations the source really has, with every label it has them under
       const { rows } = await pool.query<{ object_type_id: string; record_id: string; label_id: string }>(
         `select other_object_type_id as object_type_id, other_record_id as record_id, label_id
@@ -472,11 +471,11 @@ export async function recordRoutes(app: FastifyInstance) {
       requireScope(p, 'write');
       const obj = await objectForWrite(req.params.object);
       const to = await objectForWrite(req.params.toObject);
-      await assertUserAssociable(obj, to.api_name);
+      assertUserAssociable(obj, to);
       requireObjectPermission(p, obj, 'edit');
       await assertAccessible(pool, obj, p, [req.params.id], 'edit');
-      await assertAccessible(pool, to, p, [req.params.toId]);
       const id = await withTx({ principal: p }, async (c) => {
+        await assertAssociationTargetReadable(c, to, p, [req.params.toId]);
         const { rows } = await c.query('select meta.associate($1, $2, $3, $4, $5) as id', [
           obj.object_type_id, req.params.id, to.object_type_id, req.params.toId, req.body?.label_id ?? null
         ]);
@@ -494,7 +493,7 @@ export async function recordRoutes(app: FastifyInstance) {
       requireScope(p, 'write');
       const obj = await objectForWrite(req.params.object);
       const to = await objectForWrite(req.params.toObject);
-      await assertUserAssociable(obj, to.api_name);
+      assertUserAssociable(obj, to);
       requireObjectPermission(p, obj, 'edit');
       await assertAccessible(pool, obj, p, [req.params.id], 'edit');
       const removed = await withTx({ principal: p }, async (c) => {

@@ -9,7 +9,7 @@ import { agreedToTexts, recordSmsConsent } from './sms/consent.js';
 import { cleanAnswers, publicDefinition, readDefinition, summarize, type FormDefinition } from './forms.js';
 import { loadTemplate, renderPdf, renderTemplate, type TemplateRow } from './templates.js';
 import { saveFileBytes } from './files.js';
-import { assertAccessible, canEditRecord, createRecord, updateRecord } from './records.js';
+import { assertAccessible, assertAssociationTargetReadable, canEditRecord, createRecord, updateRecord } from './records.js';
 import { queueSigningNotice } from './notifications/emails.js';
 import { primaryValue } from './multi-values.js';
 import { readSignature, readSignedFields, readSigningFields, type SigningField } from './routes/public.js';
@@ -1115,7 +1115,7 @@ export async function sendRequest(p: Principal, b: SendInput): Promise<{ id: str
   const obj = await requestsObj();
   requireObjectPermission(p, obj, 'create');
   const linked: Record<SaveTo, string[]> = { contacts: idList(b.contacts, 'contacts'), companies: idList(b.companies, 'companies'), deals: idList(b.deals, 'deals') };
-  for (const k of SAVE_TO) if (linked[k].length) await assertAccessible(pool, await getObject(k), p, linked[k]);
+  for (const k of SAVE_TO) if (linked[k].length) await assertAssociationTargetReadable(pool, await getObject(k), p, linked[k]);
 
   // signers
   const given = (b.signers && typeof b.signers === 'object' && !Array.isArray(b.signers) ? b.signers : {}) as Record<string, { contact_id?: unknown; user_id?: unknown }>;
@@ -1126,7 +1126,7 @@ export async function sendRequest(p: Principal, b: SendInput): Promise<{ id: str
     if (role.kind === 'external') {
       const cid = typeof g.contact_id === 'string' && ID_RE.test(g.contact_id) ? g.contact_id : null;
       if (!cid) throw badRequest(`Pick a contact to sign as ${role.label}.`);
-      await assertAccessible(pool, contacts, p, [cid]);
+      await assertAssociationTargetReadable(pool, contacts, p, [cid]);
       const { rows } = await pool.query(`select name, email -> 0 ->> 'value' as email from crm.pc_0010 where pc_0010_id = $1`, [cid]);
       if (!rows[0]?.email) throw badRequest(`${rows[0]?.name ?? 'That contact'} has no email address. Add one before sending.`);
       signers.push({ role, contact_id: cid, user_id: null, name: rows[0].name, email: rows[0].email });

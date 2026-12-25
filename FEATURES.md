@@ -10,7 +10,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Typed properties (text, numbers, dates, dropdowns, phone, address, files, multi-value and more), each a real database column
 - Shared option lists that several dropdowns can use
 - Calculated properties, recalculated live and in a nightly full run at a time the admin picks
-- Associations between any records, with association labels
+- Associations between records, with association labels. When adding a link, you need access to read the target record.
 - Line items on quotes, invoices and deals
 - Multi-currency: any currency as the base, exchange rates kept up to date
 - Phone numbers checked and formatted with Google's libphonenumber

@@ -1,5 +1,5 @@
 import type pg from 'pg';
-import { channelOf, pool, quoteIdent, type Db } from './db.js';
+import { channelOf, pool, quoteIdent, withTx, type Db } from './db.js';
 import { badRequest, forbidden, notFound } from './errors.js';
 import { isSignerBearerKey, propertyAccess, recordFilter, requireObjectPermission, type AccessMode, type Principal } from './auth.js';
 import { activeProperties, getObject, getProperty, getRegistry, isSingleValue, type ObjectDef, type PropertyDef } from './registry.js';
@@ -485,12 +485,45 @@ export function onCreate(objectApiName: string, extra: CreateExtra): void {
   createExtras.set(objectApiName, extra);
 }
 
+type RecordAssociation = { object: string; id: string; label_id?: string };
+
+// Generic API creates accept caller-selected targets. Other workflows (such as
+// comments and form submissions) supply associations under their own rules.
+export async function createRecordWithUserAssociations(
+  obj: ObjectDef,
+  principal: Principal,
+  properties: Record<string, unknown>,
+  associations: RecordAssociation[] = [],
+  source?: string
+): Promise<string> {
+  requireObjectPermission(principal, obj, 'create');
+  if (!Array.isArray(associations) || associations.some((a) => !a || typeof a.object !== 'string' || typeof a.id !== 'string')) {
+    throw badRequest('associations must be a list of {object, id}');
+  }
+  const targets = new Map<ObjectDef, string[]>();
+  if (associations.length) {
+    const reg = await getRegistry();
+    for (const a of associations) {
+      const to = reg.byKey.get(a.object);
+      if (!to) throw notFound(`The object "${a.object}" was not found. Check the name in the address.`);
+      assertUserAssociable(obj, to);
+      const ids = targets.get(to) ?? [];
+      ids.push(a.id);
+      targets.set(to, ids);
+    }
+  }
+  return withTx({ principal, source }, async (client) => {
+    for (const [to, ids] of targets) await assertAssociationTargetReadable(client, to, principal, ids);
+    return createRecord(client, obj, principal, properties, associations);
+  });
+}
+
 export async function createRecord(
   client: pg.PoolClient,
   obj: ObjectDef,
   principal: Principal,
   properties: Record<string, unknown>,
-  associations: { object: string; id: string; label_id?: string }[] = []
+  associations: RecordAssociation[] = []
 ): Promise<string> {
   requireObjectPermission(principal, obj, 'create');
   // a comment goes on exactly one record (migration 0085 checks it at commit)
@@ -622,6 +655,11 @@ export async function assertAccessible(db: Db, obj: ObjectDef, principal: Princi
   if (rows[0].n !== new Set(ids).size) throw notFound(`One or more of these ${obj.label_plural.toLowerCase()} were not found. They may have been deleted, or you may not have access to them.`);
 }
 
+export async function assertAssociationTargetReadable(db: Db, obj: ObjectDef, principal: Principal, ids: string[]): Promise<void> {
+  requireObjectPermission(principal, obj, 'read');
+  await assertAccessible(db, obj, principal, ids);
+}
+
 // Whether the caller may edit this record: write scope, the role's edit
 // permission and record-level access in edit mode (a record seen only
 // through a read-only sharing rule is not editable).
@@ -700,8 +738,7 @@ export async function drainCalcQueue(maxRounds = 1, maxPriority: 1 | 2 = 1): Pro
 
 // Callers may not add or remove associations the system manages (a form and its
 // submissions). Pairs that cannot be associated at all are refused by the database.
-export async function assertUserAssociable(from: ObjectDef, toKey: string): Promise<void> {
-  const to = await getObject(toKey);
+export function assertUserAssociable(from: ObjectDef, to: ObjectDef): void {
   if (from.system_associations.includes(to.api_name)) {
     throw badRequest(`associations between ${from.api_name} and ${to.api_name} are made by the system and cannot be changed`);
   }
