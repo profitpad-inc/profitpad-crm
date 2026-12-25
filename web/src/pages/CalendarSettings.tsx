@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { CalendarDays } from 'lucide-react';
-import { API_BASE, api } from '../lib/api';
+import { API_BASE, api, can } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { EmptyState, SettingsPage, StatusPill, TableSkeleton } from '../components/settings';
 import { Select } from '../components/Select';
@@ -46,6 +46,10 @@ interface Config {
   google: boolean;
   microsoft: boolean;
   google_domains: string[];
+  // calendars for everyone (Settings > Meetings) is on
+  organization: boolean;
+  // someone has connected their own calendar on this CRM, so it can be done here
+  own_works: boolean;
 }
 
 const PROVIDER = { google: 'Google Calendar', microsoft: 'Microsoft Outlook' };
@@ -60,7 +64,7 @@ export const CALENDAR_ERRORS: Record<string, string> = {
 };
 
 export function CalendarSettings() {
-  const { toast } = useApp();
+  const { me, toast } = useApp();
   const [params] = useSearchParams();
   const navigate = useNavigate();
   const [config, setConfig] = useState<Config | null>(null);
@@ -114,10 +118,16 @@ export function CalendarSettings() {
 
   const providers = config && (
     <>
-      <button className="btn" onClick={() => connect('google')} disabled={!config.google || locked} title={lockedTitle}>Connect Google Calendar</button>
-      <button className="btn" onClick={() => connect('microsoft')} disabled={!config.microsoft || locked} title={lockedTitle}>Connect Microsoft Outlook</button>
+      {config.google && <button className="btn" onClick={() => connect('google')} disabled={locked} title={lockedTitle}>Connect Google Calendar</button>}
+      {config.microsoft && <button className="btn" onClick={() => connect('microsoft')} disabled={locked} title={lockedTitle}>Connect Microsoft Outlook</button>}
     </>
   );
+  const hasProvider = !!config && (config.google || config.microsoft);
+  // Connecting your own needs calendar access on the sign-in app, which most
+  // CRMs don't have: until someone has done it, point to calendars for everyone.
+  const offerOwn = hasProvider && (config.own_works || locked);
+  const isMeetingAdmin = can(me, 'integrations');
+  const meetingsButton = isMeetingAdmin && !locked && <Link className={`btn${offerOwn ? '' : ' primary'}`} to="/settings/meetings">Open Settings &gt; Meetings</Link>;
 
   return (
     <SettingsPage
@@ -127,17 +137,32 @@ export function CalendarSettings() {
         When your organization marks meetings with contacts, events on your main calendar with a contact invited show up on that contact.
         {config && config.google_domains.length > 0 && ` Google accounts must be ${config.google_domains.join(' or ')} accounts.`}
       </>}
-      actions={list && list.length > 0 ? providers : undefined}
+      actions={list && list.length > 0 && offerOwn ? providers : undefined}
     >
       {notice && <div className="error">{notice}</div>}
       {error && <div className="error">{error}</div>}
-      {config && !config.google && !config.microsoft && <div className="callout">Calendar connections are not set up on the server yet.</div>}
-
-      {!list && !error && <TableSkeleton rows={2} />}
+            {!list && !error && <TableSkeleton rows={2} />}
       {list && list.length === 0 && (
-        <EmptyState icon={<CalendarDays size={18} />} title="No calendars connected" action={config && (config.google || config.microsoft) && <div className="cal-provider-row">{providers}</div>}>
-          Connect a calendar so booking pages can see when you are busy and add meetings for you.
+        <EmptyState
+          icon={<CalendarDays size={18} />}
+          title="No calendars connected"
+          action={(offerOwn || meetingsButton) && <div className="cal-provider-row">{offerOwn && providers}{(!offerOwn || config?.organization) && meetingsButton}</div>}
+        >
+          {config?.organization
+            ? <>Your organization connects calendars automatically, usually within a minute. If yours doesn't show up, {isMeetingAdmin ? 'check Connected calendars in Settings > Meetings.' : 'ask an admin to check Settings > Meetings.'}</>
+            : offerOwn ? 'Connect a calendar so booking pages can see when you are busy and add meetings for you.'
+            : isMeetingAdmin ? 'Connect everyone\u2019s calendar at once, yours included, under Calendars for everyone in Settings > Meetings.'
+            : 'Calendars are not set up yet. Ask an admin to turn on Calendars for everyone in Settings > Meetings.'}
         </EmptyState>
+      )}
+      {/* no Google Workspace or Microsoft 365: an admin connects the first one, then everyone gets the buttons */}
+      {list && list.length === 0 && config && !config.organization && !offerOwn && hasProvider && isMeetingAdmin && (
+        <p className="muted small">
+          No Google Workspace or Microsoft 365? Each person can connect their own instead, once the sign-in app allows calendar access:{' '}
+          {config.google && <button type="button" className="link-btn" onClick={() => connect('google')}>Connect Google Calendar</button>}
+          {config.google && config.microsoft && ' or '}
+          {config.microsoft && <button type="button" className="link-btn" onClick={() => connect('microsoft')}>Connect Microsoft Outlook</button>}
+        </p>
       )}
       <div className="thing-list">
         {list?.map((c) => (

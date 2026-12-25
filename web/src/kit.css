@@ -80,6 +80,11 @@
 .save-bar-actions { display: flex; gap: 8px; margin-left: auto; }
 .callout.warn { background: color-mix(in srgb, var(--warn) 8%, var(--page-background)); border: 1px solid color-mix(in srgb, var(--warn) 30%, var(--border)); color: color-mix(in srgb, var(--warn) 70%, var(--text)); }
 .empty-state.compact p { max-width: none; flex: 1; }
+/* phones: a wide button drops under the text, a small one stays beside it */
+@media (max-width: 767px) {
+  .empty-state.compact { flex-wrap: wrap; }
+  .empty-state.compact p { flex: 1 1 180px; }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .edit-panel { animation: none; }

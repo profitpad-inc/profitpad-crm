@@ -10,7 +10,6 @@ import { loadSettings as loadAddressSettings } from './address.js';
 import { scanSettings } from './card-scan.js';
 import { loadSender } from './notifications/emails.js';
 import { loadProviders, providerReady } from './mailbox/providers.js';
-import { providerConfigured } from './calendar/providers.js';
 import { loadZoom, zoomReady } from './calendar/zoom.js';
 import { currentConnection, stripeConfigured } from './payments/stripe.js';
 import { listArticles, missingTopics } from './knowledge.js';
@@ -144,6 +143,25 @@ export async function setupStatus(p: Principal, req: FastifyRequest | undefined)
     settings_url: page('notification-emails')
   });
 
+  // ---- calendars and meetings
+  const calService = [...mailboxes.values()].filter((r) => providerReady(r) && r.calendar_enabled).map((r) => r.provider);
+  const { rows: [cal] } = await pool.query<{ connected: number; working: number }>(
+    `select count(*)::int as connected, (count(*) filter (where status = 'active' and sync_error is null))::int as working
+     from auth.calendar_connections where status <> 'disconnected'`);
+  items.push({
+    key: 'calendars',
+    title: 'Calendars and the meeting booker',
+    need: 'recommended',
+    state: cal.working ? 'done' : cal.connected ? 'problem' : calService.length ? 'to_do' : 'not_set_up',
+    detail: `${cal.connected} calendar${cal.connected === 1 ? '' : 's'} connected${cal.working < cal.connected ? `, ${cal.connected - cal.working} not working` : ''}. `
+      + `Connecting everyone's calendar automatically is ${calService.length ? `on (${calService.join(', ')})` : 'off'}. Zoom ${zoomReady(zoom) ? 'is on' : 'is not set up'}.`,
+    next_step: cal.working ? null
+      : cal.connected ? 'See what each calendar says under Connected calendars in Settings > Meetings. "Needs permission" means the calendar scopes are missing in Google Admin or Microsoft Entra.'
+      : calService.length ? 'Calendars connect within a minute for users whose address is in the domains in Settings > Mailboxes.'
+      : 'Connect everyone at once: with Google Workspace or Microsoft 365 set up in Settings > Mailboxes, add the calendar scopes shown in Settings > Meetings and turn on Calendars for everyone. Without either, each user connects their own in Settings > Calendars (docs/self-hosting.md, Optional features).',
+    settings_url: page('meetings')
+  });
+
   // ---- Postmark
   let hooks: Awaited<ReturnType<typeof settingsOutWithLinks>>['webhooks'] = null;
   let lastHook: string | null = null;
@@ -256,20 +274,6 @@ export async function setupStatus(p: Principal, req: FastifyRequest | undefined)
     detail: ready.length ? `Connected: ${ready.join(', ')}.` : 'No Google Workspace or Microsoft 365 mailbox connection.',
     next_step: ready.length ? null : 'Settings > Mailboxes walks through the Google Workspace service account or the Microsoft 365 app.',
     settings_url: page('mailboxes')
-  });
-
-  // ---- calendars and meetings
-  const calGoogle = providerConfigured('google');
-  const calMicrosoft = providerConfigured('microsoft');
-  items.push({
-    key: 'calendars',
-    title: 'Calendars and the meeting booker',
-    need: 'optional',
-    state: calGoogle || calMicrosoft ? 'done' : 'not_set_up',
-    detail: `Google calendars ${calGoogle ? 'can' : 'cannot'} connect, Microsoft calendars ${calMicrosoft ? 'can' : 'cannot'}. Zoom ${zoomReady(zoom) ? 'is on' : 'is not set up'}.`
-      + (calGoogle ? ` Google calendar redirect URI: ${api}/v1/calendar/google/callback.` : ''),
-    next_step: calGoogle || calMicrosoft ? 'Each user connects their own calendar in Settings > Calendars.' : 'Add the calendar scopes and redirect URI to the sign-in app (docs/self-hosting.md, Optional features).',
-    settings_url: page('meetings')
   });
 
   // ---- payments

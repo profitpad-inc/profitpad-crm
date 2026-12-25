@@ -6,6 +6,11 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+- Settings > Calendars points admins to Settings > Meetings when calendars are not set up yet, and tells everyone else to ask an admin, instead of showing buttons that would fail
+- The guided setup with AI connects everyone's calendar as one of its normal steps, right after notification emails. Postmark moved to the optional extras
+- The setup checklist says calendars are done only when a calendar is connected and working
+- Settings on phones: section buttons sit under the text instead of squeezing it into a narrow column, and an empty Shared mailboxes list shows one Add button instead of two
+
 ## v0.3.54 (2026-12-25)
 
 - The guided setup with AI recommends Debian for the server, and turns on automatic security updates

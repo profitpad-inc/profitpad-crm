@@ -128,6 +128,8 @@ export function MailboxSettings() {
     return <SettingsPage title="Mailboxes" description={description}>{error ? <div className="error">{error}</div> : <TableSkeleton rows={3} />}</SettingsPage>;
   }
   const ready = state.providers.some((p) => p.ready);
+  // the empty list has its own Add button, so the section shows one only when that is missing
+  const emptyHasAdd = ready && state.shared_mailboxes.length === 0;
   // open on the provider already in use, Google when neither is
   const activeTab: Provider = tab ?? state.providers.find((p) => p.enabled)?.provider ?? state.providers[0]?.provider ?? 'google';
 
@@ -174,14 +176,14 @@ export function MailboxSettings() {
       <SettingsSection
         title="Shared mailboxes"
         description="Mailboxes several people send from, such as sales@ or support@. Everyone can always send from the address they sign in with; add a shared mailbox here and choose who else may send from it."
-        actions={<button className="btn" disabled={!ready || locked} title={locked ? SANDBOX_LOCKED : undefined} onClick={() => setEditing('new')}><Plus size={16} /> Add shared mailbox</button>}
+        actions={emptyHasAdd ? undefined : <button className="btn" disabled={!ready || locked} title={locked ? SANDBOX_LOCKED : undefined} onClick={() => setEditing('new')}><Plus size={16} /> Add shared mailbox</button>}
       >
         {error && <div className="error">{error}</div>}
         {state.shared_mailboxes.length === 0 ? (
           <EmptyState
             compact
             title="No shared mailboxes"
-            action={ready ? <button className="btn" disabled={locked} onClick={() => setEditing('new')}>Add shared mailbox</button> : undefined}
+            action={emptyHasAdd ? <button className="btn" disabled={locked} title={locked ? SANDBOX_LOCKED : undefined} onClick={() => setEditing('new')}><Plus size={16} /> Add shared mailbox</button> : undefined}
           >
             {ready ? 'Mailboxes such as sales@ that several people send from will appear here. Until then users send from their own address only.' : 'Set up Google or Microsoft above first.'}
           </EmptyState>

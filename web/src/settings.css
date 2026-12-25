@@ -42,6 +42,7 @@
 .settings-section-head h2 { font-size: 16px; }
 .settings-section-desc { margin: 4px 0 0; color: var(--muted-text); font-size: 13px; line-height: 1.5; max-width: 68ch; }
 .settings-page p { margin: 0; }
+.settings-page .settings-section-desc { margin-top: 4px; }
 .settings-page code { font-size: 12.5px; background: var(--surface); border-radius: var(--radius-sm); padding: 1px 5px; }
 
 /* label / control rows */
@@ -402,6 +403,8 @@
   .settings-head { flex-direction: column; gap: 14px; }
   .settings-head-actions { justify-content: flex-start; flex: initial; max-width: 100%; }
   .settings-head h1 { font-size: 22px; }
+  /* a section with a description: its button goes under the text instead of squeezing it */
+  .settings-section-head:has(.settings-section-desc) { flex-direction: column; align-items: flex-start; gap: 12px; }
   .swatch-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .settings .facts { grid-template-columns: 110px minmax(0, 1fr); }
   .save-bar { margin: 8px -16px 0; }

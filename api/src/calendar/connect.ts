@@ -11,6 +11,7 @@ import {
   CalendarAuthError, CalendarPermissionError, CONNECTION_COLUMNS, forgetAccessToken, listCalendars, PROVIDERS, providerConfigured, REQUIRED_SCOPES, revoke,
   type CalendarInfo, type CalendarProvider, type Connection
 } from './providers.js';
+import { loadProviders, providerReady } from '../mailbox/providers.js';
 
 // Calendar connections for the meeting booker (Settings -> Calendars). Separate
 // from sign-in: its own consent with offline access, so the API can check
@@ -91,11 +92,19 @@ async function ensureWriter(userId: string): Promise<void> {
 }
 
 export async function calendarRoutes(app: FastifyInstance) {
-  app.get('/v1/calendar/config', async () => ({
-    google: providerConfigured('google') && secretBoxReady(),
-    microsoft: providerConfigured('microsoft') && secretBoxReady(),
-    google_domains: googleDomains
-  }));
+  // organization: calendars for everyone (Settings > Meetings) is on. own_works:
+  // someone has connected their own calendar here, so the sign-in app has the
+  // calendar scopes; the CRM has no other way to know that it does.
+  app.get('/v1/calendar/config', async () => {
+    const { rows } = await pool.query<{ own_works: boolean }>('select exists (select 1 from auth.calendar_connections where not via_service) as own_works');
+    return {
+      google: providerConfigured('google') && secretBoxReady(),
+      microsoft: providerConfigured('microsoft') && secretBoxReady(),
+      google_domains: googleDomains,
+      organization: [...(await loadProviders()).values()].some((r) => providerReady(r) && r.calendar_enabled),
+      own_works: rows[0].own_works
+    };
+  });
 
   // ?for=<user id>: a Super Admin connecting a calendar for someone else, who
   // signs in on the provider's page with that person's account; back to Settings → Users

@@ -109,3 +109,5 @@
 .bk-reminder { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 12px; border-radius: 999px; border: 1px solid var(--border); font-size: 13px; }
 .bk-reminder-x { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; border: 0; border-radius: 50%; background: none; color: var(--muted-text); cursor: pointer; }
 .bk-reminder-x:hover { background: var(--surface); color: var(--danger); }
+/* Settings > Calendars, nothing connected yet */
+.empty-state-action .cal-provider-row { justify-content: center; }

@@ -33,7 +33,7 @@ You are guiding someone through installing their own ProfitPad CRM: an open-sour
 7. Add the team
 8. Nightly backups
 9. Notification emails (through Google)
-10. Email through Postmark (optional)
+10. Calendars
 11. Address autocomplete
 12. Teach the CRM about the business
 13. Optional extras
@@ -85,7 +85,7 @@ Carry on with phase 4 while DNS spreads. Do not start phase 5 until the address 
 
 People sign in to the CRM with Google; there are no passwords. The sign-in app lives in Google Cloud, separate from the server at hosting.com.
 
-1. **A project.** Go to `https://console.cloud.google.com`, sign in with the company Google account, and create a project named after the CRM (for example "ProfitPad CRM"). Phases 8, 9 and 11 use the same project.
+1. **A project.** Go to `https://console.cloud.google.com`, sign in with the company Google account, and create a project named after the CRM (for example "ProfitPad CRM"). Phases 8 to 11 use the same project.
 2. **Consent screen.** APIs & Services > OAuth consent screen (newer consoles call it Google Auth Platform, with Branding, Audience and Clients pages).
    - App name: the company name plus "CRM". Support email: theirs.
    - **Audience:** **Internal** if everyone who signs in has an account on their Google Workspace (only their organisation can sign in). Internal is only offered when the project belongs to a Workspace organisation; otherwise choose **External**.
@@ -263,12 +263,12 @@ hosting.com does not back up unmanaged servers, so this is the only copy. This g
 Invites, @mentions and task assignments are emailed to the team. Send them **through Google Workspace by default**: no Postmark account and no DNS records are needed. Do not offer Postmark for this unless Google cannot be used:
 
 - **Microsoft 365** instead of Google Workspace: use the Microsoft 365 tab of Settings > Mailboxes, which lists its own steps, then continue from step 5.
-- **Neither** (personal `@gmail.com` accounts cannot do this): do phase 10 first, then choose Postmark under "Send through" in step 5.
+- **Neither** (personal `@gmail.com` accounts cannot do this): set up Postmark first (its section is in phase 13), then choose Postmark under "Send through" in step 5.
 
 Steps 1 to 3 need a Google Workspace **super admin**. Tell them what they are allowing before they start: this access lets the CRM's service account send email as anyone in their Workspace, so its key must be kept as safe as a password.
 
 1. **Turn on the Gmail API.** In the phase 4 Google Cloud project: APIs & Services > Library > **Gmail API** > Enable.
-2. **Make a service account.** IAM & Admin > Service Accounts > Create service account, named `crm-mail`, with no project roles. Keep it separate from the phase 8 backup one. Then Keys > Add key > Create new key > JSON. A file downloads. It is a secret: it never goes in this chat. If Google says key creation is disabled, the organisation has a policy against it: use Postmark (phase 10) rather than loosening the policy.
+2. **Make a service account.** IAM & Admin > Service Accounts > Create service account, named `crm-mail`, with no project roles. Keep it separate from the phase 8 backup one. Then Keys > Add key > Create new key > JSON. A file downloads. It is a secret: it never goes in this chat. If Google says key creation is disabled, the organisation has a policy against it: use Postmark (in phase 13) rather than loosening the policy.
 3. **Connect it.** In the CRM, Settings > Mailboxes > Google Workspace:
    - Paste the whole contents of the JSON file under **Service account key** and save. The page then shows a **Client ID for Google Admin** and the **Scopes for Google Admin**, each with a copy button.
    - In Google Admin (`https://admin.google.com`): Security > API controls > Domain-wide delegation > Add new. Paste that client ID and those scopes, and authorise.
@@ -279,21 +279,24 @@ Steps 1 to 3 need a Google Workspace **super admin**. Tell them what they are al
 
 Strict mode: the provider these emails go through must have a confirmed agreement in Settings > Security first.
 
-### Phase 10: Email through Postmark (optional)
+### Phase 10: Calendars
 
-Only needed for email campaigns and one-to-one email to contacts from a company address. Notification emails do not need it once phase 9 is done. Ask whether they want it now; skipping it holds nothing else up. This is the longest phase: there is DNS to add and Postmark reviews new accounts. Settings page: Settings > Postmark Email (`settings_url` of the `email` item).
+Connects the whole team's calendars at once, through the service account from phase 9, so nobody has to connect their own. The CRM can then offer free times on booking pages, put booked meetings on calendars, and mark meetings with contacts on their records. Settings page: Settings > Meetings (`settings_url` of the `calendars` item).
 
-1. **Account.** Sign up at `https://postmarkapp.com` with a company email address. Pricing is on their site. If Postmark shows the account as waiting for approval, follow its steps to request approval; until then it may only send to addresses on their own domain.
-2. **Sending domain.** In Postmark, Sender Signatures > add their domain (the one email comes from, e.g. `theircompany.com`). Postmark shows DNS records: a **DKIM** TXT record and a **Return-Path** CNAME. Add both at their DNS provider exactly as shown, then click Verify in Postmark (DNS can take a while).
-3. **Server and streams.** Postmark > Servers: create a server named after the CRM. It comes with a transactional stream (ID usually `outbound`). Add a **Broadcast** message stream for campaigns, and note its ID (often `broadcast`).
-4. **The token.** In the server's API Tokens tab, copy the **Server API token**. They paste it in Settings > Postmark Email > Server API token, not here.
-5. **The rest of that page:** the stream IDs (if not `broadcast` and `outbound`), the one-to-one sender (name and address, on the verified domain), optionally a marketing sender, and the company's **mailing address** (anti-spam laws require it in every marketing email). Then turn on **Send email** and save.
-6. **Webhooks.** The Webhooks section of that page has an **events webhook address** with a copy button. In Postmark, for **both** the broadcast and the transactional stream, Webhooks > Add webhook, paste that address, and tick every trigger the CRM page lists (Delivery, Bounce, Spam complaint, Open, Click, Subscription change). The CRM page links straight to each stream's Webhooks tab, and shows a check next to each once it sees them.
-7. **Check.** `get_setup_status` (email should be done, with webhooks that reach the CRM), then `send_setup_test_email`, and ask whether it arrived (and not in spam).
-8. **Unsubscribes.** By default Postmark adds its own unsubscribe link to campaigns, so recipients see two. Only Postmark support can turn theirs off. Help them send the request in [Postmark and unsubscribes](docs/self-hosting.md#postmark-and-unsubscribes) (it has a sample message to fill in). Campaigns work in the meantime.
-9. **Replies** coming back into the CRM are optional and off by default (Postmark bills each received email). If they want them, the Replies section of the page explains the inbound domain and its MX record.
+Before they start, tell them what they are allowing: the CRM's service account can read and change calendar events for anyone in their Workspace.
 
-Strict mode: Postmark must have a confirmed agreement in Settings > Security before the CRM sends anything (`get_setup_status` marks it `locked_by_strict_mode`).
+1. **Turn on the Calendar API.** In the phase 4 Google Cloud project: APIs & Services > Library > **Google Calendar API** > Enable.
+2. **Allow the calendar scopes.** In the CRM, Settings > Meetings > Calendars for everyone > **Setup steps for Google Workspace**: copy the **Extra scopes for Google Admin**. In Google Admin (`https://admin.google.com`): Security > API controls > Domain-wide delegation, **edit** the client ID added in phase 9 and add these scopes next to the mail ones. Keep the mail scopes, or notification emails stop.
+3. **Turn it on.** Back in Settings > Meetings, under Calendars for everyone, turn on **Google Workspace**. Everyone who signs in with an address in the domain gets their calendar connected within a minute.
+4. **Mark meetings.** On the same page, turn on **Marking**, so meetings with contacts show on those contacts and their companies. Meetings among colleagues only are never marked.
+5. **Check.** The Connected calendars table at the bottom of that page should list each person's calendar as **Working** after a few minutes. "Needs permission" means the scopes in step 2 are missing or have not taken effect yet: wait a while before changing anything. Then `get_setup_status`: the calendars item should be done.
+
+Other cases:
+
+- **Microsoft 365:** the same page, with the Microsoft 365 switch and its own setup steps.
+- **Neither** (personal Google accounts): each person connects their own calendar in Settings > Calendars, once the sign-in app has the extra scopes and redirect URI from [Optional features](docs/self-hosting.md#optional-features).
+
+Strict mode: the provider must have a confirmed agreement in Settings > Security first.
 
 ### Phase 11: Address autocomplete
 
@@ -321,12 +324,29 @@ Offer these as a short menu. Do only the ones they want; each `settings_url` is 
 
 - **Theme:** the company colours (`get_theme`, `update_theme`; show them before saving).
 - **Card scanner:** works out of the box. An Anthropic API key in Settings > Card scanner reads cards better.
-- **Calendars and the meeting booker:** extra scopes and a redirect URI on the phase 4 sign-in app, from [Optional features](docs/self-hosting.md#optional-features); then each person connects their own calendar in Settings > Calendars.
+- **Email to contacts through Postmark:** campaigns, and one-to-one email from a company address. The steps are at the end of this phase.
+- **Zoom links and meeting recordings:** Settings > Meetings, once calendars work.
 - **Gmail or Outlook mailboxes** (send and log email from people's own inboxes): sending is already set up if phase 9 used Google or Microsoft. Logging email automatically needs one more permission, shown in Settings > Mailboxes.
 - **Forms and booking on their website:** Settings > Embed domains.
 - **Card payments:** Stripe, in [Optional features](docs/self-hosting.md#optional-features).
 - **Logs and alerts** for a business that needs them: [Logs and alerts](docs/self-hosting.md#logs-and-alerts).
 - **Health data:** the rest of [docs/hipaa.md](docs/hipaa.md), item by item.
+
+#### Email to contacts through Postmark
+
+Only needed for email campaigns and one-to-one email to contacts from a company address. Notification emails do not need it once phase 9 is done. This is the longest of the extras: there is DNS to add and Postmark reviews new accounts. Settings page: Settings > Postmark Email (`settings_url` of the `email` item).
+
+1. **Account.** Sign up at `https://postmarkapp.com` with a company email address. Pricing is on their site. If Postmark shows the account as waiting for approval, follow its steps to request approval; until then it may only send to addresses on their own domain.
+2. **Sending domain.** In Postmark, Sender Signatures > add their domain (the one email comes from, e.g. `theircompany.com`). Postmark shows DNS records: a **DKIM** TXT record and a **Return-Path** CNAME. Add both at their DNS provider exactly as shown, then click Verify in Postmark (DNS can take a while).
+3. **Server and streams.** Postmark > Servers: create a server named after the CRM. It comes with a transactional stream (ID usually `outbound`). Add a **Broadcast** message stream for campaigns, and note its ID (often `broadcast`).
+4. **The token.** In the server's API Tokens tab, copy the **Server API token**. They paste it in Settings > Postmark Email > Server API token, not here.
+5. **The rest of that page:** the stream IDs (if not `broadcast` and `outbound`), the one-to-one sender (name and address, on the verified domain), optionally a marketing sender, and the company's **mailing address** (anti-spam laws require it in every marketing email). Then turn on **Send email** and save.
+6. **Webhooks.** The Webhooks section of that page has an **events webhook address** with a copy button. In Postmark, for **both** the broadcast and the transactional stream, Webhooks > Add webhook, paste that address, and tick every trigger the CRM page lists (Delivery, Bounce, Spam complaint, Open, Click, Subscription change). The CRM page links straight to each stream's Webhooks tab, and shows a check next to each once it sees them.
+7. **Check.** `get_setup_status` (email should be done, with webhooks that reach the CRM), then `send_setup_test_email`, and ask whether it arrived (and not in spam).
+8. **Unsubscribes.** By default Postmark adds its own unsubscribe link to campaigns, so recipients see two. Only Postmark support can turn theirs off. Help them send the request in [Postmark and unsubscribes](docs/self-hosting.md#postmark-and-unsubscribes) (it has a sample message to fill in). Campaigns work in the meantime.
+9. **Replies** coming back into the CRM are optional and off by default (Postmark bills each received email). If they want them, the Replies section of the page explains the inbound domain and its MX record.
+
+Strict mode: Postmark must have a confirmed agreement in Settings > Security before the CRM sends anything (`get_setup_status` marks it `locked_by_strict_mode`).
 
 ### Finishing
 
