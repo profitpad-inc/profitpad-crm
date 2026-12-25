@@ -59,7 +59,14 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Custom views can use outside code from domains a Super Admin allows (Settings > Security > View script domains): hosted scripts with loadScript, npm packages imported by pinned URL sharing the view's React, and the CRM's browser keys (Google Maps); an AI building a view can ask for a domain but not add one
 - Customizable navigation: default menu, menus per group, personal menus, menu groups, More menu, mobile hotbar
 - Object and property settings, icons, aliases
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:23cac00d695f1b3c69fe738a902d0c7be2b94018ba788aa6259b6785b8486511 -->
+
 - Packages that add a whole industry setup at once (Defense, Healthcare)
+- Defense Travel ops: plan trips, request a decision from the designated approver, and track expenses. A Super Admin can change who approves a saved trip.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Automations
 

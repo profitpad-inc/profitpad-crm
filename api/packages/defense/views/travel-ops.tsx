@@ -231,14 +231,18 @@ function TripPanel({ trip, me, expenses, users, statusOptions, onClose, onSaved,
   const [error, setError] = useState(null)
   const set = (k) => (v) => setF((x) => ({ ...x, [k]: v }))
   // Save stays greyed out until something changed
-  const [start] = useState(() => norm(f))
-  const dirty = norm(f) !== start
+  const [start, setStart] = useState(f)
+  const dirty = norm(f) !== norm(start)
   useEscape(onClose)
   const [share, setShare] = useState(false)
   const [writing, setWriting] = useState(false)
   const [copied, setCopied] = useState(false)
   const [approval, setApproval] = useState(false)
   const userOptions = users.filter((u) => u.status === 'active' || u.id === f.travel_poc || u.id === f.approver).map((u) => ({ value: u.id, label: u.name || u.email || u.id }))
+  const canAssign = me.is_admin || (!trip && !!me.id)
+  const approverOptions = !trip && !me.is_admin ? userOptions.filter((u) => u.value !== me.id) : userOptions
+  const editableStatuses = statusOptions.filter(({ value }) => value === trip?.status ||
+    (value !== 'approved' && value !== 'rejected' && (value !== 'completed' || trip?.status === 'approved')))
   async function writeOoo() {
     setError(null)
     if (!f.start_date || !f.end_date) return setError('Set the start and end dates first, so the reply can say when you are back.')
@@ -291,6 +295,8 @@ function TripPanel({ trip, me, expenses, users, statusOptions, onClose, onSaved,
     if (!f.name.trim()) return setError('A trip needs a name.')
     const props = {}
     for (const k of [...TEXT, ...DATES]) props[k] = f[k].trim() === '' ? null : f[k].trim()
+    if (!canAssign || (trip && f.approver === start.approver)) delete props.approver
+    if (trip && f.status === start.status) delete props.status
     for (const k of TIMES) props[k] = f[k] ? new Date(f[k]).toISOString() : null
     for (const k of MONEY) {
       if (f[k].trim() === '') { props[k] = null; continue }
@@ -303,6 +309,7 @@ function TripPanel({ trip, me, expenses, users, statusOptions, onClose, onSaved,
     try {
       if (trip) {
         await updateRecord('trips', trip.id, props)
+        setStart(f)
         onSaved()
       } else {
         const made = await createRecord('trips', { ...props, ...(me.id ? { owner: me.id } : {}) })
@@ -310,6 +317,7 @@ function TripPanel({ trip, me, expenses, users, statusOptions, onClose, onSaved,
       }
     } catch (e) {
       setError(e.message)
+    } finally {
       setBusy(false)
     }
   }
@@ -317,6 +325,8 @@ function TripPanel({ trip, me, expenses, users, statusOptions, onClose, onSaved,
     setError(null)
     try {
       await updateRecord('trips', trip.id, { status, ...(status === 'approved' ? { approved_date: new Date().toISOString().slice(0, 10) } : {}) })
+      setF((prev) => ({ ...prev, status }))
+      setStart((prev) => ({ ...prev, status }))
       onSaved()
     } catch (e) {
       setError(e.message)
@@ -325,7 +335,7 @@ function TripPanel({ trip, me, expenses, users, statusOptions, onClose, onSaved,
   const spentRows = trip ? expenses.filter((x) => x.trip_id === trip.id) : []
   const over = trip && trip.est_total != null && trip.spent != null && Number(trip.spent) > Number(trip.est_total)
   const statusLabel = statusOptions.find((o) => o.value === f.status)?.label
-  const canDecide = trip && trip.status === 'pending_approval' && (!trip.approver || trip.approver === me.id)
+  const canDecide = trip && trip.status === 'pending_approval' && !!me.id && trip.approver === me.id
   return (
     <section className="sp-panel" role="region" aria-label={trip ? `Trip: ${f.name || 'untitled'}` : 'New trip'}>
       <PanelHead title={f.name.trim() || (trip ? 'Untitled trip' : 'New trip')}
@@ -363,11 +373,11 @@ function TripPanel({ trip, me, expenses, users, statusOptions, onClose, onSaved,
           <div className="sp-fields">
             <Field label="Trip name *" wide><TextInput value={f.name} onChange={set('name')} /></Field>
             <Field label="Destination"><TextInput value={f.destination} onChange={set('destination')} /></Field>
-            <Field label="Status"><Select value={f.status} onChange={set('status')} options={statusOptions} /></Field>
+            <Field label="Status"><Select value={f.status} onChange={set('status')} options={editableStatuses} /></Field>
             <Field label="Start date"><TextInput type="date" value={f.start_date} onChange={set('start_date')} /></Field>
             <Field label="End date"><TextInput type="date" value={f.end_date} onChange={set('end_date')} /></Field>
             <Field label="Purpose" wide><TextArea value={f.purpose} onChange={set('purpose')} rows={3} /></Field>
-            <Field label="Approver"><Select value={f.approver} onChange={set('approver')} placeholder="Not set" options={userOptions} /></Field>
+            {canAssign && <Field label="Approver"><Select value={f.approver} onChange={set('approver')} placeholder="Not set" options={approverOptions} /></Field>}
             <Field label="Point of contact while away"><Select value={f.travel_poc} onChange={set('travel_poc')} placeholder="Not set" options={userOptions} /></Field>
             <div className="sp-section">Out-of-office email</div>
             <Field label="Reply text" wide>

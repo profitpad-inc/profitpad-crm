@@ -1,10 +1,10 @@
 import type { FastifyInstance } from 'fastify';
-import { pool, withTx } from '../db.js';
+import { pool, quoteIdent, withTx } from '../db.js';
 import { badRequest, notFound } from '../errors.js';
 import { propertyAccess, requireObjectPermission, requireScope, type Principal } from '../auth.js';
 import {
   assertAccessible, assertUserAssociable, batchReadRecords, BULK_MAX, canEditRecord, createRecord, drainCalcQueue, findIdByUnique, getRecord, objectForWrite, upsertProperties,
-  parseAssociationQuery, searchRecords, updateRecord, type AssociationSpec, type MultiMode
+  parseAssociationQuery, searchRecords, TRIP_APPROVAL_FIELDS, updateRecord, type AssociationSpec, type MultiMode
 } from '../records.js';
 import type { SearchRequest } from '../search.js';
 import { applyBulk } from '../bulk-jobs.js';
@@ -178,6 +178,20 @@ export async function recordRoutes(app: FastifyInstance) {
     if (properties !== undefined && (typeof properties !== 'object' || properties === null || Array.isArray(properties))) throw badRequest('properties must be an object');
     await assertAccessible(pool, obj, p, [winner_id, loser_id], 'delete');
     await withTx({ principal: p, source: 'merge' }, async (c) => {
+      if (obj.api_name === 'trips') {
+        // The SQL merge fills empty fields from the loser without using updateRecord.
+        const idColumn = quoteIdent(obj.id_column);
+        const { rows } = await c.query<{ id: string; data: Record<string, unknown> }>(
+          `select ${idColumn} as id, to_jsonb(t) as data from crm.${quoteIdent(obj.object_type_id)} t
+           where ${idColumn} in ($1, $2) order by ${idColumn} for update`,
+          [winner_id, loser_id]
+        );
+        const winner = rows.find((row) => row.id === winner_id)?.data;
+        const loser = rows.find((row) => row.id === loser_id)?.data;
+        if (winner && loser && TRIP_APPROVAL_FIELDS.some((field) => winner[field] == null && loser[field] != null)) {
+          throw badRequest('Merging these trips would copy approval fields to the surviving trip.');
+        }
+      }
       await c.query('select meta.merge_records($1, $2, $3)', [obj.object_type_id, winner_id, loser_id]);
       // the loser is merged by now, so its unique values (email, ...) are free for the winner
       if (properties && Object.keys(properties).length > 0) await updateRecord(c, obj, p, winner_id, properties);
@@ -200,6 +214,7 @@ export async function recordRoutes(app: FastifyInstance) {
     if (source.record_status !== 'active') throw badRequest('only active records can be cloned');
     const properties: Record<string, unknown> = {};
     for (const prop of obj.properties) {
+      if (obj.api_name === 'trips' && TRIP_APPROVAL_FIELDS.some((field) => field === prop.api_name)) continue;
       if (prop.record_status !== 'active' || prop.type === 'calculation' || prop.type === 'file' || prop.type === 'actor') continue;
       if (prop.is_base ? prop.api_name !== 'name' : prop.read_only) continue;
       if (prop.options.unique === true) continue;

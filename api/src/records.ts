@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import { channelOf, pool, quoteIdent, type Db } from './db.js';
 import { badRequest, forbidden, notFound } from './errors.js';
-import { isSignerBearerKey, propertyAccess, recordFilter, requireObjectPermission, type AccessMode, type Principal } from './auth.js';
+import { isSignerBearerKey, isSuperAdmin, propertyAccess, recordFilter, requireObjectPermission, type AccessMode, type Principal } from './auth.js';
 import { activeProperties, getObject, getProperty, getRegistry, isSingleValue, type ObjectDef, type PropertyDef } from './registry.js';
 import { compileSearch, filterAssociationObjects, nextCursor, type AssociationFilterContext, type FilterGroup, type SearchRequest } from './search.js';
 import { emailValueProblem, fromDb, isWritable, toDb } from './values.js';
@@ -392,6 +392,40 @@ interface WritePlan {
   values: unknown[];
 }
 
+export const TRIP_APPROVAL_FIELDS = ['status', 'approver', 'approved_date', 'approval_notes'] as const;
+
+function checkTripApproval(principal: Principal, plan: WritePlan, existing?: Record<string, unknown>): void {
+  const before = (name: string) => existing?.[name] ?? null;
+  const after = (name: string) => {
+    const i = plan.columns.indexOf(name);
+    return i < 0 ? before(name) : plan.values[i];
+  };
+  // Single choice dropdowns are stored as text arrays.
+  const choice = (value: unknown) => Array.isArray(value) ? value[0] : null;
+  const previousStatus = choice(before('status'));
+  const status = choice(after('status'));
+  const previousApprover = choice(before('approver'));
+  const approver = choice(after('approver'));
+  const canDecide = !!principal.userId && principal.userId === previousApprover;
+  const decision = status !== previousStatus && (status === 'approved' || status === 'rejected');
+  const metadataChanged = after('approved_date') !== before('approved_date') || after('approval_notes') !== before('approval_notes');
+
+  if (approver !== previousApprover && !isSuperAdmin(principal)) {
+    if (existing) throw forbidden('Only a Super Admin can change the approver on a saved trip.');
+    if (!principal.userId) throw forbidden('A user identity is required to assign an approver.');
+    if (approver === principal.userId) throw forbidden('Choose someone else to approve this trip.');
+  }
+  if ((decision || metadataChanged) && (!canDecide || approver !== previousApprover)) {
+    throw forbidden('Only the designated approver can approve, reject or change approval details for this trip.');
+  }
+  if (decision && previousStatus !== 'pending_approval') {
+    throw badRequest('Only trips waiting for approval can be approved or rejected.');
+  }
+  if (status === 'completed' && status !== previousStatus && previousStatus !== 'approved') {
+    throw badRequest('Only approved trips can be marked completed.');
+  }
+}
+
 // Validates and converts input properties; creates dropdown options on the
 // fly where the property allows it.
 async function planWrite(
@@ -427,6 +461,7 @@ async function planWrite(
     plan.columns.push(prop.api_name);
     plan.values.push(value);
   }
+  if (obj.api_name === 'trips') checkTripApproval(principal, plan, existing);
   return plan;
 }
 

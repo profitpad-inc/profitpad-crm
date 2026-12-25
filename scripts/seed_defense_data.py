@@ -429,7 +429,7 @@ class Seeder(base.Generator):
         for i, (event, dest, airport) in enumerate(DESTINATIONS):
             start = future(120) if i % 2 else past(60)
             end = start + timedelta(days=random.randint(2, 5))
-            status = "completed" if start < NOW else random.choice(["planning", "pending_approval", "approved"])
+            status = "planning" if start < NOW else random.choice(["planning", "pending_approval"])
             row = {"name": "%s trip" % event, "destination": dest, "purpose": "%s: meetings with customers and partners." % event,
                    "status": status, "start_date": day(start), "end_date": day(end),
                    "est_airfare": money(400, 1800), "est_hotel": money(600, 2400), "est_meals": money(150, 500), "est_other": money(50, 400),
@@ -442,9 +442,6 @@ class Seeder(base.Generator):
             self.with_owner(row)
             if self.users:
                 row["travel_poc"] = self.user()
-                row["approver"] = self.user()
-            if status in ("approved", "completed"):
-                row["approved_date"] = day(start - timedelta(days=14))
             trips.append(row)
         trip_ids = self.create("trips", trips)
         for i, tid in enumerate(trip_ids):
