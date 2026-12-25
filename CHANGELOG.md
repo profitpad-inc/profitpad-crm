@@ -6,6 +6,8 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+## v0.3.56 (2026-12-25)
+
 - Turning on calendars for everyone (Settings > Meetings) first checks that Google or Microsoft allows it. If not, it stays off and says what to add
 - The guided setup turns on every Google API the CRM uses in one step, from one link. Settings > Mailboxes and Settings > Meetings now say which APIs Google needs too
 - Setting up the sign-in app now asks for both redirect addresses, signing in and calendars, in the guided setup, the self-hosting guide and the installer
