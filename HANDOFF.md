@@ -35,7 +35,7 @@ ProfitPad CRM (working name): an object-based, AI-customizable CRM in the spirit
 
 ## Where we're at (2026-12-25)
 
-Newest release: v0.3.56 (calendars for everyone is checked before it turns on, one step for all Google APIs, both redirect URIs at setup; v0.3.53 to v0.3.56 are not deployed to any CRM in the table). Highest migration in the repo: 0226.
+Newest release: v0.3.57 (Super Admins update the CRM from Settings > ProfitPad or through the MCP; v0.3.53 to v0.3.57 are not deployed to any CRM in the table). Highest migration in the repo: 0226.
 
 | CRM | Address | Runs |
 |---|---|---|
