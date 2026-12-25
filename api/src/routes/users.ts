@@ -22,6 +22,7 @@ const blank = (v: unknown) => v === null || v === undefined || (typeof v === 'st
 
 // Every write to a user (record page, API, MCP, imports): first name, last
 // name and email are required, and the signature is stored cleaned.
+// Super Admin email changes are also guarded in the database (0227), including merges.
 onWrite('users', async (_client, properties, existing) => {
   for (const f of REQUIRED) {
     if (existing ? f.key in properties && blank(properties[f.key]) : blank(properties[f.key])) {

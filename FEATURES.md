@@ -193,6 +193,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 ## Security and compliance
 
 - Google and Microsoft sign-in
+- Only Super Admins can edit the email addresses on a Super Admin’s user record
 - Roles, teams, permissions and sharing rules
 - API keys and OAuth for connected apps
 - Admin approval before any integration sends data out
