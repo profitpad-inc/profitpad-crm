@@ -1,4 +1,7 @@
 import { SettingsPage, SettingsSection } from '../components/settings';
+import { UpdateSection } from '../components/UpdateSection';
+import { useApp } from '../lib/app-context';
+import { useSandbox } from '../lib/sandbox';
 
 // Settings > ProfitPad: who makes the CRM and why it exists. The wording follows
 // the ProfitPad CRM landing page (scripts/landing-pages/profitpad-crm.html); keep
@@ -23,12 +26,15 @@ const PROBLEMS: { problem: string; answer: string }[] = [
 ];
 
 export function ProfitPadSettings() {
+  const { me } = useApp();
+  const sandbox = useSandbox();
   return (
     <SettingsPage
       title="ProfitPad"
       description="ProfitPad builds CRM setups, integrations and reporting for owner-led teams. This CRM fixes the problems we kept working around."
       className="profitpad-about"
     >
+      {me.is_admin && me.user && !sandbox && <UpdateSection />}
       <SettingsSection title="Why we built it">
         <ul className="profitpad-about-list">
           {PROBLEMS.map((p) => (

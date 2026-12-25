@@ -74,6 +74,7 @@ import { listRoutes } from './routes/lists.js';
 import { startListWorker } from './lists/worker.js';
 import { syncStrictMode, verifyDbLogin } from './strict-mode.js';
 import { strictModeRoutes } from './routes/security.js';
+import { updateRoutes } from './update.js';
 import { logSafeRequest } from './log-redact.js';
 import { accessLogRoutes, startAccessLogPurge } from './access-log.js';
 import { startReportingScopeRefresh } from './reporting-scope.js';
@@ -337,6 +338,7 @@ export async function buildApp() {
   await app.register(bulkJobRoutes);
   await app.register(listRoutes);
   await app.register(strictModeRoutes);
+  await app.register(updateRoutes);
   await app.register(accessLogRoutes);
   await app.register(breakGlassRoutes);
   await app.register(automationRoutes);

@@ -104,7 +104,8 @@ export const SETTINGS_PAGES: SettingsPageLink[] = [
   { path: 'address-autocomplete', label: 'Google Maps', gate: ['integrations'], keywords: 'address autocomplete places geocoding territory map' },
   { path: 'security', label: 'Security', gate: ['security_log'], keywords: 'strict mode backups' },
   { path: 'api-keys', label: 'API keys', gate: ['api_keys'], keywords: 'tokens' },
-  { path: 'security-log', label: 'Security log', gate: ['security_log'], keywords: 'audit' }
+  { path: 'security-log', label: 'Security log', gate: ['security_log'], keywords: 'audit' },
+  { path: 'profitpad', label: 'ProfitPad', gate: 'all', keywords: 'about version update upgrade restart' }
 ];
 
 // Whether this user sees a Settings page (the same test as pages/Settings.tsx)

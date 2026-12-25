@@ -98,6 +98,7 @@ Each of these sends CRM data to another company. With PHI in the CRM, each needs
 
 - [ ] A BAA between the client and ProfitPad, if ProfitPad staff can reach the server or the data.
 - [ ] ProfitPad staff use named SSH keys or the provider's identity-aware access, under the client's cloud account, removable by the client.
+- [ ] Super Admins can also update from inside the CRM. Each update keeps an unencrypted copy of the database on the server (`update-backups/`, root only, the last 3), so the server's disk must be encrypted; or turn it off with `PCRM_REMOTE_UPDATE=off` in `.env`.
 - [ ] Updates (`sudo bash install.sh`) are scheduled with the client, and each one is noted with the version.
 
 ## 9. Leaving ProfitPad

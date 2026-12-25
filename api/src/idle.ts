@@ -6,7 +6,7 @@ import { pool } from './db.js';
 
 const QUIET_MS = 10 * 60_000;
 // what an open tab or the server itself asks for with nobody there
-const BACKGROUND = new Set(['/health', '/v1/me/mentions', '/v1/live/records', '/v1/calls/settings/transcripts']);
+const BACKGROUND = new Set(['/health', '/v1/me/mentions', '/v1/live/records', '/v1/calls/settings/transcripts', '/v1/system/update']);
 
 // a start counts as use: the first ten minutes are for setting up
 let last = Date.now();

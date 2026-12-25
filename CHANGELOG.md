@@ -6,6 +6,9 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+- Super Admins can update the CRM from Settings > ProfitPad, or by asking Claude. The database is copied first, and each update is in the security log. Update on the server once more to turn this on
+- The CRM's version is shown correctly (it said "latest")
+
 ## v0.3.56 (2026-12-25)
 
 - Turning on calendars for everyone (Settings > Meetings) first checks that Google or Microsoft allows it. If not, it stays off and says what to add

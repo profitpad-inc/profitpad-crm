@@ -44,6 +44,11 @@
 # A drive:// or onedrive:// target also needs its account signed in once; on a
 # terminal the installer offers to do that (backup-bucket connect).
 #
+# Updates from inside the CRM: every run also sets up a small service that lets a
+# super admin install the newest release from Settings > ProfitPad or an AI
+# assistant (docs/self-hosting.md, Updating). PCRM_REMOTE_UPDATE=off in .env
+# turns that off.
+#
 # sudo bash install.sh --destroy       deletes this install from the server for
 #                                      good (containers, volumes, .env, the
 #                                      backup timer) after you type its
@@ -109,6 +114,7 @@ destroy_install() {
   fi
 
   # What exists now: containers by name and those compose made from this folder
+  local update_unit="profitpad-crm${inst:+-$inst}-update"
   local containers=() volumes=() networks=() files=() units=() c v
   while IFS= read -r c; do [[ -n "$c" ]] && containers+=("$c"); done < <(
     {
@@ -118,13 +124,16 @@ destroy_install() {
       docker ps -a --filter "label=com.docker.compose.project.working_dir=$PWD" --format '{{.Names}}' || true
     } | sort -u)
   for v in "$db_volume" "pcrm${inst:+_$inst}_files" "pcrm${inst:+_$inst}_models" "pcrm${inst:+_$inst}_caddy_data" "pcrm${inst:+_$inst}_caddy_config" \
-           "pcrm${inst:+_$inst}_backup" "pcrm${inst:+_$inst}_backup_status" "pcrm${inst:+_$inst}_backup_remote"; do
+           "pcrm${inst:+_$inst}_backup" "pcrm${inst:+_$inst}_backup_status" "pcrm${inst:+_$inst}_backup_remote" \
+           "pcrm${inst:+_$inst}_update" "pcrm${inst:+_$inst}_update_status"; do
     docker volume inspect "$v" >/dev/null 2>&1 && volumes+=("$v")
   done
   for v in db_net web_net renderer_net; do
     docker network inspect "${project}_$v" >/dev/null 2>&1 && networks+=("${project}_$v")
   done
   for v in "/etc/systemd/system/$unit.timer" "/etc/systemd/system/$unit.service" \
+           "/etc/systemd/system/$update_unit.path" "/etc/systemd/system/$update_unit.service" \
+           "/usr/local/lib/profitpad-crm/$update_unit.sh" \
            "/var/lib/profitpad-crm/pg-installs/$prefix-db"; do
     [[ -e "$v" ]] && units+=("$v")
   done
@@ -132,7 +141,7 @@ destroy_install() {
     [[ -n "$v" && -f "$v" ]] && files+=("$v")
   done
   while IFS= read -r v; do [[ -n "$v" ]] && files+=("$v"); done < <(
-    find . -maxdepth 2 -type f -name 'profitpad_crm_export_*' 2>/dev/null | sort || true)
+    find . -maxdepth 2 -type f \( -name 'profitpad_crm_export_*' -o -path './update-backups/*' \) 2>/dev/null | sort || true)
 
   echo
   echo "DESTROY the ProfitPad CRM install $site"
@@ -167,6 +176,10 @@ destroy_install() {
   if [[ -f "/etc/systemd/system/$unit.timer" ]] && command -v systemctl >/dev/null; then
     systemctl disable --now "$unit.timer" >/dev/null 2>&1 || true
     systemctl stop "$unit.service" >/dev/null 2>&1 || true
+  fi
+  if [[ -f "/etc/systemd/system/$update_unit.path" ]] && command -v systemctl >/dev/null; then
+    systemctl disable --now "$update_unit.path" >/dev/null 2>&1 || true
+    systemctl stop "$update_unit.service" >/dev/null 2>&1 || true
   fi
   for x in "${containers[@]+"${containers[@]}"}"; do
     docker rm -f -v "$x" >/dev/null 2>&1 && gone "container $x" || kept "container $x"
@@ -603,6 +616,167 @@ EOF
 }
 setup_backups
 
+# Updates asked for from inside the CRM (a super admin, in Settings > ProfitPad
+# or through an AI assistant). The CRM runs in Docker and cannot touch this
+# server; it can only leave a note on its pcrm_update volume. A systemd path
+# unit sees the note and runs the script below, as root, which:
+#   - never reads what is in the note, only that it is there, so nothing the
+#     CRM writes decides what runs;
+#   - installs ProfitPad's newest release from GitHub and nothing else;
+#   - backs the database up first, into update-backups/ (the last 3 are kept);
+#   - writes how it went to the pcrm_update_status volume, which the CRM can
+#     read but not write.
+# PCRM_REMOTE_UPDATE=off in .env takes it out again.
+update_unit="profitpad-crm${instance:+-$instance}-update"
+update_script="/usr/local/lib/profitpad-crm/$update_unit.sh"
+setup_updates() {
+  local units=/etc/systemd/system request_dir status_dir
+  command -v systemctl >/dev/null && [[ -d /run/systemd/system && $EUID -eq 0 ]] || return 0
+  status_dir="$(docker volume inspect --format '{{.Mountpoint}}' "pcrm${instance:+_$instance}_update_status" 2>/dev/null || true)"
+  if [[ "$(env_value PCRM_REMOTE_UPDATE)" == off ]]; then
+    if [[ -f "$units/$update_unit.path" ]]; then
+      systemctl disable --now "$update_unit.path" >/dev/null 2>&1 || true
+      rm -f "/etc/systemd/system/${update_unit:?}.path" "/etc/systemd/system/${update_unit:?}.service" "/usr/local/lib/profitpad-crm/${update_unit:?}.sh"
+      systemctl daemon-reload
+      echo "updates from inside the CRM are off (PCRM_REMOTE_UPDATE=off in .env)"
+    fi
+    [[ -z "$status_dir" ]] || rm -f "${status_dir:?}/status.json"
+    return 0
+  fi
+  request_dir="$(docker volume inspect --format '{{.Mountpoint}}' "pcrm${instance:+_$instance}_update" 2>/dev/null || true)"
+  # an older release's compose file has no such volumes
+  [[ -n "$request_dir" && -d "$request_dir" && -n "$status_dir" && -d "$status_dir" ]] || return 0
+
+  mkdir -p "$(dirname "$update_script")"
+  # written beside it and moved into place: this may be running from the old one
+  {
+    echo '#!/usr/bin/env bash'
+    echo "# Written by install.sh in $PWD; rewritten on every run."
+    printf 'dir=%q\nrequest=%q\nstatus_dir=%q\nunit=%q\napi=%q\nrepo=%q\n' \
+      "$PWD" "$request_dir/request" "$status_dir" "$update_unit" "pc${instance:+-$instance}-api" "$repo"
+    cat <<'EOF'
+set -uo pipefail
+umask 077
+started="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+from="" to="" step="" final=""
+
+q() { if [[ -n "$1" ]]; then printf '"%s"' "$(printf '%s' "$1" | tr '\n\r\t' '   ' | tr -d '"\\\000-\037' | cut -c1-500)"; else printf null; fi; }
+status() { # state, error
+  local fin=""
+  [[ "$1" == running ]] || fin="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  printf '{"state": %s, "step": %s, "started_at": %s, "finished_at": %s, "from": %s, "to": %s, "error": %s}\n' \
+    "$(q "$1")" "$(q "$step")" "$(q "$started")" "$(q "$fin")" "$(q "$from")" "$(q "$to")" "$(q "${2:-}")" > "$status_dir/.status.tmp"
+  chmod 644 "$status_dir/.status.tmp" && mv -f "$status_dir/.status.tmp" "$status_dir/status.json"
+}
+finish() { final=1; status "$@"; echo "update: $1 ${2:-}"; }
+fail() { finish error "$1"; exit 1; }
+# stopped halfway (a timeout, a reboot): say so instead of "running" for ever
+trap '[[ -n "$final" ]] || finish error "The update was stopped before it finished. On the server: journalctl -u $unit"' EXIT
+trap 'exit 1' TERM INT
+version_now() { docker inspect --format '{{index .Config.Labels "org.opencontainers.image.version"}}' "$api" 2>/dev/null || true; }
+
+main() {
+  # first, so a failed update is not started again by the same note; rm does
+  # not follow a link left in its place
+  rm -rf -- "${request:?}"
+  cd "$dir" || fail "the install folder $dir is gone"
+  from="$(version_now)"
+  step="Checking for a new release"
+  status running
+  local pin latest
+  pin="$(grep -E '^PCRM_VERSION=' .env | tail -n 1 | cut -d= -f2- || true)"
+  [[ ! "$pin" =~ ^v?[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || fail "This server is set to stay on version $pin (PCRM_VERSION in .env)."
+  latest="$(curl -fsS --retry 4 --retry-delay 5 -m 60 -o /dev/null -w '%{redirect_url}' "https://github.com/$repo/releases/latest" || true)"
+  latest="${latest##*/v}"
+  [[ "$latest" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "Could not ask GitHub for the newest release. Try again in a few minutes."
+  if [[ "$pin" != main && "$from" == "$latest" ]]; then
+    step=""
+    to="$from"
+    finish ok
+    return 0
+  fi
+
+  step="Backing up the database"
+  status running
+  local size free need dump
+  dump="update-backups/before-update-$(date -u +%Y%m%dT%H%M%SZ).dump"
+  size="$(docker compose exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" psql -h 127.0.0.1 -U postgres -d profitpad_crm_db -Atc "select pg_database_size(current_database())"' </dev/null 2>/dev/null || true)"
+  [[ "$size" =~ ^[0-9]+$ ]] || fail "The database did not answer, so nothing was changed."
+  free="$(df -Pk . | awk 'NR == 2 { print $4 }')"
+  # room for the copy and for the new images, so the disk never fills up
+  need=$((size / 1024 + 3 * 1024 * 1024))
+  [[ "$free" =~ ^[0-9]+$ ]] && ((free > need)) || fail "Not enough free disk space for a backup and the new release ($((need / 1048576 + 1)) GB needed), so nothing was changed."
+  mkdir -p update-backups && chmod 700 update-backups
+  if ! docker compose exec -T db sh -c 'PGPASSWORD="$POSTGRES_PASSWORD" pg_dump -h 127.0.0.1 -U postgres -Fc profitpad_crm_db' </dev/null > "$dump" || [[ ! -s "$dump" ]]; then
+    rm -f -- "${dump:?}"
+    fail "The backup before the update failed, so nothing was changed."
+  fi
+  ls -1t update-backups/before-update-*.dump | tail -n +4 | while IFS= read -r old; do rm -f -- "${old:?}"; done
+
+  step="Installing version $latest"
+  status running
+  local log code new=.install.sh.new
+  curl -fsSL --retry 6 --retry-delay 5 "https://github.com/$repo/releases/download/v$latest/install.sh" -o "$new" && bash -n "$new" \
+    || fail "Could not download the new release. Nothing was changed; try again in a few minutes."
+  log="$(mktemp)" || fail "The server's disk is full. Nothing was changed."
+  PCRM_REQUIRE_UP=1 bash "$new" </dev/null 2>&1 | tee "$log"
+  code="${PIPESTATUS[0]}"
+  to="$(version_now)"
+  local why
+  why="$(grep '^install: ' "$log" | tail -n 1 | cut -c10-)"
+  rm -f -- "${log:?}"
+  why="${why:-The installer stopped}"
+  [[ "$code" == 0 ]] || fail "${why%.}. A copy of the database from before is in $dir/$dump. On the server: journalctl -u $unit"
+  chmod 644 "$new" && mv -f "$new" install.sh
+  step=""
+  finish ok
+}
+main
+exit
+EOF
+  } > "$update_script.new"
+  chmod 700 "$update_script.new" && mv -f "$update_script.new" "$update_script"
+
+  cat > "$units/$update_unit.service" <<EOF
+# Written by install.sh in $PWD; rewritten on every run.
+[Unit]
+Description=ProfitPad CRM update asked for from the CRM ($PWD)
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+WorkingDirectory=$PWD
+Environment=HOME=/root
+TimeoutStartSec=60min
+ExecStart=/bin/bash $update_script
+EOF
+  cat > "$units/$update_unit.path" <<EOF
+# Written by install.sh in $PWD; rewritten on every run.
+[Unit]
+Description=Watch for an update asked for from ProfitPad CRM ($PWD)
+
+[Path]
+PathExists=$request_dir/request
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  # tells the CRM that updates work here; a result already there is kept
+  if [[ ! -f "$status_dir/status.json" ]]; then
+    echo '{"state": "ready"}' > "$status_dir/status.json"
+    chmod 644 "$status_dir/status.json"
+  fi
+  systemctl daemon-reload
+  if systemctl enable --now "$update_unit.path" >/dev/null 2>&1; then
+    echo "a super admin can install updates from inside the CRM (PCRM_REMOTE_UPDATE=off in .env turns that off)"
+  else
+    rm -f "${status_dir:?}/status.json"
+    echo "could not turn on $update_unit.path; update by running this script instead"
+  fi
+}
+setup_updates
+
 # Google Drive and OneDrive: the account is signed in once, on the
 # pcrm_backup_remote volume (docker-compose.yml, backup-bucket "connect").
 # Offered on a terminal while no account is connected; asked on every run
@@ -680,6 +854,10 @@ wait_until_up() {
   echo "Running this script again is safe, and checks again."
 }
 wait_until_up
+# an update asked for from inside the CRM reports a CRM that did not come back
+if [[ -n "${PCRM_REQUIRE_UP:-}" && -z "$crm_is_up" ]]; then
+  die "The new version is installed, but the CRM does not answer yet."
+fi
 
 if [[ "$admins" == 0 ]]; then
   echo

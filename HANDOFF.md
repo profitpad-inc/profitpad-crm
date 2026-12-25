@@ -70,6 +70,7 @@ Safe playground: `.claude/launch.json` has `api-local-copy` (:3001, on the local
 ## What's next
 
 **Check with real accounts or devices**
+- Updates from inside the CRM (`api/src/update.ts`, `setup_updates` in `install.sh`): tested with stand-ins only. Needs a real server with systemd: update devcrm by hand once, then ask Claude to update at the release after
 - Email replies: that one sent through Outlook lands in the same conversation (Gmail confirmed by the user 2026-12-23)
 - Zoom booking and recordings with a real Zoom app (only ever run against a fake server); calendar meetings and Meet / Teams recordings (`docs/deploy.md`)
 - Before relying on PDF, survey or signing links in texts on live: that the A2P campaign allows links

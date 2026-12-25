@@ -42,12 +42,13 @@ COPY packages ./packages
 COPY --from=stt /opt/stt /opt/stt
 RUN /opt/stt/ld.so --library-path /opt/stt/lib /opt/stt/transcribe --help 2>&1 | grep -q silero-vad-model
 # stored files (FILES_DIR); a fresh named volume takes this folder's owner
-# (and the speech model, MODELS_DIR, the same way)
-RUN mkdir -p /data/files /data/models && chown node:node /data/files /data/models
-# the release, shown to MCP clients (src/mcp.ts); set by the publish workflow.
+# (and the speech model, MODELS_DIR, and update requests, src/update.ts, the same way)
+RUN mkdir -p /data/files /data/models /data/update && chown node:node /data/files /data/models /data/update
+# the release (src/version.ts); set by the publish workflow. PCRM_RELEASE is
+# what the code reads: .env sets PCRM_VERSION to the release to follow, "latest".
 # Last, so a new version does not rebuild the layers above.
 ARG PCRM_VERSION=dev
-ENV NODE_ENV=production HOST=0.0.0.0 PORT=3100 PCRM_VERSION=$PCRM_VERSION
+ENV NODE_ENV=production HOST=0.0.0.0 PORT=3100 PCRM_VERSION=$PCRM_VERSION PCRM_RELEASE=$PCRM_VERSION
 EXPOSE 3100
 USER node
 CMD ["node", "--import", "tsx", "src/server.ts"]

@@ -182,6 +182,10 @@ services:
       # the last backup's result, /data/backup-status/status.json (written by
       # the backup services below)
       - pc_backup_status:/data/backup-status:ro
+      # updates asked for from inside the CRM (install.sh, setup_updates): the
+      # API leaves an empty note in the first and reads the result in the second
+      - pc_update:/data/update
+      - pc_update_status:/data/update-status:ro
     networks:
       - db_net
       - renderer_net
@@ -548,6 +552,10 @@ volumes:
   # Drive and OneDrive: the account's sign-in (rclone.conf), from "connect"
   pc_backup_remote:
     name: pcrm${PCRM_INSTANCE:+_${PCRM_INSTANCE}}_backup_remote
+  pc_update:
+    name: pcrm${PCRM_INSTANCE:+_${PCRM_INSTANCE}}_update
+  pc_update_status:
+    name: pcrm${PCRM_INSTANCE:+_${PCRM_INSTANCE}}_update_status
 
 networks:
   db_net:

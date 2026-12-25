@@ -93,13 +93,13 @@ Use the `install.sh` of a release that has `--destroy` (download it as in [self-
 
 It removes, and prints a line for each:
 
-- the backup timer and service (`profitpad-crm[-<instance>]-backup`), stopped first;
+- the backup timer and service (`profitpad-crm[-<instance>]-backup`) and the update service (`profitpad-crm[-<instance>]-update`, with its script), stopped first;
 - every container of the install (`pc[-<instance>]-db`, `-api`, `-web`, `-migrate`, `-renderer`, and any compose made from this folder), with their Docker logs;
-- the volumes: database (`pcrm[_<instance>]_db_data`, or `PCRM_DB_VOLUME`), stored files (`_files`), the speech model (`_models`), backup staging (`_backup`), backup status (`_backup_status`), and Caddy's certificates and config (`_caddy_data`, `_caddy_config`);
+- the volumes: database (`pcrm[_<instance>]_db_data`, or `PCRM_DB_VOLUME`), stored files (`_files`), the speech model (`_models`), backup staging (`_backup`), backup status (`_backup_status`), update requests and results (`_update`, `_update_status`), and Caddy's certificates and config (`_caddy_data`, `_caddy_config`);
 - a `PCRM_FILES_DIR` folder, if the install keeps its files on a host folder (it refuses system folders such as `/` or `/var`);
 - the install's Docker networks;
 - the install's file in `/var/lib/profitpad-crm/pg-installs` (other installs on the server keep theirs; restart them so Postgres plans its memory again);
-- `.env`, `db.env`, `.env.bak`, the GCS key file (`PCRM_BACKUP_GCS_KEY_FILE`) and any `profitpad_crm_export_*` file in the install folder, overwritten with `shred` before deleting where `shred` exists.
+- `.env`, `db.env`, `.env.bak`, the GCS key file (`PCRM_BACKUP_GCS_KEY_FILE`) any `profitpad_crm_export_*` file and the database copies in `update-backups/` in the install folder, overwritten with `shred` before deleting where `shred` exists.
 
 Then it checks that every container, volume and secret file it listed is gone, and exits with an error and a `FAILED` line for anything that is not. Fix those by hand and note them on the certificate.
 

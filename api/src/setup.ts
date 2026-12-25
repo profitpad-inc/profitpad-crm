@@ -14,6 +14,7 @@ import { loadZoom, zoomReady } from './calendar/zoom.js';
 import { currentConnection, stripeConfigured } from './payments/stripe.js';
 import { listArticles, missingTopics } from './knowledge.js';
 import { backupStatus } from './routes/security.js';
+import { RELEASE } from './version.js';
 import { STRICT_MODE, securitySettings, vendorAllowed, type Vendor } from './strict-mode.js';
 
 // The setup checklist for a new install (MCP get_setup_status): every step of
@@ -317,7 +318,7 @@ export async function setupStatus(p: Principal, req: FastifyRequest | undefined)
   return {
     crm_url: ui,
     mcp_url: `${api}/mcp`,
-    version: process.env.PCRM_VERSION || null,
+    version: RELEASE,
     strict_mode: STRICT_MODE,
     ...(STRICT_MODE ? { strict_mode_note: 'Strict mode is on: nothing is sent to an outside service until a Super Admin confirms an agreement with it (a BAA for health data) in Settings > Security. Items marked locked_by_strict_mode wait on that.' } : {}),
     mcp_enabled: security.mcpEnabled,

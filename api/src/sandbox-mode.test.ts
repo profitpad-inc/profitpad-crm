@@ -52,6 +52,7 @@ const { ssoRoutes } = await import('./sso.js');
 const { userRoutes } = await import('./routes/users.js');
 const { smsRoutes } = await import('./sms/routes.js');
 const { callingRoutes } = await import('./calling/routes.js');
+const { updateRoutes } = await import('./update.js');
 const postmark = await import('./email/postmark.js');
 type Principal = import('./auth.js').Principal;
 
@@ -80,7 +81,7 @@ async function build(): Promise<FastifyInstance> {
     }
   });
   for (const r of [addressRoutes, cardScanRoutes, emailRoutes, paymentRoutes, mailboxRoutes, userConnectionRoutes,
-    calendarRoutes, meetingAdminRoutes, automationRoutes, ssoRoutes, userRoutes, smsRoutes, callingRoutes]) await a.register(r);
+    calendarRoutes, meetingAdminRoutes, automationRoutes, ssoRoutes, userRoutes, smsRoutes, callingRoutes, updateRoutes]) await a.register(r);
   await a.ready();
   return a;
 }
@@ -376,6 +377,10 @@ test('sandbox: the startup step writes the keys sealed, never in the clear', asy
   const flat = params.flat().map((v) => (Buffer.isBuffer(v) ? v.toString('latin1') : String(v)));
   assert.ok(!flat.some((v) => v.includes('plaintextplaintext')), 'no key is written in the clear');
   assert.match(logs.join('\n'), /card scanner \(Claude Haiku\), Google Maps/);
+});
+
+test('sandbox: visitors cannot update the CRM', async () => {
+  await assertLocked('POST', '/v1/system/update', undefined, 'update');
 });
 
 test('sandbox: "Sign in as" is off; editing other users is not locked', async () => {

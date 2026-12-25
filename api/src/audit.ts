@@ -79,7 +79,8 @@ export type SecurityEvent =
   | 'connection.deleted'
   | 'webhook_source.created'
   | 'webhook_source.updated'
-  | 'webhook_source.deleted';
+  | 'webhook_source.deleted'
+  | 'system.update_requested';
 
 export interface EventInfo {
   // defaults to the request's principal (or "public" before sign-in)

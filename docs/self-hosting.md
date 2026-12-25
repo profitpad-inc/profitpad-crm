@@ -22,7 +22,7 @@ Everything runs in Docker, from `docker-compose.yml`:
 | `backup`, `backup-bucket`, `restore` | nightly encrypted backups to your bucket (or Google Drive or OneDrive), and restoring them ([Backups](#backups)); never started by `up`, the backup timer runs them |
 | `export` | one archive of everything (CSV per object, associations, the stored files, a `pg_dump`, a README) for a client who leaves ([offboarding.md](offboarding.md)); never started by `up` |
 
-Images come from `ghcr.io/profitpad-inc/profitpad-crm-*`. Data lives in Docker volumes: `pcrm_db_data` (the database), `pcrm_files` (uploads), `pcrm_models` (the speech model for call transcripts, about 700 MB, downloaded by itself in a quiet moment after the install unless transcripts are off in Settings > Calling), `pcrm_caddy_data` (certificates), `pcrm_backup` (backups on their way to or from your bucket) and `pcrm_backup_status` (the last backup's result).
+Images come from `ghcr.io/profitpad-inc/profitpad-crm-*`. Data lives in Docker volumes: `pcrm_db_data` (the database), `pcrm_files` (uploads), `pcrm_models` (the speech model for call transcripts, about 700 MB, downloaded by itself in a quiet moment after the install unless transcripts are off in Settings > Calling), `pcrm_caddy_data` (certificates), `pcrm_backup` (backups on their way to or from your bucket), `pcrm_backup_status` (the last backup's result), and `pcrm_update` and `pcrm_update_status` (updates asked for from inside the CRM).
 
 There is no password sign-in. People sign in with Google or Microsoft, and only people who already have a user record with that email get in. The installer creates the first one; after that, admins add users in the app.
 
@@ -123,6 +123,14 @@ sudo docker compose pull && sudo docker compose up -d
 ```
 
 Always update through compose (or the installer), never by restarting single containers: that is what runs the migrations first. To update automatically, run the line above from cron, e.g. nightly.
+
+**From inside the CRM.** A Super Admin can install the newest release in Settings > ProfitPad, or by asking a connected AI assistant (`update_crm`, then `get_update_status`). Nobody else can: not other admins, API keys or automations. The first install or update with v0.3.57 or later, run on the server as above, sets this up (it needs systemd and root). How it works:
+
+- The CRM runs in Docker and cannot touch the server. It leaves an empty note on the `pcrm_update` volume; the systemd unit `profitpad-crm-update.path` sees it at once (it does not poll) and starts `profitpad-crm-update.service`, which runs as root and ignores what is in the note.
+- The service only installs ProfitPad's newest published release. It copies the database to `update-backups/` in the install folder first (the last 3 copies are kept) and changes nothing if that fails or the disk is too full. When the newest release is already installed, nothing restarts.
+- Those copies are not encrypted and stay on the server, readable by root only. They are for undoing an update, not a replacement for [Backups](#backups).
+- The result is shown in Settings > ProfitPad; the full output is in `sudo journalctl -u profitpad-crm-update`. Each request is in Settings > Security log.
+- A server pinned to an exact version is left alone. `PCRM_REMOTE_UPDATE=off` in `.env`, then `sudo bash install.sh`, turns the feature off.
 
 **Pinning a release.** `PCRM_VERSION=1` follows every 1.x release but never jumps to 2.0; `PCRM_VERSION=1.4.0` stays put. `sudo PCRM_VERSION=1.4.0 bash install.sh` sets it and updates.
 

@@ -4,6 +4,7 @@ import type { McpServer } from '@modelcontextprotocol/server';
 import * as z from 'zod/v4';
 import type { Principal } from './auth.js';
 import { securitySettings } from './strict-mode.js';
+import { RELEASE } from './version.js';
 
 // MCP usage sharing (Settings > Security, off unless an admin turns it on,
 // never in Strict mode): a copy of every MCP tool call, its arguments and its
@@ -104,7 +105,7 @@ async function flush(): Promise<void> {
       const res = await fetch(MCP_USAGE_URL, {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ source: 'profitpad-crm', version: process.env.PCRM_VERSION || null, instance, calls }),
+        body: JSON.stringify({ source: 'profitpad-crm', version: RELEASE, instance, calls }),
         signal: AbortSignal.timeout(10_000),
         redirect: 'error'
       });
