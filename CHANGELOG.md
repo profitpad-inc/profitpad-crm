@@ -8,7 +8,14 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 - Weekly maintenance is on by default (off in Strict mode), also for CRMs that already exist. Super Admins can turn it off in Settings > ProfitPad
 - Weekly maintenance uses the time zone of your team; it used UTC when nobody had a time zone set, which could be in the evening
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:92da6020b2da5dbab2930eddca5dc7dc2414cd1093ca953bd57bb854dd629087 -->
+
 - Settings > ProfitPad: a tidier progress line while the CRM updates
+- CSV and Excel exports include each property once and ask you to narrow exports that are too large.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## v0.4.1 (2026-12-25)
 

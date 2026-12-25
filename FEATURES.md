@@ -19,7 +19,13 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Merge duplicate records, side by side
 - Archived records, clone, bulk edit and bulk delete (in the background for large sets)
 - Import from CSV or Excel, with import history
-- Export to CSV or Excel, with export history
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:b40a22aa80ce809d1123e97cb983dd7be61ae301a31d724530cb45c78cd294ac -->
+
+- Export to CSV or Excel, with export history; up to 10,000 records, 200 distinct properties plus Record ID, and 20 MiB of export data
+
+<!-- /coderabbit-ai-generated:v1 -->
 - Static and dynamic lists (filters, refreshed on a schedule)
 - Owner rotations (round robin assignment with a log and report)
 - Territories: route records by zip code to a person or an owner rotation, per kind of lead (tracks), with a fallback, values stamped on the record, a test box, unmatched zips and a log of every routing

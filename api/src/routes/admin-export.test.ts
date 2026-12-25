@@ -1,0 +1,88 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import Fastify from 'fastify';
+import type { Principal } from '../auth.js';
+import { pool } from '../db.js';
+import { ApiError } from '../errors.js';
+import { adminRoutes } from './admin.js';
+
+test('exports bound the selected columns and cumulative encoded response', async (t) => {
+  const app = Fastify();
+  t.after(() => app.close());
+  const principal: Principal = {
+    keyId: 1, name: 'export test', userId: null, actor: 'api:test', scopes: new Set(['admin']), permissions: null
+  };
+  app.addHook('onRequest', async (req) => { req.principal = principal; });
+  app.setErrorHandler((err, _req, reply) => {
+    if (err instanceof ApiError) return reply.code(err.status).send({ message: err.message });
+    return reply.send(err);
+  });
+  const id = 'pc_0010_id';
+  const extra = Array.from({ length: 199 }, (_, i) => `extra_${i}`);
+  let pages = 0;
+  let history = 0;
+  let large = false;
+  const value = 'Zoë, "CRM"\nNotes';
+  const bigValue = '😀'.repeat(20_000);
+  t.mock.method(pool, 'query', async (sql: string) => {
+    if (sql.includes('from meta.schema_changes')) return { rows: [{ v: 'export-test' }] };
+    if (sql.includes('from meta.pc_0001 o')) return { rows: [{
+      object_type_id: 'pc_0010', api_name: 'contacts', kind: 'native', record_status: 'active', associates_with: []
+    }] };
+    if (sql.includes('from meta.pc_0002')) return { rows: [id, 'name', 'score', ...extra].map((api_name) => ({
+      object_type_id: 'pc_0010', pc_0002_id: api_name, api_name, label: api_name,
+      type: api_name === 'score' ? 'number' : 'text', record_status: 'active'
+    })) };
+    if (/from meta\.(?:pc_0003|option_list_members)|from crm\.pc_0000/.test(sql)) return { rows: [] };
+    if (sql.includes('meta.record_count')) return { rows: [{ n: large ? 600 : 1 }] };
+    if (sql.includes('from crm."pc_0010"')) {
+      pages++;
+      return { rows: large
+        ? Array.from({ length: 200 }, (_, i) => ({ [id]: String(i + 200 * pages), name: bigValue }))
+        : [{ [id]: '0000000001', name: value, score: '5' }] };
+    }
+    if (/insert into (auth\.security_events|meta\.export_jobs)/.test(sql)) {
+      history++;
+      return { rows: [] };
+    }
+    throw new Error(`unexpected query: ${sql}`);
+  });
+  await app.register(adminRoutes);
+  const run = (payload: Record<string, unknown>) => app.inject({ method: 'POST', url: '/v1/objects/contacts/exports', payload });
+
+  const properties = ['score', 'NAME', 'score', 'name', 'id', id];
+  const csv = await run({ properties });
+  assert.equal(csv.statusCode, 200);
+  assert.equal(csv.body, 'id,score,name\n0000000001,5,"Zoë, ""CRM""\nNotes"\n');
+  const workbook = await run({ properties, format: 'xlsx' });
+  assert.equal(workbook.statusCode, 200);
+  assert.match(String(workbook.headers['content-type']), /^application\/json/);
+  assert.deepEqual(workbook.json(), {
+    columns: [
+      { key: 'id', label: 'id', type: 'text' },
+      { key: 'score', label: 'score', type: 'number' },
+      { key: 'name', label: 'name', type: 'text' }
+    ],
+    rows: [['0000000001', 5, value]]
+  });
+  assert.equal(history, 4);
+
+  pages = 0;
+  for (const payload of [{ properties: ['name', 'score', ...extra] }, {}]) {
+    const res = await run(payload);
+    assert.equal(res.statusCode, 400);
+    assert.match(res.json().message, /200 properties/);
+  }
+  assert.equal(pages, 0);
+
+  large = true;
+  // Each page is under 20 MiB. Together they're over because the text is multibyte.
+  for (const format of ['csv', 'xlsx']) {
+    pages = 0;
+    const res = await run({ properties: ['name'], format });
+    assert.equal(res.statusCode, 413);
+    assert.match(res.json().message, /20 MiB/);
+    assert.equal(pages, 2);
+  }
+  assert.equal(history, 4);
+});
