@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { findJoinUrl, googleEvent, graphEvent, platformOf, type Connection } from './providers.js';
 import { inLanes, outsidePeople } from './meetings.js';
 import { vttToMarkdown } from './media.js';
-import { zoomMeetingId } from './zoom.js';
+import { deleteZoomMeeting, moveZoomMeeting, zoomMeetingId, zoomRecording, ZoomError } from './zoom.js';
 
 const conn = (over: Partial<Connection> = {}): Connection => ({
   id: '1', user_id: '0000000001', provider: 'google', email: 'sam@example.com', refresh_token_enc: null, busy_calendar_ids: [],
@@ -101,4 +101,12 @@ test('reading calendars: several at once, each once, and a slow one holds up nob
   assert.equal(most, 8);
   assert.deepEqual([...done].sort((a, b) => a - b), Array.from({ length: 40 }, (_, i) => i));
   assert.equal(done.at(-1), 0);
+});
+
+test('a replacement Zoom account cannot act on existing meetings', async () => {
+  const z = { zoom_enabled: true, zoom_account_id: 'replacement', zoom_client_id: null, zoom_client_secret: null };
+  const binding = { accountId: 'original', id: '81234567890' };
+  await assert.rejects(deleteZoomMeeting(z, binding), ZoomError);
+  await assert.rejects(moveZoomMeeting(z, binding, new Date(), 30), ZoomError);
+  await assert.rejects(zoomRecording(z, binding), ZoomError);
 });

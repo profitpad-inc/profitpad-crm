@@ -22,7 +22,7 @@ import {
   busyTimes, CalendarAuthError, cancelEvent, CONNECTION_COLUMNS, createEvent, deleteEvent, moveEvent, type Connection, type Interval
 } from '../calendar/providers.js';
 import { computeSlots, isTimeZone, localDate, readAvailability, type SlotRules } from '../calendar/slots.js';
-import { createZoomMeeting, deleteZoomMeeting, loadZoom, moveZoomMeeting, zoomReady } from '../calendar/zoom.js';
+import { createZoomMeeting, deleteZoomMeeting, loadZoom, moveZoomMeeting, zoomReady, type ZoomBinding, type ZoomMeeting } from '../calendar/zoom.js';
 
 // Meeting booker, public side (/p/book/#key). A visitor fills in the page's
 // form before the time picker (if any), picks an open time, fills in the form
@@ -549,11 +549,11 @@ async function makeEvent(
   conn: Connection,
   page: BookingPage,
   o: { start: Date; end: Date; title: string; lines: (zoomUrl: string | null) => string[]; attendee: { email: string; name: string | null }; guests: string[] }
-): Promise<{ eventId: string; meetingUrl: string | null; platform: string | null; zoomId: string | null }> {
+): Promise<{ eventId: string; meetingUrl: string | null; platform: string | null; zoom: ZoomBinding | null }> {
   const online = page.locationType === 'google_meet' && conn.provider === 'google' ? 'google_meet'
     : page.locationType === 'teams' && conn.provider === 'microsoft' ? 'teams' : null;
   // a Zoom meeting hosted by the host's Zoom user (their calendar address)
-  let zoom: { id: string; joinUrl: string } | null = null;
+  let zoom: ZoomMeeting | null = null;
   if (page.locationType === 'zoom') {
     const z = await loadZoom();
     if (!zoomReady(z) || !conn.email) throw new ApiError(503, 'this booking page is not taking bookings right now', 'unavailable');
@@ -577,13 +577,13 @@ async function makeEvent(
       online,
       requestId: randomUUID()
     });
-    return { eventId: event.id, meetingUrl: zoom?.joinUrl ?? event.meetingUrl, platform: zoom ? 'zoom' : online, zoomId: zoom?.id ?? null };
+    return { eventId: event.id, meetingUrl: zoom?.joinUrl ?? event.meetingUrl, platform: zoom ? 'zoom' : online, zoom };
   } catch (err) {
     log.warn({ err }, 'booking: calendar event could not be created');
     if (zoom) {
       const z = await loadZoom();
       const id = zoom.id;
-      if (zoomReady(z)) await deleteZoomMeeting(z, id).catch((e) => log.warn({ err: e, zoom: id }, 'booking: could not delete orphaned Zoom meeting'));
+      if (zoomReady(z)) await deleteZoomMeeting(z, zoom).catch((e) => log.warn({ err: e, zoom: id }, 'booking: could not delete orphaned Zoom meeting'));
     }
     throw new ApiError(503, 'the meeting could not be added to the calendar, try again in a minute', 'unavailable');
   }
@@ -645,7 +645,7 @@ interface Meeting {
   connectionId: string | null;
   pageId: string | null;
   // the Zoom meeting the booking made
-  zoomId: string | null;
+  zoom: ZoomBinding | null;
 }
 
 async function loadMeeting(db: Db, key: string, lock = false): Promise<Meeting> {
@@ -653,10 +653,12 @@ async function loadMeeting(db: Db, key: string, lock = false): Promise<Meeting> 
   const { rows } = await db.query(
     `select c.pc_0030_id as id, c.status[1] as status, c.started_at, c.ended_at, c.duration_seconds, c.owner[1] as host, c.attendee_name,
             c.attendee_email, c.attendees, c.attendee_timezone, c.co_hosts, c.meeting_url, c.calendar_provider, c.calendar_event_id, c.calendar_id, c.calendar_connection_id,
-            case when c.meeting_platform @> '{zoom}' then c.external_meeting_id end as zoom_id,
+            b.zoom_id, b.zoom_account_id,
             (select a.other_record_id from crm.associations_both a
              where a.object_type_id = 'pc_0030' and a.record_id = c.pc_0030_id and a.other_object_type_id = 'pc_0054' limit 1) as page_id
-     from crm.pc_0030 c where c.manage_key = $1 and c.record_status = 'active'${lock ? ' for update' : ''}`,
+     from crm.pc_0030 c join auth.bound_call_providers b on b.call_id = c.pc_0030_id
+     where b.manage_key = $1 and c.record_status = 'active'
+       and (b.zoom_id is null or b.zoom_account_id = (select zoom_account_id from auth.meeting_settings))${lock ? ' for update of c' : ''}`,
     [key]
   );
   const r = rows[0];
@@ -666,17 +668,18 @@ async function loadMeeting(db: Db, key: string, lock = false): Promise<Meeting> 
     id: r.id, status: r.status, start, end: r.ended_at ? new Date(r.ended_at) : new Date(start.getTime() + (Number(r.duration_seconds) || 1800) * 1000),
     host: r.host, attendeeName: r.attendee_name, attendeeEmail: r.attendee_email, attendees: r.attendees, attendeeTimezone: r.attendee_timezone, coHosts: Array.isArray(r.co_hosts) ? r.co_hosts : [], meetingUrl: r.meeting_url, provider: r.calendar_provider, eventId: r.calendar_event_id,
     calendarId: r.calendar_id, connectionId: r.calendar_connection_id, pageId: r.page_id,
-    zoomId: r.zoom_id ?? null
+    zoom: r.zoom_id ? { id: r.zoom_id, accountId: r.zoom_account_id } : null
   };
 }
 
 // The calendar account the meeting's event lives on.
 async function meetingConnection(db: Db, m: Pick<Meeting, 'connectionId' | 'host' | 'provider'>): Promise<Connection | null> {
-  if (m.connectionId && /^\d{1,18}$/.test(m.connectionId)) {
-    const { rows } = await db.query(`select ${CONNECTION_COLUMNS} from auth.calendar_connections where id = $1 and status = 'active'`, [m.connectionId]);
-    if (rows[0]) return rows[0];
-  }
-  return m.host ? (await hostConnections(db, m.host)).find((c) => c.provider === m.provider) ?? null : null;
+  const { rows } = await db.query(
+    `select ${CONNECTION_COLUMNS} from auth.calendar_connections
+     where id = $1 and user_id = $2 and provider = $3 and status = 'active'`,
+    [m.connectionId, m.host, m.provider]
+  );
+  return rows[0] ?? null;
 }
 
 // Cancel and reschedule work until the meeting starts.
@@ -822,7 +825,7 @@ export async function bookingRoutes(app: FastifyInstance) {
     let host = page.host ?? '';
     let choice: RotationChoice | null = null;
     // undone if the CRM side fails
-    let created: { conn: Connection; calendarId: string | null; id: string; zoomId: string | null } | null = null;
+    let created: { conn: Connection; calendarId: string | null; id: string; zoom: ZoomBinding | null } | null = null;
     const manageKey = randomBytes(32).toString('base64url');
 
     try {
@@ -893,7 +896,7 @@ export async function bookingRoutes(app: FastifyInstance) {
           attendee: { email: attendee.email!, name: attendee.name },
           guests: [...new Set([...guests, ...coHostEmails])].filter((e) => e !== attendee.email)
         });
-        created = { conn, calendarId, id: ev.eventId, zoomId: ev.zoomId };
+        created = { conn, calendarId, id: ev.eventId, zoom: ev.zoom };
 
         const calls = await getObject('calls');
         const callId = await createRecord(client, calls, BOOKING_PRINCIPAL, {
@@ -909,19 +912,25 @@ export async function bookingRoutes(app: FastifyInstance) {
           ...(guests.length || coHostEmails.length ? { attendees: [attendee.email!, ...guests, ...coHostEmails].join(', ') } : {}),
           ...(page.coHosts.length ? { co_hosts: page.coHosts } : {}),
           meeting_url: ev.meetingUrl,
-          meeting_platform: ev.platform,
-          external_meeting_id: ev.zoomId,
-          calendar_provider: conn.provider,
-          calendar_event_id: ev.eventId,
-          calendar_id: calendarId,
-          calendar_connection_id: conn.id,
-          manage_key: manageKey,
           attendee_timezone: visitorZone,
           body: lines(ev.platform === 'zoom' ? ev.meetingUrl : null).join('\n')
         }, [
           { object: 'booking_pages', id: page.id },
           ...(contact ? [{ object: 'contacts', id: contact }] : [])
         ]);
+        await client.query(
+          `insert into auth.call_provider_bindings
+             (call_id, host, connection_id, provider, calendar_id, event_id, manage_key, zoom_id, zoom_account_id)
+           values ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+          [callId, host, conn.id, conn.provider, calendarId, ev.eventId, manageKey, ev.zoom?.id, ev.zoom?.accountId]
+        );
+        await client.query(
+          `update crm.pc_0030 c set meeting_platform = $2, external_meeting_id = b.zoom_id,
+             calendar_provider = b.provider, calendar_event_id = b.event_id, calendar_id = b.calendar_id,
+             calendar_connection_id = b.connection_id::text, manage_key = b.manage_key, logged_via = '{booking}'
+           from auth.call_provider_bindings b where b.call_id = $1 and c.pc_0030_id = b.call_id`,
+          [callId, ev.platform ? [ev.platform] : null]
+        );
         if (choice) await saveRotationPick(client, choice, { pageId: page.id, contact, contactOwner, callId, callName: title });
         await tellVisitor(client, page, { callId, host, email: attendee.email, name: attendee.name, timezone: visitorZone, manageKey, textNumber: numberToText(answers) },
           { start, end }, ev.meetingUrl, ['confirmation', 'reminder']);
@@ -941,12 +950,13 @@ export async function bookingRoutes(app: FastifyInstance) {
       };
     } catch (err) {
       // the calendar changed but the CRM rolled back: undo the calendar side
-      const made = created as { conn: Connection; calendarId: string | null; id: string; zoomId: string | null } | null;
+      const made = created as { conn: Connection; calendarId: string | null; id: string; zoom: ZoomBinding | null } | null;
       if (made) {
         await deleteEvent(made.conn, made.calendarId, made.id).catch((e) => req.log.error({ err: e, event: made.id }, 'booking: could not delete orphaned calendar event'));
-        if (made.zoomId) {
+        const zoom = made.zoom;
+        if (zoom) {
           const z = await loadZoom();
-          if (zoomReady(z)) await deleteZoomMeeting(z, made.zoomId).catch((e) => req.log.error({ err: e, zoom: made.zoomId }, 'booking: could not delete orphaned Zoom meeting'));
+          if (zoomReady(z)) await deleteZoomMeeting(z, zoom).catch((e) => req.log.error({ err: e, zoom: zoom.id }, 'booking: could not delete orphaned Zoom meeting'));
         }
       }
       throw err;
@@ -1046,9 +1056,9 @@ export async function bookingRoutes(app: FastifyInstance) {
         await tellVisitor(client, page, { callId: m.id, host: m.host, email: m.attendeeEmail, name: m.attendeeName, timezone: m.attendeeTimezone, manageKey: null },
           { start: m.start, end: m.end }, null, ['cancelled'], reason);
       }
-      if (m.zoomId) {
+      if (m.zoom) {
         const z = await loadZoom();
-        if (zoomReady(z)) await deleteZoomMeeting(z, m.zoomId).catch((err) => req.log.warn({ err }, 'booking: Zoom meeting could not be deleted'));
+        if (zoomReady(z)) await deleteZoomMeeting(z, m.zoom).catch((err) => req.log.warn({ err }, 'booking: Zoom meeting could not be deleted'));
       }
       return [m.host, ...m.coHosts];
     });
@@ -1092,10 +1102,10 @@ export async function bookingRoutes(app: FastifyInstance) {
             throw new ApiError(503, 'the calendar could not be reached, try again in a minute', 'unavailable');
           }
         }
-        if (m.zoomId) {
+        if (m.zoom) {
           const z = await loadZoom();
           if (zoomReady(z)) {
-            await moveZoomMeeting(z, m.zoomId, start, page.rules!.durationMinutes).catch((err) => {
+            await moveZoomMeeting(z, m.zoom, start, page.rules!.durationMinutes).catch((err) => {
               req.log.warn({ err }, 'booking: Zoom meeting could not be moved');
               throw new ApiError(503, 'the meeting link could not be moved, try again in a minute', 'unavailable');
             });

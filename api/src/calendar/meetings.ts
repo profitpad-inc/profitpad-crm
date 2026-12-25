@@ -6,6 +6,7 @@ import {
   CalendarPermissionError, CONNECTION_COLUMNS, listEvents, platformOf,
   type CalendarEvent, type Connection, type MeetingPlatform
 } from './providers.js';
+import { zoomMeetingId } from './zoom.js';
 import { processDueMedia } from './media.js';
 import { USER_MAILBOXES_SQL } from '../mailbox/addresses.js';
 
@@ -258,6 +259,21 @@ export async function markEvent(ctx: MarkContext, ev: CalendarEvent): Promise<Ma
       if (!made[0]) return 'associated';
       id = made[0].id;
       outcome = 'logged';
+    }
+    // Only bind a marked meeting from its original calendar, never from
+    // another attendee's copy or a CRM field. A later link cannot retarget it.
+    const zoomId = ev.joinUrl && zoomMeetingId(ev.joinUrl);
+    if (zoomId && platform === 'zoom') {
+      await c.query(
+        `insert into auth.call_provider_bindings (call_id, host, connection_id, provider, event_id, zoom_id, zoom_account_id)
+         select t.pc_0030_id, $2, $3, $4, $5, $6, s.zoom_account_id
+         from crm.pc_0030 t cross join auth.meeting_settings s
+         where t.pc_0030_id = $1 and t.logged_via @> '{calendar}' and t.calendar_event_key = $7
+           and t.calendar_connection_id = $3::bigint::text and t.calendar_provider = $4 and t.calendar_event_id = $5
+           and s.zoom_enabled and s.zoom_account_id is not null
+         on conflict (call_id) do nothing`,
+        [id, conn.user_id, conn.id, conn.provider, ev.id, zoomId, ev.key]
+      );
     }
     const ids = contacts.map((x) => x.id);
     await associateAll(c, id, [['pc_0010', ids], ['pc_0011', await companiesOf(c, ids)]]);

@@ -4,7 +4,15 @@ What changed in each release, newest first, in plain words. The full list of fea
 
 Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the working log.
 
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:f8d0f25c5d43cbef8e3738814a977762b41920c1165e777441bf72e76a44d78b -->
+
 ## Unreleased
+
+- **Breaking:** Meeting IDs and booking keys are now read-only. Older Zoom bookings and bookings without a verified original calendar need to be managed directly with the provider.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## v0.4.1 (2026-12-25)
 
