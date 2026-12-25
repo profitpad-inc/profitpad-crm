@@ -26,15 +26,15 @@ const RUN_COLUMNS = `r.id::text as id, r.automation_id, a.key as automation_key,
 
 // Whether p may see run details: access covering the scopes of the version that
 // ran, or a run they started themselves (it acted as them).
-async function seesDetail(p: Principal, run: { acts_as: string; version_id: string | null }, cache: Map<string, boolean>): Promise<boolean> {
+export async function canReadRunDetails(p: Principal, run: { acts_as: string; version_id: string | null }, cache = new Map<string, boolean>()): Promise<boolean> {
   if (isSuperAdmin(p)) return true;
   if (p.userId && run.acts_as === p.userId) return true;
   if (!run.version_id) return false;
   const hit = cache.get(run.version_id);
   if (hit !== undefined) return hit;
   const { rows } = await pool.query('select config from ui.automation_versions where id = $1', [run.version_id]);
-  const scopes = storedConfig(rows[0]?.config).scopes.map(parseScope);
-  const ok = (await missingCoverage(p, scopes)).length === 0;
+  // Completed runs can outlive their versions. Missing scopes cannot prove coverage.
+  const ok = !!rows[0] && (await missingCoverage(p, storedConfig(rows[0].config).scopes.map(parseScope))).length === 0;
   cache.set(run.version_id, ok);
   return ok;
 }
@@ -84,7 +84,7 @@ export async function listRuns(p: Principal, q: RunQuery) {
   const cache = new Map<string, boolean>();
   const out = [];
   for (const r of rows) {
-    const detail = await seesDetail(p, r, cache);
+    const detail = await canReadRunDetails(p, r, cache);
     out.push(detail ? r : { ...r, record_id: null, records_touched: null, error: r.error ? 'details hidden: your access does not cover this automation\'s scopes' : null });
   }
   return { results: out, next_before: rows.length === limit ? rows[rows.length - 1].id : null };
@@ -96,7 +96,7 @@ export async function getRun(p: Principal, runId: string) {
   const { rows } = await pool.query(`select ${RUN_COLUMNS}, r.input, r.output from auth.automation_runs r join crm.pc_0065 a on a.pc_0065_id = r.automation_id where r.id = $1`, [runId]);
   const r = rows[0];
   if (!r) throw notFound(`no run ${runId}`);
-  const detail = await seesDetail(p, r, new Map());
+  const detail = await canReadRunDetails(p, r);
   const { rows: steps } = await pool.query(
     `select seq, name, kind, status, started_at, ms, summary, ${detail ? 'detail, kept,' : ''} error from auth.automation_steps where run_id = $1 order by seq`,
     [runId]

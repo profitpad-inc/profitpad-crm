@@ -9,7 +9,7 @@ import {
 } from './store.js';
 import { requireEditAutomations, requireViewAutomations } from './access.js';
 import { runAsPerson, testAsAutomation } from './engine.js';
-import { exportRange, getRun, listRuns, recordAutomations } from './history.js';
+import { canReadRunDetails, exportRange, getRun, listRuns, recordAutomations } from './history.js';
 import { getSettings, updateSettings, type SettingsInput } from './settings.js';
 import { createConnection, deleteConnection, listConnections, setConnectionSecret, updateConnection, type ConnectionInput } from './connections.js';
 import { createSource, deleteSource, listSources, setSourceSecret, updateSource, type SourceInput } from './webhook-sources.js';
@@ -105,7 +105,9 @@ export async function cancelRun(p: Principal, runId: string) {
 // version, as the person replaying it.
 export async function replayRun(p: Principal, runId: string, b: { draft?: boolean; dry_run?: boolean }) {
   await requireEditAutomations(p);
+  await requireViewAutomations(p);
   const run = await loadRun(runId);
+  if (!(await canReadRunDetails(p, run))) throw forbidden('you cannot replay a run whose details you cannot view');
   const a = await loadAutomation(run.automation_id);
   const objDef = run.object_type_id ? (await getRegistry()).byKey.get(run.object_type_id) : null;
   return runAsPerson(p, a, {
