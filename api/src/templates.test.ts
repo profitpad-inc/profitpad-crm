@@ -1,6 +1,57 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { barcodeDataUrl, imageData, inlineImages, parseSources, localFont } from './templates.js';
+import { FULL_OBJECT_ACCESS, type Principal } from './auth.js';
+import { pool } from './db.js';
+import { barcodeDataUrl, imageData, inlineImages, parseSources, localFont, renderTemplate, type TemplateRow } from './templates.js';
+
+test('published documents query and render only readable associated objects', async (t) => {
+  const quoteId = '0000000001';
+  const contactId = '0000000002';
+  const userId = '0000000003';
+  const readParams: unknown[][] = [];
+  t.mock.method(pool, 'query', async (sql: string, params: unknown[] = []) => {
+    if (sql.includes('from meta.schema_changes')) return { rows: [{ v: '1' }] };
+    if (sql.includes('from meta.pc_0001 o')) return { rows: [
+      { object_type_id: 'pc_0022', api_name: 'quotes', label_singular: 'Quote' },
+      { object_type_id: 'pc_0010', api_name: 'contacts', label_singular: 'Contact' }
+    ].map((obj) => ({ ...obj, kind: 'native', activity_types: [], associates_with: [] })) };
+    if (sql.includes('from meta.pc_0002')) return { rows: ['name', 'notes'].map((api_name) => ({
+      pc_0002_id: api_name, object_type_id: 'pc_0010', api_name, type: 'text', options: {}, record_status: 'active'
+    })) };
+    if (/from (meta\.(pc_0003|option_list_members)|crm\.pc_0000|ui\.settings)\b/.test(sql)) return { rows: [] };
+    if (sql.includes('from crm.pc_0022')) return { rows: [{ pc_0022_id: quoteId }] };
+    if (sql.includes('from crm.associations_both')) return { rows: [{ code: 'pc_0010', ids: [contactId] }] };
+    if (sql.includes('from crm.pc_0010')) {
+      readParams.push(params);
+      assert.match(sql, /o\.created_by = any \(\$2::text\[\]\)/);
+      assert.match(sql, /limit 500$/);
+      return { rows: [{ pc_0010_id: contactId, name: 'Example contact', notes: 'Internal note' }] };
+    }
+    assert.fail(`Unexpected query: ${sql}`);
+  });
+  const template: TemplateRow = {
+    id: 'template', name: 'Quote', description: null, object: 'quotes', status: 'published',
+    is_default: true, page_size: 'letter', orientation: 'portrait', page_margin: null,
+    draft_source: null, draft_queries: null, queries: null, published_at: new Date(), updated_at: new Date(),
+    source: '<p>{{ contact.name | default: "No contact" }} {{ contact.notes }}</p>'
+  };
+  const objects = new Map([['pc_0022', FULL_OBJECT_ACCESS]]);
+  const reader: Principal = {
+    keyId: null, name: 'Reader', userId, actor: `user:${userId}`, scopes: new Set(['read']),
+    permissions: { objects, propertyAccess: new Map([['notes', 'hidden']]), ownScope: 'own', teamUserIds: [], granted: new Set(), sharingRules: [], knowledgeAccess: 'none' }
+  };
+
+  const denied = await renderTemplate(template, quoteId, false, reader);
+  assert.deepEqual(readParams, []);
+  assert.deepEqual(denied.data.associated, {});
+  assert.match(denied.html, /No contact/);
+
+  objects.set('pc_0010', { ...FULL_OBJECT_ACCESS, readAll: false });
+  const allowed = await renderTemplate(template, quoteId, false, reader);
+  assert.deepEqual(readParams, [[[contactId], [`user:${userId}`]]]);
+  assert.match(allowed.html, /Example contact/);
+  assert.doesNotMatch(allowed.html, /Internal note/);
+});
 
 test('data sources: SQL gets :record_id built in, automations kept, integrations refused, names checked', () => {
   const s = parseSources({

@@ -443,6 +443,7 @@ export async function templateData(t: TemplateRow, recordId: string, draft: bool
   for (const l of groups) {
     const other = reg.byKey.get(l.code);
     if (!other || other.object_type_id === 'pc_0057' || other.object_type_id === 'pc_0000') continue;
+    if (reader.permissions && !reader.permissions.objects.get(other.object_type_id)?.read) continue;
     const params: unknown[] = [l.ids];
     const allowed = recordFilter(reader, other, params, 'o');
     const { rows: others } = await pool.query(
