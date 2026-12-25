@@ -1,11 +1,11 @@
 import type pg from 'pg';
 import { pool, withTx, type Db } from '../db.js';
 import { ApiError, badRequest } from '../errors.js';
-import { recordFilter, requireObjectPermission, type Principal } from '../auth.js';
+import { recordFilter, requireObjectPermission, requireScope, type Principal } from '../auth.js';
 import { onWrite, visibleProperties } from '../records.js';
 import { getObject } from '../registry.js';
 import { securitySettings } from '../strict-mode.js';
-import { currentMembersSql, loadList, type ListRow } from '../lists/members.js';
+import { currentMembersSql, listFor, loadList, type ListRow } from '../lists/members.js';
 import { fromHeader, loadEmailSettings, marketingSender, missing, readySettings, replyDomain, replyToFor, type EmailSettings } from './settings.js';
 import { newReplyToken, oneClickUrl, unsubscribePageUrl, unsubscribeToken } from './links.js';
 import { BATCH_MAX, PostmarkError, sendBatch, type PostmarkMessage } from './postmark.js';
@@ -106,23 +106,37 @@ export function listIds(raw: unknown): string[] {
   return raw as string[];
 }
 
-export async function countAudience(ids: string[], topic?: unknown): Promise<number> {
+async function countAudience(lists: ListRow[], topic: string | null): Promise<number> {
   const params: unknown[] = [];
-  const sql = await audienceSql(await loadLists(pool, ids), params, topicOf(topic));
+  const sql = await audienceSql(lists, params, topic);
   const { rows } = await pool.query(`select count(*)::int as n from (${sql}) a`, params);
   return rows[0].n;
 }
 
-// Example addresses, only from contacts the caller can read (none when their
-// role hides contacts or the email property; the count still works).
-export async function sampleAudience(p: Principal, ids: string[], limit = 5, topic?: unknown): Promise<{ id: string; email: string }[]> {
+async function sampleAudience(p: Principal, lists: ListRow[], topic: string | null): Promise<{ id: string; email: string }[]> {
   const contacts = await getObject('contacts');
-  if (p.permissions && !p.permissions.objects.get(contacts.object_type_id)?.read) return [];
   if (!visibleProperties(contacts, p).some((prop) => prop.api_name === 'email')) return [];
   const params: unknown[] = [];
-  const sql = await audienceSql(await loadLists(pool, ids), params, topicOf(topic), p);
-  const { rows } = await pool.query(`select contact_id as id, email from (${sql}) a limit ${Math.min(Math.max(limit, 1), 50)}`, params);
+  const sql = await audienceSql(lists, params, topic, p);
+  const { rows } = await pool.query(`select contact_id as id, email from (${sql}) a limit 5`, params);
   return rows;
+}
+
+// The delivery estimate covers the selected lists; examples only include
+// contacts and fields the caller can read. Authorize all lists before either query.
+export async function previewAudience(p: Principal, ids: string[], topic?: unknown) {
+  requireScope(p, 'read');
+  requireObjectPermission(p, await getObject('contacts'), 'read');
+  requireObjectPermission(p, await getObject('lists'), 'read');
+  const lists: ListRow[] = [];
+  for (const id of new Set(ids)) {
+    const list = await listFor(p, id);
+    if (list.record_status !== 'active') throw badRequest(`list ${id} not found`);
+    lists.push(list);
+  }
+  const subscription = topicOf(topic);
+  const [count, sample] = await Promise.all([countAudience(lists, subscription), sampleAudience(p, lists, subscription)]);
+  return { count, sample };
 }
 
 // The newest contacts in the audience (by when the contact was created), with
@@ -234,7 +248,7 @@ export async function checkCampaign(id: string, firstAt: Date = new Date()): Pro
   let recipients = 0;
   const lists = await campaignLists(pool, id);
   try {
-    recipients = await countAudience(lists.map((l) => l.id), campaign.subscription_type);
+    recipients = await countAudience(lists, campaign.subscription_type);
     if (recipients === 0) problems.push('The audience has no contacts who can be emailed.');
     if (recipients > MAX_AUDIENCE) problems.push(`The audience has ${recipients} contacts; at most ${MAX_AUDIENCE} per campaign.`);
   } catch (err) {

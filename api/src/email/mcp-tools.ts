@@ -4,7 +4,7 @@ import { pool } from '../db.js';
 import { ApiError, fromPg } from '../errors.js';
 import { requireObjectPermission, requireScope, type Principal } from '../auth.js';
 import { getObject } from '../registry.js';
-import { checkCampaign, countAudience, sampleAudience } from './campaigns.js';
+import { checkCampaign, previewAudience } from './campaigns.js';
 import { previewCampaign, sendCampaignTest } from '../routes/email.js';
 import { removeStep, saveStep, stepsOut } from './steps.js';
 import { recordUrl } from '../record-url.js';
@@ -82,17 +82,11 @@ export function registerEmailTools(server: McpServer, p: Principal): void {
     title: 'Count email audience',
     description: 'How many contacts some contact lists reach together, as a campaign sent to them would (one copy per address, opted-out contacts and those without email left out, and with subscription_type, those who left that type), with a few example addresses from contacts you can read.',
     inputSchema: z.object({
-      list_ids: z.array(z.string()).min(1).describe('Ids of contact lists (object lists)'),
+      list_ids: z.array(z.string()).min(1).describe('Ids of contact lists you can read (object lists)'),
       subscription_type: z.string().optional().describe('A subscription type value (the campaign\'s subscription_type choices)')
     }),
     annotations: { readOnlyHint: true }
-  }, async ({ list_ids, subscription_type }) => run(async () => {
-    requireScope(p, 'read');
-    requireObjectPermission(p, await getObject('contacts'), 'read');
-    requireObjectPermission(p, await getObject('lists'), 'read');
-    const [count, sample] = await Promise.all([countAudience(list_ids, subscription_type), sampleAudience(p, list_ids, 5, subscription_type)]);
-    return { count, sample };
-  }));
+  }, async ({ list_ids, subscription_type }) => run(() => previewAudience(p, list_ids, subscription_type)));
 
   server.registerTool('preview_email_campaign', {
     title: 'Preview email campaign',

@@ -10,7 +10,7 @@ import { sendEmail } from '../email/send.js';
 import { handleEvent, handleInbound, optOut } from '../email/events.js';
 import { readUnsubscribeToken } from '../email/links.js';
 import { checkFooter, renderFooter, previewContactData, loadCampaign, renderCampaignEmail, transactionalLayout, campaignText } from '../email/render.js';
-import { campaignLists, cancelCampaign, checkCampaign, countAudience, listIds, recentAudience, refreshCounts, sampleAudience, sendToMore, startCampaign } from '../email/campaigns.js';
+import { campaignLists, cancelCampaign, checkCampaign, listIds, previewAudience, recentAudience, refreshCounts, sendToMore, startCampaign } from '../email/campaigns.js';
 import { EMAIL_ACTOR } from '../email/send.js';
 import { campaignActivity, recipientTimeline } from '../email/activity.js';
 import { loadSteps, pickWinnerNow, removeStep, saveStep, stepsOut, variantCampaign, variantTemplate } from '../email/steps.js';
@@ -204,11 +204,10 @@ export async function emailRoutes(app: FastifyInstance) {
 
   // how many contacts some lists reach (the campaign editor, while its lists change)
   app.post<{ Body: { list_ids?: unknown; subscription_type?: unknown } }>('/v1/email/audience', async (req) => {
-    await requireCampaignEdit(req.principal!);
+    const p = req.principal!;
+    await requireCampaignEdit(p);
     const { list_ids, subscription_type: topic } = req.body ?? {};
-    const ids = listIds(list_ids);
-    const [count, sample] = await Promise.all([countAudience(ids, topic), sampleAudience(req.principal!, ids, 5, topic)]);
-    return { count, sample };
+    return previewAudience(p, listIds(list_ids), topic);
   });
 
   app.get<{ Params: { id: string } }>('/v1/email/campaigns/:id/check', async (req) => {
