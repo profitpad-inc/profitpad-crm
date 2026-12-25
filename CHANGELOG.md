@@ -6,6 +6,8 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+## v0.3.57 (2026-12-25)
+
 - Super Admins can update the CRM from Settings > ProfitPad, or by asking Claude. The database is copied first, and each update is in the security log. Update on the server once more to turn this on
 - The CRM's version is shown correctly (it said "latest")
 
