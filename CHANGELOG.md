@@ -6,6 +6,8 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+## v0.3.54 (2026-12-25)
+
 - The guided setup with AI recommends Debian for the server, and turns on automatic security updates
 - The guided setup with AI checks that a new server can look up website names, and fixes it when it cannot
 - Installer: waits until the CRM answers at its address before it says it is done, and says what to check if it does not within 5 minutes
