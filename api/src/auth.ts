@@ -543,7 +543,13 @@ export function optionChangeByEditor(prop: Pick<PropertyDef, 'type' | 'options' 
   return extra.length ? `only the label and archiving: not ${extra.join(', ')}` : null;
 }
 
+// The signing service handles disclosure of existing external signer links.
+export function isSignerBearerKey(prop: Pick<PropertyDef, 'object_type_id' | 'api_name'>): boolean {
+  return prop.object_type_id === 'pc_0068' && prop.api_name === 'public_key';
+}
+
 export function propertyAccess(p: Principal, prop: PropertyDef): 'full' | 'read_only' | 'hidden' {
+  if (isSignerBearerKey(prop)) return 'hidden';
   if (!p.permissions) return 'full';
   return p.permissions.propertyAccess.get(prop.pc_0002_id) ?? 'full';
 }

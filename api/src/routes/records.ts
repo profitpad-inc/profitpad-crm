@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { pool, withTx } from '../db.js';
 import { badRequest, notFound } from '../errors.js';
-import { requireObjectPermission, requireScope, type Principal } from '../auth.js';
+import { propertyAccess, requireObjectPermission, requireScope, type Principal } from '../auth.js';
 import {
   assertAccessible, assertUserAssociable, batchReadRecords, BULK_MAX, canEditRecord, createRecord, drainCalcQueue, findIdByUnique, getRecord, objectForWrite, upsertProperties,
   parseAssociationQuery, searchRecords, updateRecord, type AssociationSpec, type MultiMode
@@ -362,7 +362,7 @@ export async function recordRoutes(app: FastifyInstance) {
     const limit = Math.min(Number(req.query.limit ?? 100), 1000);
     const via = req.query.via ?? null;
     if (via !== null && !HISTORY_VIA.includes(via)) throw badRequest(`via must be one of ${HISTORY_VIA.join(', ')}`);
-    const hidden = new Set(obj.properties.filter((pr) => p.permissions?.propertyAccess.get(pr.pc_0002_id) === 'hidden').map((pr) => pr.api_name));
+    const hidden = new Set(obj.properties.filter((pr) => propertyAccess(p, pr) === 'hidden').map((pr) => pr.api_name));
     const params = [obj.object_type_id, req.params.id, [...hidden]];
     const [{ rows }, facets] = await Promise.all([
       pool.query(
