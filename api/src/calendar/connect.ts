@@ -3,7 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { pool } from '../db.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
 import { requireNotSandbox } from '../sandbox-mode.js';
-import { authenticate, readCookie, requireScope, setCookie, type Principal } from '../auth.js';
+import { authenticate, requireScope, type Principal } from '../auth.js';
 import { logEvent } from '../audit.js';
 import { connectTarget } from '../routes/user-connections.js';
 import { secretBoxReady, seal } from '../secret-box.js';
@@ -17,8 +17,7 @@ import { loadProviders, providerReady } from '../mailbox/providers.js';
 // from sign-in: its own consent with offline access, so the API can check
 // free/busy and add events while the user is away. The browser goes to
 // /v1/calendar/{provider}/connect (signed in), the provider sends it back to
-// the callback, which must find the same signed-in user (a connection is never
-// attached to someone else's account by a forged callback).
+// the callback, which must find the same session and acting user.
 //
 // Google accounts can be limited to CALENDAR_GOOGLE_DOMAINS (comma-separated,
 // unset means any): with an Internal OAuth consent screen, Google's app
@@ -31,7 +30,7 @@ const domains = (v: string | undefined) => (v ?? '').split(',').map((s) => s.tri
 const googleDomains = domains(process.env.CALENDAR_GOOGLE_DOMAINS);
 const msDomains = domains(process.env.MICROSOFT_ALLOWED_DOMAINS);
 
-const FLOW_COOKIE = 'pcrm_cal';
+const FLOW_TTL_MS = 10 * 60_000;
 const SETTINGS_PATH = '/settings/calendars';
 const USERS_PATH = '/settings/users';
 const callbackPath = (p: CalendarProvider) => `/v1/calendar/${p}/callback`;
@@ -40,6 +39,7 @@ interface Flow {
   state: string;
   verifier: string;
   nonce: string;
+  expiresAt: number;
   // who the calendar is for
   userId: string;
   // a Super Admin connecting it for someone else (Settings → Users), else absent
@@ -74,6 +74,12 @@ function signedInUser(p: Principal | undefined): string {
   return p.userId;
 }
 
+function connectionSession(p: Principal | undefined) {
+  if (!p?.session || !p.userId) throw badRequest('connect a calendar from the CRM while signed in');
+  requireScope(p, 'write');
+  return { userId: p.userId, sessionId: p.session.id };
+}
+
 async function connectionOf(userId: string, id: string): Promise<Connection> {
   if (!/^\d{1,18}$/.test(id)) throw notFound('calendar connection not found');
   const { rows } = await pool.query(`select ${CONNECTION_COLUMNS} from auth.calendar_connections where id = $1 and user_id = $2`, [id, userId]);
@@ -92,6 +98,11 @@ async function ensureWriter(userId: string): Promise<void> {
 }
 
 export async function calendarRoutes(app: FastifyInstance) {
+  // The API serves both legs of the redirect. Keep the verifier and target
+  // server-side, with one pending attempt per session and provider.
+  const pending = new Map<string, Flow>();
+  const flowKey = (sessionId: string, p: CalendarProvider) => `${p}:${sessionId}`;
+
   // organization: calendars for everyone (Settings > Meetings) is on. own_works:
   // someone has connected their own calendar here, so the sign-in app has the
   // calendar scopes; the CRM has no other way to know that it does.
@@ -119,7 +130,7 @@ export async function calendarRoutes(app: FastifyInstance) {
   // signs in on the provider's page with that person's account; back to Settings → Users
   app.get<{ Params: { provider: string }; Querystring: { for?: string } }>('/v1/calendar/:provider/connect', async (req, reply) => {
     const p = provider(req.params.provider);
-    const self = signedInUser(req.principal);
+    const { userId: self, sessionId } = connectionSession(req.principal);
     const target = await connectTarget(req.principal!, req.query.for);
     const back = target ? USERS_PATH : SETTINGS_PATH;
     try {
@@ -129,7 +140,12 @@ export async function calendarRoutes(app: FastifyInstance) {
     }
     if (!providerConfigured(p) || !secretBoxReady()) return toSettings(req, reply, 'not_configured', undefined, back);
     const cfg = PROVIDERS[p];
-    const flow: Flow = { state: random(), verifier: random(), nonce: random(), userId: target ?? self, ...(target ? { by: self } : {}) };
+    const now = Date.now();
+    for (const [key, flow] of pending) if (flow.expiresAt <= now) pending.delete(key);
+    const flow: Flow = {
+      state: random(), verifier: random(), nonce: random(), expiresAt: now + FLOW_TTL_MS,
+      userId: target ?? self, ...(target ? { by: self } : {})
+    };
     const url = new URL(cfg.authUrl);
     url.search = new URLSearchParams({
       client_id: cfg.clientId,
@@ -144,7 +160,7 @@ export async function calendarRoutes(app: FastifyInstance) {
         ? { access_type: 'offline', prompt: 'consent select_account', include_granted_scopes: 'true', ...(googleDomains.length === 1 ? { hd: googleDomains[0] } : {}) }
         : { response_mode: 'query', prompt: 'select_account' })
     }).toString();
-    reply.header('set-cookie', setCookie(req, FLOW_COOKIE, Buffer.from(JSON.stringify(flow)).toString('base64url'), callbackPath(p), 600));
+    pending.set(flowKey(sessionId, p), flow);
     return reply.redirect(url.toString(), 302);
   });
 
@@ -155,24 +171,30 @@ export async function calendarRoutes(app: FastifyInstance) {
     async (req, reply) => {
       const p = provider(req.params.provider);
       const cfg = PROVIDERS[p];
-      reply.header('set-cookie', setCookie(req, FLOW_COOKIE, '', callbackPath(p), 0));
-      let flow: Flow | null = null;
-      try {
-        flow = JSON.parse(Buffer.from(readCookie(req, FLOW_COOKIE) ?? '', 'base64url').toString('utf8'));
-      } catch {
-        flow = null;
-      }
-      const back = flow?.by ? USERS_PATH : SETTINGS_PATH;
-      if (req.query.error) return toSettings(req, reply, req.query.error === 'access_denied' ? 'cancelled' : 'failed', req.query.error_description ?? req.query.error, back);
-      if (!flow || !req.query.code || req.query.state !== flow.state) return toSettings(req, reply, 'failed', 'The sign-in took too long or was started in another browser. Try again.', back);
-
       let principal: Principal;
+      let session: ReturnType<typeof connectionSession>;
       try {
         principal = await authenticate(req);
+        session = connectionSession(principal);
       } catch {
-        return toSettings(req, reply, 'signed_out', undefined, back);
+        return toSettings(req, reply, 'signed_out');
       }
-      if (principal.userId !== (flow.by ?? flow.userId)) return toSettings(req, reply, 'failed', 'Signed in as a different user than the one who started connecting.', back);
+      const key = flowKey(session.sessionId, p);
+      const flow = pending.get(key);
+      const back = flow?.by ? USERS_PATH : SETTINGS_PATH;
+      if (!flow || flow.expiresAt <= Date.now() || req.query.state !== flow.state || session.userId !== (flow.by ?? flow.userId)) {
+        return toSettings(req, reply, 'failed', 'The sign-in took too long or was started in another session. Try again.', back);
+      }
+      // Consume synchronously, before making any calls that could let another
+      // callback use the same transaction.
+      pending.delete(key);
+      if (req.query.error) return toSettings(req, reply, req.query.error === 'access_denied' ? 'cancelled' : 'failed', req.query.error_description ?? req.query.error, back);
+      if (!req.query.code) return toSettings(req, reply, 'failed', undefined, back);
+      try {
+        requireNotSandbox('calendar');
+      } catch (err) {
+        return toSettings(req, reply, 'sandbox_locked', (err as ApiError).message, back);
+      }
       req.principal = principal;
       const userId = flow.userId;
       // still a Super Admin, and the person is still an active user

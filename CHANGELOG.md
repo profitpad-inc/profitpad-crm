@@ -6,6 +6,8 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+- Connecting a calendar now requires the same signed-in CRM session from start to finish.
+
 ## v0.4.1 (2026-12-25)
 
 - Email signature: the editor has a prompt to copy, so Claude can write your signature and save it for you
