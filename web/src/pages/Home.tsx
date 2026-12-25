@@ -158,14 +158,33 @@ function SandboxTryCard() {
   );
 }
 
+interface StepsDone { connected_apps: string[]; calendar: boolean; email_signature: boolean }
+
+// Only the steps this user has not done yet; gone once none are left
 function GetStartedCard() {
   const { me, objectByName } = useApp();
   const [dismissed, dismiss] = useDismissed(WELCOME_KEY);
   const [connecting, setConnecting] = useState<AiProviderId | null>(null);
-  if (dismissed) return null;
+  const [done, setDone] = useState<StepsDone | null>(null);
+  useEffect(() => {
+    if (dismissed) return;
+    // if the check fails, every step shows
+    const check = () => api<StepsDone>('GET', '/v1/me/get-started').then(setDone)
+      .catch(() => setDone((d) => d ?? { connected_apps: [], calendar: false, email_signature: false }));
+    void check();
+    // connecting happens in another tab or app: look again on the way back
+    const onVisible = () => { if (document.visibilityState === 'visible') void check(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [dismissed]);
+  // nothing until it is known what is done, so a finished step never flashes
+  if (dismissed || !done) return null;
   // with AI access off, only an admin can turn it on (the guide says where)
   const canConnect = me.security?.mcp_enabled !== false || me.is_admin;
   const canImport = objectByName.has('contacts') && can(me, 'import');
+  const toConnect = canConnect ? AI_PROVIDERS.filter((p) => !done.connected_apps.some((name) => p.appName.test(name))) : [];
+  // an open guide stays open when its step gets done behind it
+  if (!connecting && toConnect.length === 0 && !canImport && done.calendar && done.email_signature) return null;
   return (
     <section className="home-welcome" aria-label="Get started">
       <div className="home-welcome-text">
@@ -173,12 +192,12 @@ function GetStartedCard() {
         <p className="muted">A few things that make the CRM useful from day one.</p>
       </div>
       <ol className="home-welcome-steps">
-        {canConnect && AI_PROVIDERS.map((p) => (
+        {toConnect.map((p) => (
           <li key={p.id}><button type="button" className="link-btn" onClick={() => setConnecting(p.id)}>Connect {p.name}</button></li>
         ))}
         {canImport && <li><Link to="/objects/contacts?import=1">Import your contacts</Link></li>}
-        <li><Link to="/settings/calendars">Connect your calendar</Link></li>
-        <li><Link to="/settings#email-signature" onClick={() => scrollToSection('email-signature', 'Email signature')}>Set your email signature</Link></li>
+        {!done.calendar && <li><Link to="/settings/calendars">Connect your calendar</Link></li>}
+        {!done.email_signature && <li><Link to="/settings#email-signature" onClick={() => scrollToSection('email-signature', 'Email signature')}>Set your email signature</Link></li>}
       </ol>
       <button type="button" className="icon-btn home-welcome-close" onClick={dismiss} aria-label="Dismiss get started" title="Dismiss">
         <X size={16} />

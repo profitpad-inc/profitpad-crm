@@ -685,6 +685,21 @@ export async function uiRoutes(app: FastifyInstance) {
     };
   }
 
+  // What the caller has already set up, so Home's "Get started" card leaves it
+  // out. Only reads the database: no call to Google or Microsoft.
+  app.get('/v1/me/get-started', async (req) => {
+    const p = req.principal!;
+    if (!p.userId) return { connected_apps: [], calendar: false, email_signature: false };
+    const { rows } = await pool.query(
+      `select array(select distinct c.name from auth.oauth_grants g join auth.oauth_clients c on c.id = g.client_id
+                    where g.user_id = $1 and g.revoked_at is null and c.blocked_at is null) as connected_apps,
+              exists (select 1 from auth.calendar_connections where user_id = $1 and status = 'active') as calendar,
+              exists (select 1 from crm.pc_0000 where pc_0000_id = $1 and coalesce(email_signature, '') <> '') as email_signature`,
+      [p.userId]
+    );
+    return rows[0];
+  });
+
   app.get('/v1/me', async (req) => {
     const p = req.principal!;
     const reg = await getRegistry();
