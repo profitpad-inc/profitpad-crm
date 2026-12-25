@@ -6,6 +6,8 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+## v0.3.55 (2026-12-25)
+
 - Settings > Calendars points admins to Settings > Meetings when calendars are not set up yet, and tells everyone else to ask an admin, instead of showing buttons that would fail
 - The guided setup with AI connects everyone's calendar as one of its normal steps, right after notification emails. Postmark moved to the optional extras
 - The setup checklist says calendars are done only when a calendar is connected and working
