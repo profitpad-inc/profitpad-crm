@@ -9,7 +9,7 @@ import { applyEdits, checkQueriesOn, parseQueries, type Queries, type SourceEdit
 import { compileAutomation, flowOf, HANDOFF_SECTIONS, HANDOFF_TEMPLATE, handoffGaps, MAX_HANDOFF, mermaid, refuseSecrets } from './compile.js';
 import { describeTrigger, parseConfig, parseScope, scopeText, sendsAsOthers, storedConfig, type AutomationConfig } from './model.js';
 import { checkSandboxAutomation } from './demo-rules.js';
-import { requireCoverage, requireEditAutomations, requireViewAutomations } from './access.js';
+import { requireCoverage, requireEditAutomations, requireRecordTriggerScopes, requireViewAutomations } from './access.js';
 
 // Automations (migration 0179, docs/automations.md): records of the native
 // object automations (pc_0065). Name, key, description and folder are normal
@@ -363,7 +363,9 @@ export async function publishAutomation(p: Principal, keyOrId: string) {
   if (!a.draft_source?.trim()) throw badRequest('the draft has no code to publish');
   compileAutomation(a.draft_source);
   // a package's draft was never saved through here
-  checkSandboxAutomation(await getRegistry(), a.draft_source, a.draft_config.scopes);
+  const reg = await getRegistry();
+  checkSandboxAutomation(reg, a.draft_source, a.draft_config.scopes);
+  requireRecordTriggerScopes(p, reg, a.draft_config);
   const scopes = a.draft_config.scopes.map(parseScope);
   for (const t of a.draft_config.triggers) {
     if (t.type === 'webhook' && !a.draft_config.scopes.includes(`webhook_source:${t.source}`)) {
@@ -382,9 +384,9 @@ export async function publishAutomation(p: Principal, keyOrId: string) {
   const added = addedScopes(a);
   await withTx({ principal: p, source: source(p) }, async (c) => {
     await c.query(
-      `update crm.pc_0065 set source = draft_source, queries = draft_queries, config = draft_config, handoff = draft_handoff,
+      `update crm.pc_0065 set source = $2, queries = $3, config = $4, handoff = $5,
          status = '{published}', published_at = now() where pc_0065_id = $1`,
-      [a.id]
+      [a.id, a.draft_source, JSON.stringify(a.draft_queries), JSON.stringify(a.draft_config), a.draft_handoff]
     );
     await saveVersion(c, a.id, 'published', { source: a.draft_source!, queries: a.draft_queries, config: a.draft_config, handoff: a.draft_handoff }, p);
   });
@@ -398,7 +400,9 @@ export async function setAutomationState(p: Principal, keyOrId: string, on: bool
   const a = await loadAutomation(keyOrId);
   if (on) {
     if (!a.source || !a.published_config) throw badRequest('publish the automation before turning it on');
-    checkSandboxAutomation(await getRegistry(), a.source, a.published_config.scopes);
+    const reg = await getRegistry();
+    checkSandboxAutomation(reg, a.source, a.published_config.scopes);
+    requireRecordTriggerScopes(p, reg, a.published_config);
     await requireCoverage(p, a.published_config.scopes.map(parseScope), 'turn this automation on');
   }
   await withTx({ principal: p, source: source(p) }, (c) =>

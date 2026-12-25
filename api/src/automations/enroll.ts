@@ -1,12 +1,12 @@
 import { pool, quoteIdent, withTx } from '../db.js';
 import { badRequest } from '../errors.js';
-import { noneHidden, type Principal } from '../auth.js';
+import { noneHidden, requireScope, type Principal } from '../auth.js';
 import { getRegistry, type ObjectDef } from '../registry.js';
 import { compileFilterGroups, type FilterGroup } from '../search.js';
 import { assertAccessible } from '../records.js';
 import { currentMembersSql, listFor, listedObject } from '../lists/members.js';
-import { requireEditAutomations } from './access.js';
-import { currentVersionId, loadAutomation } from './store.js';
+import { isRecordTrigger, recordTriggerIssue, requireCoverage, requireEditAutomations } from './access.js';
+import { currentVersionId, loadAutomation, loadVersion } from './store.js';
 import { wake } from './engine.js';
 
 // Enrolling records by hand (Enroll records on an automation's page): each
@@ -88,15 +88,21 @@ function filterSql(obj: ObjectDef, groups: FilterGroup[] | undefined, params: un
 
 export async function enrollRecords(p: Principal, key: string, input: EnrollInput): Promise<EnrollResult> {
   await requireEditAutomations(p);
+  requireScope(p, 'read');
   const mode = readMode(input.mode);
   const a = await loadAutomation(key);
-  const config = a.published_config;
-  if (!config) throw badRequest('publish this automation before enrolling records');
+  if (!a.published_config) throw badRequest('publish this automation before enrolling records');
   if (a.state !== 'on') throw badRequest('turn this automation on before enrolling records: enrolled records run only while it is on');
+  const versionId = await currentVersionId(a, false);
+  const { config } = await loadVersion(versionId);
   const index = pickTrigger(config.triggers, input.trigger);
-  const trigger = config.triggers[index] as { type: 'record' | 'criteria'; object: string; filter_groups?: FilterGroup[] };
-  const obj = (await getRegistry()).byKey.get(trigger.object);
-  if (!obj) throw badRequest(`the trigger's object "${trigger.object}" no longer exists`);
+  const trigger = config.triggers[index];
+  if (!isRecordTrigger(trigger)) throw badRequest('select a record or criteria trigger');
+  const reg = await getRegistry();
+  const issue = recordTriggerIssue(reg, config, trigger);
+  if (issue) throw badRequest(issue);
+  const obj = reg.byKey.get(trigger.object)!;
+  await requireCoverage(p, [{ kind: 'object', object: obj.api_name, action: 'read' }], 'enroll records with this trigger');
 
   // the records the mode reaches
   const params: unknown[] = [];
@@ -146,7 +152,6 @@ export async function enrollRecords(p: Principal, key: string, input: EnrollInpu
 
   // enroll: an enrollment (matching: whether the record meets the trigger now,
   // watched values for re-enrollment) and a queued run for each record
-  const versionId = await currentVersionId(a, false);
   const watch = (config.enrollment?.reenroll_properties ?? []).filter((prop) => obj.byName.has(prop));
   const watchSql = watch.length ? `jsonb_build_object(${watch.map((prop) => `'${prop.replace(/'/g, "''")}', t.${quoteIdent(prop)}`).join(', ')})` : `'{}'::jsonb`;
   const detail = { trigger_index: index, enrolled_by: p.actor, how: mode, ...(list ? { list } : {}) };

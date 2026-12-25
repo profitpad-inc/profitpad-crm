@@ -1,7 +1,7 @@
-import { FULL_OBJECT_ACCESS, hasPermission, isSuperAdmin, propertyAccess, userPrincipal, type ObjectPermission, type Permissions, type Principal } from '../auth.js';
-import { activeProperties, getRegistry, type Registry } from '../registry.js';
-import { forbidden } from '../errors.js';
-import { parseScope, scopeText, sendsAsOthers, type Scope } from './model.js';
+import { FULL_OBJECT_ACCESS, hasPermission, isSignerBearerKey, isSuperAdmin, propertyAccess, requireScope, userPrincipal, type ObjectPermission, type Permissions, type Principal } from '../auth.js';
+import { activeProperties, getProperty, getRegistry, type Registry } from '../registry.js';
+import { badRequest, forbidden } from '../errors.js';
+import { parseScope, scopeText, sendsAsOthers, type AutomationConfig, type Scope, type Trigger } from './model.js';
 import { automationUserId } from './user.js';
 
 // Who a run acts as, and who may change what (docs/automations.md,
@@ -155,6 +155,51 @@ export async function requireEditAutomations(p: Principal, action: 'create' | 'e
   const obj = await automationsObject();
   const perm = p.permissions.objects.get(obj.object_type_id);
   if (!perm?.[action]) throw forbidden(`your role cannot ${action} automations`);
+}
+
+export type RecordTrigger = Extract<Trigger, { type: 'record' | 'criteria' }>;
+
+export function isRecordTrigger(t: Trigger | undefined): t is RecordTrigger {
+  return t?.type === 'record' || t?.type === 'criteria';
+}
+
+// Matching reads all records, including records the automation did not create.
+// A read scope covers every active property on its object (see missingCoverage).
+// Search's virtual and association filters read beyond that grant.
+export function recordTriggerIssue(reg: Registry, config: AutomationConfig, t: RecordTrigger): string | null {
+  const obj = reg.byKey.get(t.object);
+  if (!obj) return `the trigger's object "${t.object}" no longer exists`;
+  if (!config.scopes.map(parseScope).some((s) =>
+    s.kind === 'object' && s.action === 'read' && reg.byKey.get(s.object)?.object_type_id === obj.object_type_id
+  )) return `the trigger on "${obj.api_name}" needs the scope "${obj.api_name}:read"`;
+
+  const readable = (prop: ReturnType<typeof getProperty>) => prop?.record_status === 'active' && !isSignerBearerKey(prop);
+  for (const groups of [t.filter_groups, config.enrollment?.unenroll_filter_groups]) {
+    if (groups === undefined) continue;
+    if (!Array.isArray(groups)) return 'trigger filter_groups must be a list';
+    for (const group of groups) {
+      if (!Array.isArray(group?.filters)) return 'a trigger filter group needs a filters list';
+      for (const f of group.filters) {
+        if (!f || f.association !== undefined || typeof f.property !== 'string'
+            || !readable(getProperty(obj, f.property))) {
+          return `trigger and unenrollment filters must use readable properties of "${obj.api_name}"`;
+        }
+      }
+    }
+  }
+  for (const name of [...(t.type === 'record' ? t.properties ?? [] : []), ...(config.enrollment?.reenroll_properties ?? [])]) {
+    if (!readable(obj.byName.get(name))) return `the trigger on "${obj.api_name}" has no readable property "${name}"`;
+  }
+  return null;
+}
+
+export function requireRecordTriggerScopes(p: Principal, reg: Registry, config: AutomationConfig): void {
+  for (const t of config.triggers) {
+    if (!isRecordTrigger(t)) continue;
+    requireScope(p, 'read');
+    const issue = recordTriggerIssue(reg, config, t);
+    if (issue) throw badRequest(issue);
+  }
 }
 
 // What a scope needs from whoever publishes it, or null when they have it.

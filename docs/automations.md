@@ -86,6 +86,7 @@ There is one automation user and it has no power of its own. Each automation dec
 Scopes:
 
 - Objects: `<object>:read`, `<object>:create`, `<object>:update`, `<object>:delete`. An object scope covers **every record** of that object (the automation has no team or ownership to narrow it).
+- Record and criteria triggers need an explicit `<object>:read` scope, approved by a publisher who can read all records and properties on the object. Trigger and unenrollment filters only use properties of that object. Manual enrollment also checks the caller’s read access. Existing triggers without valid read coverage stop matching; add the scope, replace any filters that reach outside the object, and republish. Details of runs from versions without valid trigger coverage are hidden from non-admins.
 - Capabilities: `connection:<name>`, `mailbox:read:<address>`, `mailbox:send:<who>`, `notify_users`, `webhook_source:<key>`, `ai`. There is no scope for sending through Postmark (see "Email").
 
 Writes the automation user makes show it as the author in record history and the security log, with the automation's id and run id as the source.

@@ -1,6 +1,6 @@
 import { newClient, pool, quoteIdent, withTx, type Db } from '../db.js';
 import { ApiError, badRequest, forbidden } from '../errors.js';
-import { noneHidden, type Principal } from '../auth.js';
+import { isSignerBearerKey, noneHidden, type Principal } from '../auth.js';
 import { getRegistry, type ObjectDef } from '../registry.js';
 import { compileFilterGroups, type FilterGroup } from '../search.js';
 import { queueApiEmail } from '../notifications/emails.js';
@@ -9,7 +9,7 @@ import { storedConfig, type AutomationConfig, type Trigger } from './model.js';
 import { executeRun, loadRun, type RunOutcome, type RunRow } from './runtime.js';
 import { sandboxBusy, sandboxCapacity } from './sandbox.js';
 import { nextRun } from './schedule.js';
-import { requireCoverage } from './access.js';
+import { isRecordTrigger, recordTriggerIssue, requireCoverage } from './access.js';
 import { parseScope } from './model.js';
 import type { RunIdentity } from './access.js';
 
@@ -36,6 +36,7 @@ interface LiveAutomation {
   key: string;
   name: string;
   config: AutomationConfig;
+  versionId: string;
 }
 
 let live: LiveAutomation[] = [];
@@ -44,10 +45,13 @@ let liveAt = 0;
 async function liveAutomations(force = false): Promise<LiveAutomation[]> {
   if (!force && Date.now() - liveAt < 10_000) return live;
   const { rows } = await pool.query(
-    `select pc_0065_id as id, key, coalesce(name, key) as name, config from crm.pc_0065
-     where record_status = 'active' and state @> '{on}' and status @> '{published}' and config is not null`
+    `select a.pc_0065_id as id, a.key, coalesce(a.name, a.key) as name, v.config, v.id::text as version_id
+     from crm.pc_0065 a join lateral (
+       select id, config from ui.automation_versions where automation_id = a.pc_0065_id and kind = 'published' order by id desc limit 1
+     ) v on true
+     where a.record_status = 'active' and a.state @> '{on}' and a.status @> '{published}' and a.config is not null`
   );
-  live = rows.map((r) => ({ id: r.id, key: r.key, name: r.name, config: storedConfig(JSON.parse(r.config)) }));
+  live = rows.map((r) => ({ id: r.id, key: r.key, name: r.name, config: storedConfig(r.config), versionId: r.version_id }));
   liveAt = Date.now();
   return live;
 }
@@ -68,14 +72,14 @@ export async function syncTriggers(reset?: string): Promise<void> {
     await client.query('begin');
     await client.query('delete from auth.automation_watch');
     for (const a of list) {
-      const objects = new Set(a.config.triggers.filter((t) => t.type === 'record' || t.type === 'criteria').map((t) => reg.byKey.get((t as { object: string }).object)?.object_type_id).filter(Boolean) as string[]);
+      const objects = new Set(a.config.triggers.filter(isRecordTrigger).filter((t) => !recordTriggerIssue(reg, a.config, t)).map((t) => reg.byKey.get(t.object)?.object_type_id).filter(Boolean) as string[]);
       for (const code of objects) await client.query('insert into auth.automation_watch (automation_id, object_type_id) values ($1, $2) on conflict do nothing', [a.id, code]);
     }
     if (reset) await client.query('delete from auth.automation_timers where automation_id = $1', [reset]);
     await client.query('delete from auth.automation_timers where automation_id <> all ($1)', [list.map((a) => a.id)]);
     for (const a of list) {
       for (const [i, t] of a.config.triggers.entries()) {
-        if (t.type !== 'schedule' && t.type !== 'criteria') continue;
+        if (t.type !== 'schedule' && (t.type !== 'criteria' || recordTriggerIssue(reg, a.config, t))) continue;
         const next = t.type === 'schedule' ? nextRun(t, new Date()) : new Date();
         await client.query('insert into auth.automation_timers (automation_id, trigger_index, next_at) values ($1, $2, $3) on conflict do nothing', [a.id, i, next]);
       }
@@ -439,7 +443,7 @@ async function processOutbox(log: Log): Promise<number> {
     const obj = reg.byKey.get(g[0].object_type_id);
     if (!obj) continue;
     const recordId = g[0].record_id;
-    const { events, changed } = eventsOf(g);
+    const { events, changed } = eventsOf(g.filter((r) => !isSignerBearerKey({ object_type_id: obj.object_type_id, api_name: r.property })));
     const byAutomation = g.find((r) => r.automation_id)?.automation_id ?? null;
     const byRun = g.find((r) => r.automation_run_id)?.automation_run_id ?? null;
     let depth = 0;
@@ -449,8 +453,9 @@ async function processOutbox(log: Log): Promise<number> {
     }
     for (const a of list) {
       for (const [index, t] of a.config.triggers.entries()) {
-        if ((t.type !== 'record' && t.type !== 'criteria') || reg.byKey.get(t.object)?.object_type_id !== obj.object_type_id) continue;
+        if (!isRecordTrigger(t) || reg.byKey.get(t.object)?.object_type_id !== obj.object_type_id) continue;
         try {
+          if (recordTriggerIssue(reg, a.config, t)) continue;
           if (byAutomation === a.id && !(t.type === 'record' && t.include_own_changes)) continue;
           if (depth > max_chain_depth) {
             log.warn?.({ automation: a.key, record: recordId }, `automation chain stopped at depth ${max_chain_depth}`);
@@ -495,7 +500,7 @@ async function processOutbox(log: Log): Promise<number> {
           const { ok, enrollmentId } = await enroll(a, obj, recordId);
           if (!ok) continue;
           const runId = await enqueueRun({
-            automationId: a.id, trigger: t.type, actsAs: 'automation', objectTypeId: obj.object_type_id, recordId,
+            automationId: a.id, versionId: a.versionId, trigger: t.type, actsAs: 'automation', objectTypeId: obj.object_type_id, recordId,
             triggerDetail: { trigger_index: index, events: [...events], changed, changed_by: g[0].changed_by, ...(byAutomation ? { from_automation: byAutomation } : {}) },
             chainDepth: depth, parentRunId: byRun, enrollmentId
           });
@@ -523,7 +528,7 @@ async function processTimers(log: Log): Promise<void> {
   for (const d of due) {
     const a = list.find((x) => x.id === d.automation_id);
     const t: Trigger | undefined = a?.config.triggers[d.trigger_index];
-    if (!a || !t || (t.type !== 'schedule' && t.type !== 'criteria')) {
+    if (!a || !t || (t.type !== 'schedule' && (t.type !== 'criteria' || recordTriggerIssue(reg, a.config, t)))) {
       await pool.query('delete from auth.automation_timers where automation_id = $1 and trigger_index = $2', [d.automation_id, d.trigger_index]);
       continue;
     }
@@ -575,12 +580,12 @@ async function processTimers(log: Log): Promise<void> {
              on conflict (automation_id, object_type_id, record_id) do update set matching = true`,
             [a.id, obj.object_type_id, id]
           );
-          await enqueueRun({ automationId: a.id, trigger: 'criteria', actsAs: 'automation', objectTypeId: obj.object_type_id, recordId: id, triggerDetail: { trigger_index: d.trigger_index } });
+          await enqueueRun({ automationId: a.id, versionId: a.versionId, trigger: 'criteria', actsAs: 'automation', objectTypeId: obj.object_type_id, recordId: id, triggerDetail: { trigger_index: d.trigger_index } });
           continue;
         }
         const { ok, enrollmentId } = await enroll(a, obj, id);
         if (!ok) continue;
-        const runId = await enqueueRun({ automationId: a.id, trigger: 'criteria', actsAs: 'automation', objectTypeId: obj.object_type_id, recordId: id, triggerDetail: { trigger_index: d.trigger_index }, enrollmentId });
+        const runId = await enqueueRun({ automationId: a.id, versionId: a.versionId, trigger: 'criteria', actsAs: 'automation', objectTypeId: obj.object_type_id, recordId: id, triggerDetail: { trigger_index: d.trigger_index }, enrollmentId });
         await pool.query('update auth.automation_enrollments set run_id = $2 where id = $1', [enrollmentId, runId]);
       }
     } catch (err) {
@@ -591,23 +596,24 @@ async function processTimers(log: Log): Promise<void> {
 
 // ---- running the queue -----------------------------------------------------------------
 
-// Before a waiting run wakes: has the record met the unenrollment criteria?
+// Recheck a queued record trigger before running it, and check unenrollment after a delay.
 async function unenrollReason(run: RunRow): Promise<string | null> {
-  if (!run.enrollment_id || !run.object_type_id || !run.record_id || run.status !== 'running' || !run.state?.delays) return null;
+  if (run.trigger !== 'record' && run.trigger !== 'criteria' && run.trigger !== 'enroll') return null;
   const version = await pool.query('select config from ui.automation_versions where id = $1', [run.version_id]);
   const cfg = storedConfig(version.rows[0]?.config);
+  const t = cfg.triggers[Number(run.trigger_detail.trigger_index)];
+  const reg = await getRegistry();
+  const obj = isRecordTrigger(t) ? reg.byKey.get(t.object) : undefined;
+  if (!obj || obj.object_type_id !== run.object_type_id || !isRecordTrigger(t) || recordTriggerIssue(reg, cfg, t)) {
+    return 'the record trigger does not have valid read coverage';
+  }
   const e = cfg.enrollment;
-  if (!e) return null;
-  const obj = (await getRegistry()).byKey.get(run.object_type_id);
-  if (!obj) return null;
+  if (!e || !run.enrollment_id || !run.record_id || run.status !== 'running' || !run.state?.delays) return null;
   const { rows } = await pool.query(`select record_status from crm.${quoteIdent(obj.object_type_id)} where ${quoteIdent(obj.id_column)} = $1`, [run.record_id]);
   if (!rows[0] || rows[0].record_status !== 'active') return 'the record was archived or deleted';
   if (e.unenroll_filter_groups.length && (await matches(obj, e.unenroll_filter_groups, [run.record_id])).has(run.record_id)) return 'met the unenrollment criteria';
   if (e.unenroll_when_not_matching) {
-    const index = Number(run.trigger_detail.trigger_index);
-    const t = cfg.triggers[index];
-    const groups = t && (t.type === 'record' || t.type === 'criteria') ? t.filter_groups : undefined;
-    const still = await matches(obj, groups, [run.record_id]);
+    const still = await matches(obj, t.filter_groups, [run.record_id]);
     if (!still.has(run.record_id)) return 'stopped meeting the enrollment criteria';
   }
   return null;

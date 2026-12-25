@@ -6,7 +6,7 @@ import { badRequest, forbidden, notFound } from '../errors.js';
 import { isSuperAdmin, type Principal } from '../auth.js';
 import { getRegistry } from '../registry.js';
 import { assertAccessible } from '../records.js';
-import { canViewAutomations, missingCoverage, requireEditAutomations, requireViewAutomations } from './access.js';
+import { canViewAutomations, isRecordTrigger, missingCoverage, recordTriggerIssue, requireEditAutomations, requireViewAutomations } from './access.js';
 import { parseScope, storedConfig } from './model.js';
 import { loadAutomation } from './store.js';
 import { useConnection } from './connections.js';
@@ -26,16 +26,37 @@ const RUN_COLUMNS = `r.id::text as id, r.automation_id, a.key as automation_key,
 
 // Whether p may see run details: access covering the scopes of the version that
 // ran, or a run they started themselves (it acted as them).
-export async function canReadRunDetails(p: Principal, run: { acts_as: string; version_id: string | null }, cache = new Map<string, boolean>()): Promise<boolean> {
+interface RunAccess {
+  acts_as: string;
+  version_id: string | null;
+  trigger: string;
+  trigger_detail: Record<string, unknown>;
+  object_type_id: string | null;
+}
+
+const fromRecordTrigger = (run: Pick<RunAccess, 'trigger'>) => ['record', 'criteria', 'enroll'].includes(run.trigger);
+
+export async function canReadRunDetails(p: Principal, run: RunAccess, cache = new Map<string, boolean>()): Promise<boolean> {
   if (isSuperAdmin(p)) return true;
   if (p.userId && run.acts_as === p.userId) return true;
   if (!run.version_id) return false;
-  const hit = cache.get(run.version_id);
+  const recordTrigger = fromRecordTrigger(run);
+  const index = recordTrigger ? Number(run.trigger_detail.trigger_index) : -1;
+  const key = recordTrigger ? `${run.version_id}:${index}:${run.object_type_id}` : run.version_id;
+  const hit = cache.get(key);
   if (hit !== undefined) return hit;
   const { rows } = await pool.query('select config from ui.automation_versions where id = $1', [run.version_id]);
   // Completed runs can outlive their versions. Missing scopes cannot prove coverage.
-  const ok = !!rows[0] && (await missingCoverage(p, storedConfig(rows[0].config).scopes.map(parseScope))).length === 0;
-  cache.set(run.version_id, ok);
+  const config = storedConfig(rows[0]?.config);
+  let ok = !!rows[0];
+  if (ok && recordTrigger) {
+    const reg = await getRegistry();
+    const t = config.triggers[index];
+    ok = isRecordTrigger(t) && !!run.object_type_id && reg.byKey.get(t.object)?.object_type_id === run.object_type_id
+      && !recordTriggerIssue(reg, config, t);
+  }
+  ok = ok && (await missingCoverage(p, config.scopes.map(parseScope))).length === 0;
+  cache.set(key, ok);
   return ok;
 }
 
@@ -68,6 +89,10 @@ export async function listRuns(p: Principal, q: RunQuery) {
     await assertAccessible(pool, obj, p, [q.record_id]);
     params.push(obj.object_type_id, q.record_id);
     where.push(`r.object_type_id = $${params.length - 1} and r.record_id = $${params.length}`);
+    // A record filter would reveal which record produced even a redacted run.
+    if ((await missingCoverage(p, [{ kind: 'object', object: obj.api_name, action: 'read' }])).length) {
+      where.push("r.trigger not in ('record', 'criteria', 'enroll')");
+    }
   }
   if (q.before) {
     if (!/^\d{1,18}$/.test(q.before)) throw badRequest('before is a run id');
@@ -85,9 +110,10 @@ export async function listRuns(p: Principal, q: RunQuery) {
   const out = [];
   for (const r of rows) {
     const detail = await canReadRunDetails(p, r, cache);
-    out.push(detail ? r : { ...r, record_id: null, records_touched: null, error: r.error ? 'details hidden: your access does not cover this automation\'s scopes' : null });
+    if (!detail && q.object && q.record_id && fromRecordTrigger(r)) continue;
+    out.push(detail ? r : { ...r, trigger_detail: {}, record_id: null, records_touched: null, error: r.error ? 'details hidden: your access does not cover this automation\'s scopes' : null });
   }
-  return { results: out, next_before: rows.length === limit ? rows[rows.length - 1].id : null };
+  return { results: out, next_before: rows.length === limit ? out.at(-1)?.id ?? null : null };
 }
 
 export async function getRun(p: Principal, runId: string) {
@@ -103,9 +129,10 @@ export async function getRun(p: Principal, runId: string) {
   );
   if (!detail) {
     return {
-      ...r, input: null, output: null, record_id: null, records_touched: null,
+      ...r, input: null, output: null, trigger_detail: {}, record_id: null, records_touched: null,
       error: r.error ? 'failed (details hidden)' : null,
-      steps: steps.map((s) => ({ ...s, error: s.error ? 'failed' : null })),
+      // Step names and summaries can contain values supplied by the run (such as an API path).
+      steps: steps.map((s) => ({ ...s, ...(fromRecordTrigger(r) ? { name: s.kind, summary: {} } : {}), error: s.error ? 'failed' : null })),
       details_hidden: 'Your access does not cover this automation\'s scopes, so only the summary shows.'
     };
   }
@@ -130,7 +157,7 @@ export async function recordAutomations(p: Principal, object: string, recordId: 
   );
   const { rows: enrolled } = await pool.query(
     `select e.id::text as id, e.automation_id, a.name, a.key, e.status, e.times, e.enrolled_at, e.left_at, e.reason, e.run_id::text as run_id,
-       r.status as run_status, r.run_at as next_wake,
+       r.status as run_status, r.run_at as next_wake, r.acts_as, r.version_id::text as version_id, r.trigger, r.trigger_detail, e.object_type_id,
        (select s.name from auth.automation_steps s where s.run_id = e.run_id order by s.seq desc limit 1) as current_step
      from auth.automation_enrollments e join crm.pc_0065 a on a.pc_0065_id = e.automation_id
      left join auth.automation_runs r on r.id = e.run_id
@@ -139,7 +166,14 @@ export async function recordAutomations(p: Principal, object: string, recordId: 
     [obj.object_type_id, recordId]
   );
   const canEdit = await requireEditAutomations(p).then(() => true, () => false);
-  return { changed_by: changed.map((c) => ({ ...c, linked })), enrollments: enrolled.map((e) => ({ ...e, linked })), can_view_automations: linked, can_edit_automations: canEdit };
+  const cache = new Map<string, boolean>();
+  const enrollments = [];
+  for (const { acts_as, version_id, trigger, trigger_detail, object_type_id, ...e } of enrolled) {
+    if (await canReadRunDetails(p, { acts_as, version_id, trigger, trigger_detail, object_type_id }, cache)) {
+      enrollments.push({ ...e, linked });
+    }
+  }
+  return { changed_by: changed.map((c) => ({ ...c, linked })), enrollments, can_view_automations: linked, can_edit_automations: canEdit };
 }
 
 // ---- retention -------------------------------------------------------------------------

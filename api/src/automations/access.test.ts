@@ -2,8 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { FULL_OBJECT_ACCESS, type Permissions, type Principal } from '../auth.js';
 import { pool } from '../db.js';
-import { missingCoverage, requireCoverage } from './access.js';
-import { parseScope } from './model.js';
+import { missingCoverage, requireCoverage, requireRecordTriggerScopes } from './access.js';
+import { getRegistry } from '../registry.js';
+import { parseConfig, parseScope } from './model.js';
 
 test('automation scope approval covers the effective field access on the scoped object', async (t) => {
   t.mock.method(pool, 'query', async (sql: string) => {
@@ -46,6 +47,24 @@ test('automation scope approval covers the effective field access on the scoped 
       assert.deepEqual(await missingCoverage(readOnly, scopes), [], text);
     }
   }
+
+  const reg = await getRegistry();
+  const filters = [{ filters: [{ property: 'amount', operator: 'has_property' }] }];
+  for (const trigger of [{ type: 'record', events: ['updated'], filter_groups: filters }, { type: 'criteria', filter_groups: filters }]) {
+    const triggers = [{ ...trigger, object: 'deals' }];
+    for (const scopes of [[], ['deals:update']]) {
+      assert.throws(() => requireRecordTriggerScopes(readOnly, reg, parseConfig(reg, { triggers, scopes })), /needs the scope "deals:read"/);
+    }
+    const config = parseConfig(reg, { triggers, scopes: ['pc_0012:read'] });
+    requireRecordTriggerScopes(readOnly, reg, config);
+    await assert.rejects(requireCoverage(hidden, config.scopes.map(parseScope), 'publish this automation'), { status: 403 });
+    await requireCoverage(readOnly, config.scopes.map(parseScope), 'publish this automation');
+  }
+  const indirect = parseConfig(reg, {
+    triggers: [{ type: 'criteria', object: 'deals', filter_groups: [{ filters: [{ property: '__list', operator: 'in', values: ['list'] }] }] }],
+    scopes: ['deals:read']
+  });
+  assert.throws(() => requireRecordTriggerScopes(readOnly, reg, indirect), /must use readable properties/);
 
   unrestricted.permissions!.objects.clear();
   await assert.rejects(requireCoverage(unrestricted, [parseScope('deals:read')], 'approve this automation'), { status: 403 });

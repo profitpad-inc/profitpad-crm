@@ -48,6 +48,7 @@ ${HANDOFF_TEMPLATE}
 ## Who it acts as
 - Runs started by triggers act as the automation user ("Automations" in the users table), which has no power of its own: only the scopes the automation declares. An object scope covers every record of that object.
 - Runs started by a person (test_automation, run_automation, a view) act as that person, limited to the scopes. Nobody does more than they could alone.
+- Record and criteria triggers need the trigger object’s <object>:read scope. Trigger and unenrollment filters can only use properties of that object.
 - Publishing and turning on need access that covers every scope. Sending email as other people needs a Super Admin.
 
 ## Not available yet
