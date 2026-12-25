@@ -2,6 +2,7 @@ import type pg from 'pg';
 import type { Principal } from '../auth.js';
 import { getObject } from '../registry.js';
 import { createRecord, updateRecord } from '../records.js';
+import { invoiceTotal, matchesInvoiceTerms, toMinor, type PaymentTerms } from './amounts.js';
 
 // Payment records made by the system: Stripe webhooks and e-Transfers a
 // customer reports from a public page. Payments are associated with the quote or
@@ -157,10 +158,9 @@ async function invoiceForQuotePayment(
   return invoiceId;
 }
 
-// The money has arrived: the payment is succeeded, its invoice paid, and a
-// quote that is paid instead of signed is accepted (the payer is the
-// responder). A paid quote also gets a paid invoice. Safe to call twice.
-export async function markPaymentSucceeded(client: pg.PoolClient, paymentId: string): Promise<void> {
+// Record the money received. An invoice is settled only if the payment
+// matches its current terms. A paid quote also gets a paid invoice.
+export async function markPaymentSucceeded(client: pg.PoolClient, paymentId: string, stripeTerms?: PaymentTerms): Promise<void> {
   const { rows } = await client.query(
     `select status[1] as status, payer_name, payer_email, paid_at, amount, currency[1] as currency, purpose[1] as purpose
      from crm.pc_0024 where pc_0024_id = $1 for update`,
@@ -171,7 +171,7 @@ export async function markPaymentSucceeded(client: pg.PoolClient, paymentId: str
   await setPaymentStatus(client, paymentId, 'succeeded', pay.paid_at ? {} : { paid_at: new Date().toISOString() });
 
   const { rows: invoices } = await client.query(
-    `select i.pc_0023_id as id, i.status[1] as status from crm.associations_both a
+    `select i.pc_0023_id as id, i.status[1] as status, i.amount, i.currency[1] as currency from crm.associations_both a
      join crm.pc_0023 i on i.pc_0023_id = a.other_record_id and i.record_status = 'active'
      where a.object_type_id = 'pc_0024' and a.record_id = $1 and a.other_object_type_id = 'pc_0023'
      for update of i`,
@@ -179,7 +179,21 @@ export async function markPaymentSucceeded(client: pg.PoolClient, paymentId: str
   );
   const invoiceObj = await getObject('invoices');
   for (const inv of invoices) {
-    if (inv.status !== 'paid' && inv.status !== 'void') await updateRecord(client, invoiceObj, PAYMENT_PRINCIPAL, inv.id, { status: 'paid' });
+    if (inv.status === 'paid' || inv.status === 'void') continue;
+    // Read line totals after taking the invoice lock. Use the same active
+    // lines and order as the public invoice when no explicit amount is set.
+    const lines = inv.amount === null ? (await client.query<{ amount: string | null }>(
+      `select l.amount from crm.associations_both a
+       join crm.pc_0020 l on l.pc_0020_id = a.other_record_id and l.record_status = 'active'
+       where a.object_type_id = 'pc_0023' and a.record_id = $1 and a.other_object_type_id = 'pc_0020'
+       order by l.pc_0020_id`,
+      [inv.id]
+    )).rows : [];
+    const total = invoiceTotal(inv.amount, lines.map((l) => l.amount));
+    const received = stripeTerms ?? { amountMinor: pay.amount === null ? null : toMinor(Number(pay.amount)), currency: pay.currency };
+    if (matchesInvoiceTerms(total, inv.currency, received)) {
+      await updateRecord(client, invoiceObj, PAYMENT_PRINCIPAL, inv.id, { status: 'paid' });
+    }
   }
 
   const { rows: quotes } = await client.query(

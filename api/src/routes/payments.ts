@@ -127,6 +127,7 @@ async function loadPaying(object: Payable, key: string): Promise<Paying> {
 
 function refuseUnlessPayable(p: PublicPayment): void {
   if (p.status === 'paid') throw new ApiError(409, 'this is already paid', 'conflict');
+  if (p.status === 'review') throw new ApiError(409, 'a payment is awaiting review', 'conflict');
   if (p.status === 'pending') throw new ApiError(409, 'a payment for this is already waiting to clear', 'conflict');
   if (!p.can_pay) throw new ApiError(409, 'this cannot be paid right now', 'conflict');
 }
@@ -222,7 +223,7 @@ async function applySession(client: pg.PoolClient, row: CheckoutRow, session: St
   if (row.status === 'complete' && !paid) return false;
   const paymentId = await paymentForSession(client, row, session, paid ? 'succeeded' : 'pending');
   if (row.status !== 'complete') await client.query("update auth.stripe_checkout_sessions set status = 'complete' where session_id = $1", [row.session_id]);
-  if (paid) await markPaymentSucceeded(client, paymentId);
+  if (paid) await markPaymentSucceeded(client, paymentId, { amountMinor: session.amount_total, currency: session.currency });
   return true;
 }
 
@@ -274,7 +275,7 @@ async function handleEvent(client: pg.PoolClient, event: Stripe.Event): Promise<
       const paid = event.type === 'checkout.session.async_payment_succeeded' || session.payment_status !== 'unpaid';
       const paymentId = await paymentForSession(client, row, session, paid ? 'succeeded' : 'pending');
       await client.query("update auth.stripe_checkout_sessions set status = 'complete' where session_id = $1", [row.session_id]);
-      if (paid) await markPaymentSucceeded(client, paymentId);
+      if (paid) await markPaymentSucceeded(client, paymentId, { amountMinor: session.amount_total, currency: session.currency });
       return;
     }
     case 'charge.refunded': {

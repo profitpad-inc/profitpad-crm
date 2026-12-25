@@ -40,7 +40,7 @@ export interface PublicPayment {
   kind: 'deposit' | 'full';
   amount_due: number;
   currency: string;
-  status: 'unpaid' | 'pending' | 'paid';
+  status: 'unpaid' | 'pending' | 'paid' | 'review';
   pending_method: string | null;
   paid_at: string | null;
   can_pay: boolean;

@@ -28,6 +28,25 @@ export function quoteAmountDue(total: number | null, depositType: string | null,
   return { amount: deposit, kind: 'deposit' };
 }
 
+export function invoiceTotal(amount: string | number | null, lines: readonly (string | number | null)[]): number | null {
+  if (amount !== null) return Number(amount);
+  return lines.length ? lines.reduce<number>((total, line) => total + Number(line), 0) : null;
+}
+
+export const payableCurrency = (currency: string | null) => (currency ?? 'USD').toUpperCase();
+
+export interface PaymentTerms {
+  amountMinor: number | null;
+  currency: string | null;
+}
+
+export function matchesInvoiceTerms(total: number | null, currency: string | null, payment: PaymentTerms): boolean {
+  const due = invoiceAmountDue(total);
+  return due !== null && Number.isSafeInteger(payment.amountMinor)
+    && payment.amountMinor === toMinor(due.amount)
+    && payment.currency?.toUpperCase() === payableCurrency(currency);
+}
+
 export function invoiceAmountDue(total: number | null): AmountDue | null {
   if (total === null || !Number.isFinite(total) || total < 0.5) return null;
   return { amount: round2(total), kind: 'full' };

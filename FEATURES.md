@@ -152,7 +152,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Reminders to outside signers who have not signed or filled in the form: by email from the request owner's mailbox, by text to contacts who agreed to texts, on days each signing flow sets, or by hand with Remind
 - Document signing from any document template: signing flows with an optional form first, staff prefill, review, several signers in order (outside contacts and CRM users), a frozen signed PDF with a certificate of completion saved on the contact, company or deal, and answers written back to properties
 - Document templates (Liquid HTML) for quotes, with PDFs, barcodes and QR codes
-- Invoices with a customer link
+- Invoices with a customer link; payments that do not match the current amount and currency require review
 - Native Stripe integration (Stripe Connect): cards, bank debits, deposits or full payment
 - Interac e-Transfer payments confirmed by staff
 - Paid quotes create their invoice automatically
