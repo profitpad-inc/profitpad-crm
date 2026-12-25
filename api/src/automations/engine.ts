@@ -4,7 +4,7 @@ import { noneHidden, type Principal } from '../auth.js';
 import { getRegistry, type ObjectDef } from '../registry.js';
 import { compileFilterGroups, type FilterGroup } from '../search.js';
 import { queueApiEmail } from '../notifications/emails.js';
-import { currentVersionId, loadAutomation, type AutomationRow } from './store.js';
+import { currentVersionId, loadAutomation, loadVersion, type AutomationRow } from './store.js';
 import { storedConfig, type AutomationConfig, type Trigger } from './model.js';
 import { executeRun, loadRun, type RunOutcome, type RunRow } from './runtime.js';
 import { sandboxBusy, sandboxCapacity } from './sandbox.js';
@@ -266,11 +266,14 @@ export async function runForTemplate(key: string, input: unknown, template: { id
 // A test that acts as the automation user (as a trigger would), with its
 // draft scopes: only for people whose access covers those scopes.
 export async function testAsAutomation(p: Principal, a: AutomationRow, opts: { dryRun: boolean; input?: unknown; record?: { object: string; id: string } | null }) {
-  await requireCoverage(p, a.draft_config.scopes.map(parseScope), 'test this automation as the automation user');
+  // Authorize the saved version that will run, even if the draft changes afterward.
+  const versionId = await currentVersionId(a, true);
+  const version = await loadVersion(versionId);
+  await requireCoverage(p, version.config.scopes.map(parseScope), 'test this automation as the automation user');
   let objectTypeId: string | null = null;
   if (opts.record) objectTypeId = (await getRegistry()).byKey.get(opts.record.object)?.object_type_id ?? null;
   return runNow({
-    automationId: a.id, trigger: 'test', actsAs: 'automation', startedBy: p.actor, draft: true, dryRun: opts.dryRun,
+    automationId: a.id, versionId, trigger: 'test', actsAs: 'automation', startedBy: p.actor, draft: true, dryRun: opts.dryRun,
     objectTypeId, recordId: opts.record?.id ?? null, input: opts.input ?? null
   });
 }
