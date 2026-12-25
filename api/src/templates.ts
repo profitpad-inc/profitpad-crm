@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import bwipjs from 'bwip-js';
-import { Liquid } from 'liquidjs';
+import { Liquid, type LiquidOptions } from 'liquidjs';
 import { pool, withTx, type Db } from './db.js';
 import { ApiError, badRequest, forbidden, notFound } from './errors.js';
 import { recordFilter, requireScope, userPrincipal, type Principal } from './auth.js';
@@ -162,7 +162,14 @@ export function sourcesText(s: TemplateSources): string | null {
   return Object.keys(out).length ? JSON.stringify(out, null, 2) : null;
 }
 
-const liquid = new Liquid({
+// CRM templates come from records and settings. They must not load server files.
+export function inlineLiquid(options: LiquidOptions): Liquid {
+  const engine = new Liquid(options);
+  for (const tag of ['include', 'render', 'layout']) delete engine.tags[tag];
+  return engine;
+}
+
+const liquid = inlineLiquid({
   outputEscape: 'escape',
   ownPropertyOnly: true,
   strictFilters: true,

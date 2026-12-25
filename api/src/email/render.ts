@@ -1,10 +1,9 @@
-import { Liquid } from 'liquidjs';
 import { pool } from '../db.js';
 import { badRequest, notFound } from '../errors.js';
 import { recordFilter, requireObjectPermission, type Principal } from '../auth.js';
 import { selectList, visibleProperties } from '../records.js';
 import { getObject } from '../registry.js';
-import { liquidRecord, renderLiquid } from '../templates.js';
+import { inlineLiquid, liquidRecord, renderLiquid } from '../templates.js';
 import { primaryValue } from '../multi-values.js';
 import type { EmailSettings } from './settings.js';
 import { htmlToText } from '../mailbox/html.js';
@@ -173,7 +172,7 @@ export const DEFAULT_TRANSACTIONAL_FOOTER = `{% if mailing_address != blank %}<d
 
 export type FooterKind = 'marketing' | 'transactional';
 
-const footerLiquid = new Liquid({ strictFilters: true, ownPropertyOnly: true, timezoneOffset: 0, parseLimit: 100_000, renderLimit: 1_000, memoryLimit: 8 * 1024 * 1024 });
+const footerLiquid = inlineLiquid({ strictFilters: true, ownPropertyOnly: true, timezoneOffset: 0, parseLimit: 100_000, renderLimit: 1_000, memoryLimit: 8 * 1024 * 1024 });
 
 // Throws a 400 naming the problem when a footer cannot be used.
 export function checkFooter(kind: FooterKind, source: string): void {
