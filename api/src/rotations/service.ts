@@ -98,11 +98,15 @@ export async function logAssignment(db: Db, rotation: number, row: LogRow): Prom
   return Number(rows[0].id);
 }
 
-// Read ownership inputs in the same query that enforces record visibility.
+// Read ownership inputs in the same query that enforces record access.
 export async function ownershipRecord(
-  db: Db, obj: ObjectDef, id: string, reader: Principal | null, inputs: (string | undefined | null)[] = []
+  db: Db, obj: ObjectDef, id: string, reader: Principal | null, inputs: (string | undefined | null)[] = [],
+  { requireEdit = false }: { requireEdit?: boolean } = {}
 ) {
-  if (reader) requireObjectPermission(reader, obj, 'read');
+  if (reader) {
+    requireObjectPermission(reader, obj, 'read');
+    if (requireEdit) requireObjectPermission(reader, obj, 'edit');
+  }
   if (obj.byName.get('owner')?.record_status !== 'active') throw badRequest(`${obj.label_plural} have no owner, so a rotation cannot assign them`, { field: 'object' });
   const active = (name: string) => obj.byName.get(name)?.record_status === 'active';
   const visible = new Set((reader ? visibleProperties(obj, reader) : activeProperties(obj)).map((p) => p.api_name));
@@ -112,10 +116,11 @@ export async function ownershipRecord(
   const columns = new Set([...required, ...['name', 'first_name', 'last_name', 'email'].filter((name) => visible.has(name))]);
   const params: unknown[] = [id];
   const access = reader ? recordFilter(reader, obj, params) : 'true';
+  const edit = reader && requireEdit ? ` and (${recordFilter(reader, obj, params, 't', 'edit')}) for update` : '';
   const { rows } = await db.query(
     `select ${[...columns].map((name) => `t.${quoteIdent(name)}`).join(', ')}
      from crm.${quoteIdent(obj.object_type_id)} t
-     where t.${quoteIdent(obj.id_column)} = $1 and t.record_status in ('active', 'archived') and ${access}`, params);
+     where t.${quoteIdent(obj.id_column)} = $1 and t.record_status in ('active', 'archived') and (${access})${edit}`, params);
   const row = rows[0];
   if (!row) throw notFound(`This ${obj.label_singular.toLowerCase()} was not found. It may have been deleted.`);
   const displayName = visible.has('name') ? row.name : [row.first_name, row.last_name].filter(Boolean).join(' ').trim();
