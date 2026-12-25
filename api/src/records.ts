@@ -485,12 +485,40 @@ export function onCreate(objectApiName: string, extra: CreateExtra): void {
   createExtras.set(objectApiName, extra);
 }
 
+type CreateAssociation = { object: string; id: string; label_id?: string };
+
+// Generic API creation accepts caller-selected destinations. Check them all
+// before any hook reads them or any record or association is written. Internal
+// flows such as public forms and comments authorize their targets separately.
+export async function createRecordFromUser(
+  client: pg.PoolClient,
+  obj: ObjectDef,
+  principal: Principal,
+  properties: Record<string, unknown>,
+  associations: CreateAssociation[] = []
+): Promise<string> {
+  requireObjectPermission(principal, obj, 'create');
+  const byObject = new Map<string, string[]>();
+  for (const { object, id } of associations) {
+    const ids = byObject.get(object) ?? [];
+    ids.push(id);
+    byObject.set(object, ids);
+  }
+  for (const [key, ids] of byObject) {
+    const to = await objectForWrite(key);
+    assertUserAssociable(obj, to);
+    requireObjectPermission(principal, to, 'read');
+    await assertAccessible(client, to, principal, ids);
+  }
+  return createRecord(client, obj, principal, properties, associations);
+}
+
 export async function createRecord(
   client: pg.PoolClient,
   obj: ObjectDef,
   principal: Principal,
   properties: Record<string, unknown>,
-  associations: { object: string; id: string; label_id?: string }[] = []
+  associations: CreateAssociation[] = []
 ): Promise<string> {
   requireObjectPermission(principal, obj, 'create');
   // a comment goes on exactly one record (migration 0085 checks it at commit)
@@ -700,8 +728,7 @@ export async function drainCalcQueue(maxRounds = 1, maxPriority: 1 | 2 = 1): Pro
 
 // Callers may not add or remove associations the system manages (a form and its
 // submissions). Pairs that cannot be associated at all are refused by the database.
-export async function assertUserAssociable(from: ObjectDef, toKey: string): Promise<void> {
-  const to = await getObject(toKey);
+export function assertUserAssociable(from: ObjectDef, to: ObjectDef): void {
   if (from.system_associations.includes(to.api_name)) {
     throw badRequest(`associations between ${from.api_name} and ${to.api_name} are made by the system and cannot be changed`);
   }

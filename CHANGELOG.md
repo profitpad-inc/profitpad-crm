@@ -9,6 +9,7 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 - Weekly maintenance is on by default (off in Strict mode), also for CRMs that already exist. Super Admins can turn it off in Settings > ProfitPad
 - Weekly maintenance uses the time zone of your team; it used UTC when nobody had a time zone set, which could be in the evening
 - Settings > ProfitPad: a tidier progress line while the CRM updates
+- New records can only be linked to records you can read, and automatic call names only use contact or company names you can see
 
 ## v0.4.1 (2026-12-25)
 
