@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
 import bwipjs from 'bwip-js';
-import { Liquid } from 'liquidjs';
+import { Liquid, type LiquidOptions } from 'liquidjs';
 import { pool, withTx, type Db } from './db.js';
 import { ApiError, badRequest, forbidden, notFound } from './errors.js';
 import { recordFilter, requireScope, userPrincipal, type Principal } from './auth.js';
@@ -162,7 +162,14 @@ export function sourcesText(s: TemplateSources): string | null {
   return Object.keys(out).length ? JSON.stringify(out, null, 2) : null;
 }
 
-const liquid = new Liquid({
+// CRM templates come from records and settings. They must not load server files.
+export function inlineLiquid(options: LiquidOptions): Liquid {
+  const engine = new Liquid(options);
+  for (const tag of ['include', 'render', 'layout']) delete engine.tags[tag];
+  return engine;
+}
+
+const liquid = inlineLiquid({
   outputEscape: 'escape',
   ownPropertyOnly: true,
   strictFilters: true,
@@ -443,8 +450,12 @@ export async function templateData(t: TemplateRow, recordId: string, draft: bool
   for (const l of groups) {
     const other = reg.byKey.get(l.code);
     if (!other || other.object_type_id === 'pc_0057' || other.object_type_id === 'pc_0000') continue;
+    // the customer's page and PDF always keep the record's own lines, whatever
+    // the owner's role may read: the total would not add up without them
+    const ownLines = !viewer && other.api_name === 'lines';
+    if (!ownLines && reader.permissions && !reader.permissions.objects.get(other.object_type_id)?.read) continue;
     const params: unknown[] = [l.ids];
-    const allowed = recordFilter(reader, other, params, 'o');
+    const allowed = ownLines ? 'true' : recordFilter(reader, other, params, 'o');
     const { rows: others } = await pool.query(
       `select * from crm.${other.object_type_id} o where o.${other.id_column} = any($1) and o.record_status = 'active' and ${allowed} order by o.${other.id_column} limit 500`,
       params

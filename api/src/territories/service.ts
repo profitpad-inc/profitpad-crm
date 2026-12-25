@@ -19,9 +19,9 @@
 
 import type pg from 'pg';
 import { pool, type Db } from '../db.js';
-import { ApiError, badRequest, notFound } from '../errors.js';
-import { requireScope, type Principal } from '../auth.js';
-import { getObject, type ObjectDef } from '../registry.js';
+import { ApiError, badRequest, forbidden, fromPg, notFound } from '../errors.js';
+import { propertyAccess, requireScope, type Principal } from '../auth.js';
+import { getObject, getProperty, type ObjectDef } from '../registry.js';
 import { afterWrite, updateRecord } from '../records.js';
 import { DEFAULT_GROUPS, geocodeAddress, geocodeZip, loadSettings, type AddressGroup } from '../address.js';
 import { pointInGeometry, readGeometry } from './compile.js';
@@ -265,7 +265,8 @@ async function userName(db: Db, id: string | null): Promise<string | null> {
 }
 
 // Routes one record through a map. The edit is the caller's own; if it is
-// refused, the record is logged as an error and a rotation does not move.
+// refused, a rotation does not move. Explicit requests must pass read and
+// edit checks before routing; authorization failures are returned as errors.
 export async function routeRecord(
   client: pg.PoolClient, principal: Principal, rawMapId: string, recordId: string, source: Source,
   opts: { track?: string | null; sourceId?: string | null; force?: boolean } = {}
@@ -287,7 +288,7 @@ export async function routeRecord(
     map.keyProperty, trackProperty,
     ...(group && byAddress ? [group.street_1, group.city, group.province, group.postal_code, group.country] : []),
     ...(group && map.fillAddress ? [group.city, group.province, group.county] : [])
-  ]);
+  ], { requireEdit: interactive });
   const { row } = rec;
   const zipRaw = plainValue(row[map.keyProperty]);
   // by address: the street address's point, when Google places the address
@@ -343,7 +344,14 @@ export async function routeRecord(
     ...(await addressFill(client, map.fillAddress ? group : null, obj, row, found.zip))
   };
   const write = async (properties: Record<string, unknown>): Promise<string | null> => {
-    if (!Object.keys(properties).length) return null;
+    const keys = Object.keys(properties);
+    if (!keys.length) return null;
+    // The generic writer reports hidden and read-only fields as validation errors.
+    // For explicit routing these are authorization failures, not stamp errors.
+    if (interactive && keys.some((key) => {
+      const prop = getProperty(obj, key);
+      return prop && propertyAccess(principal, prop) !== 'full';
+    })) throw forbidden('Your role cannot write the fields needed for territory routing.');
     await client.query('savepoint territory_route');
     const { rows: was } = await client.query("select current_setting('crm.source', true) as source");
     try {
@@ -353,6 +361,8 @@ export async function routeRecord(
       return null;
     } catch (err) {
       await client.query('rollback to savepoint territory_route');
+      const mapped = err instanceof ApiError ? err : interactive ? fromPg(err) : null;
+      if (interactive && mapped && [401, 403, 404].includes(mapped.status)) throw err;
       return err instanceof ApiError ? err.message : 'The record could not be changed.';
     }
   };

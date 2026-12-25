@@ -21,6 +21,11 @@ const MAX_TERRITORIES = 500;
 const MAX_IMPORT = 50_000;
 // the most zips one lasso can pick
 const MAX_WITHIN = 5000;
+// The web lasso sends up to 300 corners plus the closing position.
+const MAX_LASSO_POSITIONS = 301;
+const MAX_LASSO_CANDIDATES = 50_000;
+// About 20,000 zips in the box around a loop with every corner used.
+const MAX_LASSO_EDGE_CHECKS = 6_000_000;
 
 function readText(v: unknown, field: string, max: number): string | null {
   if (v === null || v === undefined) return null;
@@ -847,14 +852,20 @@ async function within(p: Principal, rawId: unknown, b: Record<string, unknown>) 
   if (map.unit !== 'zip') throw badRequest('The lasso picks zips, and this map is made of counties.', { field: 'geojson' });
   const geometry = readGeometry(b.geojson);
   if (!geometry) throw badRequest('geojson must be a GeoJSON Polygon with a closed ring of [longitude, latitude] points', { field: 'geojson' });
-  if (JSON.stringify(geometry).length > 200_000) throw badRequest('That loop has too many points. Draw a simpler one.', { field: 'geojson' });
   const points = (geometry.type === 'Polygon' ? geometry.coordinates : geometry.coordinates.flat()).flat();
+  if (points.length > MAX_LASSO_POSITIONS || JSON.stringify(geometry).length > 200_000) {
+    throw badRequest('That loop has too many points. Draw a simpler one.', { field: 'geojson' });
+  }
+  // Each candidate can visit every position, including holes and separate polygons.
+  const maxCandidates = Math.min(MAX_LASSO_CANDIDATES, Math.floor(MAX_LASSO_EDGE_CHECKS / points.length));
   const lngs = points.map((x) => x[0]), lats = points.map((x) => x[1]);
   const { rows } = await pool.query(
     `select r.zip, r.lat, r.lng, r.place_id, r.city, r.state, z.territory_id
      from auth.zip_reference r left join auth.territory_zips z on z.map_id = $1 and z.zip = r.zip
-     where r.lat between $2 and $3 and r.lng between $4 and $5 order by r.zip`,
-    [id, Math.min(...lats), Math.max(...lats), Math.min(...lngs), Math.max(...lngs)]);
+     where r.lat between $2 and $3 and r.lng between $4 and $5 order by r.zip limit $6`,
+    [id, Math.min(...lats), Math.max(...lats), Math.min(...lngs), Math.max(...lngs), maxCandidates + 1]);
+  // The extra row signals overflow; never return results from a partial scan.
+  if (rows.length > maxCandidates) throw badRequest('That loop covers too many ZIP points. Draw a smaller or simpler one.', { field: 'geojson' });
   const inside = rows.filter((r) => pointInGeometry(r.lng, r.lat, geometry));
   if (inside.length > MAX_WITHIN) throw badRequest(`That loop holds ${inside.length.toLocaleString('en-US')} zips. Draw a smaller one (at most ${MAX_WITHIN.toLocaleString('en-US')} at a time).`, { field: 'geojson' });
   const { rows: known } = await pool.query('select count(*) filter (where lat is not null and lng is not null)::int as points from auth.zip_reference');

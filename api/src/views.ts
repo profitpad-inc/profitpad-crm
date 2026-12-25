@@ -5,7 +5,7 @@ import type pg from 'pg';
 import { pool, withTx, type Db } from './db.js';
 import { ApiError, badRequest, forbidden, notFound } from './errors.js';
 import { hasPermission, propertyAccess, requireObjectPermission, type Principal } from './auth.js';
-import { getProperty, getRegistry } from './registry.js';
+import { getRegistry } from './registry.js';
 import { createRecord, onWrite, SLUG_RE } from './records.js';
 import { findIcons, ICON_NAMES } from './icons.js';
 import { isUrlImport, MAX_URL_IMPORTS, urlImportProblem } from './view-outside-code.js';
@@ -272,12 +272,28 @@ export async function checkQueryAccess(p: Principal, name: string, info: QueryAn
   const reg = await getRegistry();
   for (const code of info.objects) {
     const obj = reg.byKey.get(code);
-    if (obj) requireObjectPermission(p, obj, 'read');
+    if (!obj) throw forbidden(`query "${name}" reads an unrecognized object`);
+    requireObjectPermission(p, obj, 'read');
   }
   for (const c of info.columns) {
     const obj = reg.byKey.get(c.object);
-    const prop = obj && getProperty(obj, c.column);
-    if (obj && prop && propertyAccess(p, prop) === 'hidden') {
+    if (!obj) throw forbidden(`query "${name}" reads an unrecognized object`);
+    const direct = obj.byName.get(c.column.toLowerCase());
+    // The analyzer already strips __label. Match the remaining generated
+    // names as emitted by _refresh_views, including PostgreSQL's 63 byte
+    // limit (property names are ASCII).
+    const prop = direct?.api_name === c.column ? direct : obj.properties.find((candidate) => {
+      if (candidate.is_base || candidate.record_status !== 'active') return false;
+      const suffix = candidate.type === 'dropdown' ? '__label'
+        : candidate.type === 'email' || candidate.type === 'phone' ? '__all' : null;
+      return suffix !== null && (candidate.api_name + suffix).slice(0, 63) === c.column;
+    });
+    if (!prop) {
+      // _refresh_views exposes record_status without a registry property.
+      if (c.column === 'record_status') continue;
+      throw forbidden(`query "${name}" reads an unrecognized column on ${obj.label_plural}`);
+    }
+    if (propertyAccess(p, prop) === 'hidden') {
       throw forbidden(`query "${name}" reads ${obj.label_plural} ${prop.label}, which your roles hide`);
     }
   }

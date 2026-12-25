@@ -67,6 +67,18 @@ test('a template that places the unsubscribe link gets no second footer', async 
   assert.doesNotMatch(out.html, /1 Main St/);
 });
 
+test('campaign subjects, bodies and footers reject Liquid file loading tags', async () => {
+  const template = { id: 't', name: 'T', subject: 'Hi', body: '<p>Hello</p>' };
+  for (const tag of ['include', 'render', 'layout']) {
+    const source = `{% ${tag} 'partial' %}`;
+    const rejected = new RegExp(`tag "${tag}" not found`);
+    await assert.rejects(renderCampaignEmail({ ...campaign, subject: source }, template, who, settings, '#unsubscribe'), rejected);
+    await assert.rejects(renderCampaignEmail(campaign, { ...template, body: source }, who, settings, '#unsubscribe'), rejected);
+    assert.throws(() => checkFooter('transactional', source), rejected);
+    await assert.rejects(renderFooter('transactional', source, null, null), rejected);
+  }
+});
+
 test('a campaign with a subscription type gets a plain Unsubscribe link and the type in Liquid', async () => {
   const typed = { ...campaign, subscription_type: 'newsletter', subscription_type_label: 'Monthly <news>' };
   const out = await renderCampaignEmail(typed, { id: 't', name: 'T', subject: 'Hi', body: '<p>{{ campaign.subscription_type }}</p>' }, who, settings, 'https://x/unsub');
