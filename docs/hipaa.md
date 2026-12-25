@@ -23,7 +23,7 @@ Vendor statements below were read on the vendors' own pages on 2026-11-30 and ar
 - [ ] **Encrypted disks.** The provider's default encryption at rest, or customer-managed keys if the client's policy asks for them. Snapshots and images inherit it; check that they do.
 - [ ] **Firewall:** inbound 443 only, plus 80 if Caddy gets its own certificate (Let's Encrypt checks over port 80, and the redirect to HTTPS lives there). Postgres is never published; it is only reachable inside Docker.
 - [ ] **SSH by named keys or the provider's identity-aware access** (Google Cloud IAP, AWS Systems Manager Session Manager, Azure Bastion), never passwords or a shared key. Better still, no public SSH port at all.
-- [ ] **OS patching:** automatic security updates (on Ubuntu, `unattended-upgrades`), and a monthly check for kernel updates that need a reboot. Docker updates come through the OS packages.
+- [ ] **OS patching:** automatic security updates (on Debian and Ubuntu, `unattended-upgrades`), and a monthly check for kernel updates that need a reboot. Docker updates come through the OS packages.
 - [ ] **HTTPS with TLS 1.2 or newer only.** Both ways of serving the CRM ship that way: Caddy doing HTTPS itself (`PCRM_CADDY_TLS=on`, set by the installer) or nginx in front with [`deploy/install/nginx-proxy.conf`](../deploy/install/nginx-proxy.conf). Caddy also sends HSTS. Any other proxy: TLS 1.2+ only, forward-secret AEAD ciphers.
 - [ ] **Keep `.env` and `db.env` safe.** They are `chmod 600`. Keep a copy in the client's password manager, never in email or chat.
 

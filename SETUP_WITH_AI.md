@@ -66,7 +66,7 @@ This guide uses an unmanaged Linux VPS from hosting.com. Any Linux server with a
    The Linux VPS 2GB plan is too small.
 2. **The billing term.** The page shows prices for monthly, yearly and three-year terms. The low prices are for paying a long term up front, and the plan renews at a higher one. Have them read both the amount due today and the renewal price before they pay.
 3. **The options at checkout:**
-   - **Operating system:** Ubuntu, the newest LTS version offered.
+   - **Operating system:** Debian 13, or Debian 12 if 13 is not offered (ProfitPad's own CRMs run on Debian 12). Ubuntu LTS should work with the same commands, but is not what ProfitPad runs.
    - **Location:** the one closest to where the team works.
    - **Control panel** (cPanel, Webuzo) and other paid add-ons: none. The CRM does not need them, and a control panel can take ports 80 and 443, which the CRM uses.
    - They choose any password themselves and keep it in their password manager, not in this chat.
@@ -109,10 +109,16 @@ Microsoft 365 instead: the Microsoft steps in [docs/self-hosting.md](docs/self-h
    The username and password come from the welcome email or the hosting.com panel; if the username there is not `root`, use that one. Nothing shows while the password is typed. The first time, SSH asks whether to trust the server: answer `yes`. If the connection is refused, check the welcome email for another SSH port (hosting.com uses 7822 on some accounts) and add it: `ssh -p 7822 root@SERVER_IP`.
 2. **Secure and update the server.**
    - If the password was sent by email, change it now with `passwd`, and save the new one in their password manager.
-   - Install the updates:
+   - Install the updates and a few tools. Logged in as `root`, run it as written: a new Debian server may not have `sudo` yet, and this installs it. With any other username, put `sudo` in front of each `apt-get`.
 
      ```bash
-     sudo apt-get update && sudo apt-get -y upgrade && sudo apt-get install -y curl ufw nano
+     apt-get update && apt-get -y upgrade && apt-get install -y sudo curl ufw nano unattended-upgrades
+     ```
+
+   - Turn on automatic security updates:
+
+     ```bash
+     printf 'APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n' | sudo tee /etc/apt/apt.conf.d/20auto-upgrades
      ```
 
    - Turn on the firewall, leaving open only SSH and the CRM's two ports. The first line opens the SSH port this connection is using, so they are not locked out. It must answer "Rules updated" or "Rule added" before they go on:
@@ -126,7 +132,7 @@ Microsoft 365 instead: the Microsoft steps in [docs/self-hosting.md](docs/self-h
      ```
 
      Before they close this window, have them open a second one and check that SSH still connects. If they do get locked out, the server's panel has a VNC console: my.hosting.com > Hosting & Servers > Manage > Login (Virtualizor).
-   - If the upgrade says a restart is needed: `sudo reboot`, wait a minute, and connect again.
+   - Restart once so the updates take effect: `sudo reboot`, wait a minute, and connect again.
 
    Then install Docker:
 
@@ -289,6 +295,6 @@ Call `get_setup_status` one last time and give them a short summary: what is set
 
 - `.env`, `db.env` and the backup passphrase are in their password manager.
 - **Updating** the CRM later, on the server: `cd /opt/profitpad-crm && sudo bash install.sh`.
-- **Updating the server** is theirs to do as well, about once a month: `sudo apt-get update && sudo apt-get -y upgrade`, then `sudo reboot` if it asks for a restart. The CRM starts again by itself.
+- **Updating the server** is theirs to do as well, about once a month: `sudo apt-get update && sudo apt-get -y upgrade`, then `sudo reboot`, at a quiet time. Security updates install themselves in between, but some only take effect after a restart. The CRM starts again by itself.
 - **Another admin** can be added in Settings > Users (give them an admin role).
 - Their AI assistant is connected: they can ask it to add records, build views, set up automations, or check `get_setup_status` again any time.

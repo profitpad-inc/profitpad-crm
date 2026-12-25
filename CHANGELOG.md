@@ -6,6 +6,8 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+- The guided setup with AI recommends Debian for the server, and turns on automatic security updates
+
 ## v0.3.53 (2026-12-25)
 
 - Landing pages can keep an open section or tab in their address, so a reload or a shared link opens it again
