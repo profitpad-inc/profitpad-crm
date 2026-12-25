@@ -6,6 +6,8 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+## v0.3.59 (2026-12-25)
+
 - Asking Claude to restart the CRM now installs the newest update, the same as asking it to update
 
 ## v0.3.58 (2026-12-25)
