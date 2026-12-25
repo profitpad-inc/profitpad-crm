@@ -39,6 +39,13 @@ export function approvalRequired(what: string, url: string): ApiError {
   return new ApiError(403, `${what} can only be turned on by an admin signed in to the CRM. Give the admin this link to review and turn it on: ${url}`, 'approval_required', { approve_url: url });
 }
 
+// Check while the caller holds the lock protecting the reviewed settings.
+export function requireReviewedRevision(reviewed: unknown, current: string): void {
+  if (reviewed !== current) {
+    throw new ApiError(409, 'Review the latest webhook settings before turning it on.', 'approval_review_required');
+  }
+}
+
 export interface ApprovalRow {
   enabled: boolean;
   awaiting_approval: boolean;

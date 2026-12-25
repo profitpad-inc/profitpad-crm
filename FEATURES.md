@@ -72,7 +72,14 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Field permissions limit who may test as the automation user, publish, turn on automations, or view protected run details
 - Only Super Admins can live test a draft that sends email as another user
 - Automations shown on the record pages they act on
+<!-- coderabbit-ai-generated:v1 -->
+
+<!-- coderabbit-ai-generated-section:v1:69eb6a1ae1bcada7744c872529a68e2b63f595d95d0c7817d5a52bac083848ab -->
+
 - Outbound webhooks (endpoints and subscriptions, delivery log) and inbound webhook sources
+- Turning on an outbound webhook requires reviewing its current destination and subscription settings.
+
+<!-- /coderabbit-ai-generated:v1 -->
 
 ## Email
 

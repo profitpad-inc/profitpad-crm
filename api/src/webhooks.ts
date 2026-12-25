@@ -1,8 +1,8 @@
-import { createHmac, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import type { FastifyRequest } from 'fastify';
-import { newClient, pool, quoteIdent } from './db.js';
+import { newClient, pool, quoteIdent, withTx, type Db } from './db.js';
 import { requireAllowedHost } from './strict-mode.js';
 import { ApiError, badRequest, forbidden, notFound } from './errors.js';
 import { hasPermission, noneHidden, type Principal } from './auth.js';
@@ -11,7 +11,7 @@ import { compileFilterGroups, type FilterGroup } from './search.js';
 import { serialize } from './records.js';
 import { fromDb } from './values.js';
 import { checkUrl, guardedLookup } from './url-guard.js';
-import { approvalChange, approvalNotice, approvalOut, approveUrl, type ApprovalRow } from './approval.js';
+import { approvalChange, approvalNotice, approvalOut, approveUrl, requireReviewedRevision, type ApprovalRow } from './approval.js';
 import { open, seal, secretBoxReady } from './secret-box.js';
 
 // Webhook subscriptions (migration 0038). Admins, or their AI over MCP with
@@ -105,7 +105,15 @@ interface EndpointRow extends ApprovalRow {
   consecutive_failures: number;
 }
 
-const endpointOut = (e: EndpointRow) => ({
+const reviewRevision = (settings: unknown) => createHash('sha256').update(JSON.stringify(settings)).digest('hex');
+
+// An endpoint being turned on starts sending for its enabled subscriptions.
+const endpointRevision = (e: EndpointRow, subscriptions: SubscriptionRow[]) =>
+  reviewRevision(['endpoint', e.id, e.url, e.enabled, e.awaiting_approval,
+    subscriptions.filter((s) => s.enabled).map((s) => subscriptionRevision(s, e.url))]);
+
+const endpointOut = (e: EndpointRow, subscriptions: SubscriptionRow[]) => ({
+  approval_revision: endpointRevision(e, subscriptions),
   id: Number(e.id),
   name: e.name,
   description: e.description,
@@ -134,10 +142,10 @@ function requireSecretBox(): void {
 
 const newSigningSecret = () => 'whsec_' + randomBytes(32).toString('base64url');
 
-async function loadEndpoint(id: unknown): Promise<EndpointRow> {
+async function loadEndpoint(id: unknown, db: Db = pool, lock = false): Promise<EndpointRow> {
   const n = Number(id);
   if (!Number.isInteger(n) || n < 1) throw badRequest('endpoint id must be a number');
-  const { rows } = await pool.query('select * from auth.webhook_endpoints where id = $1', [n]);
+  const { rows } = await db.query(`select * from auth.webhook_endpoints where id = $1${lock ? ' for update' : ''}`, [n]);
   if (!rows[0]) throw notFound(`no webhook endpoint ${n}`);
   return rows[0];
 }
@@ -149,6 +157,7 @@ export interface EndpointInput {
   secret_header?: unknown;
   secret_value?: unknown;
   enabled?: unknown;
+  approval_revision?: unknown;
   batch_max?: unknown;
 }
 
@@ -215,10 +224,11 @@ export async function listEndpoints(p: Principal) {
   const statsBy = new Map(stats.rows.map((r) => [String(r.endpoint_id), r]));
   return endpoints.rows.map((e: EndpointRow) => {
     const s = statsBy.get(String(e.id));
+    const subscriptions = subs.rows.filter((r: SubscriptionRow) => r.endpoint_id === e.id);
     return {
-      ...endpointOut(e),
+      ...endpointOut(e, subscriptions),
       deliveries: { pending: s?.pending ?? 0, failed_7d: s?.failed_7d ?? 0, succeeded_7d: s?.succeeded_7d ?? 0 },
-      subscriptions: subs.rows.filter((r: SubscriptionRow) => r.endpoint_id === e.id).map((r: SubscriptionRow) => subscriptionOut(reg, r))
+      subscriptions: subscriptions.map((r: SubscriptionRow) => subscriptionOut(reg, r, e.url))
     };
   });
 }
@@ -228,7 +238,7 @@ export async function getEndpoint(p: Principal, id: unknown) {
   const e = await loadEndpoint(id);
   const reg = await getRegistry();
   const { rows } = await pool.query('select * from auth.webhook_subscriptions where endpoint_id = $1 order by id', [e.id]);
-  return { ...endpointOut(e), subscriptions: rows.map((r: SubscriptionRow) => subscriptionOut(reg, r)) };
+  return { ...endpointOut(e, rows), subscriptions: rows.map((r: SubscriptionRow) => subscriptionOut(reg, r, e.url)) };
 }
 
 // The signing secret is returned here once; Settings can reveal it later.
@@ -247,30 +257,37 @@ export async function createEndpoint(p: Principal, input: EndpointInput, req?: F
   );
   await audit(p, 'webhook.endpoint_created', 'webhook_endpoint', Number(rows[0].id), loggedFields(input), req);
   const notice = approvalNotice(p, input.enabled as boolean | undefined, []);
-  return { ...endpointOut(rows[0]), signing_secret: secret, subscriptions: [], ...(notice ? { notice } : {}) };
+  return { ...endpointOut(rows[0], []), signing_secret: secret, subscriptions: [], ...(notice ? { notice } : {}) };
 }
 
 export async function updateEndpoint(p: Principal, id: unknown, input: EndpointInput, req?: FastifyRequest) {
   requireAdmin(p);
-  const current = await loadEndpoint(id);
   const fields = readEndpoint(input, false);
-  const header = 'secret_header' in fields ? fields.secret_header : current.secret_header;
-  const value = 'secret_value' in fields ? fields.secret_value : current.secret_value;
-  if ((header == null) !== (value == null)) throw badRequest(header == null ? 'secret_value needs a secret_header' : 'secret_header needs a secret_value');
   if (!Object.keys(fields).length) return getEndpoint(p, id);
-  // where deliveries go; the rest needs no new approval
-  const guarded = 'url' in fields && fields.url !== current.url;
-  const notice = approvalNotice(p, fields.enabled as boolean | undefined, guarded ? ['url'] : [], current);
-  const approval = approvalChange(p, `Webhook endpoint ${current.id}`, endpointApproveUrl(current.id), fields.enabled as boolean | undefined, guarded, current);
-  delete fields.enabled;
-  Object.assign(fields, approval);
-  // a re-enabled endpoint starts counting failures again
-  if (fields.enabled === true) fields.consecutive_failures = 0;
-  const sets = Object.keys(fields).map((c, i) => `${c} = $${i + 3}`);
-  await pool.query(
-    `update auth.webhook_endpoints set ${sets.join(', ')}, updated_by = $2, updated_at = now() where id = $1`,
-    [current.id, p.actor, ...Object.values(fields)]
-  );
+  const { current, approval, notice } = await withTx({ principal: p }, async (db) => {
+    const current = await loadEndpoint(id, db, true);
+    const header = 'secret_header' in fields ? fields.secret_header : current.secret_header;
+    const value = 'secret_value' in fields ? fields.secret_value : current.secret_value;
+    if ((header == null) !== (value == null)) throw badRequest(header == null ? 'secret_value needs a secret_header' : 'secret_header needs a secret_value');
+    // where deliveries go; the rest needs no new approval
+    const guarded = 'url' in fields && fields.url !== current.url;
+    const notice = approvalNotice(p, fields.enabled as boolean | undefined, guarded ? ['url'] : [], current);
+    const approval = approvalChange(p, `Webhook endpoint ${current.id}`, endpointApproveUrl(current.id), fields.enabled as boolean | undefined, guarded, current);
+    if (fields.enabled === true && ('approved_at' in approval || input.approval_revision !== undefined)) {
+      const { rows } = await db.query('select * from auth.webhook_subscriptions where endpoint_id = $1 and enabled order by id', [current.id]);
+      requireReviewedRevision(input.approval_revision, endpointRevision(current, rows));
+    }
+    delete fields.enabled;
+    Object.assign(fields, approval);
+    // a re-enabled endpoint starts counting failures again
+    if (fields.enabled === true) fields.consecutive_failures = 0;
+    const sets = Object.keys(fields).map((c, i) => `, ${c} = $${i + 3}`);
+    await db.query(
+      `update auth.webhook_endpoints set updated_by = $2, updated_at = now()${sets.join('')} where id = $1`,
+      [current.id, p.actor, ...Object.values(fields)]
+    );
+    return { current, approval, notice };
+  });
   await audit(p, 'webhook.endpoint_updated', 'webhook_endpoint', Number(current.id), loggedFields(input), req);
   if ('approved_at' in approval) await audit(p, 'webhook.endpoint_approved', 'webhook_endpoint', Number(current.id), { url: fields.url ?? current.url }, req);
   return { ...(await getEndpoint(p, id)), ...(notice ? { notice } : {}) };
@@ -366,10 +383,16 @@ function summarize(reg: Registry, s: SubscriptionRow): string {
   return `When ${what[s.event]}${where ? ` WHERE ${where}` : ''}`;
 }
 
-function subscriptionOut(reg: Registry, s: SubscriptionRow) {
+function subscriptionRevision(s: SubscriptionRow, url: string): string {
+  return reviewRevision(['subscription', s.id, s.endpoint_id, url, s.object_type_id, s.event,
+    s.properties, s.send_properties, s.target_object_type_id, s.label_id, s.filter_groups, s.enabled, s.awaiting_approval]);
+}
+
+function subscriptionOut(reg: Registry, s: SubscriptionRow, url: string) {
   return {
     id: Number(s.id),
     endpoint_id: Number(s.endpoint_id),
+    approval_revision: subscriptionRevision(s, url),
     object: reg.byKey.get(s.object_type_id)?.api_name ?? s.object_type_id,
     event: s.event,
     properties: s.properties,
@@ -399,6 +422,7 @@ export interface SubscriptionInput {
   filter_groups?: unknown;
   description?: unknown;
   enabled?: unknown;
+  approval_revision?: unknown;
 }
 
 function subscribableObject(reg: Registry, key: unknown, field: string): ObjectDef {
@@ -409,7 +433,7 @@ function subscribableObject(reg: Registry, key: unknown, field: string): ObjectD
 }
 
 // Checks a whole subscription (the stored one merged with the changes).
-async function checkSubscription(reg: Registry, s: Omit<SubscriptionRow, 'id' | 'created_by' | 'created_at' | 'updated_by' | 'updated_at' | Exclude<keyof ApprovalRow, 'enabled'>>) {
+async function checkSubscription(reg: Registry, s: Omit<SubscriptionRow, 'id' | 'created_by' | 'created_at' | 'updated_by' | 'updated_at' | Exclude<keyof ApprovalRow, 'enabled'>>, db: Db = pool) {
   const obj = reg.byKey.get(s.object_type_id)!;
   if (!EVENT_NAMES.includes(s.event)) throw badRequest(`event must be one of ${EVENT_NAMES.join(', ')}`);
   if (PROPERTY_EVENTS.has(s.event) && s.properties.length === 0) throw badRequest(`${s.event} needs properties: the property api_names to watch`);
@@ -422,7 +446,7 @@ async function checkSubscription(reg: Registry, s: Omit<SubscriptionRow, 'id' | 
   }
   if (!ASSOCIATION_EVENTS.has(s.event) && (s.target_object_type_id || s.label_id)) throw badRequest('target_object and label_id only apply to association events');
   if (s.label_id) {
-    const { rows } = await pool.query(
+    const { rows } = await db.query(
       `select 1 from meta.pc_0004 where pc_0004_id = $1 and record_status = 'active'
          and ((from_object_type = $2 and ($3::text is null or to_object_type = $3)) or (to_object_type = $2 and ($3::text is null or from_object_type = $3)))`,
       [s.label_id, s.object_type_id, s.target_object_type_id]
@@ -452,10 +476,10 @@ function readDescription(v: unknown): string | null {
   return v.trim() || null;
 }
 
-async function loadSubscription(id: unknown): Promise<SubscriptionRow> {
+async function loadSubscription(id: unknown, db: Db = pool): Promise<SubscriptionRow> {
   const n = Number(id);
   if (!Number.isInteger(n) || n < 1) throw badRequest('subscription id must be a number');
-  const { rows } = await pool.query('select * from auth.webhook_subscriptions where id = $1', [n]);
+  const { rows } = await db.query('select * from auth.webhook_subscriptions where id = $1', [n]);
   if (!rows[0]) throw notFound(`no webhook subscription ${n}`);
   return rows[0];
 }
@@ -463,10 +487,11 @@ async function loadSubscription(id: unknown): Promise<SubscriptionRow> {
 export async function listSubscriptions(p: Principal, endpointId?: unknown) {
   requireAdmin(p);
   const reg = await getRegistry();
+  const base = 'select s.*, e.url as endpoint_url from auth.webhook_subscriptions s join auth.webhook_endpoints e on e.id = s.endpoint_id';
   const { rows } = endpointId !== undefined
-    ? await pool.query('select * from auth.webhook_subscriptions where endpoint_id = $1 order by id', [Number(endpointId)])
-    : await pool.query('select * from auth.webhook_subscriptions order by id');
-  return rows.map((r: SubscriptionRow) => subscriptionOut(reg, r));
+    ? await pool.query(`${base} where s.endpoint_id = $1 order by s.id`, [Number(endpointId)])
+    : await pool.query(`${base} order by s.id`);
+  return rows.map((r: SubscriptionRow & { endpoint_url: string }) => subscriptionOut(reg, r, r.endpoint_url));
 }
 
 export async function createSubscription(p: Principal, input: SubscriptionInput, req?: FastifyRequest) {
@@ -490,6 +515,8 @@ export async function createSubscription(p: Principal, input: SubscriptionInput,
   await checkSubscription(reg, s);
   const approval = approvalChange(p, 'A webhook subscription', '', input.enabled as boolean | undefined, true);
   const extra = Object.keys(approval).filter((k) => k !== 'enabled');
+  // The endpoint foreign key takes a key-share lock, so an insert waits for
+  // an endpoint approval holding FOR UPDATE.
   const { rows } = await pool.query(
     `insert into auth.webhook_subscriptions
        (endpoint_id, object_type_id, event, properties, send_properties, target_object_type_id, label_id, filter_groups, description, enabled, created_by, updated_by${extra.map((k) => `, ${k}`).join('')})
@@ -499,62 +526,75 @@ export async function createSubscription(p: Principal, input: SubscriptionInput,
   );
   await audit(p, 'webhook.subscription_created', 'webhook_subscription', Number(rows[0].id), { endpoint_id: Number(endpoint.id), object: obj.api_name, event: s.event }, req);
   const notice = approvalNotice(p, input.enabled as boolean | undefined, []);
-  return { ...subscriptionOut(reg, rows[0]), ...(notice ? { notice } : {}) };
+  return { ...subscriptionOut(reg, rows[0], endpoint.url), ...(notice ? { notice } : {}) };
 }
 
 export async function updateSubscription(p: Principal, id: unknown, input: SubscriptionInput, req?: FastifyRequest) {
   requireAdmin(p);
   const reg = await getRegistry();
-  const current = await loadSubscription(id);
-  if (input.endpoint_id !== undefined || input.object !== undefined) throw badRequest('endpoint_id and object cannot change; create a new subscription instead');
-  const obj = reg.byKey.get(current.object_type_id)!;
-  const next = { ...current };
-  if (input.event !== undefined) next.event = input.event as WebhookEvent;
-  if (input.properties !== undefined) next.properties = readProperties(input.properties).map((n) => getProperty(obj, n)?.api_name ?? n);
-  if (input.send_properties !== undefined) next.send_properties = readProperties(input.send_properties, 'send_properties').map((n) => getProperty(obj, n)?.api_name ?? n);
-  if (input.target_object !== undefined) next.target_object_type_id = input.target_object === null ? null : subscribableObject(reg, input.target_object, 'target_object').object_type_id;
-  if (input.label_id !== undefined) next.label_id = input.label_id === null ? null : String(input.label_id);
-  if (input.filter_groups !== undefined) next.filter_groups = readFilterGroups(input.filter_groups);
-  if (input.description !== undefined) next.description = readDescription(input.description);
-  if (input.enabled !== undefined && typeof input.enabled !== 'boolean') throw badRequest('enabled must be true or false');
-  // switching to an event that takes no properties or target drops them
-  if (input.event !== undefined) {
-    if (input.properties === undefined && next.event !== 'updated' && !PROPERTY_EVENTS.has(next.event)) next.properties = [];
-    if (!ASSOCIATION_EVENTS.has(next.event) && input.target_object === undefined && input.label_id === undefined) {
-      next.target_object_type_id = null;
-      next.label_id = null;
+  const endpointId = (await loadSubscription(id)).endpoint_id;
+  const { current, endpoint, next, approval, notice, rows } = await withTx({ principal: p }, async (db) => {
+    // Always lock the parent first. This serializes subscription changes with
+    // endpoint approval and keeps the destination stable for subscription approval.
+    const endpoint = await loadEndpoint(endpointId, db, true);
+    const current = await loadSubscription(id, db);
+    if (input.endpoint_id !== undefined || input.object !== undefined) throw badRequest('endpoint_id and object cannot change; create a new subscription instead');
+    const obj = reg.byKey.get(current.object_type_id)!;
+    const next = { ...current };
+    if (input.event !== undefined) next.event = input.event as WebhookEvent;
+    if (input.properties !== undefined) next.properties = readProperties(input.properties).map((n) => getProperty(obj, n)?.api_name ?? n);
+    if (input.send_properties !== undefined) next.send_properties = readProperties(input.send_properties, 'send_properties').map((n) => getProperty(obj, n)?.api_name ?? n);
+    if (input.target_object !== undefined) next.target_object_type_id = input.target_object === null ? null : subscribableObject(reg, input.target_object, 'target_object').object_type_id;
+    if (input.label_id !== undefined) next.label_id = input.label_id === null ? null : String(input.label_id);
+    if (input.filter_groups !== undefined) next.filter_groups = readFilterGroups(input.filter_groups);
+    if (input.description !== undefined) next.description = readDescription(input.description);
+    if (input.enabled !== undefined && typeof input.enabled !== 'boolean') throw badRequest('enabled must be true or false');
+    // switching to an event that takes no properties or target drops them
+    if (input.event !== undefined) {
+      if (input.properties === undefined && next.event !== 'updated' && !PROPERTY_EVENTS.has(next.event)) next.properties = [];
+      if (!ASSOCIATION_EVENTS.has(next.event) && input.target_object === undefined && input.label_id === undefined) {
+        next.target_object_type_id = null;
+        next.label_id = null;
+      }
     }
-  }
-  await checkSubscription(reg, next);
-  // what is sent and when; only the description needs no new approval
-  const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
-  const changed = [
-    ...(next.event !== current.event ? ['event'] : []),
-    ...(!same(next.properties, current.properties) ? ['properties'] : []),
-    ...(!same(next.send_properties, current.send_properties) ? ['send_properties'] : []),
-    ...(next.target_object_type_id !== current.target_object_type_id ? ['target_object'] : []),
-    ...(next.label_id !== current.label_id ? ['label_id'] : []),
-    ...(!same(next.filter_groups, current.filter_groups) ? ['filter_groups'] : [])
-  ];
-  const guarded = changed.length > 0;
-  const notice = approvalNotice(p, input.enabled as boolean | undefined, changed, current);
-  const approval = approvalChange(p, `Webhook subscription ${current.id}`, subscriptionApproveUrl(current.id), input.enabled as boolean | undefined, guarded, current);
-  const extra = Object.keys(approval);
-  const { rows } = await pool.query(
-    `update auth.webhook_subscriptions set event = $2, properties = $3, send_properties = $4, target_object_type_id = $5, label_id = $6,
-       filter_groups = $7, description = $8, updated_by = $9${extra.map((k, i) => `, ${k} = $${i + 10}`).join('')}, updated_at = now() where id = $1 returning *`,
-    [current.id, next.event, next.properties, next.send_properties, next.target_object_type_id, next.label_id, JSON.stringify(next.filter_groups), next.description, p.actor,
-      ...extra.map((k) => approval[k])]
-  );
+    await checkSubscription(reg, next, db);
+    // what is sent and when; only the description needs no new approval
+    const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+    const changed = [
+      ...(next.event !== current.event ? ['event'] : []),
+      ...(!same(next.properties, current.properties) ? ['properties'] : []),
+      ...(!same(next.send_properties, current.send_properties) ? ['send_properties'] : []),
+      ...(next.target_object_type_id !== current.target_object_type_id ? ['target_object'] : []),
+      ...(next.label_id !== current.label_id ? ['label_id'] : []),
+      ...(!same(next.filter_groups, current.filter_groups) ? ['filter_groups'] : [])
+    ];
+    const guarded = changed.length > 0;
+    const notice = approvalNotice(p, input.enabled as boolean | undefined, changed, current);
+    const approval = approvalChange(p, `Webhook subscription ${current.id}`, subscriptionApproveUrl(current.id), input.enabled as boolean | undefined, guarded, current);
+    if (input.enabled === true && ('approved_at' in approval || input.approval_revision !== undefined)) {
+      requireReviewedRevision(input.approval_revision, subscriptionRevision(current, endpoint.url));
+    }
+    const extra = Object.keys(approval);
+    const { rows } = await db.query(
+      `update auth.webhook_subscriptions set event = $2, properties = $3, send_properties = $4, target_object_type_id = $5, label_id = $6,
+         filter_groups = $7, description = $8, updated_by = $9${extra.map((k, i) => `, ${k} = $${i + 10}`).join('')}, updated_at = now() where id = $1 returning *`,
+      [current.id, next.event, next.properties, next.send_properties, next.target_object_type_id, next.label_id, JSON.stringify(next.filter_groups), next.description, p.actor,
+        ...extra.map((k) => approval[k])]
+    );
+    return { current, endpoint, next, approval, notice, rows };
+  });
   await audit(p, 'webhook.subscription_updated', 'webhook_subscription', Number(current.id), { fields: Object.keys(input) }, req);
   if ('approved_at' in approval) await audit(p, 'webhook.subscription_approved', 'webhook_subscription', Number(current.id), { endpoint_id: Number(current.endpoint_id), event: next.event }, req);
-  return { ...subscriptionOut(reg, rows[0]), ...(notice ? { notice } : {}) };
+  return { ...subscriptionOut(reg, rows[0], endpoint.url), ...(notice ? { notice } : {}) };
 }
 
 export async function deleteSubscription(p: Principal, id: unknown, req?: FastifyRequest): Promise<void> {
   requireAdmin(p);
   const s = await loadSubscription(id);
-  await pool.query('delete from auth.webhook_subscriptions where id = $1', [s.id]);
+  await withTx({ principal: p }, async (db) => {
+    await loadEndpoint(s.endpoint_id, db, true);
+    await db.query('delete from auth.webhook_subscriptions where id = $1', [s.id]);
+  });
   await audit(p, 'webhook.subscription_deleted', 'webhook_subscription', Number(s.id), { endpoint_id: Number(s.endpoint_id), event: s.event }, req);
 }
 
