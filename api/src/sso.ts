@@ -26,6 +26,12 @@ const msAllowedDomains = (process.env.MICROSOFT_ALLOWED_DOMAINS ?? '').split(','
 const msAuthUrl = `https://login.microsoftonline.com/${msTenant}/oauth2/v2.0/authorize`;
 const msTokenUrl = process.env.MICROSOFT_TOKEN_URL ?? `https://login.microsoftonline.com/${msTenant}/oauth2/v2.0/token`;
 
+// which sign-in buttons to show (the login page, and oauth.ts's sign-in page)
+export const signInProviders = {
+  google: Boolean(clientId && clientSecret),
+  microsoft: Boolean(msClientId && msClientSecret)
+};
+
 // The API as the browser reaches it (providers redirect back here) and the UI.
 // Both default to the request's own origin, which fits dev behind the Vite proxy.
 const publicApiUrl = (process.env.PUBLIC_API_URL ?? '').replace(/\/$/, '');
@@ -151,8 +157,7 @@ export async function ssoRoutes(app: FastifyInstance) {
   app.get('/v1/auth/config', async () => {
     const { rows } = await pool.query("select value->>'image' as image from ui.settings where key = 'logo'");
     return {
-      google: Boolean(clientId && clientSecret),
-      microsoft: Boolean(msClientId && msClientSecret),
+      ...signInProviders,
       logo: rows[0]?.image ?? null,
       ...sandboxConfig()
     };

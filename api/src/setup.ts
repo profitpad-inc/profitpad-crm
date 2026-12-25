@@ -129,6 +129,21 @@ export async function setupStatus(p: Principal, req: FastifyRequest | undefined)
     settings_url: page('security')
   });
 
+  // ---- notification emails (invites, mentions, task assignments)
+  const senderOk = !!sender && sender.enabled && sender.status !== 'error';
+  items.push({
+    key: 'notification_emails',
+    title: 'Notification emails (invites, mentions, tasks)',
+    need: 'recommended',
+    state: !sender ? 'not_set_up' : senderOk ? 'done' : 'problem',
+    detail: !sender ? 'No sender: users get no invite or notification emails.'
+      : `Sent through ${sender.provider} from ${sender.from_address}, ${sender.enabled ? 'on' : 'off'}${sender.last_error ? `, last error: ${sender.last_error}` : ''}.`,
+    next_step: senderOk ? null : !sender
+      ? 'Send them through Google Workspace (or Microsoft 365): connect it in Settings > Mailboxes, then pick the mailbox in Settings > Notification emails. Postmark is only needed for this without either one.'
+      : 'Check the sender in Settings > Notification emails and send a test email there.',
+    settings_url: page('notification-emails')
+  });
+
   // ---- Postmark
   let hooks: Awaited<ReturnType<typeof settingsOutWithLinks>>['webhooks'] = null;
   let lastHook: string | null = null;
@@ -150,8 +165,9 @@ export async function setupStatus(p: Principal, req: FastifyRequest | undefined)
   }
   items.push({
     key: 'email',
-    title: 'Email through Postmark',
-    need: 'recommended',
+    title: 'Email to contacts through Postmark (campaigns and one-to-one)',
+    // skipping it is fine; once started, what is missing counts as outstanding
+    need: email.token ? 'recommended' : 'optional',
     state: !email.token ? 'not_set_up' : emailGaps.length || hookProblems.length ? 'to_do' : 'done',
     detail: !email.token ? 'No Postmark server token yet.'
       : [
@@ -166,19 +182,6 @@ export async function setupStatus(p: Principal, req: FastifyRequest | undefined)
       : 'Send a test with send_setup_test_email, and ask Postmark support to let you manage unsubscribes yourself.',
     settings_url: page('email'),
     ...(await locked('postmark') ? { locked_by_strict_mode: true } : {})
-  });
-
-  // ---- notification emails (invites, mentions, task assignments)
-  const senderOk = !!sender && sender.enabled && sender.status !== 'error';
-  items.push({
-    key: 'notification_emails',
-    title: 'Notification emails (invites, mentions, tasks)',
-    need: 'recommended',
-    state: !sender ? 'not_set_up' : senderOk ? 'done' : 'problem',
-    detail: !sender ? 'No sender: users get no invite or notification emails.'
-      : `Sent through ${sender.provider} from ${sender.from_address}, ${sender.enabled ? 'on' : 'off'}${sender.last_error ? `, last error: ${sender.last_error}` : ''}.`,
-    next_step: senderOk ? null : 'Pick how notifications go out (Postmark, or a Google or Microsoft mailbox) in Settings > Notification emails.',
-    settings_url: page('notification-emails')
   });
 
   // ---- text messages (Twilio)

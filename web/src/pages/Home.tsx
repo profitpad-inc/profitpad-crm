@@ -19,8 +19,8 @@ import '../home.css';
 // width: your open tasks (due first, with one-click complete), your open deals
 // by stage, the records you looked at last (kept in this browser, lib/recent.ts)
 // and unread mentions. The objects in the menu sit in one slim row of counts
-// at the bottom. On a first visit a short "get started" card offers three
-// links, until it is dismissed (remembered in this browser); the public sandbox
+// at the bottom. On a first visit a short "get started" card offers a few
+// first steps, connecting Claude first, until it is dismissed (remembered in this browser); the public sandbox
 // shows things to try instead (SandboxTryCard). On a phone outside
 // the installed app, a card offers to add the CRM to the home screen
 // (components/InstallAppCard.tsx), except in the sandbox.
@@ -85,7 +85,7 @@ function Card({ title, icon, link, children }: { title: string; icon: ReactNode;
   );
 }
 
-// First day: three things worth doing, dismissible for good (in this browser)
+// First day: a few things worth doing, dismissible for good (in this browser)
 function WelcomeCard() {
   // nothing until it is known which card belongs here, so the wrong one never flashes
   const sandbox = useSandboxKnown();
@@ -161,15 +161,21 @@ function SandboxTryCard() {
 function GetStartedCard() {
   const { me, objectByName } = useApp();
   const [dismissed, dismiss] = useDismissed(WELCOME_KEY);
+  const [connecting, setConnecting] = useState<AiProviderId | null>(null);
   if (dismissed) return null;
+  // with AI access off, only an admin can turn it on (the guide says where)
+  const canConnect = me.security?.mcp_enabled !== false || me.is_admin;
   const canImport = objectByName.has('contacts') && can(me, 'import');
   return (
     <section className="home-welcome" aria-label="Get started">
       <div className="home-welcome-text">
         <h2>Get started</h2>
-        <p className="muted">Three things that make the CRM useful from day one.</p>
+        <p className="muted">A few things that make the CRM useful from day one.</p>
       </div>
       <ol className="home-welcome-steps">
+        {canConnect && AI_PROVIDERS.map((p) => (
+          <li key={p.id}><button type="button" className="link-btn" onClick={() => setConnecting(p.id)}>Connect {p.name}</button></li>
+        ))}
         {canImport && <li><Link to="/objects/contacts?import=1">Import your contacts</Link></li>}
         <li><Link to="/settings/calendars">Connect your calendar</Link></li>
         <li><Link to="/settings#email-signature" onClick={() => scrollToSection('email-signature', 'Email signature')}>Set your email signature</Link></li>
@@ -177,6 +183,8 @@ function GetStartedCard() {
       <button type="button" className="icon-btn home-welcome-close" onClick={dismiss} aria-label="Dismiss get started" title="Dismiss">
         <X size={16} />
       </button>
+      {/* on <body>, so it doesn't pick up the card's text styles */}
+      {connecting && createPortal(<ConnectAiModal providerId={connecting} onClose={() => setConnecting(null)} />, document.body)}
     </section>
   );
 }

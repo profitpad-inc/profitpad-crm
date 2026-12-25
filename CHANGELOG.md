@@ -7,6 +7,11 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 ## Unreleased
 
 - The guided setup with AI recommends Debian for the server, and turns on automatic security updates
+- The guided setup with AI checks that a new server can look up website names, and fixes it when it cannot
+- Installer: waits until the CRM answers at its address before it says it is done, and says what to check if it does not within 5 minutes
+- The guided setup with AI sends notification emails (invites, mentions, tasks) through Google Workspace by default. Postmark is now an optional step, only for emailing contacts
+- Home: the Get started card now recommends connecting Claude first
+- Connecting an AI app: the sign-in page shows only the sign-in options your CRM has set up, Google first, with their logos
 
 ## v0.3.53 (2026-12-25)
 

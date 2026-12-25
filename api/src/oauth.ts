@@ -10,6 +10,7 @@ import {
   apiBaseUrl, hashKey, readSessionToken, requireRecentSignIn, requireScope, sessionPrincipal, SESSION_POLICY, USER_CAN_SIGN_IN, userIsAdmin, type Principal
 } from './auth.js';
 import { logEvent } from './audit.js';
+import { signInProviders } from './sso.js';
 
 // OAuth 2.1 authorization server for MCP clients (Claude, ChatGPT, ...) and
 // other apps, following the MCP authorization spec (2026-07-28). An app sends
@@ -384,7 +385,7 @@ function page(title: string, body: string): string {
   body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px 16px; background: #1b2430;
     font: 15px/1.5 Inter, system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); }
   main { width: 100%; max-width: 440px; background: #fff; border-radius: 12px; padding: 28px; box-shadow: 0 12px 40px rgba(0,0,0,.35); }
-  .brand { font-weight: 700; font-size: 14px; color: var(--muted); margin-bottom: 18px; }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 14px; color: var(--muted); margin-bottom: 18px; }
   h1 { font-size: 20px; margin: 0 0 8px; }
   p { margin: 0 0 14px; }
   .muted { color: var(--muted); font-size: 13px; }
@@ -400,11 +401,12 @@ function page(title: string, body: string): string {
   button, .button { flex: 1; display: inline-block; text-align: center; text-decoration: none; font: inherit; font-weight: 600;
     padding: 10px 14px; border-radius: 8px; border: 1px solid var(--line); background: #fff; color: var(--ink); cursor: pointer; }
   button.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+  .button.sso { display: flex; align-items: center; justify-content: center; gap: 10px; }
   .stack { display: grid; gap: 10px; }
   :focus-visible { outline: 3px solid #9db0f0; outline-offset: 2px; }
 </style>
 </head>
-<body><main><div class="brand">ProfitPad CRM</div>${body}</main></body>
+<body><main><div class="brand"><img src="/favicon.svg" alt="" width="22" height="22">ProfitPad CRM</div>${body}</main></body>
 </html>`;
 }
 
@@ -416,15 +418,27 @@ function sendPage(reply: FastifyReply, status: number, title: string, body: stri
     .type('text/html; charset=utf-8').send(page(title, body));
 }
 
+// the same marks as the login page (web/src/pages/Login.tsx)
+const GOOGLE_MARK = '<svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"/><path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"/><path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"/><path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"/></svg>';
+const MICROSOFT_MARK = '<svg width="18" height="18" viewBox="0 0 21 21" aria-hidden="true"><rect x="1" y="1" width="9" height="9" fill="#F25022"/><rect x="11" y="1" width="9" height="9" fill="#7FBA00"/><rect x="1" y="11" width="9" height="9" fill="#00A4EF"/><rect x="11" y="11" width="9" height="9" fill="#FFB900"/></svg>';
+
+// only the providers this server has set up, in the login page's order
+export function signInButtons(path: string, providers: { google: boolean; microsoft: boolean }): string {
+  const returnTo = encodeURIComponent(path);
+  const button = (id: string, name: string, mark: string) =>
+    `<a class="button sso" href="/v1/auth/${id}/start?return_to=${returnTo}">${mark}Log in with ${name}</a>`;
+  const buttons = [
+    providers.google ? button('google', 'Google', GOOGLE_MARK) : '',
+    providers.microsoft ? button('microsoft', 'Microsoft', MICROSOFT_MARK) : ''
+  ].join('');
+  return buttons ? `<div class="stack">${buttons}</div>` : '<p>Sign-in is not configured. Contact an administrator.</p>';
+}
+
 function signInPage(req: FastifyRequest, reply: FastifyReply, a: AuthRequest) {
-  const returnTo = encodeURIComponent(req.url);
   return sendPage(reply, 200, 'Sign in', `
     <h1>Sign in to connect ${escapeHtml(a.client.name)}</h1>
     <p class="muted">${escapeHtml(a.client.name)} wants to use the CRM as you. Sign in first, then you can allow or deny it.</p>
-    <div class="stack">
-      <a class="button" href="/v1/auth/microsoft/start?return_to=${returnTo}">Log in with Microsoft</a>
-      <a class="button" href="/v1/auth/google/start?return_to=${returnTo}">Log in with Google</a>
-    </div>`);
+    ${signInButtons(req.url, signInProviders)}`);
 }
 
 async function consentPage(req: FastifyRequest, reply: FastifyReply, p: Principal, a: AuthRequest) {

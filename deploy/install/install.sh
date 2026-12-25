@@ -641,12 +641,55 @@ if [[ "$admins" == 0 ]]; then
   else
     echo "skipped; later: docker compose run --rm migrate add-admin <email> <first> <last>"
   fi
+fi
+
+# Keep asking the CRM for /health until it answers, so "Done" means it can be
+# opened. Asked on this server (127.0.0.1), with the certificate checked: it is
+# only issued once the address and ports 80 and 443 work from outside. Gives up
+# after 5 minutes with what to look at; the install itself is fine by then.
+crm_is_up=""
+wait_until_up() {
+  local site host url deadline=$((SECONDS + 300)) args=()
+  site="$(env_value PCRM_SITE_ADDRESS)"
+  host="$(env_value PCRM_URL)"; host="${host#*://}"; host="${host%%/*}"; host="${host%%:*}"
+  if [[ -n "$proxy_port" ]]; then
+    url="http://127.0.0.1:$proxy_port/health"
+  elif [[ "$site" == :* ]]; then
+    url="http://127.0.0.1$site/health"
+  else
+    url="https://$host/health"
+    args=(--resolve "$host:443:127.0.0.1")
+  fi
+  echo
+  echo "waiting for the CRM to answer (up to 5 minutes; a new certificate takes a minute or so)"
+  while true; do
+    if curl -fsS -m 10 ${args[@]+"${args[@]}"} "$url" >/dev/null 2>&1; then
+      crm_is_up=1
+      echo "the CRM is up"
+      return 0
+    fi
+    ((SECONDS < deadline)) || break
+    printf '.'
+    sleep 3
+  done
+  echo
+  echo "The CRM is installed but does not answer yet. Check that the address points at this"
+  echo "server and that ports 80 and 443 are open, then look at: sudo docker compose logs --tail 30 web api"
+  echo "Running this script again is safe, and checks again."
+}
+wait_until_up
+
+if [[ "$admins" == 0 ]]; then
   echo
   if [[ -n "$proxy_port" ]]; then
     echo "Done. Point your reverse proxy at http://127.0.0.1:$proxy_port, then open $(env_value PCRM_URL)."
     echo "For nginx: https://raw.githubusercontent.com/$repo/main/deploy/install/nginx-proxy.conf"
   else
-    echo "Done. Open $(env_value PCRM_URL) once the certificate is issued (a minute or so)."
+    if [[ -n "$crm_is_up" ]]; then
+      echo "Done. Open $(env_value PCRM_URL) and sign in."
+    else
+      echo "Once it answers, open $(env_value PCRM_URL) and sign in."
+    fi
   fi
   if [[ "$(env_value PCRM_STRICT_MODE)" == 1 ]]; then
     echo "Strict mode is on. Work through docs/hipaa.md before any health data goes in."

@@ -32,8 +32,8 @@ You are guiding someone through installing their own ProfitPad CRM: an open-sour
 6. Sign in, and connect your AI assistant to the CRM (MCP)
 7. Add the team
 8. Nightly backups
-9. Email through Postmark
-10. Notification emails
+9. Notification emails (through Google)
+10. Email through Postmark (optional)
 11. Address autocomplete
 12. Teach the CRM about the business
 13. Optional extras
@@ -85,7 +85,7 @@ Carry on with phase 4 while DNS spreads. Do not start phase 5 until the address 
 
 People sign in to the CRM with Google; there are no passwords. The sign-in app lives in Google Cloud, separate from the server at hosting.com.
 
-1. **A project.** Go to `https://console.cloud.google.com`, sign in with the company Google account, and create a project named after the CRM (for example "ProfitPad CRM"). Phases 8 and 11 use the same project.
+1. **A project.** Go to `https://console.cloud.google.com`, sign in with the company Google account, and create a project named after the CRM (for example "ProfitPad CRM"). Phases 8, 9 and 11 use the same project.
 2. **Consent screen.** APIs & Services > OAuth consent screen (newer consoles call it Google Auth Platform, with Branding, Audience and Clients pages).
    - App name: the company name plus "CRM". Support email: theirs.
    - **Audience:** **Internal** if everyone who signs in has an account on their Google Workspace (only their organisation can sign in). Internal is only offered when the project belongs to a Workspace organisation; otherwise choose **External**.
@@ -106,9 +106,28 @@ Microsoft 365 instead: the Microsoft steps in [docs/self-hosting.md](docs/self-h
    ssh root@SERVER_IP
    ```
 
-   The username and password come from the welcome email or the hosting.com panel; if the username there is not `root`, use that one. Nothing shows while the password is typed. The first time, SSH asks whether to trust the server: answer `yes`. If the connection is refused, check the welcome email for another SSH port (hosting.com uses 7822 on some accounts) and add it: `ssh -p 7822 root@SERVER_IP`.
+   The username and password come from the welcome email or the server's page in the hosting.com panel (the password is under **Product Secrets**); if the username there is not `root`, use that one. Nothing shows while the password is typed. The first time, SSH asks whether to trust the server: answer `yes`. If the connection is refused, check the welcome email for another SSH port (hosting.com uses 7822 on some accounts) and add it: `ssh -p 7822 root@SERVER_IP`.
 2. **Secure and update the server.**
    - If the password was sent by email, change it now with `passwd`, and save the new one in their password manager.
+   - Check that the server can look up website names. A new hosting.com Debian 13 server has come without this working, and then every download fails with "Temporary failure resolving":
+
+     ```bash
+     getent hosts deb.debian.org
+     ```
+
+     If it prints an address, carry on. If it prints nothing, look at the server's DNS settings (this only reads them):
+
+     ```bash
+     ls -l /etc/resolv.conf; cat /etc/resolv.conf; grep -rn dns-nameservers /etc/network/
+     ```
+
+     If `/etc/resolv.conf` is an ordinary file with no `nameserver` line, fill it in, with the addresses the last command lists if they differ from these two (with a username other than `root`, put `sudo` in front of `tee`):
+
+     ```bash
+     printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' | tee /etc/resolv.conf
+     ```
+
+     Then run the first check again; it must print an address. If the file is a link to another file (`->`) or already lists nameservers, the cause is something else: work it out from the output before changing anything.
    - Install the updates and a few tools. Logged in as `root`, run it as written: a new Debian server may not have `sudo` yet, and this installs it. With any other username, put `sudo` in front of each `apt-get`.
 
      ```bash
@@ -134,11 +153,13 @@ Microsoft 365 instead: the Microsoft steps in [docs/self-hosting.md](docs/self-h
      Before they close this window, have them open a second one and check that SSH still connects. If they do get locked out, the server's panel has a VNC console: my.hosting.com > Hosting & Servers > Manage > Login (Virtualizor).
    - Restart once so the updates take effect: `sudo reboot`, wait a minute, and connect again.
 
-   Then install Docker:
+   After the restart, give them this as **one command**, not separate steps. It checks that DNS still works, installs Docker, and prints the versions:
 
    ```bash
-   curl -fsSL https://get.docker.com | sudo sh
+   getent hosts deb.debian.org && curl -fsSL https://get.docker.com | sudo sh && sudo docker --version && sudo docker compose version
    ```
+
+   It takes a few minutes and should end with two version numbers, Docker and Docker Compose. If it stops at once and prints nothing, DNS did not survive the restart: look at `/etc/resolv.conf` again and find out what empties it before carrying on.
 
 3. **Run the installer.** On a dedicated server the CRM takes ports 80 and 443 itself and gets its own HTTPS certificate, so there is no nginx to set up:
 
@@ -162,6 +183,7 @@ Microsoft 365 instead: the Microsoft steps in [docs/self-hosting.md](docs/self-h
    - **Backup bucket:** press Enter to leave it blank. Phase 8 sets it up.
    - It then downloads and starts everything. The first start takes a few minutes.
    - **Admin email, first name, last name:** the Google account they will sign in with. That person becomes the first admin.
+   - It then waits until the CRM answers at its address, certificate included, before it says "Done". This can take a few minutes: have them leave it running and tell you when it says "Done". If you can open web pages or have a shell, check `https://crm.example.com/health` yourself as well, and keep checking until it answers `{"ok":true}` before you reply that the CRM is ready. Do not send them to a page that is not up yet.
 5. **Save the keys.** The installer wrote `/opt/profitpad-crm/.env` and `db.env`. The keys in them cannot be recovered from anywhere else: lose `.env` and a backup cannot be restored, and stored secrets cannot be read. Have them view each with `sudo cat /opt/profitpad-crm/.env` (then `db.env`) and copy the contents into their password manager as a secure note. Remind them not to paste it into this chat.
 
 If the installer says port 80 or 443 is already in use, something else on the server is a web server (often a control panel or Apache that came with the system image). Find out what it is with `sudo ss -ltnp | grep -E ':(80|443) '` before removing anything.
@@ -170,7 +192,7 @@ If the installer stops with another error, ask for the last lines it printed. Ru
 
 ### Phase 6: Sign in, and connect your AI assistant to the CRM
 
-1. **Sign in.** Open `https://crm.example.com` (give the certificate a minute or two after the install) and sign in with Google, using the admin's account. Not working? Check that DNS answers (phase 3), that the redirect URI in phase 4 matches the address exactly, and that the Google client is the one whose ID went into the installer.
+1. **Sign in.** Once the installer has said "Done", open `https://crm.example.com` and sign in with Google, using the admin's account. Not working? Check that DNS answers (phase 3), that the redirect URI in phase 4 matches the address exactly, and that the Google client is the one whose ID went into the installer.
 2. **Strict mode only:** connecting AI apps starts off in Strict mode. Settings > Security, turn on the MCP switch first. That turns on AI access for the whole CRM, so make sure they are happy with it (see [docs/hipaa.md](docs/hipaa.md)).
 3. **Connect the assistant.** The CRM's MCP address is `https://crm.example.com/mcp` (also shown on Settings > Connected apps). Give them the steps for the app they are using you in. For Claude:
    - **claude.ai or the Claude desktop app:** Settings > Connectors > Add custom connector. Name: the company's CRM. URL: `https://crm.example.com/mcp`. Then Connect. (Adding custom connectors may need a paid plan, or an organisation owner to allow it.)
@@ -188,7 +210,7 @@ From here on, `get_setup_status` is your source of truth: it lists every item, w
 3. Create each user with `create_record` on object `users` (`first_name`, `last_name`, `email`, `role`), and give them each record's link.
 4. A person with no role can sign in but sees nothing; `get_setup_status` reports any.
 
-People sign in at `https://crm.example.com` with that email. Invite emails go out once notification emails work (phase 10); until then, they tell people themselves.
+People sign in at `https://crm.example.com` with that email. Invite emails go out once notification emails work (phase 9); until then, they tell people themselves.
 
 ### Phase 8: Nightly backups
 
@@ -236,9 +258,30 @@ hosting.com does not back up unmanaged servers, so this is the only copy. This g
 
    Then `get_setup_status`: the backups item should be done. If it shows an error, the journal lines say why (usually the bucket permission or the key file's path).
 
-### Phase 9: Email through Postmark
+### Phase 9: Notification emails
 
-The CRM sends campaigns and one-to-one email through Postmark. This is the longest phase: there is DNS to add and Postmark reviews new accounts. Settings page: Settings > Postmark Email (`settings_url` of the `email` item).
+Invites, @mentions and task assignments are emailed to the team. Send them **through Google Workspace by default**: no Postmark account and no DNS records are needed. Do not offer Postmark for this unless Google cannot be used:
+
+- **Microsoft 365** instead of Google Workspace: use the Microsoft 365 tab of Settings > Mailboxes, which lists its own steps, then continue from step 5.
+- **Neither** (personal `@gmail.com` accounts cannot do this): do phase 10 first, then choose Postmark under "Send through" in step 5.
+
+Steps 1 to 3 need a Google Workspace **super admin**. Tell them what they are allowing before they start: this access lets the CRM's service account send email as anyone in their Workspace, so its key must be kept as safe as a password.
+
+1. **Turn on the Gmail API.** In the phase 4 Google Cloud project: APIs & Services > Library > **Gmail API** > Enable.
+2. **Make a service account.** IAM & Admin > Service Accounts > Create service account, named `crm-mail`, with no project roles. Keep it separate from the phase 8 backup one. Then Keys > Add key > Create new key > JSON. A file downloads. It is a secret: it never goes in this chat. If Google says key creation is disabled, the organisation has a policy against it: use Postmark (phase 10) rather than loosening the policy.
+3. **Connect it.** In the CRM, Settings > Mailboxes > Google Workspace:
+   - Paste the whole contents of the JSON file under **Service account key** and save. The page then shows a **Client ID for Google Admin** and the **Scopes for Google Admin**, each with a copy button.
+   - In Google Admin (`https://admin.google.com`): Security > API controls > Domain-wide delegation > Add new. Paste that client ID and those scopes, and authorise.
+   - Back in the CRM, fill in **Sends for these domains** (their email domain) and save, then turn on **Sending**. This also lets people send email to contacts from their own Gmail in the CRM.
+4. **Check connection**, on the same page. If it fails right after step 3, the change in Google Admin may not have taken effect yet: wait a while and try again before changing anything. Once it works, have them delete the key file from their Downloads folder.
+5. **Choose the sender.** Settings > Notification emails: leave **Send through** on "Google or Microsoft (Mailboxes)". **Mailbox** is a real user in their Workspace; the admin's own address works. Leave **From address** empty to send from that mailbox, or use an address such as `noreply@` that is already set up as an alias under that user's Gmail settings (Accounts > Send mail as). Save, then turn on **Sending**. Turn on **Invite new users** if new people should get an invite by email.
+6. **Check.** Click **Send test email** on that page and ask whether it arrived (and not in spam). Then `get_setup_status`: the notification emails item should be done. (`send_setup_test_email` tests Postmark, not this.)
+
+Strict mode: the provider these emails go through must have a confirmed agreement in Settings > Security first.
+
+### Phase 10: Email through Postmark (optional)
+
+Only needed for email campaigns and one-to-one email to contacts from a company address. Notification emails do not need it once phase 9 is done. Ask whether they want it now; skipping it holds nothing else up. This is the longest phase: there is DNS to add and Postmark reviews new accounts. Settings page: Settings > Postmark Email (`settings_url` of the `email` item).
 
 1. **Account.** Sign up at `https://postmarkapp.com` with a company email address. Pricing is on their site. If Postmark shows the account as waiting for approval, follow its steps to request approval; until then it may only send to addresses on their own domain.
 2. **Sending domain.** In Postmark, Sender Signatures > add their domain (the one email comes from, e.g. `theircompany.com`). Postmark shows DNS records: a **DKIM** TXT record and a **Return-Path** CNAME. Add both at their DNS provider exactly as shown, then click Verify in Postmark (DNS can take a while).
@@ -251,10 +294,6 @@ The CRM sends campaigns and one-to-one email through Postmark. This is the longe
 9. **Replies** coming back into the CRM are optional and off by default (Postmark bills each received email). If they want them, the Replies section of the page explains the inbound domain and its MX record.
 
 Strict mode: Postmark must have a confirmed agreement in Settings > Security before the CRM sends anything (`get_setup_status` marks it `locked_by_strict_mode`).
-
-### Phase 10: Notification emails
-
-Invites, @mentions and task assignments are emailed from Settings > Notification emails. With Postmark working, choose Postmark there (a Google or Microsoft mailbox from phase 13 also works), set the from address, and turn it on. `get_setup_status` confirms it.
 
 ### Phase 11: Address autocomplete
 
@@ -283,7 +322,7 @@ Offer these as a short menu. Do only the ones they want; each `settings_url` is 
 - **Theme:** the company colours (`get_theme`, `update_theme`; show them before saving).
 - **Card scanner:** works out of the box. An Anthropic API key in Settings > Card scanner reads cards better.
 - **Calendars and the meeting booker:** extra scopes and a redirect URI on the phase 4 sign-in app, from [Optional features](docs/self-hosting.md#optional-features); then each person connects their own calendar in Settings > Calendars.
-- **Gmail or Outlook mailboxes** (send and log email from people's own inboxes): Settings > Mailboxes walks through it.
+- **Gmail or Outlook mailboxes** (send and log email from people's own inboxes): sending is already set up if phase 9 used Google or Microsoft. Logging email automatically needs one more permission, shown in Settings > Mailboxes.
 - **Forms and booking on their website:** Settings > Embed domains.
 - **Card payments:** Stripe, in [Optional features](docs/self-hosting.md#optional-features).
 - **Logs and alerts** for a business that needs them: [Logs and alerts](docs/self-hosting.md#logs-and-alerts).
