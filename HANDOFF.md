@@ -33,9 +33,9 @@ ProfitPad CRM (working name): an object-based, AI-customizable CRM in the spirit
 - `docs/self-hosting.md` and `SETUP_WITH_AI.md`: installing. Keep both in step with `install.sh` and the Settings pages they name
 - `docs/deploy.md`: diary of ProfitPad's own server. `docs/plans/`: designs not built or partly built
 
-## Where we're at (2026-12-24)
+## Where we're at (2026-12-25)
 
-Newest release: v0.3.52. Highest migration in the repo: 0226.
+Newest release: v0.3.53 (guided setup on hosting.com, an installer fix; not deployed to any CRM). Highest migration in the repo: 0226.
 
 | CRM | Address | Runs |
 |---|---|---|
