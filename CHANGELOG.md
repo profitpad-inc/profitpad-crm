@@ -6,6 +6,8 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+## v0.4.0 (2026-12-25)
+
 - Set your email signature on Home, and search results for a section of Settings > Account, scroll all the way to that section
 - Account menu: Connect Claude is gone once you have connected it. The guide is still in Settings > Connected apps
 - **Breaking:** API keys of a Super Admin now need the right scope too: write to manage keys, roles, users and integrations, admin to change security or automation settings. A key can only create or rotate keys with scopes it has itself
