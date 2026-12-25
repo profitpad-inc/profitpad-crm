@@ -1,17 +1,17 @@
 // Owner rotations: loading them, giving a record its next owner, and the log
 // behind Settings -> Owner rotations (migration 0136, rules in pick.ts).
 //
-// Every record that reaches a rotation is logged, whatever happens to it. The
+// Every authorized record that reaches a rotation is logged, whatever happens to it. The
 // rotation's place and boosts change only for assigned records, in the same
 // transaction as the owner change, under a row lock on the rotation, so two
 // records at once never go to the same person by mistake.
 
 import type pg from 'pg';
-import type { Db } from '../db.js';
-import { ApiError, badRequest, notFound } from '../errors.js';
-import type { Principal } from '../auth.js';
-import { getObject, type ObjectDef } from '../registry.js';
-import { updateRecord } from '../records.js';
+import { quoteIdent, type Db } from '../db.js';
+import { ApiError, badRequest, forbidden, notFound } from '../errors.js';
+import { propertyAccess, recordFilter, requireObjectPermission, requireScope, type Principal } from '../auth.js';
+import { cachedObject, getObject, type ObjectDef } from '../registry.js';
+import { updateRecord, visibleProperties } from '../records.js';
 import { pickMember, type MemberState, type Pick, type RotationState } from './pick.js';
 
 // 'territory': a territory route that points at this rotation (territories/service.ts)
@@ -98,18 +98,34 @@ export async function logAssignment(db: Db, rotation: number, row: LogRow): Prom
   return Number(rows[0].id);
 }
 
-// A record's owner and a readable name for the log.
-export async function ownerAndName(db: Db, obj: ObjectDef, id: string): Promise<{ owner: string | null; name: string | null } | null> {
+// Read ownership inputs in the same query that enforces record visibility.
+export async function ownershipRecord(
+  db: Db, obj: ObjectDef, id: string, reader: Principal | null, inputs: (string | undefined | null)[] = []
+) {
+  if (reader) requireObjectPermission(reader, obj, 'read');
   if (!obj.byName.get('owner')) throw badRequest(`${obj.label_plural} have no owner, so a rotation cannot assign them`, { field: 'object' });
-  const has = (n: string) => obj.byName.has(n);
-  // email is a list ([{"value": ...}]) on contacts and users, plain text elsewhere
-  const email = "coalesce(to_jsonb(t.email) #>> '{0,value}', to_jsonb(t.email) #>> '{}')";
-  const parts = has('name') ? `nullif(t.name::text, '')${has('email') ? `, ${email}` : ''}` : has('first_name')
-    ? `nullif(trim(concat_ws(' ', t.first_name, t.last_name)), '')${has('email') ? `, ${email}` : ''}` : has('email') ? email : 'null';
+  const visible = new Set(reader ? visibleProperties(obj, reader).map((p) => p.api_name) : obj.byName.keys());
+  const required = ['owner', ...inputs.filter((name): name is string => !!name && obj.byName.has(name))];
+  if (required.some((name) => !visible.has(name))) throw forbidden('Your role cannot read the fields needed for ownership assignment.');
+  const columns = new Set([...required, ...['name', 'first_name', 'last_name', 'email'].filter((name) => visible.has(name))]);
+  const params: unknown[] = [id];
+  const access = reader ? recordFilter(reader, obj, params) : 'true';
   const { rows } = await db.query(
-    `select t.owner[1] as owner, coalesce(${parts}) as name from crm.${obj.object_type_id} t
-     where t.${obj.id_column} = $1 and t.record_status in ('active', 'archived')`, [id]);
-  return rows[0] ? { owner: rows[0].owner ?? null, name: rows[0].name ?? null } : null;
+    `select ${[...columns].map((name) => `t.${quoteIdent(name)}`).join(', ')}
+     from crm.${quoteIdent(obj.object_type_id)} t
+     where t.${quoteIdent(obj.id_column)} = $1 and t.record_status in ('active', 'archived') and ${access}`, params);
+  const row = rows[0];
+  if (!row) throw notFound(`This ${obj.label_singular.toLowerCase()} was not found. It may have been deleted.`);
+  const displayName = visible.has('name') ? row.name : [row.first_name, row.last_name].filter(Boolean).join(' ').trim();
+  const email = Array.isArray(row.email) ? row.email[0]?.value : row.email;
+  return { row, owner: (row.owner?.[0] ?? null) as string | null, name: (displayName || email || null) as string | null };
+}
+
+export function canReadOwnerName(p: Principal): boolean {
+  const users = cachedObject('pc_0000');
+  const name = users?.byName.get('name');
+  return !!name && name.record_status === 'active' && propertyAccess(p, name) !== 'hidden'
+    && (!p.permissions || p.permissions.objects.get('pc_0000')?.read === true);
 }
 
 export interface AssignResult {
@@ -129,13 +145,14 @@ export async function assignRecord(
   client: pg.PoolClient, principal: Principal, rid: string, objectKey: string, recordId: string, source: Source
 ): Promise<AssignResult> {
   if (!RECORD_ID_RE.test(recordId)) throw badRequest('record_id must be a record id', { field: 'record_id' });
+  requireScope(principal, 'write');
+  requireScope(principal, 'read');
   const obj = await getObject(objectKey);
   const rotation = await loadRotation(client, rid, true);
-  const rec = await ownerAndName(client, obj, recordId);
-  if (!rec) throw notFound(`This ${obj.label_singular.toLowerCase()} was not found. It may have been deleted.`);
+  const rec = await ownershipRecord(client, obj, recordId, principal);
   const pick = pickMember(rotation, rotation.members, { now: new Date(), currentOwner: rec.owner });
   const base = { source, objectTypeId: obj.object_type_id, recordId, recordName: rec.name, previousOwner: rec.owner, skipped: pick.skipped, boosted: pick.boosted };
-  const nameOf = (u: string | null) => rotation.members.find((m) => m.userId === u)?.name ?? null;
+  const nameOf = (u: string | null) => canReadOwnerName(principal) ? rotation.members.find((m) => m.userId === u)?.name ?? null : null;
   if (pick.status !== 'assigned') {
     const reason = pick.status === 'paused' ? (rotation.pauseReason ? `Paused: ${rotation.pauseReason}` : 'The rotation is paused.')
       : pick.status === 'kept_existing' ? 'Already had an owner.' : 'Nobody in the rotation can take it (off, on time off, or no share).';
