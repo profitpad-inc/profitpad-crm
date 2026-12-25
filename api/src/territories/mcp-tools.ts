@@ -229,7 +229,7 @@ export function registerTerritoryTools(server: McpServer, p: Principal): void {
 
   server.registerTool('route_record_by_territory', {
     title: 'Route a record by territory',
-    description: 'Routes one record through a territory map by the zip on it (a county map: by the county its address or zip is in): sets the owner (a person, or the next in an owner rotation), writes the territory\'s stamps, and logs it. A record that already has an owner keeps it unless the map always reroutes or force is true. track: fix the track instead of reading it from the record. Every call is logged and can move an owner rotation on, so only call it when the user wants the record routed.',
+    description: 'Routes one record through a territory map by the zip on it (a county map: by the county its address or zip is in): sets the owner (a person, or the next in an owner rotation), writes the territory\'s stamps, and logs it. A record that already has an owner keeps it unless the map always reroutes or force is true. track: fix the track instead of reading it from the record. You need read and edit access to the record. Routing is logged and can move an owner rotation on, so only call it when the user wants the record routed.',
     inputSchema: z.object({ map_id: mapArg, record_id: z.string(), track: z.string().optional(), force: z.boolean().optional() }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     scopeChallenge: writeChallenge

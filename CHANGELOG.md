@@ -20,7 +20,7 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 - **Breaking:** Changing a user's email, status or type, and archiving, restoring or merging users, needs the Users permission and a sign-in within the last 4 hours. Only Super Admins can do it to a Super Admin. Connected apps and automations cannot
 - **Breaking:** Adding people to a team, taking them out, or merging teams that have members needs the Roles or Users permission and a recent sign-in; for a team with a Super Admin role, a Super Admin
 - **Breaking:** Only Super Admins can create, change, test or remove formulas, or unarchive a calculation
-- **Breaking:** Assigning owners through a rotation or routing through a territory map from the API or a connected app needs read and write access, and only works on records and properties you can see
+- **Breaking:** Assigning owners through a rotation or routing through a territory map from the API or a connected app needs read and write access, and only works on records and properties you can see. Territory routing also requires permission to edit the record even when the route would leave it unchanged
 - **Breaking:** API keys and connected apps need the schema scope to change the theme, logo, shared menus or menu groups, and the write scope to change saved table views or their own menu
 - **Breaking:** API keys need write or admin access to disconnect their user's connected apps
 - **Breaking:** Read-only API keys and connected apps can no longer call automations that change records
