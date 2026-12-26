@@ -1,6 +1,6 @@
 import { pool, quoteIdent, withTx, type Db } from './db.js';
 import { badRequest, notFound } from './errors.js';
-import type { Principal } from './auth.js';
+import { recordFilter, type Principal } from './auth.js';
 import { getObject, type ObjectDef } from './registry.js';
 import { selectList, serialize, visibleProperties, type RecordOut } from './records.js';
 import { readFileBytes } from './files.js';
@@ -121,9 +121,22 @@ export async function eraseContact(p: Principal, id: string): Promise<Record<str
 
 // ---- export -------------------------------------------------------------------
 
+const FILES = 'pc_0050';
+
+// The files the caller may open: one that contains PHI, and that they may not
+// open, is left out of every part of the archive (only counted).
+async function openFiles(db: Db, p: Principal, ids: string[]): Promise<string[]> {
+  if (ids.length === 0) return [];
+  const params: unknown[] = [ids];
+  const access = recordFilter(p, await getObject(FILES), params);
+  const { rows } = await db.query(`select t.pc_0050_id as id from crm.pc_0050 t where t.pc_0050_id = any ($1) and t.record_status <> 'deleted' and ${access} order by 1`, params);
+  return rows.map((r) => r.id as string);
+}
+
 async function readRecords(db: Db, obj: ObjectDef, p: Principal, ids: string[]): Promise<RecordOut[]> {
   if (ids.length === 0) return [];
   const props = visibleProperties(obj, p);
+  if (obj.object_type_id === FILES) ids = await openFiles(db, p, ids);
   const out: RecordOut[] = [];
   for (let i = 0; i < ids.length; i += 500) {
     const { rows } = await db.query(
@@ -157,6 +170,9 @@ data.json
   list_memberships   lists the person is on
   history            changes made to the contact, who made them and when
   files              files about the person; the ones in files/ are included
+  files_left_out     how many files are not listed here because they contain
+                     health information (PHI) that the person who made this
+                     archive may not open
 
 All dates are in UTC (ISO 8601).
 `;
@@ -197,7 +213,7 @@ export async function exportContact(p: Principal, id: string): Promise<PersonalE
     const obj = await getObject(code);
     const { rows: named } = await pool.query(
       `select ${quoteIdent(obj.id_column)} as id, name from crm.${quoteIdent(code)} where ${quoteIdent(obj.id_column)} = any ($1) and record_status <> 'deleted' order by 1`,
-      [list]
+      [code === FILES ? await openFiles(pool, p, list) : list]
     );
     for (const n of named) associated.push({ object: obj.api_name, id: n.id, name: n.name });
   }
@@ -223,7 +239,10 @@ export async function exportContact(p: Principal, id: string): Promise<PersonalE
      from meta.record_history where object_type_id = 'pc_0010' and record_id = any ($1) order by changed_at, id`, [ids]);
 
   // files: metadata for all, bytes while they fit
-  const fileIds = rows.filter((r) => r.object_type_id === 'pc_0050' && r.action !== 'unassociate').map((r) => r.record_id);
+  const allFiles = rows.filter((r) => r.object_type_id === FILES).map((r) => r.record_id);
+  const { rows: kept } = await pool.query("select count(*)::int as n from crm.pc_0050 where pc_0050_id = any ($1) and record_status <> 'deleted'", [allFiles]);
+  const filesLeftOut = (kept[0].n as number) - (await openFiles(pool, p, allFiles)).length;
+  const fileIds = await openFiles(pool, p, rows.filter((r) => r.object_type_id === FILES && r.action !== 'unassociate').map((r) => r.record_id));
   const entries: ZipEntry[] = [];
   const files: { id: string; name: string | null; mime_type: string | null; size_bytes: number | null; in_archive: string | null; note?: string }[] = [];
   let total = 0;
@@ -263,7 +282,8 @@ export async function exportContact(p: Principal, id: string): Promise<PersonalE
     email_events: events,
     list_memberships: lists,
     history,
-    files
+    files,
+    files_left_out: filesLeftOut
   };
   entries.unshift(
     { name: 'README.txt', data: Buffer.from(README, 'utf8') },

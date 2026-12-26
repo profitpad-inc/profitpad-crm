@@ -1,8 +1,8 @@
 import { pool, quoteIdent } from './db.js';
 import { badRequest } from './errors.js';
-import { recordFilter, requireObjectPermission, type Principal } from './auth.js';
+import { requireObjectPermission, type Principal } from './auth.js';
 import { getRegistry, type ObjectDef } from './registry.js';
-import { selectList, serialize, visibleProperties, type RecordOut } from './records.js';
+import { readFilter, selectList, serialize, visibleProperties, type RecordOut } from './records.js';
 
 // The records associated with one record, for its page's association cards: how
 // many of each object (summary), then one object's a page at a time. Only
@@ -60,7 +60,7 @@ export async function associatedSummary(obj: ObjectDef, id: string, principal: P
     .filter((o): o is ObjectDef => !!o && readable(principal, o));
   const counts = await Promise.all(others.map(async (other) => {
     const params: unknown[] = [obj.object_type_id, id, other.object_type_id];
-    const access = recordFilter(principal, other, params);
+    const access = readFilter(principal, other, params);
     const { rows: c } = await pool.query(
       `with l as (${ASSOCIATED_IDS})
        select count(*)::int as n from l join crm.${quoteIdent(other.object_type_id)} t on t.${quoteIdent(other.id_column)} = l.rid
@@ -87,7 +87,7 @@ export async function associatedPage(
   const limit = opts.limit ?? ASSOCIATED_DEFAULT;
   const offset = decodeOffset(opts.after);
   const params: unknown[] = [obj.object_type_id, id, other.object_type_id];
-  const access = recordFilter(principal, other, params);
+  const access = readFilter(principal, other, params);
   const from = `from l join crm.${quoteIdent(other.object_type_id)} t on t.${quoteIdent(other.id_column)} = l.rid
     where t.record_status = 'active' and ${access}`;
   const [page, count] = await Promise.all([

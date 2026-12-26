@@ -20,6 +20,9 @@ app.setErrorHandler((err, _req, reply) => {
   return reply.code(500).send({ message: (err as Error).message });
 });
 let calls: string[] = [];
+// what Google answers about the host's calendar
+let busy: { start: string; end: string }[] = [];
+let events: Record<string, unknown>[] = [];
 const realFetch = globalThis.fetch;
 before(async () => {
   if (skip) return;
@@ -27,7 +30,12 @@ before(async () => {
   globalThis.fetch = (async (url: string | URL, init?: RequestInit) => {
     const u = String(url);
     if (/token/.test(u)) return Response.json({ access_token: 'x', expires_in: 3600 });
-    if (u.endsWith('/freeBusy')) return Response.json({ calendars: { primary: { busy: [] } } });
+    if (u.endsWith('/freeBusy')) return Response.json({ calendars: { primary: { busy } } });
+    if ((init?.method ?? 'GET') === 'GET' && u.includes('/events')) {
+      if (u.includes('/events?')) return Response.json({ items: events });
+      const found = events.find((e) => u.endsWith(`/events/${e.id}`));
+      return found ? Response.json(found) : Response.json({ error: { message: 'Not Found' } }, { status: 404 });
+    }
     calls.push(`${init?.method ?? 'GET'} ${u}`);
     if (init?.method === 'POST' && u.includes('/events')) return Response.json({ id: 'made-event' });
     if (init?.method === 'POST' && u.endsWith('/meetings')) return Response.json({ id: 12345678901, join_url: 'https://example.zoom.us/j/12345678901' }, { status: 201 });
@@ -179,6 +187,35 @@ test('a new Zoom booking can be moved and cancelled with its link', { skip }, as
   assert.ok(calls.some((c) => c.startsWith('PATCH') && c.includes('/events/made-event')));
   assert.ok(calls.some((c) => c.startsWith('PATCH') && c.endsWith('/meetings/12345678901')));
   assert.equal((await pool.query('select started_at from crm.pc_0030 where pc_0030_id = $1', [id])).rows[0].started_at.toISOString(), slots[60]);
+
+  // moving it again: its own time is free, another event at that time is not
+  const at = (i: number) => new Date(new Date(slots[60]).getTime() + i * 60_000).toISOString();
+  const event = (id: string, from: number, to: number, more = {}) =>
+    ({ id, iCalUID: `${id}@google.com`, status: 'confirmed', start: { dateTime: at(from) }, end: { dateTime: at(to) }, ...more });
+  const own = event('made-event', 0, 30);
+  const open60 = async () => {
+    const r = await app.inject(`/v1/public/booking/manage/${link}/slots`);
+    assert.equal(r.statusCode, 200, r.body);
+    return (r.json().slots as string[]).includes(slots[60]);
+  };
+  let visitor = 0; // the limit is per address
+  const look = async (list: Record<string, unknown>[], range = [0, 30]) => {
+    events = list;
+    busy = [{ start: at(range[0]), end: at(range[1]) }];
+    const r = await app.inject({ method: 'POST', url: `/v1/public/booking/manage/${link}/reschedule`, headers, payload: { start: slots[60] }, remoteAddress: `10.0.0.${++visitor}` });
+    return r.statusCode;
+  };
+  assert.equal(await look([own]), 200);
+  assert.equal(await open60(), true);
+  assert.equal(await look([own, event('declined', 0, 30, { attendees: [{ email: 'h@example.com', self: true, responseStatus: 'declined' }] })]), 200);
+  assert.equal(await look([own, event('free', 0, 30, { transparency: 'transparent' })]), 200);
+  assert.equal(await look([own, event('dentist', 0, 30)]), 409);
+  assert.equal(await look([own, { id: 'away', start: { date: at(0).slice(0, 10) }, end: { date: at(1440).slice(0, 10) } }]), 409);
+  // the host moved the event in the calendar: the old time is taken by something else
+  assert.equal(await look([event('made-event', 300, 330), event('dentist', 0, 30)]), 409);
+  // the event is gone from the calendar: nothing is left out
+  assert.equal(await look([]), 409);
+  [events, busy] = [[], []];
 
   calls = [];
   const cancelled = await cancel(link);

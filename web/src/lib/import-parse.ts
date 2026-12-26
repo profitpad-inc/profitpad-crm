@@ -11,6 +11,9 @@ export type Cell = string | number | boolean | SheetDate;
 export interface Sheet { name: string; headers: string[]; rows: Cell[][] }
 
 export const MAX_IMPORT_ROWS = 10000;
+// Every row is filled up to the widest one, so one long row in a small file
+// could ask for far more memory than the file has.
+const MAX_CELLS = 5_000_000;
 
 export function isSheetDate(c: Cell): c is SheetDate {
   return typeof c === 'object' && c !== null && c.kind === 'date';
@@ -66,11 +69,17 @@ function blankRow(r: Cell[]): boolean {
 export function toSheet(name: string, grid: Cell[][]): Sheet {
   const all = grid.filter((r) => !blankRow(r));
   const first = all[0] ?? [];
-  const width = Math.max(first.length, ...all.map((r) => r.length));
-  // trailing columns with no heading and no values are dropped
-  let cols = width;
-  while (cols > 0 && cellText(first[cols - 1] ?? '') === '' && all.every((r) => cellText(r[cols - 1] ?? '') === '')) cols--;
+  // up to the last column with a heading or a value
+  let cols = 0;
+  for (const r of all) {
+    let n = r.length;
+    while (n > cols && cellText(r[n - 1] ?? '') === '') n--;
+    cols = Math.max(cols, n);
+  }
   const headers = Array.from({ length: cols }, (_, i) => cellText(first[i] ?? '') || `Column ${i + 1}`);
+  // more rows than an import takes: refused by its count (ImportModal), so not filled up
+  if (all.length - 1 > MAX_IMPORT_ROWS) return { name, headers, rows: all.slice(1) };
+  if (all.length * cols > MAX_CELLS) throw new Error(`"${name}" is too large: ${cols.toLocaleString()} columns in ${all.length.toLocaleString()} rows. Delete the columns you do not need.`);
   const rows = all.slice(1).map((r) => Array.from({ length: cols }, (_, i) => r[i] ?? ''));
   return { name, headers, rows };
 }
@@ -100,37 +109,48 @@ function firstLine(text: string): string {
   return i < 0 ? text : text.slice(0, i);
 }
 
+function cellValue(XLSX: typeof import('xlsx'), cell: { t: string; v?: unknown; z?: string }): Cell {
+  if (cell.t === 'n' && typeof cell.v === 'number' && cell.z && XLSX.SSF.is_date(cell.z)) {
+    const p = XLSX.SSF.parse_date_code(cell.v);
+    if (p) {
+      const hasTime = p.H !== 0 || p.M !== 0 || Math.floor(p.S) !== 0;
+      return { kind: 'date', y: p.y, m: p.m, d: p.d, h: p.H, mi: p.M, s: Math.floor(p.S), hasTime };
+    }
+  }
+  return cell.t === 'n' || cell.t === 'b' ? cell.v as number | boolean : String(cell.v);
+}
+
 async function parseWorkbook(buf: ArrayBuffer): Promise<Sheet[]> {
   const XLSX = await import('xlsx');
   const wb = XLSX.read(buf, { type: 'array', cellNF: true, cellDates: false, dense: false });
   const sheets: Sheet[] = [];
+  let tooLarge: Error | null = null;
   for (const name of wb.SheetNames) {
     const ws = wb.Sheets[name];
     if (!ws || !ws['!ref']) continue;
-    const range = XLSX.utils.decode_range(ws['!ref']);
-    const grid: Cell[][] = [];
-    for (let r = range.s.r; r <= range.e.r; r++) {
-      const row: Cell[] = [];
-      for (let c = range.s.c; c <= range.e.c; c++) {
-        const cell = ws[XLSX.utils.encode_cell({ r, c })] as { t: string; v?: unknown; z?: string; w?: string } | undefined;
-        if (!cell || cell.v === undefined || cell.v === null) { row.push(''); continue; }
-        if (cell.t === 'n' && typeof cell.v === 'number' && cell.z && XLSX.SSF.is_date(cell.z)) {
-          const p = XLSX.SSF.parse_date_code(cell.v);
-          if (p) {
-            const hasTime = p.H !== 0 || p.M !== 0 || Math.floor(p.S) !== 0;
-            row.push({ kind: 'date', y: p.y, m: p.m, d: p.d, h: p.H, mi: p.M, s: Math.floor(p.S), hasTime });
-            continue;
-          }
-        }
-        if (cell.t === 'n' || cell.t === 'b') row.push(cell.v as number | boolean);
-        else if (cell.t === 'e') row.push('');
-        else row.push(String(cell.v));
-      }
-      grid.push(row);
+    // only the cells that are there: a nearly empty sheet can say it is a
+    // million rows long
+    const start = XLSX.utils.decode_range(ws['!ref']).s;
+    const byRow = new Map<number, Cell[]>();
+    for (const key of Object.keys(ws)) {
+      if (key.startsWith('!')) continue;
+      const cell = ws[key] as { t: string; v?: unknown; z?: string; w?: string };
+      if (cell.v === undefined || cell.v === null || cell.t === 'e') continue;
+      const { r, c } = XLSX.utils.decode_cell(key);
+      if (c < start.c || r < start.r) continue;
+      let row = byRow.get(r);
+      if (!row) byRow.set(r, row = []);
+      row[c - start.c] = cellValue(XLSX, cell);
     }
-    const sheet = toSheet(name, grid);
-    if (sheet.headers.length > 0) sheets.push(sheet);
+    const grid = [...byRow.keys()].sort((x, y) => x - y).map((r) => byRow.get(r)!);
+    try {
+      const sheet = toSheet(name, grid);
+      if (sheet.headers.length > 0) sheets.push(sheet);
+    } catch (e) {
+      tooLarge = e as Error; // the other sheets can still be picked
+    }
   }
+  if (sheets.length === 0 && tooLarge) throw tooLarge;
   if (sheets.length === 0) throw new Error('That workbook has no rows.');
   return sheets;
 }

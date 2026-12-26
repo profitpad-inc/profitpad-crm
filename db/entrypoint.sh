@@ -246,7 +246,8 @@ SQL
     name="profitpad_crm_export${PCRM_INSTANCE:+_$PCRM_INSTANCE}_$stamp"
     umask 077
     work="$(mktemp -d /tmp/pcrm-export.XXXXXX)"
-    trap 'rm -rf "$work"' EXIT
+    out_dir=""
+    trap 'rm -rf "$work" ${out_dir:+"$out_dir"}' EXIT
     stage="$work/stage"
     mkdir -p "$stage/csv" "$stage/database"
     echo "export: records to CSV (one snapshot)"
@@ -468,17 +469,24 @@ EOF
       { tar -czf - --transform "s,^,$name/,S" -C "$stage" README.txt SHA256SUMS objects.csv properties.csv files_index.csv csv database \
           -C /data files || [[ $? -eq 1 ]]; }
     }
+    # Written in a new folder of root's own next to where it goes, then moved:
+    # if others may write to /export, a file they put there first never receives
+    # the archive.
+    out_dir="$(mktemp -d /export/.partial.XXXXXXXXXX)" || die "could not make a folder in /export"
+    part="$out_dir/$(basename "$out")"
     if [[ "$mode" == encrypt ]]; then
       export GNUPGHOME="$work/gnupg"; mkdir -m 700 "$GNUPGHOME"
       pack | gpg --batch --yes --quiet --pinentry-mode loopback --passphrase-fd 3 \
-        --symmetric --cipher-algo AES256 --compress-algo none --output "$out.partial" 3<<<"$pass" \
-        || { rm -f "$out.partial"; die "writing the archive failed (see above)"; }
+        --symmetric --cipher-algo AES256 --compress-algo none --output "$part" 3<<<"$pass" \
+        || die "writing the archive failed (see above)"
     else
-      pack > "$out.partial" || { rm -f "$out.partial"; die "writing the archive failed (see above)"; }
+      pack > "$part" || die "writing the archive failed (see above)"
     fi
-    mv "$out.partial" "$out"
-    (cd /export && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
-    chmod 600 "$out" "$out.sha256"
+    (cd "$out_dir" && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
+    chmod 600 "$part" "$part.sha256"
+    # -T: a folder or a link to one with that name is an error, not a place to put it
+    mv -fT "$part" "$out" && mv -fT "$part.sha256" "$out.sha256" || die "could not move the archive into place"
+    rmdir "$out_dir"; out_dir=""
     host_dir="${PCRM_EXPORT_DIR:-the export folder}"
     echo
     echo "Done: $host_dir/$(basename "$out") ($(stat -c %s "$out") bytes)"

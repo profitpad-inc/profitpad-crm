@@ -47,11 +47,15 @@ function requireAdmin(p: Principal) {
   if (!hasPermission(p, 'integrations')) throw forbidden('inbound webhooks need the Integrations permission');
 }
 
+// The end of a secret, only when it is longer than 8 characters: a shorter
+// one would be given away. A sealed secret is 28 bytes longer than its text.
+const HINT_FROM = 28 + 8;
+
 export function sourceOut(s: SourceRow) {
   return {
     id: s.id, key: s.key, name: s.name, url: `${apiBase()}/v1/hooks/${s.path_token}`,
     verification: s.verification, header_name: s.header_name, algorithm: s.algorithm, signature_prefix: s.signature_prefix,
-    ready: !!s.secret, secret_hint: s.secret_hint, enabled: s.enabled, rate_per_minute: s.rate_per_minute,
+    ready: !!s.secret, secret_hint: s.secret && s.secret.length <= HINT_FROM ? '…' : s.secret_hint, enabled: s.enabled, rate_per_minute: s.rate_per_minute,
     last_received_at: s.last_received_at, received_count: Number(s.received_count), rejected_count: Number(s.rejected_count),
     created_by: s.created_by, created_at: s.created_at, settings_url: sourcesUrl(s.key)
   };
@@ -162,7 +166,7 @@ export async function setSourceSecret(p: Principal, key: string, secret: unknown
   const value = generate ? randomBytes(32).toString('base64url') : typeof secret === 'string' ? secret.trim() : '';
   if (!value || value.length > 500) throw badRequest('paste the secret the other service gives you, or generate one');
   await pool.query('update auth.inbound_webhook_sources set secret = $2, secret_hint = $3, updated_by = $4, updated_at = now() where key = $1',
-    [key, seal(value), `…${value.slice(-4)}`, p.actor]);
+    [key, seal(value), value.length > 8 ? `…${value.slice(-4)}` : '…', p.actor]);
   await auditEvent(p, 'webhook_source.updated', { type: 'webhook_source', id: s.id }, { key, secret_set: true }, req);
   // a generated secret is shown once, to copy into the other service
   return { ...sourceOut(await load(key)), ...(generate ? { secret: value } : {}) };

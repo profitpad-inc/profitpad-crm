@@ -226,18 +226,20 @@ export async function authenticate(req: FastifyRequest): Promise<Principal> {
 // cannot send it without a CORS preflight, which only the CRM's origins pass.
 const UNSAFE_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
+// Cookies ride along on requests from any profitpad.com subdomain, so writes
+// signed in with one must come from the UI itself (CSRF).
+// (the API's own pages, such as the OAuth consent form, post from publicApiUrl)
+export function requireCrmOrigin(req: FastifyRequest): void {
+  const origin = req.headers.origin;
+  if (!origin || !(browserOrigins.includes(origin) || origin === `${req.protocol}://${req.headers.host}` || (publicApiUrl && origin === publicApiUrl))) {
+    throw forbidden('requests signed in with a session cookie must come from the CRM web app');
+  }
+}
+
 // A session acts as its user: users with an admin role get the admin scope,
 // everyone else read and write, limited by their roles.
 async function authenticateSession(req: FastifyRequest, token: string): Promise<Principal> {
-  // Cookies ride along on requests from any profitpad.com subdomain, so writes
-  // must come from the UI itself (CSRF).
-  if (UNSAFE_METHODS.has(req.method)) {
-    const origin = req.headers.origin;
-    // (the API's own pages, such as the OAuth consent form, post from publicApiUrl)
-    if (!origin || !(browserOrigins.includes(origin) || origin === `${req.protocol}://${req.headers.host}` || (publicApiUrl && origin === publicApiUrl))) {
-      throw forbidden('requests signed in with a session cookie must come from the CRM web app');
-    }
-  }
+  if (UNSAFE_METHODS.has(req.method)) requireCrmOrigin(req);
   const { rows } = await pool.query(
     `select s.id, s.user_id, s.acting_as_user_id, s.created_at, s.last_seen_at, s.expires_at from auth.sessions s join crm.pc_0000 u on u.pc_0000_id = s.user_id
      where s.token_hash = $1 and s.revoked_at is null and s.expires_at > now() and ${USER_CAN_SIGN_IN('u')}`,

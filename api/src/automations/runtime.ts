@@ -448,7 +448,11 @@ async function handle(e: Exec, op: string, a: Record<string, any>, signal: Abort
         let res: Awaited<ReturnType<typeof fetchPublic>>;
         try {
           res = await fetchPublic(sendUrl.toString(), { method, headers, body: body ?? null, maxBytes: 5 * 1024 * 1024, timeoutMs: 30_000, maxRedirects: conn ? 0 : 3,
-            checkRedirect: (next) => requireAllowedHost(next.href, 'redirect')
+            // a redirect needs the scope for its host too, like the first address
+            checkRedirect: async (next) => {
+              e.need({ kind: 'fetch', host: next.hostname.toLowerCase() }, `fetch('${url.origin}') was redirected to ${next.origin}, which`);
+              await requireAllowedHost(next.href, 'redirect');
+            }
           });
         } catch (err) {
           // an error from the network must not carry a webhook URL into the

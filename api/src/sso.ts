@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { pool } from './db.js';
-import { hashKey, readCookie, readSessionToken, SESSION_COOKIE, SESSION_POLICY, sessionCookie, setCookie, USER_CAN_SIGN_IN } from './auth.js';
+import { hashKey, readCookie, readSessionToken, requireCrmOrigin, SESSION_COOKIE, SESSION_POLICY, sessionCookie, setCookie, USER_CAN_SIGN_IN } from './auth.js';
 import { logEvent } from './audit.js';
 import { syncAccountPhoto } from './user-photos.js';
 import { keepSandboxAdmin, sandboxConfig, signUpSandboxUser } from './sandbox-mode.js';
@@ -47,6 +47,12 @@ const CALLBACK_PATH = '/v1/auth/google/callback';
 const MS_FLOW_COOKIE = 'pcrm_ms';
 const MS_CALLBACK_PATH = '/v1/auth/microsoft/callback';
 
+// Like the session cookie, the flow cookie carries the __Host- prefix over
+// https, so a sibling *.profitpad.com site cannot plant its own sign-in here.
+// The prefix needs Path=/. Plain http (local dev) cannot use it.
+const flowName = (req: FastifyRequest, name: string) => (req.protocol === 'https' ? `__Host-${name}` : name);
+const flowCookie = (req: FastifyRequest, name: string, value: string, maxAge: number) => setCookie(req, flowName(req, name), value, '/', maxAge);
+
 interface Flow {
   state: string;
   verifier: string;
@@ -56,8 +62,6 @@ interface Flow {
 
 const origin = (req: FastifyRequest) => `${req.protocol}://${req.headers.host}`;
 const random = () => randomBytes(32).toString('base64url');
-
-const cookie = setCookie;
 
 // only same-site paths, never "//host" or a full URL
 function safeReturnTo(value: unknown): string {
@@ -179,15 +183,15 @@ export async function ssoRoutes(app: FastifyInstance) {
       prompt: 'select_account',
       ...(allowedDomains.length === 1 ? { hd: allowedDomains[0] } : {})
     }).toString();
-    reply.header('set-cookie', cookie(req, FLOW_COOKIE, Buffer.from(JSON.stringify(flow)).toString('base64url'), CALLBACK_PATH, 600));
+    reply.header('set-cookie', flowCookie(req, FLOW_COOKIE, Buffer.from(JSON.stringify(flow)).toString('base64url'), 600));
     return reply.redirect(url.toString(), 302);
   });
 
   app.get<{ Querystring: { code?: string; state?: string; error?: string } }>(CALLBACK_PATH, async (req, reply) => {
-    const clearFlow = cookie(req, FLOW_COOKIE, '', CALLBACK_PATH, 0);
+    const clearFlow = flowCookie(req, FLOW_COOKIE, '', 0);
     let flow: Flow | null = null;
     try {
-      flow = JSON.parse(Buffer.from(readCookie(req, FLOW_COOKIE) ?? '', 'base64url').toString('utf8'));
+      flow = JSON.parse(Buffer.from(readCookie(req, flowName(req, FLOW_COOKIE)) ?? '', 'base64url').toString('utf8'));
     } catch {
       flow = null;
     }
@@ -268,15 +272,15 @@ export async function ssoRoutes(app: FastifyInstance) {
       code_challenge_method: 'S256',
       prompt: 'select_account'
     }).toString();
-    reply.header('set-cookie', cookie(req, MS_FLOW_COOKIE, Buffer.from(JSON.stringify(flow)).toString('base64url'), MS_CALLBACK_PATH, 600));
+    reply.header('set-cookie', flowCookie(req, MS_FLOW_COOKIE, Buffer.from(JSON.stringify(flow)).toString('base64url'), 600));
     return reply.redirect(url.toString(), 302);
   });
 
   app.get<{ Querystring: { code?: string; state?: string; error?: string; error_description?: string } }>(MS_CALLBACK_PATH, async (req, reply) => {
-    const clearFlow = cookie(req, MS_FLOW_COOKIE, '', MS_CALLBACK_PATH, 0);
+    const clearFlow = flowCookie(req, MS_FLOW_COOKIE, '', 0);
     let flow: Flow | null = null;
     try {
-      flow = JSON.parse(Buffer.from(readCookie(req, MS_FLOW_COOKIE) ?? '', 'base64url').toString('utf8'));
+      flow = JSON.parse(Buffer.from(readCookie(req, flowName(req, MS_FLOW_COOKIE)) ?? '', 'base64url').toString('utf8'));
     } catch {
       flow = null;
     }
@@ -374,7 +378,10 @@ export async function ssoRoutes(app: FastifyInstance) {
     return toUi(req, reply, flow.returnTo);
   });
 
+  // Checked before anything else: the reply clears the cookie, so without it
+  // any website could sign people out. An expired session still signs out.
   app.post('/v1/auth/logout', async (req, reply) => {
+    requireCrmOrigin(req);
     const token = readSessionToken(req);
     if (token) {
       const { rows } = await pool.query(
@@ -385,7 +392,7 @@ export async function ssoRoutes(app: FastifyInstance) {
     }
     // also clear a cookie from before the __Host- prefix
     const clear = [sessionCookie(req, '', 0)];
-    if (readCookie(req, SESSION_COOKIE)) clear.push(cookie(req, SESSION_COOKIE, '', '/', 0));
+    if (readCookie(req, SESSION_COOKIE)) clear.push(setCookie(req, SESSION_COOKIE, '', '/', 0));
     reply.header('set-cookie', clear);
     return reply.code(204).send();
   });

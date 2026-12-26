@@ -1,11 +1,11 @@
 import type pg from 'pg';
 import { pool, withTx, type Db } from '../db.js';
 import { ApiError, badRequest } from '../errors.js';
-import { recordFilter, requireObjectPermission, requireScope, type Principal } from '../auth.js';
+import { propertyAccess, recordFilter, requireObjectPermission, requireScope, type Principal } from '../auth.js';
 import { makeFilePublic, mediaToText, pdfsToText, textMediaLink, withPdfLinks } from '../files.js';
 import { entriesOf } from '../multi-values.js';
 import { assertAccessible, canEditRecord, objectForWrite, visibleProperties } from '../records.js';
-import { getObject } from '../registry.js';
+import { getObject, type ObjectDef } from '../registry.js';
 import { requireNotSandboxAutomation, SANDBOX_MODE, sandboxText, sandboxTextRules } from '../sandbox-mode.js';
 import { requireVendor } from '../strict-mode.js';
 import { fillSurveyLinks } from '../survey-links.js';
@@ -28,7 +28,8 @@ const TEXTS = 'pc_0069';
 export interface SmsMessage {
   id: string;
   direction: 'inbound' | 'outbound';
-  body: string;
+  // null when the reader's role hides it, as for the fields below
+  body: string | null;
   status: 'queued' | 'sent' | 'delivered' | 'failed' | 'received';
   error: string | null;
   from_number: string | null;
@@ -63,26 +64,36 @@ export function convertedType(type: string): 'image/jpeg' | 'audio/mpeg' | 'vide
 }
 
 const COLUMNS = `t.pc_0069_id as id, t.direction[1] as direction, t.body, t.status[1] as status, t.error, t.from_number, t.to_number,
-  coalesce(t.sent_at, t.created_at) as sent_at, t.delivered_at, t.media, t.owner[1] as owner,
+  coalesce(t.sent_at, t.created_at) as sent_at, t.created_at, t.delivered_at, t.media, t.owner[1] as owner,
   (select coalesce(nullif(btrim(u.name), ''), nullif(btrim(concat_ws(' ', u.first_name, u.last_name)), '')) from crm.pc_0000 u where u.pc_0000_id = t.owner[1]) as owner_name`;
 
-function messageOut(r: Record<string, unknown>): SmsMessage {
+// What of a text the reader's role shows. Hiding a contact's phone property
+// hides their number on the texts too. direction and status are always given:
+// the conversation cannot be drawn without them.
+interface Shown { text: (property: string) => boolean; phone: boolean }
+export async function shownTo(p: Principal): Promise<Shown> {
+  const texts = new Set(visibleProperties(await getObject('sms_messages'), p).map((x) => x.api_name));
+  return { text: (property) => texts.has(property), phone: visibleProperties(await getObject('contacts'), p).some((x) => x.api_name === 'phone') };
+}
+
+export function messageOut(r: Record<string, unknown>, shown: Shown): SmsMessage {
   const iso = (v: unknown) => (v instanceof Date ? v.toISOString() : v ? String(v) : null);
   const outbound = r.direction === 'outbound';
+  const see = (property: string, v: unknown) => (shown.text(property) ? v : null) as string | null ?? null;
   return {
-    id: String(r.id), direction: outbound ? 'outbound' : 'inbound', body: String(r.body ?? ''), status: r.status as SmsMessage['status'],
-    error: (r.error as string | null) ?? null, from_number: (r.from_number as string | null) ?? null, to_number: (r.to_number as string | null) ?? null,
-    sent_at: iso(r.sent_at)!, delivered_at: iso(r.delivered_at),
+    id: String(r.id), direction: outbound ? 'outbound' : 'inbound', body: shown.text('body') ? String(r.body ?? '') : null, status: r.status as SmsMessage['status'],
+    error: see('error', r.error), from_number: outbound || shown.phone ? see('from_number', r.from_number) : null, to_number: !outbound || shown.phone ? see('to_number', r.to_number) : null,
+    sent_at: iso(shown.text('sent_at') ? r.sent_at : r.created_at)!, delivered_at: iso(see('delivered_at', r.delivered_at)),
     // an incoming text's owner is the contact's owner, not who wrote it
-    sender: outbound && r.owner ? { id: String(r.owner), name: (r.owner_name as string | null) ?? null } : null,
-    media: mediaOf(r.media).map((m, index) => ({ index, content_type: (!m.file_id && convertedType(m.content_type)) || m.content_type, ...(m.file_id ? { file_id: m.file_id } : {}) }))
+    sender: outbound && r.owner && shown.text('owner') ? { id: String(r.owner), name: (r.owner_name as string | null) ?? null } : null,
+    media: mediaOf(see('media', r.media)).map((m, index) => ({ index, content_type: (!m.file_id && convertedType(m.content_type)) || m.content_type, ...(m.file_id ? { file_id: m.file_id } : {}) }))
   };
 }
 
-async function readMessage(db: Db, id: string): Promise<SmsMessage> {
+async function readMessage(db: Db, p: Principal, id: string): Promise<SmsMessage> {
   const { rows } = await db.query(`select ${COLUMNS} from crm.pc_0069 t where t.pc_0069_id = $1`, [id]);
   if (!rows[0]) throw new ApiError(404, 'This text message was not found.', 'not_found');
-  return messageOut(rows[0]);
+  return messageOut(rows[0], await shownTo(p));
 }
 
 // Tells open pages of the contacts, and of the others with this number (they
@@ -114,6 +125,15 @@ export function contactNumbers(phone: unknown): ContactNumber[] {
     out.push({ value, label: e.label ?? null, ok: n.ok, reason: n.ok ? null : n.reason });
   }
   return out;
+}
+
+// For someone whose role hides the phone property: one entry that says only
+// whether the contact can be texted. Sent back as "to", it is the number
+// checkText picks by itself.
+export const HIDDEN_NUMBER = 'hidden';
+export function hiddenNumbers(numbers: ContactNumber[]): ContactNumber[] {
+  const n = numbers.find((x) => x.ok) ?? numbers[0];
+  return n ? [{ value: HIDDEN_NUMBER, label: null, ok: n.ok, reason: n.reason, ...(n.first_text === undefined ? {} : { first_text: n.first_text }) }] : [];
 }
 
 // ---- reading a contact's texts ------------------------------------------------------
@@ -162,7 +182,8 @@ export async function contactThread(p: Principal, contactId: string, opts: { lim
   const limit = opts.limit ?? 50;
   if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw badRequest('limit must be 1 to 200');
   const params: unknown[] = [CONTACTS, contactId, TEXTS];
-  const at = 'coalesce(t.sent_at, t.created_at)';
+  const shown = await shownTo(p);
+  const at = shown.text('sent_at') ? 'coalesce(t.sent_at, t.created_at)' : 't.created_at';
   let older = '';
   if (opts.before) {
     params.push(...decodeCursor(opts.before));
@@ -184,17 +205,17 @@ export async function contactThread(p: Principal, contactId: string, opts: { lim
   const s = await loadSmsSettings();
   const numbers = contactNumbers(contact.phone);
   if (!opts.before) {
-    await addSharedWith(p, contactId, numbers);
+    if (shown.phone) await addSharedWith(p, contactId, numbers);
     await Promise.all(numbers.filter((n) => n.ok).map(async (n) => { n.first_text = await isFirstText(n.value, s.from_number); }));
   }
   return {
-    results: page.map(messageOut).reverse(),
+    results: page.map((r) => messageOut(r, shown)).reverse(),
     next: rows.length > limit && last ? Buffer.from(JSON.stringify([last.at, last.id])).toString('base64url') : null,
-    numbers,
+    numbers: shown.phone ? numbers : hiddenNumbers(numbers),
     opted_out: contact.opted_out,
     // a reply seems to ask for no more texts; can_decide: may opt them out or say otherwise
     stop_asked: contact.stop_asked && !contact.opted_out,
-    can_decide: contact.stop_asked && await canEditRecord(pool, await getObject('contacts'), p, contactId),
+    can_decide: contact.stop_asked && mayDecideStop(p, await getObject('contacts')) && await canEditRecord(pool, await getObject('contacts'), p, contactId),
     ready: smsReady(s),
     can_send: mayCreate(p) && contact.record_status === 'active',
     // new pictures and voice notes are uploaded as files
@@ -296,6 +317,7 @@ export async function messageMedia(p: Principal, id: string, index: number): Pro
   const texts = await getObject('sms_messages');
   requireObjectPermission(p, texts, 'read');
   await assertAccessible(pool, texts, p, [id]);
+  if (!(await shownTo(p)).text('media')) return null;
   const { rows } = await pool.query('select media from crm.pc_0069 where pc_0069_id = $1', [id]);
   return mediaOf(rows[0]?.media)[index] ?? null;
 }
@@ -347,7 +369,7 @@ export async function checkText(input: { principal: Principal; contactId: string
   if (body.length > MAX_BODY) throw badRequest(`A text can have at most ${MAX_BODY} characters (this one has ${body.length} with its survey link).`);
   const numbers = contactNumbers(contact.phone);
   let to: string;
-  if (input.to) {
+  if (input.to && input.to !== HIDDEN_NUMBER) {
     const wanted = northAmerican(input.to);
     if (!wanted.ok) throw badRequest(wanted.reason);
     if (!numbers.some((n) => n.ok && n.value === wanted.e164)) throw badRequest('That is not one of this contact\'s phone numbers.');
@@ -435,7 +457,7 @@ export async function sendText(input: { principal: Principal; contactId: string;
     );
     await notifyContacts(c, [input.contactId], to, p.actor);
   });
-  return readMessage(pool, id);
+  return readMessage(pool, p, id);
 }
 
 // ---- texts from before ------------------------------------------------------------------
@@ -622,6 +644,13 @@ export async function handleInbound(params: Record<string, string>): Promise<boo
   });
 }
 
+// Deciding changes the contact's consent, so the role must let them change it
+// by hand as well.
+const mayDecideStop = (p: Principal, contacts: ObjectDef): boolean => ['sms_opt_out', 'sms_stop_asked'].every((name) => {
+  const prop = contacts.byName.get(name);
+  return !!prop && propertyAccess(p, prop) === 'full';
+});
+
 // What a person decided about a reply that seems to ask for no more texts:
 // opt them out, as STOP does, or keep texting. It counts for every marked
 // contact with the number, since the reply was marked on all of them.
@@ -629,7 +658,9 @@ export async function decideStop(p: Principal, contactId: string, optOut: unknow
   requireScope(p, 'write');
   if (typeof optOut !== 'boolean') throw badRequest('opt_out must be true or false');
   const contact = await contactRow(p, contactId);
-  if (!(await canEditRecord(pool, await getObject('contacts'), p, contactId))) throw new ApiError(403, 'You cannot edit this contact.', 'forbidden');
+  const contacts = await getObject('contacts');
+  if (!mayDecideStop(p, contacts)) throw new ApiError(403, 'Your role cannot change whether contacts get texts.', 'forbidden');
+  if (!(await canEditRecord(pool, contacts, p, contactId))) throw new ApiError(403, 'You cannot edit this contact.', 'forbidden');
   if (!contact.stop_asked) throw new ApiError(409, 'Someone already decided this.', 'conflict');
   const numbers = contactNumbers(contact.phone).filter((n) => n.ok).map((n) => n.value);
   await withTx({ principal: p, source: 'sms' }, async (c) => {

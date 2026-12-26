@@ -1,3 +1,4 @@
+import { USER_CAN_SIGN_IN } from '../auth.js';
 import { pool, quoteIdent, type Db } from '../db.js';
 import { forbidden } from '../errors.js';
 import { getObject } from '../registry.js';
@@ -87,6 +88,20 @@ export async function listSenders(userId: string, aliases = true): Promise<Sende
     return list.map((c) => ({ key: c.key, kind: c.kind, provider: c.cfg.provider, mailbox: c.mailbox, display_name: c.display_name, aliases: [{ address: c.mailbox, name: null, primary: true }], error: null }));
   }
   return Promise.all(list.map(withAliases));
+}
+
+// Whether the user can still use the CRM: mail waiting in their name does not
+// go out once they are deactivated or archived.
+export async function senderIsActive(userId: string): Promise<boolean> {
+  const { rows } = await pool.query(`select 1 from crm.pc_0000 u where u.pc_0000_id = $1 and ${USER_CAN_SIGN_IN('u')}`, [userId]);
+  return rows.length > 0;
+}
+
+// Whether the user may still send from this mailbox: a queued email goes out
+// later than it was written, and access to a shared mailbox may have been taken
+// away, or the mailbox turned off or removed, since then.
+export async function maySendFrom(userId: string, provider: MailProvider, mailbox: string): Promise<boolean> {
+  return (await candidates(userId)).some((c) => c.mailbox === mailbox && c.cfg.provider === provider);
 }
 
 // Checks the user may send from this mailbox as this address, and returns

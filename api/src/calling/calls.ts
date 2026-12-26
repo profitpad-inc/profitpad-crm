@@ -113,6 +113,7 @@ export async function dial(p: Principal, b: { to?: unknown; contact_id?: unknown
     if (found && (await mayRead(p, 'contacts', found.id))) contact = found;
   }
   if (contact) on.set('contact', [CONTACTS, contact.id]);
+  if (contact && !(await seesName(p, 'contacts'))) contact = { id: contact.id, name: null };
   let name = contact?.name ?? null;
   if (typeof b.object === 'string' && typeof b.id === 'string') {
     // the record the call was made from
@@ -128,7 +129,7 @@ export async function dial(p: Principal, b: { to?: unknown; contact_id?: unknown
     const company = await companyFor(to.e164);
     if (company && (await mayRead(p, 'companies', company.id))) {
       on.set('company', ['pc_0011', company.id]);
-      name = company.name;
+      name = (await seesName(p, 'companies')) ? company.name : null;
     }
   }
   const recent = await pool.query("select count(*)::int as n from auth.call_sessions where user_id = $1 and direction = 'outbound' and started_at > now() - interval '1 minute'", [user]);
@@ -170,6 +171,11 @@ async function mayRead(p: Principal, object: string, id: string): Promise<boolea
   }
 }
 
+// a role can hide the name property of records it may read
+async function seesName(p: Principal, object: string): Promise<boolean> {
+  return visibleProperties(await getObject(object), p).some((x) => x.api_name === 'name');
+}
+
 async function saveSid(callId: string, sid: string): Promise<void> {
   await withTx(SYSTEM, async (c) => {
     await c.query('update auth.call_sessions set twilio_sid = $2 where call_id = $1', [callId, sid]);
@@ -185,8 +191,7 @@ export async function liveCall(p: Principal, callId: string) {
   if (!p.userId || (s.user_id !== p.userId && !s.rung.includes(p.userId))) throw notFound('This call was not found.');
   let contact: { id: string; name: string | null } | null = null;
   if (s.contact_id && (await mayRead(p, 'contacts', s.contact_id))) {
-    const named = visibleProperties(await getObject('contacts'), p).some((x) => x.api_name === 'name');
-    contact = { id: s.contact_id, name: named ? (await pool.query('select name from crm.pc_0010 where pc_0010_id = $1', [s.contact_id])).rows[0]?.name ?? null : null };
+    contact = { id: s.contact_id, name: (await seesName(p, 'contacts')) ? (await pool.query('select name from crm.pc_0010 where pc_0010_id = $1', [s.contact_id])).rows[0]?.name ?? null : null };
   }
   return {
     call_id: s.call_id, direction: s.direction, via: s.via, state: s.state, their_number: s.their_number, recorded: s.recorded, contact,

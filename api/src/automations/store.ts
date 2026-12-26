@@ -1,8 +1,8 @@
 import type pg from 'pg';
 import { pool, withTx, type Db } from '../db.js';
 import { badRequest, notFound } from '../errors.js';
-import { isSuperAdmin, type AccessMode, type Principal } from '../auth.js';
-import { getRegistry } from '../registry.js';
+import { isSuperAdmin, propertyAccess, type AccessMode, type Principal } from '../auth.js';
+import { getObject, getProperty, getRegistry } from '../registry.js';
 import { createRecord, onWrite, updateRecord } from '../records.js';
 import { recordUrl } from '../record-url.js';
 import { applyEdits, checkQueriesOn, parseQueries, type Queries, type SourceEdit } from '../views.js';
@@ -263,12 +263,18 @@ export async function createAutomation(p: Principal, input: AutomationInput): Pr
 // The record page's Clone (clone-content.ts): the source's draft, or its
 // published code when the draft is empty, becomes the copy's draft, and the
 // copy starts off.
+// Published parts hidden from the caller stay out: they may see the draft.
 export async function copyAutomationCode(c: Db, fromId: string, toId: string, p: Principal): Promise<void> {
+  const obj = await getObject('automations');
+  const visible = ['source', 'queries', 'config', 'handoff'].map((name) => {
+    const prop = getProperty(obj, name);
+    return !prop || propertyAccess(p, prop) !== 'hidden';
+  });
   const { rows } = await c.query(
-    `select coalesce(draft_source, source) as source, coalesce(draft_queries, queries) as queries,
-       coalesce(draft_config, config) as config, coalesce(draft_handoff, handoff) as handoff
+    `select coalesce(draft_source, case when $2 then source end) as source, coalesce(draft_queries, case when $3 then queries end) as queries,
+       coalesce(draft_config, case when $4 then config end) as config, coalesce(draft_handoff, case when $5 then handoff end) as handoff
      from crm.pc_0065 where pc_0065_id = $1`,
-    [fromId]
+    [fromId, ...visible]
   );
   const f = rows[0];
   await c.query(

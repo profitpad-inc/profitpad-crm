@@ -82,8 +82,10 @@ onCreate('users', {
 });
 
 // A user's own sessions, or anyone's with the Users permission (and a recent
-// sign-in); a Super Admin's only for Super Admins
+// sign-in); a Super Admin's only for Super Admins. Ending one is a change, so
+// a read-only key or app cannot, not even for its own user.
 async function requireSessionAccess(p: Principal, userId: string): Promise<void> {
+  requireScope(p, 'write');
   if (p.userId === userId) return;
   requirePermission(p, 'users');
   if (!isSuperAdmin(p) && (await userIsAdmin(userId))) throw forbidden('only Super Admins can end the sessions of a Super Admin');
@@ -115,6 +117,7 @@ export async function userRoutes(app: FastifyInstance) {
   // IP addresses and devices: only admins and the user themself
   app.get<{ Params: { id: string } }>('/v1/users/:id/sign-ins', async (req) => {
     const p = req.principal!;
+    requireScope(p, 'read');
     if (p.userId !== req.params.id && !hasPermission(p, 'users', { write: false })) throw forbidden('seeing other users\' sign-in history needs the Users permission');
     const [identities, sessions, admin] = await Promise.all([
       pool.query(

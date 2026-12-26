@@ -1,11 +1,12 @@
 import type { FastifyInstance } from 'fastify';
-import { pool, withTx } from '../db.js';
+import { pool, quoteIdent, withTx } from '../db.js';
 import { badRequest, notFound } from '../errors.js';
-import { propertyAccess, requireObjectPermission, requireScope, requireTeamChange, requireUserSignInChange, type Principal } from '../auth.js';
+import { propertyAccess, recordFilter, requireObjectPermission, requireScope, requireTeamChange, requireUserSignInChange, type Principal } from '../auth.js';
 import {
-  assertAccessible, assertAssociationTargetReadable, assertUserAssociable, batchReadRecords, BULK_MAX, canEditRecord, createRecord, createRecordWithUserAssociations, drainCalcQueue, findIdByUnique, getRecord, objectForWrite, upsertProperties,
+  assertAccessible, assertAssociationTargetReadable, assertUserAssociable, batchReadRecords, BULK_MAX, canEditRecord, checkMergeFields, createRecord, createRecordWithUserAssociations, drainCalcQueue, findIdByUnique, getRecord, objectForWrite, readFilter, upsertProperties,
   parseAssociationQuery, searchRecords, updateRecord, type AssociationSpec, type MultiMode
 } from '../records.js';
+import { getRegistry } from '../registry.js';
 import type { SearchRequest } from '../search.js';
 import { applyBulk } from '../bulk-jobs.js';
 import { listActivities } from '../activities.js';
@@ -37,7 +38,7 @@ const HISTORY_VIA = ['crm_ui', 'api', 'mcp', 'calculation', 'automation', 'other
 // row is made from the record's created_at row, written in the same
 // transaction that created it.
 const HISTORY_COLUMNS = 'id, property, old_value, new_value, changed_at, changed_by, source, channel, api_key_id, automation_id, automation_run_id';
-const HISTORY_ROWS = `with h as (
+const HISTORY_ROWS = (targets: string | null) => `with h as (
   select h.*, case
       when h.source = 'calculation' then 'calculation'
       when h.automation_id is not null then 'automation'
@@ -53,8 +54,29 @@ const HISTORY_ROWS = `with h as (
      from meta.record_history where object_type_id = $1 and record_id = $2 and property = 'created_at' and old_value is null
      order by id limit 1)
   ) h
-  where h.property <> all ($3::text[])
+  where h.property <> all ($3::text[])${targets ? ` and (h.property <> 'association' or ${targets})` : ''}
 )`;
+
+// SQL for the other records of associations that the caller may read (typeSql and
+// idSql give each one's object code and id), or null when that is all of them.
+// codes: the objects that come up.
+async function targetFilter(p: Principal, codes: string[], typeSql: string, idSql: string, params: unknown[]): Promise<string | null> {
+  const reg = await getRegistry();
+  const open: string[] = [];
+  const parts: string[] = [];
+  for (const code of codes) {
+    const other = reg.byKey.get(code);
+    if (p.permissions && !(other && p.permissions.objects.get(other.object_type_id)?.read)) continue;
+    const access = other ? readFilter(p, other, params, 'tg') : 'true';
+    if (access === 'true') open.push(code);
+    else parts.push(`(${typeSql} = '${other!.object_type_id}' and exists (select 1 from crm.${quoteIdent(other!.object_type_id)} tg
+      where tg.${quoteIdent(other!.id_column)} = ${idSql} and ${access}))`);
+  }
+  if (open.length === codes.length) return null;
+  params.push(open);
+  parts.push(`${typeSql} = any ($${params.length}::text[])`);
+  return `(${parts.join(' or ')})`;
+}
 
 export async function recordRoutes(app: FastifyInstance) {
   app.get<{ Params: ObjParams; Querystring: { limit?: string; after?: string; properties?: string; status?: 'active' | 'archived' } }>(
@@ -187,6 +209,7 @@ export async function recordRoutes(app: FastifyInstance) {
       if (obj.object_type_id === 'pc_0000') await requireUserSignInChange(c, p, winner_id, loser_id);
       if (obj.object_type_id === 'pc_0006') await requireTeamChange(c, p, winner_id, loser_id);
       if (obj.api_name === 'trips') await checkTripMerge(c, obj, p, winner_id, loser_id);
+      await checkMergeFields(c, obj, p, winner_id, loser_id);
       await c.query('select meta.merge_records($1, $2, $3)', [obj.object_type_id, winner_id, loser_id]);
       // the loser is merged by now, so its unique values (email, ...) are free for the winner
       if (properties && Object.keys(properties).length > 0) await updateRecord(c, obj, p, winner_id, properties);
@@ -281,7 +304,7 @@ export async function recordRoutes(app: FastifyInstance) {
         try {
           let id = mode === 'update' ? input.id ?? null : null;
           if (mode === 'update' && !id) throw badRequest('update inputs need an id');
-          if (mode === 'upsert') id = await findIdByUnique(c, obj, id_property!, input.properties?.[id_property!]);
+          if (mode === 'upsert') id = await findIdByUnique(c, obj, id_property!, input.properties?.[id_property!], p);
           if (id) {
             const props = mode === 'upsert' ? await upsertProperties(c, obj, id_property!, id, input.properties ?? {}) : input.properties ?? {};
             await updateRecord(c, obj, p, id, props);
@@ -349,11 +372,19 @@ export async function recordRoutes(app: FastifyInstance) {
     }
     requireObjectPermission(p, obj, 'edit');
     requireObjectPermission(p, from, 'read');
+    requireObjectPermission(p, lines, 'read');
     requireObjectPermission(p, lines, 'create');
     await assertAccessible(pool, obj, p, [req.params.id], 'edit');
     await assertAccessible(pool, from, p, [from_id]);
+    // only the lines the caller can read, the ones they see on the record
+    const params: unknown[] = [from.object_type_id, from_id];
+    const access = recordFilter(p, lines, params);
+    const source = access === 'true' ? null : (await pool.query(
+      `select t.pc_0020_id as id from crm.associations_both a join crm.pc_0020 t on t.pc_0020_id = a.other_record_id
+       where a.object_type_id = $1 and a.record_id = $2 and a.other_object_type_id = 'pc_0020' and t.record_status = 'active' and ${access}`, params
+    )).rows.map((r) => r.id as string);
     const ids = await withTx({ principal: p, source: 'copy' }, async (c) => {
-      const { rows } = await c.query('select meta.copy_lines($1, $2, $3, $4) as ids', [from.object_type_id, from_id, obj.object_type_id, req.params.id]);
+      const { rows } = await c.query('select meta.copy_lines($1, $2, $3, $4, $5) as ids', [from.object_type_id, from_id, obj.object_type_id, req.params.id, source]);
       return rows[0].ids as string[];
     });
     await drainCalcQueue(5);
@@ -375,10 +406,19 @@ export async function recordRoutes(app: FastifyInstance) {
     const via = req.query.via ?? null;
     if (via !== null && !HISTORY_VIA.includes(via)) throw badRequest(`via must be one of ${HISTORY_VIA.join(', ')}`);
     const hidden = new Set(obj.properties.filter((pr) => propertyAccess(p, pr) === 'hidden').map((pr) => pr.api_name));
-    const params = [obj.object_type_id, req.params.id, [...hidden]];
+    const params: unknown[] = [obj.object_type_id, req.params.id, [...hidden]];
+    // association entries name the other record: only those the caller may read
+    const other = "coalesce(h.new_value, h.old_value)";
+    const { rows: codes } = await pool.query(
+      `select distinct ${other} ->> 'object_type_id' as code from meta.record_history h where object_type_id = $1 and record_id = $2 and property = 'association'`,
+      params.slice(0, 2)
+    );
+    const targets = await targetFilter(p, codes.map((r) => r.code as string).filter(Boolean), `(${other} ->> 'object_type_id')`, `(${other} ->> 'record_id')`, params);
+    const historyRows = HISTORY_ROWS(targets);
+    const n = params.length;
     const [{ rows }, facets] = await Promise.all([
       pool.query(
-        `${HISTORY_ROWS}
+        `${historyRows}
          select h.property, h.old_value, h.new_value, h.changed_at, h.changed_by, h.source, h.via,
            u.name as changed_by_name, k.id::text as api_key_id, k.name as api_key_name,
            h.automation_id, h.automation_run_id::text as automation_run_id, au.name as automation_name, au.key as automation_key
@@ -390,12 +430,12 @@ export async function recordRoutes(app: FastifyInstance) {
            where k.id = h.api_key_id or (h.api_key_id is null and h.changed_by = 'api:' || k.key_prefix)
            order by k.id desc limit 1
          ) k on true
-         where ($4::text is null or h.property = $4) and ($5::text is null or h.changed_by = $5) and ($6::text is null or h.via = $6)
+         where ($${n + 1}::text is null or h.property = $${n + 1}) and ($${n + 2}::text is null or h.changed_by = $${n + 2}) and ($${n + 3}::text is null or h.via = $${n + 3})
          order by h.changed_at desc, h.id desc limit ${limit}`,
         [...params, req.query.property ?? null, req.query.changed_by ?? null, via]
       ),
       pool.query(
-        `${HISTORY_ROWS}
+        `${historyRows}
          select
            (select coalesce(array_agg(distinct property order by property), '{}') from h) as properties,
            (select coalesce(jsonb_agg(jsonb_build_object('changed_by', a.changed_by, 'name', u.name) order by coalesce(u.name, a.changed_by)), '[]')
@@ -415,7 +455,7 @@ export async function recordRoutes(app: FastifyInstance) {
     return { results, facets: { ...f, changed_by: changedBy } };
   });
 
-  // Every association of the record (one row per label), oldest first, up to 1000 a page.
+  // Every association of the record with records the caller may read (one row per label), oldest first, up to 1000 a page.
   app.get<{ Params: RecParams; Querystring: { to_object?: string; limit?: string; after?: string } }>('/v1/objects/:object/:id/associations', async (req) => {
     const p = req.principal!;
     requireScope(p, 'read');
@@ -425,11 +465,17 @@ export async function recordRoutes(app: FastifyInstance) {
     const to = req.query.to_object ? await objectForWrite(req.query.to_object) : null;
     const limit = pageLimit(req.query.limit, ASSOCIATED_MAX);
     const offset = decodeOffset(req.query.after);
+    const params: unknown[] = [obj.object_type_id, req.params.id, to?.object_type_id ?? null];
+    const { rows: codes } = await pool.query(
+      `select distinct other_object_type_id as code from crm.associations_both
+       where object_type_id = $1 and record_id = $2 and ($3::text is null or other_object_type_id = $3)`, params);
+    const targets = await targetFilter(p, codes.map((r) => r.code as string), 'a.other_object_type_id', 'a.other_record_id', params);
     const { rows } = await pool.query(
       `select association_id, label_id, label, side, other_object_type_id as object_type_id, other_record_id as record_id, created_at
-       from crm.associations_both where object_type_id = $1 and record_id = $2 and ($3::text is null or other_object_type_id = $3)
+       from crm.associations_both a where object_type_id = $1 and record_id = $2 and ($3::text is null or other_object_type_id = $3)
+         ${targets ? `and ${targets}` : ''}
        order by created_at, association_id limit ${limit + 1} offset ${offset}`,
-      [obj.object_type_id, req.params.id, to?.object_type_id ?? null]
+      params
     );
     return { results: rows.slice(0, limit), next: rows.length > limit ? encodeOffset(offset + limit) : null };
   });

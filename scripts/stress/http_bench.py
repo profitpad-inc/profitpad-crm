@@ -6,13 +6,23 @@
   /usr/bin/python3 http_bench.py ramp 25,50,100,150 150  # realistic users (about 15 s between actions), 150 s a step,
                                                          # stops once p95 passes 2 s or more than 1% fail
 
+PCRM_MIX=full adds the rest of the CRM to concurrent and ramp: opening the app, the home page, tasks, lists, deal pages, timelines,
+texts, activity tables, logging calls, the CRM's own report pages, the custom views of views.py, and landing page visits beside the users
+(needs load_emails, load_sms, load_calls, load_tasks, load_page, load_traffic and views.py). The default mix is the November 2026 one, for comparing.
+PCRM_PAGE_VISITS=90 sets the page visits a minute sent beside the users (the CRM counts at most 120 a minute from one address).
+
 Needs PCRM_API_KEY (or a key file path in PCRM_API_KEY_FILE) and PCRM_API_URL (default https://crm.profitpad.com).
 """
-import json, os, random, statistics, sys, threading, time, urllib.request, urllib.error
+import json, os, random, statistics, sys, threading, time, urllib.request, urllib.error, uuid
+
+from views import VIEWS, params_of
 
 BASE = os.environ.get('PCRM_API_URL', 'https://crm.profitpad.com')
 KEY = os.environ.get('PCRM_API_KEY') or open(os.environ['PCRM_API_KEY_FILE']).read().strip()
 TIMEOUT = 60
+OWNERS = [f'000000000{i}' for i in range(3, 9)]  # the placeholder salespeople (load_owners.sql)
+FULL = os.environ.get('PCRM_MIX') == 'full'
+PAGE = 'stress-test-page'
 
 
 def call(method, path, body=None):
@@ -41,18 +51,20 @@ STRESS_IDS = []
 
 
 def load_stress_ids():
-    # picked once, before any simulated user starts
+    # picked once, before any simulated user starts. The loader's own mark,
+    # created_by, decides: anyone who may edit a contact can change its email
     if STRESS_IDS:
         return
-    s, _, p = call('QUERY', '/v1/objects/contacts/search', {'limit': 200, 'properties': NAME, 'sorts': [{'property': 'created_at', 'direction': 'desc'}],
-               'filter_groups': [{'filters': [{'property': 'email', 'operator': 'contains', 'value': '@stress-test.example.com'}]}]})
+    s, _, p = call('QUERY', '/v1/objects/contacts/search', {'limit': 200, 'properties': ['name', 'email', 'created_by'], 'sorts': [{'property': 'created_at', 'direction': 'desc'}],
+               'filter_groups': [{'filters': [{'property': 'created_by', 'operator': 'eq', 'value': 'system:stress_test'},
+                                              {'property': 'email', 'operator': 'ends_with', 'value': '@stress-test.example.com'}]}]})
     if s != 200:
         raise SystemExit(f'could not pick stress-test contacts: {s} {p[:200]!r}')
     STRESS_IDS.extend(r['id'] for r in json.loads(p)['results'])
 
 
 def edit_contact():
-    # edits only stress-test contacts (their emails end in @stress-test.example.com)
+    # edits only contacts the loader made (load_stress_ids)
     def run():
         load_stress_ids()
         rid = random.choice(STRESS_IDS)
@@ -108,6 +120,152 @@ def home_counts():
     return run
 
 
+BUSY_IDS = []
+
+
+def load_busy_ids():
+    # contacts with activities, from the newest emails (picked once, before any simulated user starts)
+    if BUSY_IDS:
+        return
+    s, _, p = call('QUERY', '/v1/objects/emails/search', {'limit': 60, 'properties': NAME, 'sorts': [{'property': 'created_at', 'direction': 'desc'}],
+               'filter_groups': [{'filters': [{'property': 'message_id', 'operator': 'ends_with', 'value': '@stress-test.example.com>'}]}]})
+    if s != 200:
+        raise SystemExit(f'could not pick contacts with activities: {s} {p[:200]!r}')
+    ids = set()
+    for r in json.loads(p)['results']:
+        s, _, a = call('GET', f"/v1/objects/emails/{r['id']}/associations?to_object=contacts")
+        if s == 200:
+            ids.update(x['record_id'] for x in json.loads(a)['results'])
+    if not ids:
+        raise SystemExit('no contact with stress-test emails found')
+    BUSY_IDS.extend(sorted(ids))
+
+
+def busy(path):
+    def run():
+        load_busy_ids()
+        return call('GET', path.format(id=random.choice(BUSY_IDS)))
+    return run
+
+
+def contact_timeline():
+    # what the contact page's Activity tab asks for at once; the user waits for the slowest
+    load_busy_ids()
+    rid = random.choice(BUSY_IDS)
+    res = []
+    ths = [threading.Thread(target=lambda p=p: res.append(call('GET', f'/v1/objects/contacts/{rid}/{p}')))
+           for p in ('activities?limit=25', 'page-views?limit=200', 'sms-contacts')]
+    t = time.perf_counter()
+    [x.start() for x in ths]
+    [x.join() for x in ths]
+    return (max(r[0] for r in res) if all(r[0] for r in res) else 0), (time.perf_counter() - t) * 1000, b''
+
+
+def log_call():
+    # a finished call typed in by hand: nothing is dialed. cleanup.sql finds it by its name
+    load_busy_ids()
+    s, ms, p = call('POST', '/v1/objects/calls', {
+        'properties': {'name': f'Stress test logged call {random.randint(1, 999999)}', 'call_type': 'call', 'direction': 'outbound', 'status': 'completed',
+                       'started_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime()), 'duration_seconds': 120, 'body': 'Logged by the stress test.'},
+        'associations': [{'object': 'contacts', 'id': random.choice(BUSY_IDS)}]})
+    return (200 if s == 201 else s), ms, p
+
+
+def at_once(calls):
+    # requests a page sends together; the user waits for the slowest
+    res = []
+    ths = [threading.Thread(target=lambda c=c: res.append(call(*c))) for c in calls]
+    t = time.perf_counter()
+    [x.start() for x in ths]
+    [x.join() for x in ths]
+    bad = next((r for r in res if r[0] != 200), None)
+    return (bad[0] if bad else 200), (time.perf_counter() - t) * 1000, (bad[2] if bad else b'')
+
+
+def table_page(obj, **body):
+    # a built-in table: its saved views and labels, then the rows
+    def run():
+        s1, t1, p1 = at_once([('GET', f'/v1/ui/views?object={obj}', None), ('GET', f'/v1/association-labels?object={obj}', None)])
+        s2, t2, p2 = call('QUERY', f'/v1/objects/{obj}/search', {'limit': 50, **body})
+        return (s1 if s1 != 200 else s2), t1 + t2, (p1 if s1 != 200 else p2)
+    return run
+
+
+def home_page():
+    owner = {'property': 'owner', 'operator': 'in', 'values': [random.choice(OWNERS)]}
+    return at_once([
+        ('QUERY', '/v1/objects/tasks/search', {'filter_groups': [{'filters': [owner, {'property': 'status', 'operator': 'not_in', 'values': ['completed']}]}],
+                                               'sorts': [{'property': 'due_at', 'direction': 'asc'}], 'limit': 8, 'properties': ['name', 'due_at', 'status', 'priority']}),
+        ('QUERY', '/v1/objects/deals/search', {'filter_groups': [{'filters': [owner, {'property': 'stage', 'operator': 'not_in', 'values': ['closed_won', 'closed_lost']}]}],
+                                               'sorts': [{'property': 'close_date', 'direction': 'asc'}], 'limit': 100, 'properties': ['name', 'amount', 'stage', 'currency', 'close_date']}),
+        ('GET', '/v1/me/mentions?unread=1', None)]
+        + [('QUERY', f'/v1/objects/{o}/search', {'limit': 1, 'properties': NAME}) for o in ('contacts', 'companies', 'deals', 'tasks')])
+
+
+def list_page():
+    # the "All contacts" list every new CRM starts with
+    s, t1, p = call('GET', '/v1/objects/lists/0000000001')
+    if s != 200:
+        return s, t1, p
+    s, t2, p = call('GET', '/v1/lists/0000000001/records?properties=name,email,phone,owner,created_at&limit=50')
+    return s, t1 + t2, p
+
+
+def open_view(slug, queries):
+    # a custom view: its code and the viewer's settings, then its queries together
+    s1, t1, p1 = at_once([('GET', f'/v1/views/{slug}', None), ('GET', f'/v1/views/{slug}/settings', None)])
+    if s1 != 200:
+        return s1, t1, p1
+    s2, t2, p2 = at_once([('POST', f'/v1/views/{slug}/queries/{n}', {'params': params}) for n, params in queries.items()])
+    return s2, t1 + t2, p2
+
+
+def builtin_prospecting():
+    who = {'mode': 'id', 'oid': random.choice(OWNERS)}
+    today = time.gmtime()
+
+    def first(months):
+        y, m = divmod(today.tm_year * 12 + today.tm_mon - 1 + months, 12)
+        return f'{y}-{m + 1:02}-01'
+
+    return open_view('prospecting-lead-stages', {'stages': {}, 'owners': {}, 'my_count': {}, 'counts': who, 'rows': {**who, 'stage': None}, 'metrics': {
+        **who, 'qual': 'sql', 'won': 'customer', 'tz': 'America/Toronto', 'y0': f'{today.tm_year}-01-01', 'mlast': first(-1), 'mthis': first(0), 'mnext': first(1)}})
+
+
+def custom_view(v):
+    def run():
+        values = {'days': random.choice([90, 365, 365, 700]), 'owner': random.choice(OWNERS), 'q': random.choice([None, 'acme', 'north', 'cedar', 'atlas', 'media'])}
+        return open_view(v['slug'], {n: {p: values[p] for p in params_of(q)} for n, q in v['queries'].items()})
+    return run
+
+
+def public_call(method, path, body=None):
+    # a visitor's browser: no API key
+    headers = {'User-Agent': 'Mozilla/5.0 (Macintosh) Stress test', 'Origin': BASE}
+    if body is not None:
+        headers['Content-Type'] = 'text/plain'
+    req = urllib.request.Request(BASE + path, data=json.dumps(body).encode() if body is not None else None, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+            r.read()
+            return r.status
+    except urllib.error.HTTPError as e:
+        e.read()
+        return e.code
+    except Exception:
+        return 0
+
+
+def page_visit():
+    # one landing page visit: the page's shell, its details, its HTML, then the page view
+    visitor = '57e55000' + str(uuid.uuid4())[8:]  # cleanup.sql finds it by this start
+    t = time.perf_counter()
+    st = [public_call('GET', f'/p/page/{PAGE}'), public_call('GET', f'/v1/public/pages/{PAGE}'), public_call('GET', f'/v1/public/pages/{PAGE}/html'),
+          public_call('POST', '/v1/public/track', {'visitor_id': visitor, 'landing_page': PAGE, 'url': f'{BASE}/p/page/{PAGE}?utm_source=stress', 'title': 'Stress test page'})]
+    ok = st[:3] == [200, 200, 200] and st[3] == 204
+    return (200 if ok else next((x for x in st if x not in (200, 204)), 0)), (time.perf_counter() - t) * 1000, repr(st).encode()
+
+
 SCENARIOS = {
     'me': lambda: call('GET', '/v1/me'),
     'home_counts': home_counts(),
@@ -139,10 +297,44 @@ SCENARIOS = {
     'record_page_company': record_page('companies'),
 }
 
+FULL_SCENARIOS = {
+    'open_app': lambda: at_once([('GET', p, None) for p in ('/v1/me', '/v1/schema', '/v1/ui/nav', '/v1/views', '/v1/ui/settings')]),
+    'home_page': home_page,
+    'tasks_table': table_page('tasks', properties=['name', 'status', 'priority', 'due_at', 'owner'], sorts=[{'property': 'due_at', 'direction': 'asc'}]),
+    'record_page_deal': record_page('deals'),
+    'list_page': list_page,
+    'builtin_reporting': lambda: open_view('reporting', {'counts': {}, 'money_by_currency': {}, 'won_by_month': {}, 'open_deals_by_stage': {}, 'top_open_deals': {'limit': 10}}),
+    'builtin_prospecting': builtin_prospecting,
+    'contact_timeline': contact_timeline,
+    'contact_timeline_search': busy('/v1/objects/contacts/{id}/activities?limit=25&q=proposal'),
+    'contact_text_thread': busy('/v1/contacts/{id}/sms'),
+    'emails_table_newest': search('emails', limit=50, properties=['name', 'direction', 'status', 'from_address', 'to_addresses', 'sent_at', 'owner'],
+                                  sorts=[{'property': 'sent_at', 'direction': 'desc'}]),
+    'calls_table_newest': search('calls', limit=50, properties=['name', 'call_type', 'status', 'started_at', 'duration_seconds', 'owner'],
+                                 sorts=[{'property': 'started_at', 'direction': 'desc'}]),
+    'meetings_by_owner': search('calls', limit=50, properties=['name', 'started_at', 'owner'], sorts=[{'property': 'started_at', 'direction': 'desc'}],
+                                filter_groups=[{'filters': [{'property': 'call_type', 'operator': 'in', 'values': ['meeting']},
+                                                            {'property': 'owner', 'operator': 'in', 'values': ['0000000003']}]}]),
+    'log_call': log_call,
+    'landing_page_visit': page_visit,
+}
+for _v in VIEWS:
+    FULL_SCENARIOS['view_' + _v['slug'][len('stress-'):].replace('-', '_')] = custom_view(_v)
+if FULL:
+    SCENARIOS.update(FULL_SCENARIOS)
+
 # what a typical user does, weighted
 MIX = [('contacts_table_newest', 20), ('contacts_table_default_view', 10), ('contacts_search_smith', 10), ('global_search_sarah', 10),
        ('record_page_contact', 20), ('record_page_company', 10), ('deals_table_default_view', 10), ('companies_table_default_view', 5),
        ('home_counts', 5), ('contacts_filter_company_industry', 5), ('contacts_filter_first_name_cs', 5), ('edit_contact', 10)]
+if FULL:
+    # landing page visits are not a user's action: page_traffic sends them beside the users
+    MIX += [('contact_timeline', 30), ('contact_timeline_search', 3), ('contact_text_thread', 10), ('emails_table_newest', 5),
+            ('calls_table_newest', 5), ('meetings_by_owner', 5), ('log_call', 10),
+            ('open_app', 10), ('home_page', 15), ('tasks_table', 5), ('record_page_deal', 10), ('list_page', 3),
+            ('builtin_reporting', 4), ('builtin_prospecting', 4)]
+    # salespeople keep their own pages open all day; reports are looked at now and then
+    MIX += [('view_' + v['slug'][len('stress-'):].replace('-', '_'), 6 if v['kind'] == 'sales' else 2) for v in VIEWS]
 
 
 def pct(xs, p):
@@ -184,12 +376,38 @@ def concurrent(users, seconds, think=(0.5, 2.0), warmup=0):
                     results.append((n, s, ms))
             time.sleep(random.uniform(*think))
 
+    def visitors(per_minute):
+        # visits start on time even when the server is slow, as real ones do
+        def one():
+            started = time.time()
+            s, ms, _ = page_visit()
+            if started >= measure_from:
+                with lock:
+                    visits.append((s, ms))
+        nxt = time.time()
+        while nxt < stop:
+            time.sleep(max(0, nxt - time.time()))
+            th = threading.Thread(target=one, daemon=True)
+            th.start()
+            open_visits.append(th)
+            nxt += 60 / per_minute
+
+    visits, open_visits = [], []
     for o in ('contacts', 'companies'):
         sample_id(o)
     load_stress_ids()
+    if FULL:
+        load_busy_ids()
+    # the clock starts once the ids above are picked
+    t0 = time.time()
+    stop, measure_from = t0 + warmup + seconds, t0 + warmup
+    per_minute = float(os.environ.get('PCRM_PAGE_VISITS', '90')) if FULL else 0
     ths = [threading.Thread(target=user, daemon=True) for _ in range(users)]
+    if per_minute:
+        ths.append(threading.Thread(target=visitors, args=(per_minute,), daemon=True))
     [t.start() for t in ths]
     [t.join() for t in ths]
+    [t.join() for t in open_visits]
     dur = time.time() - measure_from
     ok = [r for r in results if r[1] == 200]
     errs = [r for r in results if r[1] != 200]
@@ -203,6 +421,11 @@ def concurrent(users, seconds, think=(0.5, 2.0), warmup=0):
         good = [ms for s, ms in xs if s == 200]
         e = [s for s, _ in xs if s != 200]
         print(f'  {n:32} n={len(xs):4} p50={pct(good, 50) if good else 0:7.0f} p95={pct(good, 95) if good else 0:7.0f}' + (f' errors={sorted(set(e))}x{len(e)}' if e else ''))
+    if visits:
+        good = [ms for s, ms in visits if s == 200]
+        bad = [s for s, _ in visits if s != 200]
+        print(f'  {"landing page visits (public)":32} n={len(visits):4} p50={pct(good, 50) if good else 0:7.0f} p95={pct(good, 95) if good else 0:7.0f}'
+              + (f' errors={sorted(set(bad))}x{len(bad)}' if bad else ''))
     sys.stdout.flush()
     return (pct(all_ms, 95) if all_ms else float('inf')), (len(errs) / len(results) if results else 1.0)
 

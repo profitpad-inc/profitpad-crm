@@ -255,23 +255,28 @@ export function scrubWebhookUrl(text: string, url: URL): string {
 }
 
 // Where a connection is used: automations whose draft or published settings
-// declare its scope, the default AI connection and the history export.
+// declare its scope, the default AI connection and the history export. ai()
+// can name any AI connection, or none (the first Anthropic one), with only the
+// ai scope, so every published automation with that scope counts as using each
+// AI connection, and a draft does when its code holds the name.
 export async function connectionUsage(name: string): Promise<string[]> {
   const scope = `connection:${name}`;
   const used: string[] = [];
-  const { rows } = await pool.query<{ key: string; draft_config: string | null; config: string | null }>(
-    `select key, draft_config, config from crm.pc_0065 where record_status = 'active'`
+  const isAi = ['anthropic', 'openai', 'gemini'].includes((await pool.query('select type from auth.automation_connections where name = $1', [name])).rows[0]?.type);
+  const { rows } = await pool.query<{ key: string; draft_config: string | null; config: string | null; names_it: boolean }>(
+    `select key, draft_config, config, strpos(coalesce(draft_source, ''), $1) > 0 as names_it from crm.pc_0065 where record_status = 'active'`, [name]
   );
   for (const r of rows) {
-    const has = [r.draft_config, r.config].some((raw) => {
+    const has = (raw: string | null, s: string) => {
       try {
         const scopes = (raw ? JSON.parse(raw) : {}).scopes;
-        return Array.isArray(scopes) && scopes.includes(scope);
+        return Array.isArray(scopes) && scopes.includes(s);
       } catch {
         return false;
       }
-    });
-    if (has) used.push(`automation ${r.key}`);
+    };
+    if (has(r.draft_config, scope) || has(r.config, scope)) used.push(`automation ${r.key}`);
+    else if (isAi && (has(r.config, 'ai') || (r.names_it && has(r.draft_config, 'ai')))) used.push(`automation ${r.key} (it uses ai())`);
   }
   const s = await pool.query<{ ai_connection: string | null; export_connection: string | null }>('select ai_connection, export_connection from auth.automation_settings');
   if (s.rows[0]?.ai_connection === name) used.push('the default AI connection (Settings > Automations)');

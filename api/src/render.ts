@@ -1,4 +1,4 @@
-import { chromium, type Browser, type ConsoleMessage } from 'playwright-core';
+import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type ConsoleMessage } from 'playwright-core';
 import { pool } from './db.js';
 import { ApiError, badRequest } from './errors.js';
 import { requireScope, type Principal } from './auth.js';
@@ -29,6 +29,11 @@ const SETTLE_MS = 400;
 const LOAD_TIMEOUT = 15_000;
 const MAX_FULL_HEIGHT = 8000;
 const MAX_BOXES = 400;
+// a whole render: this long, and more for each step, up to the most
+const RENDER_LIMIT_MS = 60_000;
+const STEP_LIMIT_MS = 20_000;
+const MAX_RENDER_LIMIT_MS = 180_000;
+const MAX_FILE_BYTES = 100 * 1024 ** 2;
 
 // ---- the browser ----------------------------------------------------------------
 
@@ -41,12 +46,18 @@ export function getBrowser(): Promise<Browser> {
     throw new ApiError(503, 'render_view is not set up on this server (no renderer: RENDERER_WS_URL)', 'not_configured');
   }
   const started = ws ? chromium.connect(ws, { timeout: 15_000 }) : chromium.launch();
-  browser = started.then((b) => {
-    b.on('disconnected', () => (browser = null));
+  // only this one: a new browser may already have taken its place
+  const mine: Promise<Browser> = started.then((b) => {
+    b.on('disconnected', () => forgetBrowser(mine));
     return b;
   });
-  browser.catch(() => (browser = null));
-  return browser;
+  browser = mine;
+  mine.catch(() => forgetBrowser(mine));
+  return mine;
+}
+
+function forgetBrowser(which: Promise<Browser>): void {
+  if (browser === which) browser = null;
 }
 
 // at most MAX_RENDERS at once; others wait their turn
@@ -61,6 +72,75 @@ export async function slot<T>(fn: () => Promise<T>): Promise<T> {
     running--;
     waiting.shift()?.();
   }
+}
+
+// How long closing a stuck page may take before its browser is given up.
+const CLOSE_WAIT_MS = 5_000;
+
+// One drawing in a browser context of its own, in a slot, for at most limitMs.
+// The page's own code can hold up any wait on it (a promise that never
+// settles, a loop that never ends), so the time is kept here: when it is up,
+// the context is closed, whatever still waits on it fails, and the slot goes
+// to the next one. A browser that cannot close the context is dropped, and the
+// next drawing starts a new one.
+export function withContext<T>(
+  options: BrowserContextOptions, limitMs: number, run: (context: BrowserContext) => Promise<T>, closeWaitMs = CLOSE_WAIT_MS
+): Promise<T> {
+  return slot(async () => {
+    const using = getBrowser();
+    const b = await using;
+    let over = false;
+    const opened = b.newContext(options);
+    const work = opened.then((context) => {
+      if (over) throw new Error('the render was stopped');
+      return run(context);
+    });
+    let limit: NodeJS.Timeout | undefined;
+    const late = new Promise<never>((_, reject) => {
+      limit = setTimeout(() => reject(new ApiError(504, `the page was still busy after ${Math.round(limitMs / 1000)} seconds, so drawing it was stopped`, 'timeout')), limitMs);
+    });
+    try {
+      return await Promise.race([work, late]);
+    } finally {
+      over = true;
+      clearTimeout(limit);
+      // after a stop, the work fails on the closed context: nobody waits for it
+      work.catch(() => undefined);
+      let wait: NodeJS.Timeout | undefined;
+      const closed = await Promise.race([
+        opened.then((context) => context.close()).then(() => true, () => true),
+        new Promise<boolean>((resolve) => { wait = setTimeout(() => resolve(false), closeWaitMs); })
+      ]);
+      clearTimeout(wait);
+      if (!closed) {
+        forgetBrowser(using);
+        b.close().catch(() => undefined);
+      }
+    }
+  });
+}
+
+// The files one drawing reads for the view: one at a time, and at most
+// maxBytes together, since each is held in memory whole. A file larger than
+// what is left is refused before it is read. stop: no more reads.
+export function fileReader<F extends { bytes: Buffer }>(read: (id: string, maxBytes: number) => Promise<F>, maxBytes: number) {
+  let left = maxBytes;
+  let stopped = false;
+  let last: Promise<unknown> = Promise.resolve();
+  return {
+    read(id: string): Promise<F> {
+      const next = last.then(async () => {
+        if (stopped) throw new Error('the render has ended');
+        if (left <= 0) throw badRequest(`a render reads at most ${Math.round(maxBytes / 1024 ** 2)} MB of files`);
+        const file = await read(id, Math.min(CONTENT_MAX_BYTES, left));
+        left -= file.bytes.length;
+        return file;
+      });
+      last = next.catch(() => undefined);
+      return next;
+    },
+    stop() { stopped = true; }
+  };
 }
 
 // ---- the frame's HTML ------------------------------------------------------------
@@ -347,9 +427,9 @@ export async function renderView(p: Principal, slug: string, o: RenderOptions = 
   const frame = built.html;
   const frameHeaders = { 'content-security-policy': frameCsp(built.scriptHashes, domains, null) };
 
-  return slot(async () => {
-    const b = await getBrowser();
-    const context = await b.newContext({ viewport: { width, height }, deviceScaleFactor: 1, serviceWorkers: 'block', acceptDownloads: false, timezoneId: zone.zone });
+  const files = fileReader((id, maxBytes) => readFileBytes(pool, p, id, maxBytes), MAX_FILE_BYTES);
+  const limitMs = Math.min(RENDER_LIMIT_MS + clicks.length * STEP_LIMIT_MS, MAX_RENDER_LIMIT_MS);
+  return withContext({ viewport: { width, height }, deviceScaleFactor: 1, serviceWorkers: 'block', acceptDownloads: false, timezoneId: zone.zone }, limitMs, async (context) => {
     const logs: { kind: string; message: string }[] = [];
     const seen = new Set<string>();
     const note = (kind: string, message: string) => {
@@ -369,207 +449,203 @@ export async function renderView(p: Principal, slug: string, o: RenderOptions = 
       return text.length > 2000 ? `${text.slice(0, 2000)}...` : JSON.parse(text);
     };
     let blocked = 0;
-    try {
-      // nothing leaves the browser but https requests to allowed view script
-      // domains (as in the CRM): the two pages come from here, the rest is refused
-      await context.route('**/*', (route) => {
-        const url = route.request().url();
-        if (url === HOST_URL) return route.fulfill({ status: 200, contentType: 'text/html', body: hostHtml(init) });
-        if (url === FRAME_URL) return route.fulfill({ status: 200, contentType: 'text/html', headers: frameHeaders, body: frame });
-        if (url.startsWith('https://') && coveredBy(domains, urlHost(url))) return route.continue();
-        blocked++;
-        return route.abort('blockedbyclient');
-      });
-      const page = await context.newPage();
-      page.on('console', (m: ConsoleMessage) => {
-        if (m.type() === 'error' || m.type() === 'warning') note(m.type() === 'error' ? 'console.error' : 'console.warn', m.text());
-      });
-      page.on('pageerror', (err) => note('error', err.message));
-      await page.exposeFunction('pcrmEvent', (m: { type: string; message?: string; errors?: { kind: string; message: string }[] }) => {
-        if (m.type === 'pcrm:error' && m.message) note('start', m.message);
-        for (const e of m.errors ?? []) note(e.kind, e.message);
-      });
-      await page.exposeFunction('pcrmCall', async (method: string, args: unknown[]) => {
-        try {
-          switch (method) {
-            case 'query': {
-              const name = String(args[0] ?? '');
+    // nothing leaves the browser but https requests to allowed view script
+    // domains (as in the CRM): the two pages come from here, the rest is refused
+    await context.route('**/*', (route) => {
+      const url = route.request().url();
+      if (url === HOST_URL) return route.fulfill({ status: 200, contentType: 'text/html', body: hostHtml(init) });
+      if (url === FRAME_URL) return route.fulfill({ status: 200, contentType: 'text/html', headers: frameHeaders, body: frame });
+      if (url.startsWith('https://') && coveredBy(domains, urlHost(url))) return route.continue();
+      blocked++;
+      return route.abort('blockedbyclient');
+    });
+    const page = await context.newPage();
+    page.on('console', (m: ConsoleMessage) => {
+      if (m.type() === 'error' || m.type() === 'warning') note(m.type() === 'error' ? 'console.error' : 'console.warn', m.text());
+    });
+    page.on('pageerror', (err) => note('error', err.message));
+    await page.exposeFunction('pcrmEvent', (m: { type: string; message?: string; errors?: { kind: string; message: string }[] }) => {
+      if (m.type === 'pcrm:error' && m.message) note('start', m.message);
+      for (const e of m.errors ?? []) note(e.kind, e.message);
+    });
+    await page.exposeFunction('pcrmCall', async (method: string, args: unknown[]) => {
+      try {
+        switch (method) {
+          case 'query': {
+            const name = String(args[0] ?? '');
+            try {
+              return { ok: true, value: await runViewQuery(p, v.slug, name, (args[1] ?? {}) as Record<string, unknown>, draft) };
+            } catch (err) {
+              failedQueries.push({ query: name, message: (err as Error).message });
+              throw err;
+            }
+          }
+          // the kit's PhoneInput: read only, answered here
+          case 'phoneRegions':
+            return { ok: true, value: { default: DEFAULT_REGION, regions: phoneRegions() } };
+          case 'checkPhone':
+            return { ok: true, value: checkPhone(String(args[0] ?? '')) };
+          // files: reading works (as you), uploading is refused like other changes
+          case 'getFiles':
+            return { ok: true, value: await fileSummaries(pool, p, Array.isArray(args[0]) ? args[0].map(String) : []) };
+          case 'fileBlob': {
+            const file = await files.read(String(args[0] ?? ''));
+            return { ok: true, value: { __blob: file.bytes.toString('base64'), type: file.mime_type } };
+          }
+          // the caller's own saved settings; saves stay in this render only
+          case 'getSettings':
+            return { ok: true, value: { ...(p.userId ? await getViewSettings(p, v.slug, draft) : {}), ...renderSettings } };
+          case 'setSetting':
+            renderSettings[String(args[0] ?? '')] = args[1] ?? null;
+            refused.push('setSetting (kept for this render, not saved)');
+            return { ok: true, value: { key: String(args[0] ?? ''), saved: false } };
+          case 'openFile':
+          case 'openRecord':
+          case 'navigate':
+            navigations.push(`${method}(${args.map((a) => JSON.stringify(a)).join(', ')})`);
+            return { ok: true, value: null };
+          // browser keys are public by design (view-outside-code.ts), so a map draws here too
+          case 'browserKey': {
+            if (args[0] !== 'google_maps') return { ok: false, error: { message: 'unknown browser key: google_maps is the only one' } };
+            const s = await loadAddressSettings();
+            return { ok: true, value: { key: s.mapsBrowserKey, map_id: s.mapsMapId } };
+          }
+          // nothing is copied while rendering
+          case 'copyText':
+            return { ok: true, value: { copied: false } };
+          // nothing is saved, printed or emailed while rendering: the report's navigations says it was asked
+          case 'downloadFile':
+            navigations.push(`downloadFile(${JSON.stringify(String(args[1] ?? ''))}) (not saved while rendering)`);
+            return { ok: true, value: { saved: false } };
+          case 'downloadQuotePdf':
+            navigations.push(`downloadQuotePdf(${JSON.stringify(args[0])}) (not saved while rendering)`);
+            return { ok: true, value: { saved: false, name: '' } };
+          case 'printDocument':
+            navigations.push(`printDocument(${JSON.stringify(String(args[1] ?? ''))}) (not printed while rendering)`);
+            return { ok: true, value: { printed: false } };
+          case 'composeEmail':
+            navigations.push(`composeEmail(${JSON.stringify(args[0])}, ${JSON.stringify(args[1])}) (no composer while rendering)`);
+            return { ok: true, value: { sent: false } };
+          // nothing is opened: the report's navigations shows the address
+          case 'openUrl': {
+            const link = checkExternalUrl(args[0]);
+            if (!link.ok) throw new Error(link.error);
+            navigations.push(`openUrl(${JSON.stringify(link.url)}) (not opened while rendering)`);
+            return { ok: true, value: { opened: false } };
+          }
+          case 'runAutomation': {
+            const key = String(args[0] ?? '');
+            const input = args[1] ?? null;
+            if (automationCalls.length >= 50) throw new Error('more than 50 automation calls in one render');
+            if (key in answers) {
+              automationCalls.push({ key, input: shortData(input), answered: 'canned', status: 'succeeded' });
+              return { ok: true, value: { run_id: null, status: 'succeeded', output: answers[key], error: null } };
+            }
+            if (live.has(key)) {
+              // never confirmed here: only read-only automations run, since rendering changes nothing
               try {
-                return { ok: true, value: await runViewQuery(p, v.slug, name, (args[1] ?? {}) as Record<string, unknown>, draft) };
+                const { callFromView } = await import('./automations/routes.js');
+                const out = await callFromView(p, key, { input, view: v.slug, draft });
+                automationCalls.push({ key, input: shortData(input), answered: 'ran', status: out.status });
+                return { ok: true, value: out };
               } catch (err) {
-                failedQueries.push({ query: name, message: (err as Error).message });
+                automationCalls.push({ key, input: shortData(input), answered: 'ran', error: (err as Error).message.slice(0, 300) });
                 throw err;
               }
             }
-            // the kit's PhoneInput: read only, answered here
-            case 'phoneRegions':
-              return { ok: true, value: { default: DEFAULT_REGION, regions: phoneRegions() } };
-            case 'checkPhone':
-              return { ok: true, value: checkPhone(String(args[0] ?? '')) };
-            // files: reading works (as you), uploading is refused like other changes
-            case 'getFiles':
-              return { ok: true, value: await fileSummaries(pool, p, Array.isArray(args[0]) ? args[0].map(String) : []) };
-            case 'fileBlob': {
-              const file = await readFileBytes(pool, p, String(args[0] ?? ''), CONTENT_MAX_BYTES);
-              return { ok: true, value: { __blob: file.bytes.toString('base64'), type: file.mime_type } };
-            }
-            // the caller's own saved settings; saves stay in this render only
-            case 'getSettings':
-              return { ok: true, value: { ...(p.userId ? await getViewSettings(p, v.slug, draft) : {}), ...renderSettings } };
-            case 'setSetting':
-              renderSettings[String(args[0] ?? '')] = args[1] ?? null;
-              refused.push('setSetting (kept for this render, not saved)');
-              return { ok: true, value: { key: String(args[0] ?? ''), saved: false } };
-            case 'openFile':
-            case 'openRecord':
-            case 'navigate':
-              navigations.push(`${method}(${args.map((a) => JSON.stringify(a)).join(', ')})`);
-              return { ok: true, value: null };
-            // browser keys are public by design (view-outside-code.ts), so a map draws here too
-            case 'browserKey': {
-              if (args[0] !== 'google_maps') return { ok: false, error: { message: 'unknown browser key: google_maps is the only one' } };
-              const s = await loadAddressSettings();
-              return { ok: true, value: { key: s.mapsBrowserKey, map_id: s.mapsMapId } };
-            }
-            // nothing is copied while rendering
-            case 'copyText':
-              return { ok: true, value: { copied: false } };
-            // nothing is saved, printed or emailed while rendering: the report's navigations says it was asked
-            case 'downloadFile':
-              navigations.push(`downloadFile(${JSON.stringify(String(args[1] ?? ''))}) (not saved while rendering)`);
-              return { ok: true, value: { saved: false } };
-            case 'downloadQuotePdf':
-              navigations.push(`downloadQuotePdf(${JSON.stringify(args[0])}) (not saved while rendering)`);
-              return { ok: true, value: { saved: false, name: '' } };
-            case 'printDocument':
-              navigations.push(`printDocument(${JSON.stringify(String(args[1] ?? ''))}) (not printed while rendering)`);
-              return { ok: true, value: { printed: false } };
-            case 'composeEmail':
-              navigations.push(`composeEmail(${JSON.stringify(args[0])}, ${JSON.stringify(args[1])}) (no composer while rendering)`);
-              return { ok: true, value: { sent: false } };
-            // nothing is opened: the report's navigations shows the address
-            case 'openUrl': {
-              const link = checkExternalUrl(args[0]);
-              if (!link.ok) throw new Error(link.error);
-              navigations.push(`openUrl(${JSON.stringify(link.url)}) (not opened while rendering)`);
-              return { ok: true, value: { opened: false } };
-            }
-            case 'runAutomation': {
-              const key = String(args[0] ?? '');
-              const input = args[1] ?? null;
-              if (automationCalls.length >= 50) throw new Error('more than 50 automation calls in one render');
-              if (key in answers) {
-                automationCalls.push({ key, input: shortData(input), answered: 'canned', status: 'succeeded' });
-                return { ok: true, value: { run_id: null, status: 'succeeded', output: answers[key], error: null } };
-              }
-              if (live.has(key)) {
-                // never confirmed here: only read-only automations run, since rendering changes nothing
-                try {
-                  const { callFromView } = await import('./automations/routes.js');
-                  const out = await callFromView(p, key, { input, view: v.slug, draft });
-                  automationCalls.push({ key, input: shortData(input), answered: 'ran', status: out.status });
-                  return { ok: true, value: out };
-                } catch (err) {
-                  automationCalls.push({ key, input: shortData(input), answered: 'ran', error: (err as Error).message.slice(0, 300) });
-                  throw err;
-                }
-              }
-              automationCalls.push({ key, input: shortData(input), answered: 'refused' });
-              refused.push(method);
-              throw new Error(`${method}("${key}") is not run while rendering: give render_view automation_answers or call_automations for it`);
-            }
-            default:
-              refused.push(method);
-              throw new Error(`${method} is not run while rendering (render_view changes nothing)`);
+            automationCalls.push({ key, input: shortData(input), answered: 'refused' });
+            refused.push(method);
+            throw new Error(`${method}("${key}") is not run while rendering: give render_view automation_answers or call_automations for it`);
           }
-        } catch (err) {
-          return { ok: false, error: { message: (err as Error).message, status: err instanceof ApiError ? err.status : undefined } };
+          default:
+            refused.push(method);
+            throw new Error(`${method} is not run while rendering (render_view changes nothing)`);
         }
-      });
+      } catch (err) {
+        return { ok: false, error: { message: (err as Error).message, status: err instanceof ApiError ? err.status : undefined } };
+      }
+    });
 
-      const settle = () => page.waitForFunction('window.__pcrm && window.__pcrm.settled()', undefined, { timeout: LOAD_TIMEOUT, polling: 100 })
-        .then(() => true, () => false);
-      await page.goto(HOST_URL, { waitUntil: 'load', timeout: LOAD_TIMEOUT });
-      let settled = await settle();
-      const fill = await page.evaluate('window.__pcrm.fill()') as boolean;
-      const view = page.frames().find((f) => f.url() === FRAME_URL);
-      // steps (clicks and typing), each followed by whatever it loads
-      const clicked: { click: string; ok: boolean; error?: string }[] = [];
-      for (const c of clicks) {
-        const where = c.text !== undefined ? `text "${c.text}"` : `selector ${c.selector}`;
-        const what = c.type !== undefined ? `type "${c.type}" into ${where}` : where;
-        if (!view) {
-          clicked.push({ click: what, ok: false, error: 'the view did not load' });
-          continue;
-        }
-        try {
-          const target = c.text !== undefined ? view.getByText(c.text).first() : view.locator(c.selector!).first();
-          await target.click({ timeout: 3000 });
-          if (c.type !== undefined) await target.pressSequentially(c.type, { delay: 25, timeout: 10_000 });
-          clicked.push({ click: what, ok: true });
-        } catch (err) {
-          clicked.push({ click: what, ok: false, error: (err as Error).message.split('\n')[0].slice(0, 300) });
-        }
-        await page.waitForTimeout(c.wait_ms ?? (c.type !== undefined ? TYPE_WAIT_MS : 100));
-        settled = (await settle()) && settled;
+    const settle = () => page.waitForFunction('window.__pcrm && window.__pcrm.settled()', undefined, { timeout: LOAD_TIMEOUT, polling: 100 })
+      .then(() => true, () => false);
+    await page.goto(HOST_URL, { waitUntil: 'load', timeout: LOAD_TIMEOUT });
+    let settled = await settle();
+    const fill = await page.evaluate('window.__pcrm.fill()') as boolean;
+    const view = page.frames().find((f) => f.url() === FRAME_URL);
+    // steps (clicks and typing), each followed by whatever it loads
+    const clicked: { click: string; ok: boolean; error?: string }[] = [];
+    for (const c of clicks) {
+      const where = c.text !== undefined ? `text "${c.text}"` : `selector ${c.selector}`;
+      const what = c.type !== undefined ? `type "${c.type}" into ${where}` : where;
+      if (!view) {
+        clicked.push({ click: what, ok: false, error: 'the view did not load' });
+        continue;
       }
-      if (scrollY > 0) {
-        if (fill && view) await view.evaluate(`window.scrollTo(0, ${scrollY})`);
-        else await page.evaluate(`window.scrollTo(0, ${scrollY})`);
-        // let the view follow the scroll (Sticky, useViewport) and load what it needs
-        await page.waitForTimeout(150);
-        settled = (await settle()) && settled;
+      try {
+        const target = c.text !== undefined ? view.getByText(c.text).first() : view.locator(c.selector!).first();
+        await target.click({ timeout: 3000 });
+        if (c.type !== undefined) await target.pressSequentially(c.type, { delay: 25, timeout: 10_000 });
+        clicked.push({ click: what, ok: true });
+      } catch (err) {
+        clicked.push({ click: what, ok: false, error: (err as Error).message.split('\n')[0].slice(0, 300) });
       }
-      const previewsShown = await page.evaluate('window.__pcrm.previews()') as { kind: string; slug?: string; draft?: boolean; object?: string; id?: string; tabs?: string[]; shown: boolean }[];
-      const iframe = await page.evaluate(`(() => {
-        const r = document.getElementById('f').getBoundingClientRect();
-        return { x: r.left, y: r.top, scrollY: window.scrollY, docHeight: document.documentElement.scrollHeight };
-      })()`) as { x: number; y: number; scrollY: number; docHeight: number };
-      const layout = view
-        ? await view.evaluate(`(${COLLECT_BOXES})(${JSON.stringify({ styles: !!o.styles, max: MAX_BOXES, all: !!o.full_page && !fill })})`) as { boxes: Box[]; more: number; page_width: number }
-        : { boxes: [], more: 0, page_width: width };
-      // into screenshot pixels: the screen, or the whole page with full_page
-      const full = !!o.full_page && !fill;
-      for (const box of layout.boxes) {
-        box.x += Math.round(iframe.x);
-        box.y += Math.round(iframe.y + (full ? iframe.scrollY : 0));
-      }
-      let image: string | null = null;
-      if (o.screenshot !== false) {
-        const shot = full
-          ? await page.screenshot({ type: 'png', fullPage: true, clip: { x: 0, y: 0, width, height: Math.min(iframe.docHeight, MAX_FULL_HEIGHT) } })
-          : await page.screenshot({ type: 'png' });
-        image = shot.toString('base64');
-      }
-      return {
-        image,
-        report: {
-          view: v.slug,
-          version: opened.draft ? 'draft' : 'published',
-          width,
-          height,
-          scroll_y: scrollY,
-          timezone: zone.zone,
-          timezone_from: zone.from,
-          ...(clicked.length ? { clicked } : {}),
-          frame: fill ? 'fill' : 'grow',
-          page_height: fill ? height : Math.round(iframe.docHeight),
-          page_width: layout.page_width,
-          ...(full && iframe.docHeight > MAX_FULL_HEIGHT ? { note: `the screenshot stops at ${MAX_FULL_HEIGHT}px` } : {}),
-          ...(settled ? {} : { warning: `the view was still loading after ${LOAD_TIMEOUT / 1000} seconds; this is what it showed then` }),
-          console: logs,
-          failed_queries: failedQueries,
-          ...(refused.length ? { not_run: [...new Set(refused)] } : {}),
-          ...(automationCalls.length ? { automation_calls: automationCalls } : {}),
-          ...(navigations.length ? { navigations } : {}),
-          ...(previewsShown.length ? { previews: previewsShown } : {}),
-          ...(blocked ? { blocked_requests: blocked } : {}),
-          boxes: layout.boxes,
-          ...(layout.more ? { more_boxes: layout.more } : {})
-        }
-      };
-    } finally {
-      await context.close().catch(() => undefined);
+      await page.waitForTimeout(c.wait_ms ?? (c.type !== undefined ? TYPE_WAIT_MS : 100));
+      settled = (await settle()) && settled;
     }
-  });
+    if (scrollY > 0) {
+      if (fill && view) await view.evaluate(`window.scrollTo(0, ${scrollY})`);
+      else await page.evaluate(`window.scrollTo(0, ${scrollY})`);
+      // let the view follow the scroll (Sticky, useViewport) and load what it needs
+      await page.waitForTimeout(150);
+      settled = (await settle()) && settled;
+    }
+    const previewsShown = await page.evaluate('window.__pcrm.previews()') as { kind: string; slug?: string; draft?: boolean; object?: string; id?: string; tabs?: string[]; shown: boolean }[];
+    const iframe = await page.evaluate(`(() => {
+      const r = document.getElementById('f').getBoundingClientRect();
+      return { x: r.left, y: r.top, scrollY: window.scrollY, docHeight: document.documentElement.scrollHeight };
+    })()`) as { x: number; y: number; scrollY: number; docHeight: number };
+    const layout = view
+      ? await view.evaluate(`(${COLLECT_BOXES})(${JSON.stringify({ styles: !!o.styles, max: MAX_BOXES, all: !!o.full_page && !fill })})`) as { boxes: Box[]; more: number; page_width: number }
+      : { boxes: [], more: 0, page_width: width };
+    // into screenshot pixels: the screen, or the whole page with full_page
+    const full = !!o.full_page && !fill;
+    for (const box of layout.boxes) {
+      box.x += Math.round(iframe.x);
+      box.y += Math.round(iframe.y + (full ? iframe.scrollY : 0));
+    }
+    let image: string | null = null;
+    if (o.screenshot !== false) {
+      const shot = full
+        ? await page.screenshot({ type: 'png', fullPage: true, clip: { x: 0, y: 0, width, height: Math.min(iframe.docHeight, MAX_FULL_HEIGHT) } })
+        : await page.screenshot({ type: 'png' });
+      image = shot.toString('base64');
+    }
+    return {
+      image,
+      report: {
+        view: v.slug,
+        version: opened.draft ? 'draft' : 'published',
+        width,
+        height,
+        scroll_y: scrollY,
+        timezone: zone.zone,
+        timezone_from: zone.from,
+        ...(clicked.length ? { clicked } : {}),
+        frame: fill ? 'fill' : 'grow',
+        page_height: fill ? height : Math.round(iframe.docHeight),
+        page_width: layout.page_width,
+        ...(full && iframe.docHeight > MAX_FULL_HEIGHT ? { note: `the screenshot stops at ${MAX_FULL_HEIGHT}px` } : {}),
+        ...(settled ? {} : { warning: `the view was still loading after ${LOAD_TIMEOUT / 1000} seconds; this is what it showed then` }),
+        console: logs,
+        failed_queries: failedQueries,
+        ...(refused.length ? { not_run: [...new Set(refused)] } : {}),
+        ...(automationCalls.length ? { automation_calls: automationCalls } : {}),
+        ...(navigations.length ? { navigations } : {}),
+        ...(previewsShown.length ? { previews: previewsShown } : {}),
+        ...(blocked ? { blocked_requests: blocked } : {}),
+        boxes: layout.boxes,
+        ...(layout.more ? { more_boxes: layout.more } : {})
+      }
+    };
+  }).finally(() => files.stop());
 }

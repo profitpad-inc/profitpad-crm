@@ -29,6 +29,16 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 - **Breaking:** Publishing or turning on an automation that starts from records now needs it to have read access to that object. Automations that are already on keep running until you publish them again
 - **Breaking:** Email and document templates can no longer load files from the server (the `include`, `render` and `layout` tags). Put that content in the template itself
 - **Breaking:** The territory lasso refuses a loop with more than 301 positions, or one with too many zips around it, and asks for a smaller or simpler loop
+- **Breaking:** An automation's `fetch()` only follows a redirect to a host it has a fetch scope for, also from example.com to www.example.com. If one stops with "was redirected to", add that host to its scopes
+- **Breaking:** Signing templates that show signatures through their own data query must use `signers` or `signer_list`, or later signatures do not show
+- **Breaking:** HTML previews inside custom views load images, styles and fonts only from the CRM's own files and the allowed view script domains
+- **Breaking:** A query in a custom view, document template or automation that returns more than 20 MB stops with an error
+- **Breaking:** A custom view query that reads whole rows (like `to_jsonb(c)`) is refused for people whose roles hide one of that object's properties. List the columns instead
+- **Breaking:** API keys and connected apps need the read scope to see sign-in history and the write scope to end sessions, also for their own user
+- **Breaking:** Adding dropdown choices through an import with a Super Admin's API key or connected app needs the schema scope, unless the dropdown lets integrations add choices
+- **Breaking:** Whoever can edit an email campaign can now also send, schedule and cancel it, signed in to the CRM. The Integrations permission no longer gives this. Check which roles have Edit on Email campaigns in Settings > Roles
+- **Breaking:** On an email campaign that is already scheduled or went out, API keys and connected apps such as Claude can no longer add or change a later email that has a send time. They can prepare it without a time
+- **Breaking:** People can no longer make a form fill a contact or ticket property their role may not change. Forms already set up keep working
 - **Breaking:** On calls, the meeting ID, meeting platform, calendar and booking key fields are read only, also for the API and imports
 - Payments only settle the quote or invoice they were started for, also when someone changes what the payment is associated with
 - An invoice is marked paid only when the payment covers what it asks for now, in its currency. If it is less, the payment is recorded, the invoice stays open, and the customer is asked to contact you. Confirming such an e-Transfer tells you so
@@ -55,7 +65,50 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 - Turning off a landing page preview link, or letting it expire, also stops the draft's own HTML address
 - Disconnecting a connected app while it renews its access now always works
 - Very long phone numbers full of spaces no longer slow down the CRM
+- Document signing: once the first person signs, later changes to the deal, company or contact no longer change the document. Everyone after them, and the signed PDF, get the same content. To correct something, void the request and send a new one
+- Send for signature only shows records, emails and prefilled values your role lets you see
+- Merging is refused when it would change a property your role cannot edit, and only a Super Admin can merge away a completed signing request or a signer who signed
+- Filters on a list you cannot open are refused, in tables, charts and lists
+- Comments, associations, history, search, card scanner matches, copied line items and call names follow your role's record and property access everywhere
+- Only Super Admins can take a role away from a Super Admin, and the last active one can no longer be removed from the team that makes them one
+- An erased person's email address stays opted out of marketing email when it comes back through a form or booking, until someone opts them back in with a reason
+- Erasing a contact keeps files that another record still uses
+- A person's data export leaves out PHI files you may not open, and says how many
+- In Strict mode, attachments that come in by text follow the PHI file rules from the moment they arrive, and documents only load images and styles from the CRM and your allowed domains
+- Turning off a file's public link, or marking the file as PHI, takes effect at once for new downloads
+- The SMS tab, text attachments and task emails leave out fields your role hides
+- Deciding on a "may want texts to stop" reply needs permission to change the contact's text message opt-out
+- Emails waiting to go out from a shared mailbox are not sent if the sender's access to it was taken away
+- Emails waiting to go out are not sent once their sender is deactivated or archived, booking confirmations and reminders from their mailbox included. They show as failed with the reason
+- The nginx example no longer passes on an address the visitor made up, which could get around the rate limits. If you run nginx in front, change your own file too: `proxy_set_header X-Forwarded-For $remote_addr;`
+- Subscribing again on the email preference page no longer undoes an opt-out that staff made at the same moment
+- Moving a booked meeting no longer offers a time that another event in the calendar already takes
+- Confirming or rejecting an e-Transfer no longer reveals anything about payments you cannot edit
+- A webhook whose address was just changed gets nothing until it is approved, and tests sent by Claude or an API key leave out its saved secret header until then
+- A slow webhook receiver can no longer hold up deliveries to the others
+- The monthly AI spending cap counts calls that are still running, and cleaning up run history no longer lowers it
+- The daily history export includes runs that finished after their day was exported, in extra "late" files, and history is only cleaned up after that
+- A record's automation history needs permission to read that kind of record
+- Short inbound webhook secrets no longer show their last characters
+- Claude can no longer delete an AI key that a published automation may use
+- People who edit views without being Super Admins see that a view failed for someone else, but not the text of that error
+- Permission for a view to make changes, and its query results, stay with the view that asked, even when you move to another view while it waits
+- Custom views no longer show associations with records of an object you cannot read, or with PHI files
+- Cloning a document template, view, landing page or automation no longer copies published code that is hidden from you
+- Turning off a landing page preview link also stops its draft forms from showing
+- Drawing a page or view for an AI stops after a time limit, so a stuck one no longer holds up others or PDFs
+- Snippets and email templates: `{{me...}}` fields hidden from your role use their fallback text
+- Images in documents can no longer reach private network addresses, and a broken image address no longer stops the CRM
+- A custom format on a form question that takes too long to check no longer slows down the CRM or the visitor's page
+- The reporting login can no longer run functions that change settings, and error messages no longer show it values from records it may not see
+- Lists of import problems are safe to open in a spreadsheet. Imports refuse files with far too many columns, and open nearly empty workbooks quickly
+- Imports no longer add choices to a property that is read-only or hidden for you
+- Recordings longer than 30 minutes play without the sound wave
+- Recently viewed records are kept per account and cleared when you sign out. If signing out does not reach the CRM, it says so and lets you try again
+- Server logs no longer contain the secret part of links to meetings, quotes, invoices and documents to sign
+- Google and Microsoft sign-in, and signing out, are protected against other websites on the same domain
 - Security updates to the packages the CRM uses, including the one that cleans incoming emails
+- Settings > Roles: choose object access while creating a role, instead of only after saving it
 
 ## v0.4.1 (2026-12-25)
 

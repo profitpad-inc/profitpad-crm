@@ -3,13 +3,13 @@ import type pg from 'pg';
 import { pool, quoteIdent, withTx } from './db.js';
 import { ApiError, badRequest, forbidden, notFound } from './errors.js';
 import { requireNotSandboxAutomation } from './sandbox-mode.js';
-import { recordFilter, requireObjectPermission, requireScope, type Principal } from './auth.js';
+import { propertyAccess, recordFilter, requireObjectPermission, requireScope, type Principal } from './auth.js';
 import { getObject, type ObjectDef } from './registry.js';
 import { agreedToTexts, recordSmsConsent } from './sms/consent.js';
 import { cleanAnswers, publicDefinition, readDefinition, summarize, type FormDefinition } from './forms.js';
-import { loadTemplate, renderPdf, renderTemplate, type TemplateRow } from './templates.js';
+import { loadTemplate, renderData, renderPdf, signingSigners, templateData, type TemplateRow } from './templates.js';
 import { saveFileBytes } from './files.js';
-import { assertAccessible, assertAssociationTargetReadable, canEditRecord, createRecord, updateRecord } from './records.js';
+import { assertAssociationTargetReadable, canEditRecord, createRecord, updateRecord } from './records.js';
 import { queueSigningNotice } from './notifications/emails.js';
 import { primaryValue } from './multi-values.js';
 import { readSignature, readSignedFields, readSigningFields, type SigningField } from './routes/public.js';
@@ -24,7 +24,9 @@ import { noReminders, readReminders, type ReminderSettings } from './signing-rem
 //                                                     declined, voided, expired
 //
 // The document is fixed (the template code copied onto the request) when the
-// answers are final, so later template edits never change what was signed.
+// answers are final, so later template edits never change what was signed. The
+// record data in it is kept when the first signer signs (migration 0235), so
+// later record edits do not either.
 // Each signer signs the document as it stands (earlier signatures included);
 // a fingerprint of exactly what they saw is kept with their signature. When
 // the last one signs, the PDF is printed with a certificate page, saved as a
@@ -340,13 +342,40 @@ export function snapshotTemplate(r: RequestRow): TemplateRow {
 
 export const sha256 = (s: string | Buffer) => createHash('sha256').update(s).digest('hex');
 
-// The document as it stands now (signatures so far included), drawn as the
-// request's owner sees the records.
-export async function currentDocument(r: RequestRow): Promise<{ html: string; sha: string; template: TemplateRow }> {
+// The document as it stands now (signatures so far included). Until someone
+// signs, its data is read from the records, as the request's owner sees them.
+// The first signature keeps that data (keepData), and from then on the
+// document is drawn from it: only the signers still change. data is what this
+// page was drawn from, kept whether it is the stored one.
+export interface CurrentDocument { html: string; sha: string; template: TemplateRow; data: string; kept: boolean }
+export async function currentDocument(r: RequestRow): Promise<CurrentDocument> {
   const template = snapshotTemplate(r);
-  const { html } = await renderTemplate(template, r.id, false, null);
-  return { html, sha: sha256(html), template };
+  const { rows } = await pool.query('select data from auth.signing_document_data where request_id = $1', [r.id]);
+  const kept = rows.length > 0;
+  let data: string;
+  if (kept) data = rows[0].data;
+  else {
+    const { signers: _s, signer_list: _l, ...rest } = (await templateData(template, r.id, false, null)).data;
+    data = JSON.stringify(rest);
+  }
+  const { html } = await renderData(template.source!, { ...JSON.parse(data), ...(await signingSigners(r.id)) });
+  return { html, sha: sha256(html), template, data, kept };
 }
+
+// Keeps the data of the document being signed, unless an earlier signer's is
+// there already. Call with the request locked. A signer who read the document
+// just before someone else's first signature may have seen other data: they
+// reload and read it again.
+export async function keepData(c: pg.PoolClient, requestId: string, doc: CurrentDocument): Promise<void> {
+  if (doc.kept) return;
+  const { rowCount } = await c.query(
+    'insert into auth.signing_document_data (request_id, data) values ($1, $2) on conflict (request_id) do nothing', [requestId, doc.data]
+  );
+  if (!rowCount) throw documentChanged();
+}
+
+const documentChanged = () =>
+  new ApiError(409, 'The document changed since you opened it (someone else may have just signed). Reload the page to see it as it is now.', 'document_changed');
 
 const esc = (s: unknown) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -730,7 +759,7 @@ async function sign(r: RequestRow, me: RecipientRow, b: SignInput, ev: Evidence,
   const fields = readSignedFields(parse<SigningField[]>(me.signing_fields, []), b.fields);
   const doc = await currentDocument(r);
   if (typeof b.document_sha256 !== 'string' || b.document_sha256 !== doc.sha) {
-    throw new ApiError(409, 'The document changed since you opened it (someone else may have just signed). Reload the page to see it as it is now.', 'document_changed');
+    throw documentChanged();
   }
   const cfg = requestConfig(r);
   const notices: Notice[] = [];
@@ -738,6 +767,7 @@ async function sign(r: RequestRow, me: RecipientRow, b: SignInput, ev: Evidence,
     const now = await loadRequest(c, r.id, true);
     const mine = (await loadRecipients(c, r.id, true)).find((x) => x.id === me.id);
     if (now.status !== 'awaiting_signatures' || mine?.status !== 'ready') throw new ApiError(409, 'this was already signed or changed; reload the page', 'conflict');
+    await keepData(c, r.id, doc);
     await c.query(
       `update crm.pc_0068 set status = '{signed}', signature = $2, signed_name = $3, signed_fields = $4, signed_at = now(),
          signer_ip = $5, user_agent = $6, consent_text = $7, document_sha256 = $8 where pc_0068_id = $1`,
@@ -1055,12 +1085,15 @@ const idList = (v: unknown, what: string): string[] => {
 
 // What the send dialog starts with, from the record it was opened on: the
 // deal, company and contacts around it, and staff prefill values read from
-// the properties the flow maps those fields to.
+// the properties the flow maps those fields to. Only what the caller may read:
+// records of an object their role cannot read and hidden properties are left
+// out (email_hidden: the contact has an address the caller may not see, so
+// they can still be picked to sign).
 export async function prepareSend(p: Principal, flowId: string, object: string, recordId: string) {
   const flow = await loadFlow(p, flowId);
   if (!SAVE_TO.includes(object as SaveTo)) throw badRequest('send for signature from a contact, company or deal');
   const anchorObj = await getObject(object);
-  await assertAccessible(pool, anchorObj, p, [recordId]);
+  await assertAssociationTargetReadable(pool, anchorObj, p, [recordId]);
   const ids: Record<SaveTo, string[]> = { contacts: [], companies: [], deals: [] };
   ids[object as SaveTo].push(recordId);
   const { rows } = await pool.query(
@@ -1072,14 +1105,17 @@ export async function prepareSend(p: Principal, flowId: string, object: string, 
     const k = (Object.keys(SAVE_TO_CODE) as SaveTo[]).find((x) => SAVE_TO_CODE[x] === row.code)!;
     if (!ids[k].includes(row.id)) ids[k].push(row.id);
   }
-  const out: Record<SaveTo, { id: string; name: string | null; email?: string | null }[]> = { contacts: [], companies: [], deals: [] };
+  const out: Record<SaveTo, { id: string; name: string | null; email?: string | null; email_hidden?: boolean }[]> = { contacts: [], companies: [], deals: [] };
   for (const k of SAVE_TO) {
     if (!ids[k].length) continue;
     const obj = await getObject(k);
+    if (p.permissions && !p.permissions.objects.get(obj.object_type_id)?.read) continue;
+    const hidden = (name: string) => { const prop = obj.byName.get(name); return !prop || propertyAccess(p, prop) === 'hidden'; };
     const params: unknown[] = [ids[k]];
     const allowed = recordFilter(p, obj, params, 't');
     const { rows: found } = await pool.query(
-      `select t.${obj.id_column} as id, t.name${k === 'contacts' ? ", t.email -> 0 ->> 'value' as email" : ''} from crm.${obj.object_type_id} t
+      `select t.${obj.id_column} as id, ${hidden('name') ? 'null as name' : 't.name'}${k !== 'contacts' ? '' : hidden('email')
+        ? ", null as email, t.email -> 0 ->> 'value' is not null as email_hidden" : ", t.email -> 0 ->> 'value' as email"} from crm.${obj.object_type_id} t
        where t.${obj.id_column} = any ($1) and t.record_status = 'active' and ${allowed}`,
       params
     );
@@ -1092,7 +1128,7 @@ export async function prepareSend(p: Principal, flowId: string, object: string, 
     if (!m || !target) continue;
     const obj = await getObject(m.object);
     const prop = obj.byName.get(m.property);
-    if (!prop) continue;
+    if (!prop || propertyAccess(p, prop) === 'hidden') continue;
     const { rows: v } = await pool.query(`select ${quoteIdent(m.property)} as v from crm.${obj.object_type_id} where ${obj.id_column} = $1`, [target]);
     const value = formValue(prop, v[0]?.v);
     if (value !== null && value !== undefined) prefill[field] = value;

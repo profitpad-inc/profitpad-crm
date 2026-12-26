@@ -71,7 +71,7 @@ async function copy(text: string, toast: (m: string) => void) {
 
 interface Prepared {
   flow: Flow;
-  records: Record<SaveTo, { id: string; name: string | null; email?: string | null }[]>;
+  records: Record<SaveTo, { id: string; name: string | null; email?: string | null; email_hidden?: boolean }[]>;
   prefill: Record<string, unknown>;
   prefill_fields: { name: string; label: string; type: string; options?: { value: string; label: string }[] }[];
 }
@@ -204,7 +204,7 @@ export function SendSignatureModal({ object, record, onEmail, onClose, onSent }:
                 <label key={r.key}>{r.label}{r.fills_form ? ' (fills in the form)' : ''}
                   {r.kind === 'external'
                     ? <Select value={signers[r.key] ?? ''} placeholder="Pick a contact" onChange={(v) => setSigners({ ...signers, [r.key]: v })}
-                        options={prep.records.contacts.map((c) => ({ value: c.id, label: `${c.name ?? c.id}${c.email ? ` (${c.email})` : ' (no email)'}`, disabled: !c.email }))} />
+                        options={prep.records.contacts.map((c) => ({ value: c.id, label: `${c.name ?? c.id}${c.email ? ` (${c.email})` : c.email_hidden ? '' : ' (no email)'}`, disabled: !c.email && !c.email_hidden }))} />
                     : <Select value={signers[r.key] ?? ''} placeholder="Pick a user" search onChange={(v) => setSigners({ ...signers, [r.key]: v })}
                         options={users.map((u) => ({ value: u.id, label: u.name }))} />}
                 </label>

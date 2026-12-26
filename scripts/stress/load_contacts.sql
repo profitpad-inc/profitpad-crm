@@ -14,8 +14,8 @@ select
   (array['Toronto','Vancouver','Montreal','Calgary','Ottawa','New York','Austin','Seattle','Chicago','Miami','Denver','Boston'])[k],
   array[(array['ON','BC','QC','AB','ON','NY','TX','WA','IL','FL','CO','MA'])[k]],
   array[(array['CA','CA','CA','CA','CA','US','US','US','US','US','US','US'])[k]],
-  array[(array['lead','lead','lead','mql','sql','opportunity','customer','other'])[1 + (hashint4(g * 31) & 2147483647) % 8]],
-  array['000000000' || (1 + (hashint4(g * 7) & 2147483647) % 7)::text],
+  array[(array['lead','lead','lead','mql','sql','opportunity','customer','lead'])[1 + (hashint4(g * 31) & 2147483647) % 8]],
+  array['000000000' || (2 + (hashint4(g * 7) & 2147483647) % 7)::text],
   array[(array['import','form','manual','event','referral','business_card','other'])[1 + (hashint4(g * 37) & 2147483647) % 7]],
   array[case when g % 20 = 0 then 'true' else 'false' end],
   now() - make_interval(days => (hashint4(g * 11) & 2147483647) % 1500, secs => g % 86400)

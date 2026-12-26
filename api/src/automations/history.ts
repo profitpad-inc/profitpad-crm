@@ -5,7 +5,7 @@ import { pool } from '../db.js';
 import { badRequest, forbidden, notFound } from '../errors.js';
 import { isSuperAdmin, type Principal } from '../auth.js';
 import { getRegistry } from '../registry.js';
-import { assertAccessible } from '../records.js';
+import { assertAssociationTargetReadable } from '../records.js';
 import { accessibleAutomations, automationRecordFilter, canViewAutomations, coversHistoricalScopes, requireEditAutomations, requireViewAutomations } from './access.js';
 import { parseScope, storedConfig, type Scope } from './model.js';
 import { loadAccessibleAutomation } from './store.js';
@@ -97,7 +97,7 @@ export async function listRuns(p: Principal, q: RunQuery) {
   if (q.object && q.record_id) {
     const obj = (await getRegistry()).byKey.get(q.object);
     if (!obj) throw badRequest(`no object "${q.object}"`);
-    await assertAccessible(pool, obj, p, [q.record_id]);
+    await assertAssociationTargetReadable(pool, obj, p, [q.record_id]);
     params.push(obj.object_type_id, q.record_id);
     where.push(`r.object_type_id = $${params.length - 1} and r.record_id = $${params.length}`);
   }
@@ -160,7 +160,7 @@ export async function getRun(p: Principal, runId: string) {
 export async function recordAutomations(p: Principal, object: string, recordId: string) {
   const obj = (await getRegistry()).byKey.get(object);
   if (!obj) throw badRequest(`no object "${object}"`);
-  await assertAccessible(pool, obj, p, [recordId]);
+  await assertAssociationTargetReadable(pool, obj, p, [recordId]);
   const { rows: changed } = await pool.query(
     `select h.automation_id, a.name, a.key, count(distinct h.automation_run_id)::int as runs, max(h.changed_at) as last_change,
        (select r.id::text from auth.automation_runs r where r.id = max(h.automation_run_id)) as last_run_id,
@@ -203,18 +203,19 @@ export async function recordAutomations(p: Principal, object: string, recordId: 
 // ---- retention -------------------------------------------------------------------------
 
 export async function retentionSweep(): Promise<void> {
-  const { rows: s } = await pool.query('select full_days, partial_days, summary_days, export_enabled, last_export_day from auth.automation_settings');
+  const { rows: s } = await pool.query('select full_days, partial_days, summary_days, export_enabled from auth.automation_settings');
   // counters of chains whose runs are all gone (migration 0233)
   await pool.query(
     `delete from auth.automation_chains c
      where not exists (select 1 from auth.automation_runs r where r.id = c.root_run_id)
        and not exists (select 1 from auth.automation_runs r where r.chain_root_id = c.root_run_id)`
   );
+  // the monthly AI cap looks at this month only (ai.ts)
+  await pool.query("delete from auth.ai_spending where created_at < date_trunc('month', now()) - interval '1 month'");
   const g = s[0];
   if (!g) return;
-  // with export on, nothing leaves a tier before its day was exported
-  const exportedUntil = g.export_enabled ? g.last_export_day : null;
-  const guard = g.export_enabled ? `and r.created_at < ($4::date + 1)` : '';
+  // with export on, nothing leaves a tier before the finished run was exported
+  const guard = g.export_enabled ? 'and r.exported_at >= r.finished_at' : '';
   // per automation: shorter tiers from its published settings
   const { rows: autos } = await pool.query(`select pc_0065_id as id, config from crm.pc_0065 where config is not null`);
   const overrides = autos.map((a) => ({ id: a.id, h: storedConfig(JSON.parse(a.config)).history })).filter((a) => Object.keys(a.h).length);
@@ -227,32 +228,31 @@ export async function retentionSweep(): Promise<void> {
       summary: g.summary_days === null ? o.h.summary_days ?? null : Math.min(g.summary_days, o.h.summary_days ?? Infinity)
     });
   }
-  if (g.export_enabled && !exportedUntil) return;
   for (const t of tiers) {
     const scope = t.id ? 'r.automation_id = $1' : `r.automation_id <> all($1::text[])`;
     const first = t.id ?? overrides.map((o) => o.id);
     await pool.query(
       `update auth.automation_steps s set detail = null from auth.automation_runs r
        where s.run_id = r.id and s.detail is not null and ${scope} and r.status in ('succeeded', 'failed', 'canceled')
-         and r.created_at < now() - make_interval(days => $2) ${guard.replace('$4', '$3')}`,
-      g.export_enabled ? [first, t.full, exportedUntil] : [first, t.full]
+         and r.created_at < now() - make_interval(days => $2) ${guard}`,
+      [first, t.full]
     );
     await pool.query(
       `update auth.automation_runs r set input = null, output = null, full_purged = true
        where not r.full_purged and ${scope} and r.status in ('succeeded', 'failed', 'canceled')
-         and r.created_at < now() - make_interval(days => $2) ${guard.replace('$4', '$3')}`,
-      g.export_enabled ? [first, t.full, exportedUntil] : [first, t.full]
+         and r.created_at < now() - make_interval(days => $2) ${guard}`,
+      [first, t.full]
     );
     await pool.query(
       `update auth.automation_steps s set kept = null from auth.automation_runs r
-       where s.run_id = r.id and s.kept is not null and ${scope} and r.created_at < now() - make_interval(days => $2) ${guard.replace('$4', '$3')}`,
-      g.export_enabled ? [first, t.partial, exportedUntil] : [first, t.partial]
+       where s.run_id = r.id and s.kept is not null and ${scope} and r.created_at < now() - make_interval(days => $2) ${guard}`,
+      [first, t.partial]
     );
     if (t.summary !== null && t.summary !== undefined) {
       await pool.query(
         `delete from auth.automation_runs r where ${scope} and r.status in ('succeeded', 'failed', 'canceled')
-           and r.created_at < now() - make_interval(days => $2) ${guard.replace('$4', '$3')}`,
-        g.export_enabled ? [first, t.summary, exportedUntil] : [first, t.summary]
+           and r.created_at < now() - make_interval(days => $2) ${guard}`,
+        [first, t.summary]
       );
     }
   }
@@ -260,19 +260,24 @@ export async function retentionSweep(): Promise<void> {
 
 // ---- export ------------------------------------------------------------------------------
 
-// One day's runs with their steps, as JSON lines.
-async function dayLines(day: string, automationIds?: string[]): Promise<string> {
+// Runs with their steps, as JSON lines (where: on r, with $1), and the ids of
+// those that had finished.
+async function runLines(where: string, param: unknown): Promise<{ lines: string; finished: string[] }> {
   const { rows } = await pool.query(
     `select ${RUN_COLUMNS}, r.input, r.output,
        coalesce((select jsonb_agg(jsonb_build_object('seq', s.seq, 'name', s.name, 'kind', s.kind, 'status', s.status, 'started_at', s.started_at, 'ms', s.ms,
          'summary', s.summary, 'detail', s.detail, 'kept', s.kept, 'error', s.error) order by s.seq) from auth.automation_steps s where s.run_id = r.id), '[]') as steps
      from auth.automation_runs r join crm.pc_0065 a on a.pc_0065_id = r.automation_id
-     where r.created_at >= $1::date and r.created_at < $1::date + 1 and ($2::text[] is null or r.automation_id = any($2))
+     where ${where}
      order by r.id`,
-    [day, automationIds ?? null]
+    [param]
   );
-  return rows.map((r) => JSON.stringify(r)).join('\n') + (rows.length ? '\n' : '');
+  return {
+    lines: rows.map((r) => JSON.stringify(r)).join('\n') + (rows.length ? '\n' : ''),
+    finished: rows.filter((r) => ['succeeded', 'failed', 'canceled'].includes(r.status)).map((r) => r.id)
+  };
 }
+const ON_DAY = 'r.created_at >= $1::date and r.created_at < $1::date + 1';
 
 // Super Admins: a date range as gzipped JSON lines (one run per line).
 export async function exportRange(p: Principal, from: string, to: string): Promise<Buffer> {
@@ -282,7 +287,7 @@ export async function exportRange(p: Principal, from: string, to: string): Promi
   const days = (Date.parse(to) - Date.parse(from)) / 86_400_000 + 1;
   if (days > 92) throw badRequest('at most 92 days at a time');
   let out = '';
-  for (let i = 0; i < days; i++) out += await dayLines(new Date(Date.parse(from) + i * 86_400_000).toISOString().slice(0, 10));
+  for (let i = 0; i < days; i++) out += (await runLines(ON_DAY, new Date(Date.parse(from) + i * 86_400_000).toISOString().slice(0, 10))).lines;
   await auditEvent(p, 'automation.history_exported', { type: 'automation_history', id: `${from}..${to}` }, { from, to });
   return gzipSync(out);
 }
@@ -319,9 +324,12 @@ export function s3Put(c: { settings: Record<string, string>; secret: string }, k
   });
 }
 
-// Daily: each finished day since the last export goes to the bucket. The
-// cleanup waits for it (retentionSweep), so nothing is lost when it fails.
-export async function exportDue(): Promise<void> {
+// Daily: each finished day since the last export goes to the bucket, then the
+// runs that finished after their day was exported (a delay or a retry), whole,
+// in files of their own: the day's first file may hold details of other runs
+// that were cleaned up since. A run in two files is newest in the "late" one.
+// The cleanup waits for both (retentionSweep), so nothing is lost when it fails.
+export async function exportDue(put = s3Put): Promise<void> {
   const { rows } = await pool.query('select export_enabled, export_connection, export_destination_revision, export_prefix, last_export_day::text as last from auth.automation_settings');
   const s = rows[0];
   if (!s?.export_enabled || !s.export_connection) return;
@@ -333,12 +341,29 @@ export async function exportDue(): Promise<void> {
   }
   try {
     const conn = await useExportConnection(s.export_connection, s.export_destination_revision);
+    const upload = async (where: string, param: unknown, fileDay: string, suffix = '') => {
+      // from before the read: a run that finishes during it is exported again
+      const { rows: [{ at }] } = await pool.query('select clock_timestamp()::text as at');
+      const { lines, finished } = await runLines(where, param);
+      await put(conn, `${s.export_prefix}/${fileDay.slice(0, 4)}/${fileDay.slice(5, 7)}/${fileDay}${suffix}.jsonl.gz`, gzipSync(lines), 'application/gzip');
+      if (finished.length) await pool.query('update auth.automation_runs set exported_at = $2 where id = any($1::bigint[])', [finished, at]);
+    };
     for (let n = 0; day! <= yesterday && n < 31; n++) {
-      const body = gzipSync(await dayLines(day!));
-      await s3Put(conn, `${s.export_prefix}/${day!.slice(0, 4)}/${day!.slice(5, 7)}/${day}.jsonl.gz`, body, 'application/gzip');
+      await upload(ON_DAY, day, day!);
       await pool.query('update auth.automation_settings set last_export_day = $1, last_export_error = null', [day]);
       day = new Date(Date.parse(day!) + 86_400_000).toISOString().slice(0, 10);
     }
+    for (let n = 0; n < 50; n++) {
+      const { rows: late } = await pool.query(
+        `select r.id::text as id from auth.automation_runs r
+         where r.created_at < $1::date and r.status in ('succeeded', 'failed', 'canceled') and (r.exported_at is null or r.exported_at < r.finished_at)
+         order by r.id limit 200`,
+        [day]
+      );
+      if (!late.length) break;
+      await upload('r.id = any($1::bigint[])', late.map((r) => r.id), new Date().toISOString().slice(0, 10), `-late-${Date.now()}`);
+    }
+    await pool.query('update auth.automation_settings set last_export_error = null where last_export_error is not null');
   } catch (err) {
     await pool.query('update auth.automation_settings set last_export_error = $1', [(err as Error).message.slice(0, 500)]);
   }

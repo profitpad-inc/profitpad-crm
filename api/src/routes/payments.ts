@@ -4,7 +4,7 @@ import type Stripe from 'stripe';
 import { pool, withTx } from '../db.js';
 import { ApiError, badRequest, forbidden, notFound } from '../errors.js';
 import { requireNotSandbox } from '../sandbox-mode.js';
-import { browserOrigins, hasPermission, requireRecentSignIn, requireScope, type Principal } from '../auth.js';
+import { browserOrigins, hasPermission, requireObjectPermission, requireRecentSignIn, requireScope, type Principal } from '../auth.js';
 import { logEvent } from '../audit.js';
 import { getObject } from '../registry.js';
 import { assertAccessible, updateRecord } from '../records.js';
@@ -388,7 +388,10 @@ export async function paymentRoutes(app: FastifyInstance) {
       const p = req.principal!;
       requireScope(p, 'write');
       const obj = await getObject('payments');
+      requireObjectPermission(p, obj, 'edit');
       const result = await withTx({ principal: p, source: 'payments' }, async (client) => {
+        // before anything about the payment is answered
+        await assertAccessible(client, obj, p, [req.params.id], 'edit');
         const { rows } = await client.query(
           "select status[1] as status, method[1] as method from crm.pc_0024 where pc_0024_id = $1 and record_status = 'active' for update",
           [req.params.id]

@@ -26,6 +26,11 @@ export type Folds = Map<number, number>;
 const VOID_TAGS = new Set(['area', 'base', 'br', 'col', 'embed', 'hr', 'img', 'input', 'link', 'meta', 'param', 'source', 'track', 'wbr']);
 const OPEN: Record<string, string> = { '}': '{', ']': '[', ')': '(' };
 
+// Looking back through what is open, and ahead for indented lines, can take
+// (lines x lines) steps on text made for it. Real files need a small part of
+// this; past it the text shows without folds.
+const MAX_STEPS = 3_000_000;
+
 type Open = { kind: 'b'; ch: string; line: number } | { kind: 't'; name: string; line: number };
 
 export function findFolds(text: string, lang: CodeLang): Folds {
@@ -35,6 +40,8 @@ export function findFolds(text: string, lang: CodeLang): Folds {
   let line = 0;
   let i = 0;
   const n = text.length;
+  let steps = 0;
+  const spent = () => ++steps > MAX_STEPS;
 
   const addPair = (start: number, end: number) => {
     if (end - start < 2) return;
@@ -51,7 +58,7 @@ export function findFolds(text: string, lang: CodeLang): Folds {
   };
   const closeBracket = (ch: string) => {
     const want = OPEN[ch];
-    for (let k = stack.length - 1; k >= 0; k--) {
+    for (let k = stack.length - 1; k >= 0 && !spent(); k--) {
       const o = stack[k];
       if (o.kind === 'b' && o.ch === want) {
         stack.length = k;
@@ -126,7 +133,7 @@ export function findFolds(text: string, lang: CodeLang): Folds {
           }
           advance(i + 1);
           if (closing) {
-            for (let k = stack.length - 1; k >= 0; k--) {
+            for (let k = stack.length - 1; k >= 0 && !spent(); k--) {
               const o = stack[k];
               if (o.kind === 't' && o.name === name) {
                 stack.length = k;
@@ -155,12 +162,12 @@ export function findFolds(text: string, lang: CodeLang): Folds {
   for (let s = 0; s < lines.length; s++) {
     if (indent[s] < 0 || folds.has(s)) continue;
     let last = -1;
-    for (let k = s + 1; k < lines.length; k++) {
+    for (let k = s + 1; k < lines.length && !spent(); k++) {
       if (indent[k] < 0) continue;
       if (indent[k] <= indent[s]) break;
       last = k;
     }
     if (last > s) folds.set(s, last);
   }
-  return folds;
+  return steps > MAX_STEPS ? new Map() : folds;
 }

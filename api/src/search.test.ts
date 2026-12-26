@@ -163,3 +163,16 @@ test('created_at, updated_at and the record id sort without nulls last, so their
   assert.equal(order('name', 'desc'), 't."name" desc nulls last, t."pc_0010_id" asc');
   assert.equal(order('email', 'asc'), '(t."email" -> 0 ->> \'value\') asc nulls last, t."pc_0010_id" asc');
 });
+
+test('a hidden first, last or full name takes no part in a search', () => {
+  const where = (hidden: string[], props = all) => compileSearch({ ...contacts(props), search_properties: props } as ObjectDef,
+    { query: 'Smithson' }, [], (p) => hidden.includes(p.api_name)).where;
+  assert.match(where([]), /row_search_text/);
+  assert.doesNotMatch(where(['last_name']), /row_search_text|last_name/);
+  assert.doesNotMatch(where(['first_name']), /row_search_text|first_name/);
+  // the column holds "first last" even when only the first name is a search property
+  assert.doesNotMatch(where(['last_name'], ['name', 'first_name']), /row_search_text|last_name/);
+  assert.match(where([], ['name', 'first_name']), /row_search_text/);
+  assert.doesNotMatch(where(['name']), /t\.name|"name"/);
+  assert.match(where(['name', 'first_name'], ['name', 'first_name']), /false/);
+});

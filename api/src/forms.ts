@@ -1,7 +1,8 @@
 import type pg from 'pg';
 import { randomBytes } from 'node:crypto';
-import { ApiError, badRequest } from './errors.js';
-import type { Principal } from './auth.js';
+import { createContext, Script } from 'node:vm';
+import { ApiError, badRequest, forbidden } from './errors.js';
+import { propertyAccess, type Principal } from './auth.js';
 import { getObject, type ObjectDef, type PropertyDef } from './registry.js';
 import { cleanSlug, createRecord, findIdByUnique, onWrite, updateRecord, upsertProperties } from './records.js';
 import sanitizeHtml from 'sanitize-html';
@@ -143,6 +144,22 @@ const EMAIL_RE = /^(?!.*\.\.)[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const URL_RE = /^https?:\/\/[^\s]+$/;
 // custom patterns match the whole answer, like the HTML pattern attribute
 export const patternRegExp = (pattern: string) => new RegExp(`^(?:${pattern})$`);
+
+// Whether an answer matches a custom pattern. Some patterns take ages on some
+// answers ("(a+)+" on "aaaa...!"), which would hold up everyone else: after
+// PATTERN_MS the answer counts as not matching.
+const PATTERN_MS = 100;
+const patternRun = new Script('re.test(value)');
+const patternContext = createContext(Object.create(null));
+export function patternMatches(pattern: string, value: string): boolean {
+  Object.assign(patternContext, { re: patternRegExp(pattern), value });
+  try {
+    return patternRun.runInContext(patternContext, { timeout: PATTERN_MS }) === true;
+  } catch (err) {
+    if ((err as { code?: string }).code === 'ERR_SCRIPT_EXECUTION_TIMEOUT') return false;
+    throw err;
+  }
+}
 
 // Properties a form may fill: plain typed values the visitor can give.
 export function formProperty(obj: ObjectDef, name: string): PropertyDef | null {
@@ -637,7 +654,7 @@ function cleanValue(f: FormField, v: unknown): unknown {
         return phone.value;
       }
       if (f.format === 'url' && !URL_RE.test(s)) throw new Error('must be a web address starting with http:// or https://');
-      if (f.format === 'regex' && f.pattern && !patternRegExp(f.pattern).test(s)) {
+      if (f.format === 'regex' && f.pattern && !patternMatches(f.pattern, s)) {
         // a custom message is shown as written, not after the label
         throw f.pattern_message ? Object.assign(new Error(f.pattern_message), { whole: true }) : new Error('is not in the expected format');
       }
@@ -977,10 +994,42 @@ function pageAddress(properties: Record<string, unknown>, existing: Record<strin
   return properties;
 }
 
+// The properties a stored definition fills, each with how it fills it.
+function filledProperties(raw: unknown): Map<string, string> {
+  const out = new Map<string, string>();
+  try {
+    const def = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    for (const f of Array.isArray(def?.fields) ? def.fields : []) {
+      if (f?.property) out.set(`${f.property.object}.${f.property.name}`, JSON.stringify([f.hidden === true, f.value ?? null, f.from_url === true]));
+    }
+  } catch {
+    // not JSON: nothing is filled
+  }
+  return out;
+}
+
+// Answers are written with the form's own access, so whoever adds a property
+// to a form must be able to change it themselves. What the form already filled
+// stays as it is, and so may the contact Email, which every contact form needs.
+async function assertMayFill(principal: Principal, raw: unknown, before: unknown): Promise<void> {
+  if (!principal.permissions) return;
+  const had = filledProperties(before);
+  for (const [key, how] of filledProperties(raw)) {
+    if (had.get(key) === how || key === 'contacts.email') continue;
+    const [object, ...name] = key.split('.');
+    if (!FORM_OBJECTS.includes(object as FormObject)) continue;
+    const prop = (await getObject(object)).byName.get(name.join('.'));
+    if (prop && propertyAccess(principal, prop) !== 'full') {
+      throw forbidden(`your role cannot change the ${object === 'contacts' ? 'contact' : 'ticket'} property "${prop.api_name}", so you cannot add it to a form or change how a form fills it`);
+    }
+  }
+}
+
 // Every write to a form: when the HTML or the definition changes and the form
 // has custom HTML, the HTML must still fit the definition. Stored cleaned.
-onWrite('forms', async (_client, input, existing) => {
+onWrite('forms', async (_client, input, existing, _create, principal) => {
   const properties = await surveyType(pageAddress(cleanSlug(input), existing), existing);
+  if ('definition' in properties) await assertMayFill(principal, properties.definition, existing?.definition);
   if (!('html' in properties) && !('definition' in properties)) return properties;
   const html = 'html' in properties ? properties.html : existing?.html;
   if (typeof html !== 'string' || !html.trim()) return 'html' in properties ? { ...properties, html: null } : properties;

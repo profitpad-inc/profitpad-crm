@@ -124,10 +124,12 @@ export function CampaignEmails({ campaignId, campaignStatus, steps, defaults, au
 
   const addStep = () => run('add', async () => {
     const last = steps?.at(-1);
-    // a day after the email before it, as a starting point
+    // a day after the email before it, as a starting point; once the campaign is
+    // on its way, only someone who can edit and so send it sets a time
+    const mayTime = canSend || !['scheduled', 'sending', 'sent'].includes(campaignStatus);
     const base = last?.started_at ?? last?.scheduled_at;
     const at = base ? new Date(new Date(base).getTime() + 86400_000) : null;
-    const body = at && at.getTime() > Date.now() ? { scheduled_at: at.toISOString() } : {};
+    const body = mayTime && at && at.getTime() > Date.now() ? { scheduled_at: at.toISOString() } : {};
     const r = await api<{ steps: CampaignStep[] }>('POST', `/v1/email/campaigns/${campaignId}/steps`, body);
     onSaved(r.steps);
     toast(`Email ${r.steps.length} added.`);

@@ -14,7 +14,7 @@ select
   array[(array['CA','CA','CA','CA','CA','US','US','US','US','US','US','US'])[k]],
   (1 + (hashint4(g * 3) & 4095))::numeric,
   ((hashint4(g * 5) & 1048575) * 1000)::numeric,
-  array['000000000' || (1 + (hashint4(g * 7) & 2147483647) % 7)::text],
+  array['000000000' || (2 + (hashint4(g * 7) & 2147483647) % 7)::text],
   (1 + g % 9000) || ' ' || w2 || ' St',
   'A1A ' || (g % 9) || 'B' || (g % 7),
   now() - make_interval(days => (hashint4(g * 11) & 2147483647) % 1500)

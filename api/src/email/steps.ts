@@ -1,7 +1,7 @@
 import type pg from 'pg';
 import { pool, withTx, type Db } from '../db.js';
-import { badRequest, forbidden, notFound } from '../errors.js';
-import { propertyAccess, recordFilter, requireObjectPermission, requireScope, type Principal } from '../auth.js';
+import { ApiError, badRequest, forbidden, notFound } from '../errors.js';
+import { propertyAccess, recordFilter, requireObjectPermission, requireRecentSignIn, requireScope, type Principal } from '../auth.js';
 import { assertAccessible } from '../records.js';
 import { getObject, type ObjectDef } from '../registry.js';
 import type { CampaignRow, TemplateParts } from './render.js';
@@ -496,6 +496,26 @@ export async function requireCampaignAccess(p: Principal, campaignId: string, mo
   await assertAccessible(pool, obj, p, [campaignId], mode);
 }
 
+// Sending is part of editing a campaign, but it reaches real inboxes: only a
+// person signed in to the CRM in a browser does it, not an AI, an app or an API key.
+export const inBrowser = (p: Principal): boolean => !!p.session && !p.oauth && p.keyId === null;
+
+// Whoever may edit this campaign may send, schedule or cancel it.
+export async function requireCampaignSend(p: Principal, campaignId: string): Promise<void> {
+  if (!inBrowser(p)) throw forbidden('A campaign is sent, scheduled or canceled by a person signed in to the CRM, not by a connected app or an API key.');
+  await requireCampaignAccess(p, campaignId, 'edit');
+}
+
+export async function canSendCampaign(p: Principal, campaignId: string): Promise<boolean> {
+  try {
+    await requireCampaignSend(p, campaignId);
+    return true;
+  } catch (err) {
+    if (err instanceof ApiError && (err.status === 403 || err.status === 404)) return false;
+    throw err;
+  }
+}
+
 async function lockCampaignStatus(c: pg.PoolClient, campaignId: string, p: Principal, obj: ObjectDef): Promise<string> {
   const params: unknown[] = [campaignId];
   const access = recordFilter(p, obj, params, 'k', 'edit');
@@ -510,7 +530,9 @@ async function lockCampaignStatus(c: pg.PoolClient, campaignId: string, p: Princ
 // Writes a step's settings and variants. A new step is added at the end.
 // Steps that started can't change; email 1's time is set by Send / Schedule.
 // On a campaign that is already going out, a later email with a time is
-// scheduled at once (and a sent campaign goes back to sending).
+// scheduled at once (and a sent campaign goes back to sending). That sends it
+// without another Send, so it takes what sending takes: someone signed in to
+// the CRM in a browser. An AI or an API key can prepare it without a time.
 export async function saveStep(campaignId: string, stepId: string | null, input: StepInput, p: Principal) {
   if (!ID.test(campaignId)) throw notFound('not found');
   const obj = await campaignObject(p, 'edit');
@@ -525,7 +547,7 @@ export async function saveStep(campaignId: string, stepId: string | null, input:
       if (!OPEN_STEP.includes(step.status)) throw badRequest(`Email ${step.position} is ${step.status}: it can no longer change.`);
     } else {
       if (steps.length >= MAX_STEPS) throw badRequest(`A campaign has at most ${MAX_STEPS} emails.`);
-      if (status === 'sent' && input.scheduled_at === undefined) throw badRequest('Give the new email a send time.');
+      if (status === 'sent' && input.scheduled_at === undefined && inBrowser(p)) throw badRequest('Give the new email a send time.');
       const { rows } = await c.query(
         `insert into auth.email_campaign_steps (campaign_id, position) values ($1, $2) returning id::text`,
         [campaignId, (steps.at(-1)?.position ?? 0) + 1]);
@@ -635,6 +657,10 @@ export async function saveStep(campaignId: string, stepId: string | null, input:
     if (step.position > 1 && (status === 'sending' || status === 'sent' || status === 'scheduled')) {
       const want = step.scheduled_at ? 'scheduled' : 'draft';
       if (want === 'scheduled') {
+        if (!inBrowser(p)) {
+          throw forbidden('This campaign is already scheduled or went out, so only a person signed in to the CRM can add or change an email that has a send time. Save the email without a send time, and set it on the campaign\'s page.');
+        }
+        requireRecentSignIn(p);
         if (status !== 'scheduled' && step.scheduled_at!.getTime() < Date.now() - 60_000) throw badRequest('Pick a time from now on.', { property: 'scheduled_at' });
         const first = steps.find((s) => s.position === 1)!;
         const mine = stepOrderProblems(steps, first.scheduled_at ?? new Date()).filter((x) => x.startsWith(`Email ${step!.position} `));

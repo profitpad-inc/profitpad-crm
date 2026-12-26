@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import http from 'node:http';
 import https from 'node:https';
+import { isIP } from 'node:net';
 import bwipjs from 'bwip-js';
 import { Liquid, type LiquidOptions } from 'liquidjs';
 import { pool, withTx, type Db } from './db.js';
@@ -12,10 +13,11 @@ import { getRegistry, type ObjectDef, type PropertyDef } from './registry.js';
 import { createRecord } from './records.js';
 import { applyEdits, parseQueries, runQuery, analyzeQuery, type Queries, type SourceEdit } from './views.js';
 import { guardedLookup } from './url-guard.js';
+import { isBlockedAddress } from './oauth.js';
 import { formatProperty } from './format.js';
 import { getBrowser, slot } from './render.js';
 import { primaryValue } from './multi-values.js';
-import { hostAllowed, STRICT_MODE } from './strict-mode.js';
+import { hostAllowed, strictImageSources, STRICT_MODE } from './strict-mode.js';
 
 // Document templates (migration 0075, pc_0057): how a record is drawn as a
 // document. Each template is for one object type (quotes for now) and is an
@@ -510,10 +512,8 @@ export async function templateData(t: TemplateRow, recordId: string, draft: bool
   return { data, warnings };
 }
 
-// A signing request also gets its form answers and its signers, by role key
-// and as a list in signing order: {{ answers.legal_name }},
-// <img src="{{ signers.customer.signature }}">, {{ signers.customer.signed_at }}.
-// A signer who has not signed yet has a null signature.
+// A signing request also gets its form answers and its signers:
+// {{ answers.legal_name }}.
 async function signingData(row: Row, requestId: string): Promise<TemplateData> {
   let answers: unknown = {};
   try {
@@ -521,6 +521,13 @@ async function signingData(row: Row, requestId: string): Promise<TemplateData> {
   } catch {
     answers = {};
   }
+  return { answers, ...(await signingSigners(requestId)) };
+}
+
+// The signers as they stand now, by role key and as a list in signing order:
+// <img src="{{ signers.customer.signature }}">, {{ signers.customer.signed_at }}.
+// A signer who has not signed yet has a null signature.
+export async function signingSigners(requestId: string): Promise<{ signers: Record<string, unknown>; signer_list: unknown[] }> {
   const { rows } = await pool.query(
     `select role, role_label, kind[1] as kind, signing_order, name, signer_email, status[1] as status, signature, signed_name,
             signed_fields, signed_at
@@ -548,7 +555,7 @@ async function signingData(row: Row, requestId: string): Promise<TemplateData> {
       fields
     };
   });
-  return { answers, signers: Object.fromEntries(list.map((s) => [s.role, s])), signer_list: list };
+  return { signers: Object.fromEntries(list.map((s) => [s.role, s])), signer_list: list };
 }
 
 // Liquid in the string values of an automation source's input
@@ -583,11 +590,22 @@ async function fetchImage(url: string, redirects = 2): Promise<string | null> {
       return resolve(null);
     }
     if (u.protocol !== 'https:' && u.protocol !== 'http:') return resolve(null);
+    // an address written as numbers is never looked up, so guardedLookup
+    // does not see it
+    const bare = u.hostname.replace(/^\[|\]$/g, '');
+    const family = isIP(bare);
+    if (family && isBlockedAddress(bare, family)) return resolve(null);
     const get = u.protocol === 'https:' ? https.get : http.get;
     const req = get(u, { lookup: guardedLookup as never, timeout: 8000, headers: { 'user-agent': 'ProfitPad-CRM-documents', accept: 'image/*' } }, (res) => {
       if (res.statusCode && res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirects > 0) {
         res.resume();
-        return resolve(fetchImage(new URL(res.headers.location, u).href, redirects - 1));
+        let next: string;
+        try {
+          next = new URL(res.headers.location, u).href;
+        } catch {
+          return resolve(null);
+        }
+        return resolve(fetchImage(next, redirects - 1));
       }
       const type = String(res.headers['content-type'] ?? '').split(';')[0].trim();
       if (res.statusCode !== 200 || !/^(image\/(png|jpeg|gif|webp|svg\+xml|avif)|font\/(woff2?|ttf|otf)|application\/(font-woff2?|x-font-woff|x-font-ttf))$/.test(type)) {
@@ -707,6 +725,22 @@ export interface Rendered {
 const withDocument = (html: string) =>
   /<html[\s>]/i.test(html) ? html : `<!doctype html><html><head><meta charset="utf-8"></head><body>${html}</body></html>`;
 
+// Strict mode: the page itself says where it may load from, so an address
+// inlineImages does not find (srcset, a src without quotes) cannot send
+// record values to a domain that is not allowed. It goes before anything the
+// template wrote: the browser puts it in the head.
+async function strictPolicy(html: string): Promise<string> {
+  const sources = await strictImageSources();
+  if (!sources) return html;
+  const from = ['data:', ...sources].join(' ');
+  const policy = `default-src 'none'; img-src ${from}; font-src ${from}; media-src ${from}; style-src 'unsafe-inline' ${sources.join(' ')}; base-uri 'none'; form-action 'none'`;
+  const meta = `<meta http-equiv="Content-Security-Policy" content="${policy}">`;
+  const doctype = /^\s*<!doctype[^>]*>/i.exec(html)?.[0];
+  if (doctype) return doctype + meta + html.slice(doctype.length);
+  // something is written before the doctype: give the page one of its own
+  return (/<!doctype/i.test(html) ? '<!doctype html>' : '') + meta + html;
+}
+
 // one rendered page per (template code, data): fetching images is the slow part
 const renderedCache = new Map<string, { at: number; out: Rendered }>();
 
@@ -714,9 +748,16 @@ export async function renderTemplate(t: TemplateRow, recordId: string, draft: bo
   const source = draft ? t.draft_source : t.source;
   if (!source) throw badRequest(draft ? 'the draft has no code yet' : 'the template has not been published');
   const { data, warnings } = await templateData(t, recordId, draft, viewer);
+  const out = await renderData(source, data);
+  return { html: out.html, warnings: [...warnings, ...out.warnings], data };
+}
+
+// The page for template code and data already read (a signing request's
+// document is drawn from the data its first signer saw).
+export async function renderData(source: string, data: TemplateData): Promise<Rendered> {
   const key = createHash('sha256').update(`${source}\n${JSON.stringify(data)}`).digest('hex');
   const hit = renderedCache.get(key);
-  if (hit && Date.now() - hit.at < 10 * 60_000) return { ...hit.out, warnings: [...warnings, ...hit.out.warnings], data };
+  if (hit && Date.now() - hit.at < 10 * 60_000) return hit.out;
   const own: string[] = [];
   let html: string;
   try {
@@ -725,12 +766,12 @@ export async function renderTemplate(t: TemplateRow, recordId: string, draft: bo
     throw badRequest(`the template failed: ${(err as Error).message}`);
   }
   html = withDocument(html);
-  html = await inlineImages(html, own);
+  html = await strictPolicy(await inlineImages(html, own));
   if (html.length > MAX_HTML) throw badRequest('the document is too large (over 12 MB)');
   const out = { html, warnings: own };
   if (renderedCache.size > 50) renderedCache.clear();
   renderedCache.set(key, { at: Date.now(), out });
-  return { html, warnings: [...warnings, ...own], data };
+  return out;
 }
 
 // ---- PDF -------------------------------------------------------------------------------

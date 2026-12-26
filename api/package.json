@@ -15,10 +15,10 @@
     "node": ">=22.9"
   },
   "dependencies": {
-    "@anthropic-ai/sdk": "1.22.0",
+    "@anthropic-ai/sdk": "1.25.0",
     "@fastify/cors": "11.4.3",
     "@modelcontextprotocol/server": "2.6.0",
-    "@scalar/fastify-api-reference": "1.88.2",
+    "@scalar/fastify-api-reference": "1.89.0",
     "bwip-js": "4.11.4",
     "csv-parse": "7.0.3",
     "csv-stringify": "6.9.0",
@@ -26,8 +26,8 @@
     "google-libphonenumber": "3.2.49",
     "htmlparser2": "12.0.0",
     "isolated-vm": "7.0.3",
-    "liquidjs": "10.31.0",
-    "lucide": "1.94.0",
+    "liquidjs": "10.31.1",
+    "lucide": "1.95.0",
     "nodemailer": "10.6.7",
     "pg": "8.23.1",
     "playwright-core": "1.66.1",

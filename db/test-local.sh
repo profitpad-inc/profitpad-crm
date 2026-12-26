@@ -13,12 +13,20 @@ port="${PCRM_TEST_PORT:-5499}"
 if [[ ! -d "$data" ]]; then
   initdb -D "$data" -U postgres --auth=trust -E UTF8 --locale=en_US.UTF-8 >/dev/null
 fi
+# The superuser can run programs as you, so it signs in only over a socket in
+# the cluster's own folder, which only you can open; the port is for the other
+# roles. A cluster that is already running keeps the way it was started.
 if ! pg_ctl -D "$data" status >/dev/null 2>&1; then
-  pg_ctl -D "$data" -o "-p $port -k '' -c listen_addresses=127.0.0.1" -l "$data/log" start >/dev/null
-  sleep 2
+  hba="$data/pg_hba.conf"
+  if ! grep -q '^host all postgres all reject' "$hba"; then
+    { echo 'host all postgres all reject'; cat "$hba"; } > "$hba.new" && mv "$hba.new" "$hba"
+  fi
+  pg_ctl -D "$data" -w -o "-p $port -k '$data' -c listen_addresses=127.0.0.1" -l "$data/log" start >/dev/null
 fi
 
-su() { psql -X -q -h 127.0.0.1 -p "$port" -U postgres "$@"; }
+su_host=127.0.0.1
+[[ -S "$data/.s.PGSQL.$port" ]] && su_host="$data"
+su() { psql -X -q -h "$su_host" -p "$port" -U postgres "$@"; }
 su -d postgres -c "drop database if exists profitpad_crm_db" -c "create database profitpad_crm_db" >/dev/null
 # roles and settings, as on a server (db/entrypoint.sh); no API login needed here
 su -d profitpad_crm_db -v ON_ERROR_STOP=1 -f "$root/db/bootstrap/000_superuser.sql" >/dev/null

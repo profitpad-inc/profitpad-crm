@@ -5,7 +5,7 @@ import type pg from 'pg';
 import { pool, quoteIdent, withTx, type Db } from '../db.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
 import {
-  canAssignRoles, generateKey, hashKey, hasPermission, isSuperAdmin, noneHidden, requireObjectPermission, requirePermission, requireRecentSignIn, requireScope,
+  canAssignRoles, generateKey, hashKey, hasPermission, isSuperAdmin, noneHidden, propertyAccess, requireObjectPermission, requirePermission, requirePropertyChange, requireRecentSignIn, requireScope,
   ROLE_PERMISSIONS, sharingClauses, USER_CAN_SIGN_IN, type Principal, type PropertyAccessLevel, type RolePermission, type Scope, type SharingRule
 } from '../auth.js';
 import { forbidden } from '../errors.js';
@@ -134,9 +134,12 @@ async function hasActiveAdmin(db: Db): Promise<boolean> {
 // Runs a role change, refusing it if it would take away the last active user
 // with an admin role (directly or through a team), so nobody locks the portal
 // out of its own settings. API keys with the admin scope are not counted.
-// Deactivating or archiving that user is refused by a trigger (migration 0011).
+// Deactivating or archiving that user, or taking them out of the team that
+// makes them one, is refused by triggers (migrations 0011 and 0238). They take
+// the same lock, so two changes at once cannot each count on the other's admin.
 async function keepingAnAdmin<T>(actor: string, fn: (client: pg.PoolClient) => Promise<T>): Promise<T> {
   return withTx({ actor }, async (client) => {
+    await client.query("select pg_advisory_xact_lock(hashtext('pcrm.keep_an_admin'))");
     const before = await hasActiveAdmin(client);
     const result = await fn(client);
     if (before && !(await hasActiveAdmin(client))) throw badRequest('this would leave no active user with an admin role');
@@ -260,8 +263,8 @@ function checkRecordAccess(v: unknown): void {
   }
 }
 
-async function userIsSuperAdmin(userId: string): Promise<boolean> {
-  const { rows } = await pool.query(
+async function userIsSuperAdmin(userId: string, db: Db = pool): Promise<boolean> {
+  const { rows } = await db.query(
     `select 1 from auth.role_assignments a join auth.roles r on r.id = a.role_id
      where r.is_admin and (a.user_id = $1 or a.team_id in (
        select other_record_id from crm.associations_both where object_type_id = 'pc_0000' and record_id = $1 and other_object_type_id = 'pc_0006'))`,
@@ -269,6 +272,15 @@ async function userIsSuperAdmin(userId: string): Promise<boolean> {
   );
   return rows.length > 0;
 }
+
+const mayChangeProperties = (p: Principal): boolean => {
+  try {
+    requirePropertyChange(p);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 async function keyActsAsAdmin(keyId: string): Promise<boolean> {
   const { rows } = await pool.query('select user_id, scopes from auth.api_keys where id::text = $1', [keyId]);
@@ -672,9 +684,14 @@ export async function adminRoutes(app: FastifyInstance) {
   app.delete<{ Params: { id: string; assignmentId: string } }>('/v1/roles/:id/assignments/:assignmentId', async (req, reply) => {
     requireAssign(req.principal!);
     if (await roleIsAdmin(pool, req.params.id)) requireSuperAdminFor(req.principal!, 'take away Super Admin roles');
-    const { rows } = await keepingAnAdmin(req.principal!.actor, (client) =>
-      client.query('delete from auth.role_assignments where role_id = $1 and id = $2 returning user_id, team_id', [req.params.id, req.params.assignmentId])
-    );
+    const { rows } = await keepingAnAdmin(req.principal!.actor, async (client) => {
+      const target = [req.params.id, req.params.assignmentId];
+      if (!isSuperAdmin(req.principal!)) {
+        const { rows: found } = await client.query('select user_id from auth.role_assignments where role_id = $1 and id = $2', target);
+        if (found[0]?.user_id && (await userIsSuperAdmin(found[0].user_id, client))) requireSuperAdminFor(req.principal!, 'change the roles of a Super Admin');
+      }
+      return client.query('delete from auth.role_assignments where role_id = $1 and id = $2 returning user_id, team_id', target);
+    });
     if (rows.length) {
       await logEvent(req, 'role.unassigned', { userId: rows[0].user_id, target: { type: 'role', id: req.params.id }, details: rows[0].team_id ? { team_id: rows[0].team_id } : {} });
     }
@@ -719,8 +736,8 @@ export async function adminRoutes(app: FastifyInstance) {
   // Each row runs in its own savepoint, so bad rows are reported without
   // stopping the import. Synchronous; meant for up to ~10k rows per call.
   // Dropdown cells match a choice by internal value, then by label
-  // (matchOption). new_options adds choices first (Settings permission, or a
-  // dropdown that allows added choices). Upserts create a record when the
+  // (matchOption). new_options adds choices first (Properties permission, or a
+  // dropdown that allows added choices, as saving a record does). Upserts create a record when the
   // row has no value to match on. dry_run checks every row and saves nothing.
   // History (migration 0120): batch_id ties the calls of one import together,
   // file_name is shown in the history, row_numbers (one per row) puts the
@@ -775,10 +792,11 @@ export async function adminRoutes(app: FastifyInstance) {
     const additions: { prop: PropertyDef; api_value: string; label: string }[] = [];
     for (const [name, list] of Object.entries(b.new_options ?? {})) {
       const prop = getProperty(baseObj, name);
-      if (!prop || prop.type !== 'dropdown' || prop.record_status !== 'active') throw badRequest(`new_options: "${name}" is not a dropdown`);
+      const access = prop && propertyAccess(p, prop);
+      if (!prop || prop.type !== 'dropdown' || prop.record_status !== 'active' || access === 'hidden') throw badRequest(`new_options: "${name}" is not a dropdown`);
       if (!Array.isArray(list)) throw badRequest(`new_options.${name} must be a list`);
       if (prop.options.auto_append_users === true) throw badRequest(`new_options: ${prop.label} lists users; choices cannot be added`);
-      if (!hasPermission(p, 'properties') && !p.scopes.has('schema') && prop.options.allow_user_add !== true) {
+      if (access !== 'full' || (prop.options.allow_user_add !== true && !mayChangeProperties(p))) {
         throw badRequest(`new_options: you cannot add choices to ${prop.label}`, { property: prop.api_name });
       }
       for (const o of list) {
@@ -842,7 +860,7 @@ export async function adminRoutes(app: FastifyInstance) {
         try {
           const key = mode === 'upsert' ? row[b.id_property!] : undefined;
           const blankKey = key === undefined || key === null || (typeof key === 'string' && key.trim() === '');
-          const id = mode === 'upsert' && !blankKey ? await findIdByUnique(c, obj, b.id_property!, key) : null;
+          const id = mode === 'upsert' && !blankKey ? await findIdByUnique(c, obj, b.id_property!, key, p) : null;
           if (id) {
             await updateRecord(c, obj, p, id, await upsertProperties(c, obj, b.id_property!, id, row));
             counts.updated++;

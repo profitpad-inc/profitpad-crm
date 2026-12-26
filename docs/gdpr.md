@@ -27,7 +27,7 @@ Erase this person wipes:
 
 It keeps companies, deals, quotes, invoices, payments and custom object records (only the association goes): they are the business's records, and invoices in particular may have to be kept for tax law (check with an advisor).
 
-A SHA-256 hash of each of their email addresses is kept, never the address itself. If the address is imported or typed in again later, that contact is opted out of marketing email with the reason "Erased earlier". If the person sends one of the client's forms or books a meeting themselves, the hash is removed. Whether keeping this hash is acceptable is the client's call (check with an advisor); without it, a later import could email the person again.
+A SHA-256 hash of each of their email addresses is kept, never the address itself. If the address is imported or typed in again later, that contact is opted out of marketing email with the reason "Erased earlier". The same happens when the address comes in through a form or a booking, because anyone can type it there. Staff can opt the person back in with a reason. Whether keeping this hash is acceptable is the client's call (check with an advisor); without it, a later import could email the person again.
 
 Not covered by the erase:
 

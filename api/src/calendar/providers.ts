@@ -291,6 +291,54 @@ export async function busyTimes(conn: Connection, from: Date, to: Date): Promise
   return out;
 }
 
+// A meeting being moved, as its calendar has it now (null when it is gone or
+// lasts all day).
+export type OwnEvent = CalendarEvent & Interval & { provider: CalendarProvider };
+
+export async function readEvent(conn: Connection, calendarId: string | null, eventId: string): Promise<OwnEvent | null> {
+  const ev = conn.provider === 'google'
+    ? googleEvent(await call<GoogleEvent>(conn, 'GET', `/calendars/${enc(calendarId ?? 'primary')}/events/${enc(eventId)}`), null)
+    : graphEvent(await call<GraphEvent>(conn, 'GET', `${me(conn)}/events/${enc(eventId)}?$select=${GRAPH_EVENT_SELECT}`, undefined, { prefer: 'outlook.timezone="UTC"' }));
+  return ev.cancelled || !ev.start || !ev.end ? null : { ...ev, start: ev.start, end: ev.end, provider: conn.provider };
+}
+
+// The same meeting on a colleague's calendar has the same key. From another
+// provider the key can differ: then the same organizer and times.
+const sameMeeting = (conn: Connection, ev: CalendarEvent, own: OwnEvent) =>
+  ev.id === own.id || ev.key === own.key
+  || (conn.provider !== own.provider && Boolean(own.organizer) && ev.organizer === own.organizer
+    && ev.start?.getTime() === own.start.getTime() && ev.end?.getTime() === own.end.getTime());
+
+// Busy times during a meeting's own time from everything but that meeting.
+// Free/busy answers do not say which event a time comes from, so the events
+// are read. A calendar whose events cannot be read counts as busy as it says.
+export async function busyBesides(conn: Connection, own: OwnEvent): Promise<Interval[]> {
+  const ids: (string | null)[] = conn.busy_calendar_ids.length ? conn.busy_calendar_ids : [null];
+  const [from, to] = [own.start.toISOString(), own.end.toISOString()];
+  const read = async (id: string | null): Promise<CalendarEvent[]> => {
+    if (conn.provider === 'google') {
+      const q = new URLSearchParams({ singleEvents: 'true', timeMin: from, timeMax: to, maxResults: '250' });
+      const data = await call<{ items?: (GoogleEvent & { transparency?: string })[]; nextPageToken?: string }>(conn, 'GET', `/calendars/${enc(id ?? 'primary')}/events?${q}`);
+      if (data.nextPageToken) throw new Error('too many events');
+      return (data.items ?? []).filter((e) => e.transparency !== 'transparent').map((e) => googleEvent(e, null)).filter((e) => !e.selfDeclined);
+    }
+    const data = await call<{ value?: (GraphEvent & { showAs?: string })[]; '@odata.nextLink'?: string }>(
+      conn, 'GET', `${id ? `${me(conn)}/calendars/${enc(id)}` : `${me(conn)}/calendar`}/calendarView?startDateTime=${enc(from)}&endDateTime=${enc(to)}&$select=${GRAPH_EVENT_SELECT},showAs&$top=250`,
+      undefined, { prefer: 'outlook.timezone="UTC"' }
+    );
+    if (data['@odata.nextLink']) throw new Error('too many events');
+    return (data.value ?? []).filter((e) => e.showAs !== 'free').map(graphEvent);
+  };
+  return (await Promise.all(ids.map(async (id) => {
+    try {
+      return (await read(id)).filter((e) => !e.cancelled && !sameMeeting(conn, e, own))
+        .map((e) => ({ start: e.start ?? own.start, end: e.end ?? own.end })); // all day: the whole meeting time
+    } catch {
+      return busyTimes({ ...conn, busy_calendar_ids: id ? [id] : [] }, own.start, own.end);
+    }
+  }))).flat();
+}
+
 // Graph returns "2026-11-03T15:00:00.0000000" in the zone asked for (UTC)
 const graphTime = (s: string) => new Date(/[zZ]|[+-]\d\d:\d\d$/.test(s) ? s : `${s}Z`);
 const graphDateTime = (d: Date) => d.toISOString().slice(0, 19);

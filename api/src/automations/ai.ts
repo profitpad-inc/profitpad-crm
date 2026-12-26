@@ -83,23 +83,43 @@ async function aiConnection(named: unknown): Promise<{ provider: AiProvider; key
   return { provider: c.type as AiProvider, key: c.secret, name };
 }
 
-// Spent this calendar month (UTC) across all automations, from run totals, and
-// on call summaries.
-export async function monthSpend(): Promise<number> {
-  const { rows } = await pool.query(
-    `select ((select coalesce(sum(ai_cost_usd), 0) from auth.automation_runs where created_at >= m.start)
-       + (select coalesce(sum(cost_usd), 0) from auth.call_summaries where updated_at >= m.start))::float as spent
-     from (select date_trunc('month', now() at time zone 'utc') at time zone 'utc' as start) m`
+// Spent this calendar month (UTC) by every ai() call and call summary. It has
+// a table of its own (migration 0234), so cleaning up run history does not
+// lower it and calls of runs still going count.
+export async function monthSpend(db: Pick<typeof pool, 'query'> = pool): Promise<number> {
+  const { rows } = await db.query(
+    `select coalesce(sum(cost_usd), 0)::float as spent from auth.ai_spending
+     where created_at >= date_trunc('month', now() at time zone 'utc') at time zone 'utc'`
   );
   return rows[0].spent;
 }
 
-async function checkCap(): Promise<void> {
-  const { rows } = await pool.query('select ai_monthly_cap_usd::float as cap from auth.automation_settings');
-  const cap = rows[0]?.cap;
-  if (cap === null || cap === undefined) return;
-  const spent = await monthSpend();
-  if (spent >= cap) throw new ApiError(429, `the CRM reached this month's AI spending cap ($${cap}, Settings > Automations)`, 'ai_cap_reached');
+// Checks the cap and books the call at the most its answer should cost, one
+// caller at a time, so calls side by side see each other. settle() then puts
+// the real cost in its place; after a crash the booked one stays.
+export async function reserve(estimate: number): Promise<string> {
+  const client = await pool.connect();
+  try {
+    await client.query('begin');
+    const { rows } = await client.query('select ai_monthly_cap_usd::float as cap from auth.automation_settings for update');
+    const cap = rows[0]?.cap ?? null;
+    if (cap !== null && (await monthSpend(client)) >= cap) {
+      throw new ApiError(429, `the CRM reached this month's AI spending cap ($${cap}, Settings > Automations)`, 'ai_cap_reached');
+    }
+    const { rows: made } = await client.query('insert into auth.ai_spending (cost_usd) values ($1) returning id::text as id', [estimate]);
+    await client.query('commit');
+    return made[0].id;
+  } catch (err) {
+    await client.query('rollback').catch(() => undefined);
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+// Never fails the call: the answer is already paid for.
+export async function settle(id: string, cost: number): Promise<void> {
+  await pool.query('update auth.ai_spending set cost_usd = $2 where id = $1', [id, cost]).catch(() => undefined);
 }
 
 export function estimateCost(model: string, u: Usage): number | null {
@@ -158,6 +178,14 @@ function parseData(text: string, opts: Opts, usage: Usage, cost: number | null):
 
 // ---- Anthropic -----------------------------------------------------------------------
 
+function anthropicError(err: unknown, keyPage: string): Error {
+  if (err instanceof Anthropic.AuthenticationError) return badRequest(`Anthropic refused the key; enter it again in Settings > ${keyPage}`);
+  if (err instanceof Anthropic.RateLimitError) return new ApiError(429, 'Anthropic rate limit reached; try again later', 'ai_rate_limited');
+  if (err instanceof Anthropic.BadRequestError) return badRequest(`the AI request was refused: ${err.message}`);
+  if (err instanceof Anthropic.APIError) return new ApiError(502, `the AI service failed: ${err.message}`, 'ai_failed');
+  return err as Error;
+}
+
 async function runAnthropic(key: string, opts: Opts, keyPage = 'Connections'): Promise<AiResult> {
   const ai = anthropicClient(key);
   const messages: Anthropic.Beta.Messages.BetaMessageParam[] = [{ role: 'user', content: opts.prompt }];
@@ -180,11 +208,8 @@ async function runAnthropic(key: string, opts: Opts, keyPage = 'Connections'): P
         ...(opts.model === 'claude-haiku-5-5' ? {} : { betas: ['server-side-fallback-2026-07-01'], fallbacks: 'default' as const })
       } as Anthropic.Beta.Messages.MessageCreateParamsNonStreaming);
     } catch (err) {
-      if (err instanceof Anthropic.AuthenticationError) throw badRequest(`Anthropic refused the key; enter it again in Settings > ${keyPage}`);
-      if (err instanceof Anthropic.RateLimitError) throw new ApiError(429, 'Anthropic rate limit reached; try again later', 'ai_rate_limited');
-      if (err instanceof Anthropic.BadRequestError) throw badRequest(`the AI request was refused: ${err.message}`);
-      if (err instanceof Anthropic.APIError) throw new ApiError(502, `the AI service failed: ${err.message}`, 'ai_failed');
-      throw err;
+      // the rounds before this one are billed
+      throw Object.assign(anthropicError(err, keyPage), { usage, cost_usd: estimateCost(answered, usage) });
     }
     usage.input_tokens += m.usage.input_tokens ?? 0;
     usage.output_tokens += m.usage.output_tokens ?? 0;
@@ -203,7 +228,8 @@ async function runAnthropic(key: string, opts: Opts, keyPage = 'Connections'): P
   const m = final!;
   const cost = estimateCost(answered, usage);
   if (m.stop_reason === 'refusal') {
-    throw Object.assign(new ApiError(422, `the AI declined this request${m.stop_details?.category ? ` (${m.stop_details.category})` : ''}`, 'ai_refused'), { usage, cost_usd: cost });
+    const category = m.stop_details && 'category' in m.stop_details ? m.stop_details.category : null;
+    throw Object.assign(new ApiError(422, `the AI declined this request${category ? ` (${category})` : ''}`, 'ai_refused'), { usage, cost_usd: cost });
   }
   if (m.stop_reason === 'max_tokens') {
     throw Object.assign(new ApiError(422, 'the AI answer was cut off at max_tokens; raise max_tokens or ask for less', 'ai_truncated'), { usage, cost_usd: cost });
@@ -288,8 +314,20 @@ export async function runAi(o: AiOptions, scannerKey?: string): Promise<AiResult
   const conn = scannerKey ? { provider: 'anthropic' as const, key: scannerKey } : await aiConnection(o.connection);
   const opts = readOptions(o, conn.provider);
   await requireAiAllowed(conn.provider);
-  await checkCap();
-  if (conn.provider === 'openai') return runOpenAi(conn.key, opts);
-  if (conn.provider === 'gemini') return runGemini(conn.key, opts);
-  return runAnthropic(conn.key, opts, scannerKey ? 'Card scanner' : undefined);
+  const booked = await reserve(estimateCost(opts.model, {
+    input_tokens: Math.ceil((opts.prompt.length + (opts.system?.length ?? 0)) / 4), output_tokens: opts.maxTokens, cache_read_tokens: 0, web_searches: 0
+  }) ?? 0);
+  let cost = 0;
+  try {
+    const r = conn.provider === 'openai' ? await runOpenAi(conn.key, opts)
+      : conn.provider === 'gemini' ? await runGemini(conn.key, opts)
+      : await runAnthropic(conn.key, opts, scannerKey ? 'Card scanner' : undefined);
+    cost = r.cost_usd ?? 0;
+    return r;
+  } catch (err) {
+    cost = (err as { cost_usd?: number | null }).cost_usd ?? 0;
+    throw err;
+  } finally {
+    await settle(booked, cost);
+  }
 }

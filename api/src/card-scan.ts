@@ -5,9 +5,9 @@ import type pg from 'pg';
 import { pool, quoteIdent, withTx, type Db } from './db.js';
 import { ApiError, badRequest, forbidden } from './errors.js';
 import { requireNotSandbox, sandboxUse, usageKey } from './sandbox-mode.js';
-import { hasPermission, recordFilter, requireObjectPermission, requireRecentSignIn, requireScope, type Principal } from './auth.js';
+import { hasPermission, propertyAccess, recordFilter, requireObjectPermission, requireRecentSignIn, requireScope, type Principal } from './auth.js';
 import { getObject, getProperty, isSingleValue, type ObjectDef, type PropertyDef } from './registry.js';
-import { assertAccessible, createRecord, drainCalcQueue, updateRecord } from './records.js';
+import { assertAccessible, assertAssociationTargetReadable, createRecord, drainCalcQueue, updateRecord } from './records.js';
 import { readFileBytes } from './files.js';
 import { contactIdByEmail } from './contact-emails.js';
 import { checkPhone, isRegion } from './phone.js';
@@ -430,21 +430,45 @@ export function companyDomain(email: string, website: string): string | null {
 interface ContactMatch { id: string; name: string | null; email: string | null; job_title: string | null; phone: string | null; company: string | null; why: 'email' | 'name' }
 interface CompanyMatch { id: string; name: string | null; domain: string | null; why: 'domain' | 'name' }
 
+const canRead = (p: Principal, obj: ObjectDef) => !p.permissions || p.permissions.objects.get(obj.object_type_id)?.read === true;
+// a property the caller's role hides is neither matched on nor returned
+const sees = (p: Principal, obj: ObjectDef, name: string) => {
+  const prop = getProperty(obj, name);
+  return !!prop && propertyAccess(p, prop) !== 'hidden';
+};
+async function canReadRecord(db: Db, p: Principal, obj: ObjectDef, id: string): Promise<boolean> {
+  try {
+    await assertAssociationTargetReadable(db, obj, p, [id]);
+    return true;
+  } catch (err) {
+    if (err instanceof ApiError) return false;
+    throw err;
+  }
+}
+
 async function matchContacts(p: Principal, fields: { email: string; first_name: string; last_name: string }): Promise<ContactMatch[]> {
   const contacts = await getObject('contacts');
-  if (!p.permissions || p.permissions.objects.get(contacts.object_type_id)?.read) {
-    const email = fields.email.trim().toLowerCase();
-    const first = fields.first_name.trim().toLowerCase();
-    const last = fields.last_name.trim().toLowerCase();
+  if (canRead(p, contacts)) {
+    const email = sees(p, contacts, 'email') ? fields.email.trim().toLowerCase() : '';
+    const byName = sees(p, contacts, 'first_name') && sees(p, contacts, 'last_name');
+    const first = byName ? fields.first_name.trim().toLowerCase() : '';
+    const last = byName ? fields.last_name.trim().toLowerCase() : '';
     if (!email && !(first && last)) return [];
     const params: unknown[] = [email || null, first || null, last || null];
     const access = recordFilter(p, contacts, params);
-    const { rows } = await pool.query(
-      `select t.pc_0010_id as id, t.name, t.email -> 0 ->> 'value' as email, t.job_title, t.phone -> 0 ->> 'value' as phone,
-         case when $1::text is not null and t.email @> jsonb_build_array(jsonb_build_object('value', $1::text)) then 'email' else 'name' end as why,
-         (select c.name from crm.associations_both a join crm.pc_0011 c on c.pc_0011_id = a.other_record_id
+    const show = (name: string, sql: string) => (sees(p, contacts, name) ? sql : 'null::text');
+    const companies = await getObject('companies');
+    // the company's name only when the caller may read that company
+    const company = canRead(p, companies) && sees(p, companies, 'name')
+      ? `(select c.name from crm.associations_both a join crm.pc_0011 c on c.pc_0011_id = a.other_record_id
           where a.object_type_id = 'pc_0010' and a.record_id = t.pc_0010_id and a.other_object_type_id = 'pc_0011' and c.record_status = 'active'
-          order by a.created_at limit 1) as company
+            and ${recordFilter(p, companies, params, 'c')}
+          order by a.created_at limit 1)` : 'null::text';
+    const { rows } = await pool.query(
+      `select t.pc_0010_id as id, ${show('name', 't.name')} as name, ${show('email', "t.email -> 0 ->> 'value'")} as email,
+         ${show('job_title', 't.job_title')} as job_title, ${show('phone', "t.phone -> 0 ->> 'value'")} as phone,
+         case when $1::text is not null and t.email @> jsonb_build_array(jsonb_build_object('value', $1::text)) then 'email' else 'name' end as why,
+         ${company} as company
        from crm.pc_0010 t
        where t.record_status = 'active' and ${access}
          and (($1::text is not null and t.email @> jsonb_build_array(jsonb_build_object('value', $1::text)))
@@ -460,13 +484,15 @@ async function matchContacts(p: Principal, fields: { email: string; first_name: 
 
 async function matchCompanies(p: Principal, name: string, domain: string | null): Promise<CompanyMatch[]> {
   const companies = await getObject('companies');
-  if (p.permissions && !p.permissions.objects.get(companies.object_type_id)?.read) return [];
-  const n = name.trim().toLowerCase();
+  if (!canRead(p, companies)) return [];
+  const [seesName, seesDomain] = [sees(p, companies, 'name'), sees(p, companies, 'domain')];
+  const n = seesName ? name.trim().toLowerCase() : '';
+  if (!seesDomain) domain = null;
   if (!n && !domain) return [];
   const params: unknown[] = [domain, n || null];
   const access = recordFilter(p, companies, params);
   const { rows } = await pool.query(
-    `select t.pc_0011_id as id, t.name, t.domain,
+    `select t.pc_0011_id as id, ${seesName ? 't.name' : 'null::text'} as name, ${seesDomain ? 't.domain' : 'null::text'} as domain,
        case when $1::text is not null and lower(t.domain) = $1 then 'domain' else 'name' end as why
      from crm.pc_0011 t
      where t.record_status = 'active' and ${access}
@@ -617,17 +643,20 @@ async function save(p: Principal, b: SaveBody) {
     await assertAccessible(pool, contacts, p, [existingId], 'edit');
   } else {
     requireObjectPermission(p, contacts, 'create');
-    if (props.email) {
+    if (props.email && sees(p, contacts, 'email')) {
       const existing = await contactIdByEmail(pool, primaryValue(props.email), ['active', 'archived']);
+      if (existing && !(await canReadRecord(pool, p, contacts, existing))) {
+        throw new ApiError(409, 'A contact with this email already exists, and you do not have access to it. Ask an admin.', 'contact_exists');
+      }
       if (existing) throw new ApiError(409, 'A contact with this email already exists. Update that contact instead.', 'contact_exists', { contact_id: existing });
     }
   }
 
   const company = b.company && (clean(b.company.id) || clean(b.company.name)) ? b.company : null;
-  if (company?.id) await assertAccessible(pool, companies, p, [clean(company.id)]);
+  if (company && clean(company.id)) await assertAssociationTargetReadable(pool, companies, p, [clean(company.id)]);
   else if (company) requireObjectPermission(p, companies, 'create');
   const event = b.event && (clean(b.event.id) || clean(b.event.name)) ? b.event : null;
-  if (event?.id) await assertAccessible(pool, events, p, [clean(event.id)]);
+  if (event && clean(event.id)) await assertAssociationTargetReadable(pool, events, p, [clean(event.id)]);
   else if (event) requireObjectPermission(p, events, 'create');
   if (event) requireObjectPermission(p, participations, 'create');
   const noteText = clean(b.note);
@@ -670,10 +699,14 @@ async function save(p: Principal, b: SaveBody) {
     if (company) {
       companyId = clean(company.id) || null;
       if (!companyId) {
-        const domain = clean(company.domain).toLowerCase() || null;
+        // a role that hides the domain neither matches on it nor sets it
+        const domain = (sees(p, companies, 'domain') && clean(company.domain).toLowerCase()) || null;
         if (domain) {
           const { rows } = await c.query("select pc_0011_id as id from crm.pc_0011 where lower(domain) = $1 and record_status = 'active' limit 1", [domain]);
           companyId = rows[0]?.id ?? null;
+          if (companyId && !(await canReadRecord(c, p, companies, companyId))) {
+            throw new ApiError(409, 'A company with this domain already exists, and you do not have access to it. Save the contact without a company, or ask an admin.', 'company_exists');
+          }
         }
         if (!companyId) companyId = await createRecord(c, companies, p, { name: clean(company.name), ...(domain ? { domain } : {}) });
       }

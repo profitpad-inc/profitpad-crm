@@ -34,7 +34,9 @@ function csp(apiUrl: string): Plugin {
     "object-src 'none'",
     "base-uri 'self'",
     `form-action 'self'${api ? ` ${api}` : ''}`,
-    "frame-src 'self'"
+    "frame-src 'self'",
+    // blob: a form's own patterns are checked in a worker (public/pattern-check.ts)
+    "worker-src 'self' blob:"
   ].join('; ');
   // The landing page shell (p/page/) frames the page's HTML, which may come
   // from another host (PAGES_URL on the API), so any https frame there.
@@ -49,7 +51,7 @@ function csp(apiUrl: string): Plugin {
     .replace("connect-src 'self'", "connect-src 'self' https://*.twilio.com wss://*.twilio.com")
     .replace("frame-src 'self'", "frame-src 'self' https://*.google.com")
     // blob: a voice note played before it is sent
-    + `; worker-src 'self' blob:; media-src 'self' blob: https://sdk.twilio.com${api ? ` ${api}` : ''}`;
+    + `; media-src 'self' blob: https://sdk.twilio.com${api ? ` ${api}` : ''}`;
   const policyFor = (path: string) => {
     const p = path.replace(/\\/g, '/');
     if (/(^|\/)p\/page\/index\.html$/.test(p)) return pagePolicy;

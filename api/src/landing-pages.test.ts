@@ -109,6 +109,11 @@ test('shared preview HTML requires its original link to remain active', async (t
   const [exp, sig] = draft.split('.');
   assert.ok(Number(exp) * 1000 <= link.expires_at.getTime());
   const fetchDraft = (token = draft) => app.inject(`${path}/html?draft=${token}`);
+  // the value that shows draft forms in it follows the same link
+  const forms: string = response.json().form_preview;
+  const formsOk = async (token = forms) => (await lp.pageForFormPreview(page.slug, token)) !== null;
+  assert.equal(await formsOk(), true);
+  assert.equal(await formsOk(forms.split('.').slice(0, 2).join('.')), false);
 
   const allowed = await fetchDraft();
   assert.equal(allowed.statusCode, 200);
@@ -119,6 +124,8 @@ test('shared preview HTML requires its original link to remain active', async (t
   revoked = true;
   page.draft_html = '<p>later edit</p>';
   assert.equal((await exchange()).statusCode, 404);
+  assert.equal(await formsOk(), false);
+  assert.equal(await formsOk(lp.formPreviewToken(page)), true); // an admin's own
   const denied = await fetchDraft();
   assert.equal(denied.statusCode, 404);
   assert.equal(denied.headers['cache-control'], 'private, no-store');
@@ -130,6 +137,7 @@ test('shared preview HTML requires its original link to remain active', async (t
   revoked = false;
   dbNow = link.expires_at.getTime();
   assert.equal((await fetchDraft()).statusCode, 404); // parent expired on the DB clock
+  assert.equal(await formsOk(), false);
   dbNow = started;
   clock.mock.mockImplementation(() => link.expires_at.getTime());
   assert.equal((await fetchDraft()).statusCode, 404); // delegated token expired on the API clock
@@ -270,18 +278,18 @@ test('links, mailto: and tel: included, open in the whole window, not the sandbo
 test('form preview value: good for its page for an hour, not for another page, not as a draft link', async () => {
   const page = row();
   const token = lp.formPreviewToken(page);
-  assert.equal(lp.formPreviewTokenOk(page, token), true);
-  assert.equal(lp.formPreviewTokenOk(row({ id: '00000000bb' }), token), false);
-  assert.equal(lp.formPreviewTokenOk(page, token.slice(0, -2) + 'xx'), false);
-  assert.equal(lp.formPreviewTokenOk(page, `1.${token.split('.')[1]}`), false);
-  assert.equal(lp.formPreviewTokenOk(page, ''), false);
+  assert.equal(await lp.formPreviewTokenOk(page, token), true);
+  assert.equal(await lp.formPreviewTokenOk(row({ id: '00000000bb' }), token), false);
+  assert.equal(await lp.formPreviewTokenOk(page, token.slice(0, -2) + 'xx'), false);
+  assert.equal(await lp.formPreviewTokenOk(page, `1.${token.split('.')[1]}`), false);
+  assert.equal(await lp.formPreviewTokenOk(page, ''), false);
   // the two signed values do not stand in for each other
   assert.equal(await lp.draftTokenOk(page, token), false);
   const draftToken = new URL(lp.draftHtmlUrl(page)).searchParams.get('draft')!;
   assert.equal(await lp.draftTokenOk(page, draftToken), true);
-  assert.equal(lp.formPreviewTokenOk(page, draftToken), false);
+  assert.equal(await lp.formPreviewTokenOk(page, draftToken), false);
   // the draft's page info carries it; the published page's does not
-  assert.equal(lp.formPreviewTokenOk(page, lp.draftPageOut(page).form_preview), true);
+  assert.equal(await lp.formPreviewTokenOk(page, lp.draftPageOut(page).form_preview), true);
   assert.equal('form_preview' in lp.publicPageOut(page), false);
 });
 
@@ -297,11 +305,11 @@ test('draftEmbedsForm: only a form embedded in the HTML itself, by slug or key',
   assert.equal(lp.draftEmbedsForm('<div data-pcrm-booking="contact-us"></div>', ['contact-us']), false);
 });
 
-test('withFormPreview: only the form read on the CRM\'s own addresses', () => {
+test('withFormPreview: only the form read on the CRM\'s own addresses', async () => {
   const page = row();
   const out = new URL(lp.withFormPreview('https://crm.example.com/v1/public/forms/contact-us', 'GET', page));
   assert.equal(out.searchParams.get('preview_page'), 'acme-demo');
-  assert.equal(lp.formPreviewTokenOk(page, out.searchParams.get('preview_token')!), true);
+  assert.equal(await lp.formPreviewTokenOk(page, out.searchParams.get('preview_token')!), true);
   for (const [url, method] of [
     ['https://crm.example.com/v1/public/forms/contact-us', 'POST'],
     ['https://crm.example.com/v1/public/forms/contact-us/submissions', 'GET'],

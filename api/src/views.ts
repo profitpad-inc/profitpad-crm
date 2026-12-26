@@ -8,7 +8,8 @@ import { hasPermission, propertyAccess, requireObjectPermission, type Principal 
 import { getRegistry } from './registry.js';
 import { createRecord, onWrite, SLUG_RE } from './records.js';
 import { findIcons, ICON_NAMES } from './icons.js';
-import { isUrlImport, MAX_URL_IMPORTS, urlImportProblem } from './view-outside-code.js';
+import { isUrlImport, MAX_URL_IMPORTS, urlImportProblem, viewScriptDomains } from './view-outside-code.js';
+import { cspSources, ownOrigins } from './strict-mode.js';
 
 // Custom views (migration 0031): React (TSX) source plus named read-only SQL
 // queries over view_data, run as pc_view_reader so row-level security
@@ -22,6 +23,8 @@ export const MAX_SOURCE = 200_000;
 export const MAX_QUERIES = 30;
 export const ROW_CAP = 5000;
 const QUERY_TIMEOUT = '10s';
+// the most text one result may hold: rows are capped, but a single value is not
+export const RESULT_MAX_BYTES = 20 * 1024 ** 2;
 const NAME_RE = /^[a-z][a-z0-9_]{0,62}$/;
 
 export interface QuerySpec {
@@ -335,8 +338,19 @@ const textArray = (items: string[]) => `{${items.map((s) => `"${s}"`).join(',')}
 const INT8 = 20;
 const NUMERIC = 1700;
 
+// The query with its row cap and size cap. The database adds up the rows' text
+// as it goes and stops with an error at the row that passes the limit, before
+// that row is sent, so the API never holds more than the limit. (A cast that
+// fails is the only way plain SQL can stop itself; TOO_LARGE marks it.)
+const TOO_LARGE = 'pcrm_result_too_large';
+export const cappedSql = (sql: string, limit: number, maxBytes = RESULT_MAX_BYTES): string =>
+  `select * from (
+     select pcrm_row.*, sum(octet_length((pcrm_row.*)::text)) over (rows unbounded preceding) as pcrm_bytes
+     from (select * from (${sql}) q limit ${limit + 1}) pcrm_row
+   ) pcrm_sized where case when pcrm_bytes <= ${maxBytes} then true else (pcrm_bytes || ' ${TOO_LARGE}')::boolean end`;
+
 // Runs one query read-only as pc_view_reader with the viewer's
-// row-level security settings, a 10s timeout and a row cap.
+// row-level security settings, a 10s timeout, a row cap and a size cap.
 export async function runQuery(
   p: Principal, name: string, spec: QuerySpec, input: Record<string, unknown> = {}, limit = ROW_CAP
 ): Promise<QueryResult> {
@@ -369,14 +383,18 @@ export async function runQuery(
     );
     let res: pg.QueryResult;
     try {
-      res = await client.query({ text: `select * from (${sql}) q limit ${limit + 1}`, values });
+      res = await client.query({ text: cappedSql(sql, limit), values });
     } catch (err) {
       const e = err as { code?: string; message: string };
       if (e.code === '57014') throw new ApiError(504, `query "${name}" took longer than ${QUERY_TIMEOUT}`, 'timeout', { query: name });
+      if (e.message.includes(TOO_LARGE)) {
+        throw new ApiError(413, `query "${name}" returned more than ${RESULT_MAX_BYTES / 1024 ** 2} MB: select fewer rows, or leave out long text columns`, 'too_large', { query: name });
+      }
       throw badRequest(`query "${name}" failed: ${e.message}`, { query: name });
     }
     const numeric = new Set(res.fields.filter((f) => f.dataTypeID === INT8 || f.dataTypeID === NUMERIC).map((f) => f.name));
     const rows = res.rows.slice(0, limit).map((r) => {
+      delete r.pcrm_bytes;
       for (const k of numeric) {
         if (typeof r[k] === 'string' && Number.isFinite(Number(r[k]))) r[k] = Number(r[k]);
       }
@@ -469,6 +487,14 @@ export function openView(p: Principal, v: ViewRow, draft: boolean) {
     // for admins: whether the draft differs from what people see
     unpublished_changes: canEditViews(p) ? hasUnpublishedChanges(v) : undefined
   };
+}
+
+// Where the HTML a view previews (<HtmlPreview html>) may load images, styles
+// and fonts from: the CRM's public files and the allowed view script domains,
+// as for the view itself. The CRM page puts them in the preview's own policy
+// (web/src/view-runtime/preview-policy.ts).
+export async function previewSources(): Promise<string[]> {
+  return [...ownOrigins().map((o) => `${o}/files/`), ...cspSources(await viewScriptDomains())];
 }
 
 // Record changes from a view are asked about once per view, for everyone
@@ -767,8 +793,10 @@ const MAX_ERRORS_PER_POST = 20;
 const KEEP_ERRORS = 200;
 
 // What the page hosting a view reports when it runs: crashes, uncaught
-// errors, console.error, failed queries. The same message again within a day
-// counts up instead of adding a row; each view keeps its newest 200.
+// errors, console.error, failed queries. The same message again from the same
+// person within a day counts up instead of adding a row (never into someone
+// else's report: listViewErrors shows people their own); each view keeps its
+// newest 200.
 export async function logViewErrors(
   p: Principal, slug: string, draft: boolean, input: unknown
 ): Promise<{ logged: number }> {
@@ -791,6 +819,7 @@ export async function logViewErrors(
     const { rowCount } = await pool.query(
       `update ui.view_errors set count = count + 1, last_seen_at = now(), detail = coalesce($5, detail), width = coalesce($6, width), user_id = $7
        where id = (select id from ui.view_errors where view_id = $1 and draft = $2 and kind = $3 and message = $4
+                   and user_id is not distinct from $7
                    and last_seen_at > now() - interval '1 day' order by last_seen_at desc limit 1)`,
       [v.id, isDraft, e.kind, e.message, e.detail, e.width, p.userId]
     );
@@ -812,6 +841,10 @@ export async function logViewErrors(
 
 // Errors for one view, newest first. By default only those seen since the
 // draft was last saved (draft) or since it was published (published).
+// The text of a report is written by the view's code, which can put the
+// viewer's records in it, so only the person it came from and callers who read
+// every record (Super Admins) get it. Others who edit views learn that it
+// happened, to whom, how often and at what width.
 export async function listViewErrors(
   p: Principal, slug: string, opts: { published?: boolean; since?: string; all?: boolean; limit?: number } = {}
 ) {
@@ -827,19 +860,24 @@ export async function listViewErrors(
   }
   const limit = Math.min(Math.max(opts.limit ?? 20, 1), 100);
   const { rows } = await pool.query(
-    `select e.kind, e.message, e.detail, e.width, e.count, e.first_seen_at, e.last_seen_at, u.name as seen_by
+    `select e.kind, e.message, e.detail, e.width, e.count, e.first_seen_at, e.last_seen_at, u.name as seen_by, e.user_id
      from ui.view_errors e left join crm.pc_0000 u on u.pc_0000_id = e.user_id
      where e.view_id = $1 and e.draft = $2 and ($3::timestamptz is null or e.last_seen_at >= $3)
      order by e.last_seen_at desc limit $4`,
     [v.id, draft, since, limit]
   );
+  const errors = rows.map(({ user_id, ...e }) =>
+    isAdmin(p) || (p.userId !== null && user_id === p.userId) ? e : { ...e, message: null, detail: null, text_hidden: true });
+  const hidden = errors.some((e) => 'text_hidden' in e);
   return {
     view: v.slug,
     version: draft ? 'draft' : 'published',
     since,
-    errors: rows,
+    errors,
     note: rows.length
-      ? undefined
+      ? hidden
+        ? `text_hidden: reported while someone else had the view open, so its text may hold records only they can see. Open ${viewUrl(v.slug, draft)} yourself and repeat what they did to get your own report, or ask a Super Admin to read theirs.`
+        : undefined
       : `No errors reported${since ? ' since then' : ''}. Errors are reported only when someone opens the view in a browser: ask the user to open ${viewUrl(v.slug, draft)} (and to try what you changed), then check again.`
   };
 }

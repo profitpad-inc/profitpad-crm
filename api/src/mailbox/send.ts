@@ -10,7 +10,7 @@ import { cleanEmailHtml, htmlToText, MAX_BODY, tightParagraphs, withSignature } 
 import { buildMime } from './mime.js';
 import { conversationOf, gmailThreadId, quoteHtml, replyHeaders, type Quoted, type ReplyMode } from './reply.js';
 import { domainOf, loadProviders, MailAuthError, MailSendError, sendMessage, type MailProvider, type OutgoingMessage } from './providers.js';
-import { resolveSender, userName } from './senders.js';
+import { maySendFrom, resolveSender, senderIsActive, userName } from './senders.js';
 import { isGmailTypo } from '../email-typo.js';
 import { newTrackToken, trackedHtml, trackingAvailable } from './tracking.js';
 
@@ -316,6 +316,12 @@ export async function deliver(emailId: string, opts: { retry: boolean; handingOv
   try {
     const cfg = (await loadProviders()).get(row.provider);
     if (!cfg?.enabled) throw new MailAuthError(`${row.provider === 'google' ? 'Google' : 'Microsoft'} sending is turned off in Settings > Mailboxes`);
+    if (!(await senderIsActive(row.user_id))) {
+      throw new MailAuthError('The sender can no longer use the CRM (deactivated or archived), so this email was not sent.');
+    }
+    if (!(await maySendFrom(row.user_id, row.provider, row.mailbox))) {
+      throw new MailAuthError(`The sender can no longer send from ${row.mailbox}, so this email was not sent. An admin can give access in Settings > Mailboxes.`);
+    }
     const attachments = [];
     for (const id of row.file_ids) {
       // the sender's access to each file was checked when the email was queued

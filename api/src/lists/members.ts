@@ -3,8 +3,8 @@ import { pool, quoteIdent, withTx, type Db } from '../db.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
 import { noneHidden, propertyAccess, recordFilter, requireObjectPermission, type AccessMode, type Principal } from '../auth.js';
 import { getObject, type ObjectDef, type PropertyDef } from '../registry.js';
-import { associationContext, attachAssociations, matchingIdsSql, selectList, serialize, visibleProperties } from '../records.js';
-import { compileSearch, nextCursor, type SearchRequest } from '../search.js';
+import { assertListsReadable, associationContext, attachAssociations, matchingIdsSql, readFilter, selectList, serialize, visibleProperties } from '../records.js';
+import { compileSearch, listIdsIn, nextCursor, type SearchRequest } from '../search.js';
 import { compileDefinition, definitionObjects, parseDefinition, type ListDefinition } from './compile.js';
 import { formatSql, renderSql } from './sql.js';
 
@@ -73,7 +73,10 @@ export async function listedObject(name: unknown): Promise<ObjectDef> {
 // caller-controlled definition, check object and property access while
 // compiling, but use the same record scope as the scheduled worker.
 export async function definitionSql(obj: ObjectDef, def: ListDefinition, params: unknown[], author: Principal | null): Promise<string> {
-  if (author) requireObjectPermission(author, obj, 'read');
+  if (author) {
+    requireObjectPermission(author, obj, 'read');
+    await assertListsReadable(author, listIdsIn(def.groups.flatMap((g) => g.conditions)));
+  }
   const names = definitionObjects(def);
   const assoc = names.length ? await associationContext(obj, names, author) : undefined;
   const ctx = assoc && { ...assoc, access: () => 'true' };
@@ -213,6 +216,7 @@ export async function addMembers(p: Principal, listId: string, input: { ids?: un
   const list = await listFor(p, listId, 'edit');
   requireStatic(list);
   const obj = await listedObject(list.list_object);
+  requireObjectPermission(p, obj, 'read');
   return withTx({ principal: p, source: 'lists' }, async (c) => {
     const params: unknown[] = [];
     let source: string;
@@ -223,7 +227,7 @@ export async function addMembers(p: Principal, listId: string, input: { ids?: un
     } else {
       wanted = cleanIds(input.ids);
       params.push(wanted);
-      const access = recordFilter(p, obj, params);
+      const access = readFilter(p, obj, params);
       source = `select t.${quoteIdent(obj.id_column)} as id from crm.${quoteIdent(obj.object_type_id)} t
                 where t.${quoteIdent(obj.id_column)} = any ($1::text[]) and t.record_status = 'active' and ${access}`;
     }
@@ -274,7 +278,7 @@ export async function memberRecords(p: Principal, listId: string, opts: { proper
   const offset = opts.after ? Number(Buffer.from(opts.after, 'base64url').toString()) : 0;
   if (!Number.isInteger(offset) || offset < 0) throw badRequest('invalid "after" cursor');
   const params: unknown[] = [list.id];
-  const access = recordFilter(p, obj, params);
+  const access = readFilter(p, obj, params);
   // query: the object's search, as in its table (name, email, ...)
   const search = opts.query?.trim()
     ? ` and ${compileSearch(obj, { query: opts.query.trim() }, params, (pr) => propertyAccess(p, pr) === 'hidden').where}` : '';
@@ -303,7 +307,7 @@ export async function memberChanges(p: Principal, listId: string, limit = 50, be
   const obj = await listedObject(list.list_object);
   requireObjectPermission(p, obj, 'read');
   const params: unknown[] = [list.id];
-  const access = recordFilter(p, obj, params);
+  const access = readFilter(p, obj, params);
   let beforeSql = '';
   if (before !== undefined) {
     params.push(before);
@@ -329,7 +333,7 @@ export async function previewDefinition(p: Principal, objectName: unknown, rawDe
   const params: unknown[] = [];
   const sql = await definitionSql(obj, def, params, p);
   const sampleParams = [...params];
-  const access = recordFilter(p, obj, sampleParams, 's');
+  const access = readFilter(p, obj, sampleParams, 's');
   const client = await pool.connect();
   try {
     await client.query('begin read only');

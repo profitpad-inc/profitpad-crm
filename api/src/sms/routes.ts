@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { logRecordRead } from '../access-log.js';
 import { logEvent } from '../audit.js';
 import { requireObjectPermission, requirePermission, requireRecentSignIn, requireScope } from '../auth.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
@@ -7,8 +8,9 @@ import { toMp3 } from '../audio-convert.js';
 import { toMp4 } from '../video-convert.js';
 import { gifInfo, loopGif, shrinkGif, toJpeg } from '../image-convert.js';
 import { getObject } from '../registry.js';
-import { requireVendor } from '../strict-mode.js';
+import { requireVendor, STRICT_MODE } from '../strict-mode.js';
 import { contactsToText, contactThread, convertedType, decideStop, handleInbound, handleStatus, messageMedia, saveHistory, sendText } from './send.js';
+import { mayOpenUnsaved } from './phi.js';
 import { saveMediaSoon } from './save-media.js';
 import { cancelScheduled, changeScheduled, scheduledFor, scheduleText, sendScheduledNow } from './scheduled.js';
 import { accountOf, connectNumber, INBOUND_PATH, loadSmsSettings, saveSmsSettings, settingsOutWithStatus, smsBaseUrl, STATUS_PATH } from './settings.js';
@@ -141,6 +143,9 @@ export async function smsRoutes(app: FastifyInstance) {
     let type = media.content_type;
     if (media.file_id !== undefined) bytes = await sentMedia(req.principal!, media.file_id, MAX_SAVED_BYTES);
     else {
+      // not a CRM file yet: the same rule as the file it is about to become
+      if (!(await mayOpenUnsaved(req.principal!, req.params.id, STRICT_MODE))) throw notFound('This attachment was not found.');
+      await logRecordRead(req.principal!, await getObject('sms_messages'), req.params.id, req);
       const account = accountOf(await loadSmsSettings());
       if (account) {
         await requireVendor('twilio');

@@ -19,7 +19,8 @@ import { readVisitorId } from '../page-views.js';
 import { applySubmission, cleanAnswers, publicDefinition, readDefinition, summarize, type FormDefinition } from '../forms.js';
 import { allowedOrigins, MIN_FILL_MS, rateLimit, theme } from './public.js';
 import {
-  busyTimes, CalendarAuthError, cancelEvent, CONNECTION_COLUMNS, createEvent, deleteEvent, moveEvent, type Connection, type Interval
+  busyBesides, busyTimes, CalendarAuthError, cancelEvent, CONNECTION_COLUMNS, createEvent, deleteEvent, moveEvent, readEvent,
+  type Connection, type Interval, type OwnEvent
 } from '../calendar/providers.js';
 import { computeSlots, isTimeZone, localDate, readAvailability, type SlotRules } from '../calendar/slots.js';
 import { createZoomMeeting, deleteZoomMeeting, loadZoom, moveZoomMeeting, sameZoomAccount, zoomReady, type ZoomBinding, type ZoomMeeting } from '../calendar/zoom.js';
@@ -311,8 +312,9 @@ const busyCache = new Map<string, { at: number; busy: Interval[] }>();
 const BUSY_TTL = 60_000;
 
 // Busy times for one person: every active connected calendar, plus meetings in
-// the CRM they own or co-host that are still scheduled.
-async function hostBusy(db: Db, host: string, from: Date, to: Date, fresh: boolean): Promise<Interval[]> {
+// the CRM they own or co-host that are still scheduled. exclude: the meeting
+// being moved, which does not count; anything else at its time still does.
+async function hostBusy(db: Db, host: string, from: Date, to: Date, fresh: boolean, exclude: Exclude | null = null): Promise<Interval[]> {
   const cacheKey = `${host}|${from.toISOString()}|${to.toISOString()}`;
   const cached = busyCache.get(cacheKey);
   let calendar: Interval[];
@@ -331,11 +333,20 @@ async function hostBusy(db: Db, host: string, from: Date, to: Date, fresh: boole
     busyCache.set(cacheKey, { at: Date.now(), busy: calendar });
     if (busyCache.size > 2000) for (const [k, v] of busyCache) if (Date.now() - v.at >= BUSY_TTL) busyCache.delete(k);
   }
+  const own = exclude?.event;
+  if (own && own.start < to && own.end > from) {
+    try {
+      const others = await Promise.all((await hostConnections(db, host)).map((c) => busyBesides(c, own)));
+      calendar = [...without(calendar, own), ...others.flat()];
+    } catch {
+      // the other events could not be read: the whole time stays busy
+    }
+  }
   const { rows } = await db.query(
     `select started_at, coalesce(ended_at, started_at + make_interval(secs => coalesce(duration_seconds, 1800))) as ended_at
      from crm.pc_0030 where (owner @> array[$1]::text[] or co_hosts @> array[$1]::text[]) and status @> '{scheduled}' and record_status = 'active'
-       and started_at < $3 and coalesce(ended_at, started_at + interval '1 day') > $2`,
-    [host, from, to]
+       and started_at < $3 and coalesce(ended_at, started_at + interval '1 day') > $2 and pc_0030_id <> $4`,
+    [host, from, to, exclude?.callId ?? '']
   );
   return [...calendar, ...rows.map((r) => ({ start: new Date(r.started_at), end: new Date(r.ended_at) }))];
 }
@@ -370,17 +381,16 @@ function withDuration(page: BookingPage, raw: unknown): BookingPage {
   return { ...page, rules: page.rules ? { ...page.rules, durationMinutes: minutes } : null };
 }
 
-// A meeting being rescheduled: its own time does not count as busy, and it
-// does not count toward the daily limit.
+// A meeting being rescheduled: it does not count as busy itself, nor toward
+// the daily limit. event: null when its calendar event could not be read, and
+// then its time on the calendar stays busy.
 interface Exclude {
   callId: string;
-  start: Date;
-  end: Date;
+  event: OwnEvent | null;
 }
 
-// busy minus the excluded meeting's time
-function without(busy: Interval[], ex: Exclude | null): Interval[] {
-  if (!ex) return busy;
+// busy minus one time range
+function without(busy: Interval[], ex: Interval): Interval[] {
   const [a, b] = [ex.start.getTime(), ex.end.getTime()];
   return busy.flatMap((i) => {
     const [s, e] = [i.start.getTime(), i.end.getTime()];
@@ -399,8 +409,8 @@ async function openSlots(db: Db, page: BookingPage, from: Date, to: Date, fresh 
   const pad = (page.rules.bufferBeforeMinutes + page.rules.bufferAfterMinutes + page.rules.durationMinutes) * 60000;
   const [bFrom, bTo] = [new Date(from.getTime() - pad), new Date(to.getTime() + pad)];
   const people = checkedOf(page);
-  const busy = (await Promise.all(people.map((u) => hostBusy(db, u, bFrom, bTo, fresh)))).flat();
-  return computeSlots(page.rules, without(busy, exclude), await bookedPerDay(db, page, from, to, exclude?.callId), new Date(), from, to);
+  const busy = (await Promise.all(people.map((u) => hostBusy(db, u, bFrom, bTo, fresh, exclude)))).flat();
+  return computeSlots(page.rules, busy, await bookedPerDay(db, page, from, to, exclude?.callId), new Date(), from, to);
 }
 
 // Everyone who joins a meeting on this page: the host, then the co-hosts.
@@ -698,6 +708,13 @@ async function meetingConnection(db: Db, e: Meeting['event']): Promise<Connectio
     [e.host, e.provider, e.connectionId, e.email]
   );
   return rows[0] ?? null;
+}
+
+// The meeting to leave out when looking for its new time, with its event as the
+// calendar has it now (the host may have moved it there).
+async function movingMeeting(db: Db, m: Meeting): Promise<Exclude> {
+  const conn = await meetingConnection(db, m.event);
+  return { callId: m.id, event: conn ? await readEvent(conn, m.event.calendarId, m.event.id).catch(() => null) : null };
 }
 
 // Cancel and reschedule work until the meeting starts.
@@ -1041,7 +1058,7 @@ export async function bookingRoutes(app: FastifyInstance) {
       const to = req.query.to ? new Date(req.query.to) : new Date(from.getTime() + 7 * 86400000);
       if (Number.isNaN(from.getTime()) || Number.isNaN(to.getTime()) || to <= from) throw badRequest('from and to must be ISO times, from before to');
       if (to.getTime() - from.getTime() > MAX_RANGE_DAYS * 86400000) throw badRequest(`at most ${MAX_RANGE_DAYS} days at a time`);
-      const slots = await openSlots(pool, page, from, to, false, { callId: m.id, start: m.start, end: m.end });
+      const slots = await openSlots(pool, page, from, to, false, await movingMeeting(pool, m));
       reply.header('cache-control', 'no-store');
       return { slots: slots.map((x) => x.toISOString()), duration_minutes: page.rules!.durationMinutes };
     }
@@ -1107,7 +1124,7 @@ export async function bookingRoutes(app: FastifyInstance) {
         const m = await loadMeeting(client, req.params.mkey, true);
         assertChangeable(m);
         const open = await openSlots(client, page, new Date(start.getTime() - 86400000), new Date(start.getTime() + 86400000), true,
-          { callId: m.id, start: m.start, end: m.end });
+          await movingMeeting(client, m));
         if (!open.some((x) => x.getTime() === start.getTime())) throw new ApiError(409, 'that time was just taken, pick another', 'slot_taken');
         const conn = await meetingConnection(client, m.event);
         if (!conn) throw new ApiError(503, 'the calendar could not be reached, try again later', 'unavailable');

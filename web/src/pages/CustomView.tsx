@@ -11,6 +11,7 @@ import { useAddToMenu } from '../lib/use-add-to-menu';
 import { fileInfo, fileLink, formatBytes, openFile, uploadFile } from '../lib/files';
 import type { BridgeMethod, FromFrame, Params, PreviewBox, PreviewContent, RecordTab, RecordTabsContent, RuntimeError, ToFrame, ViewFile, ViewInit } from '../view-runtime/protocol';
 import { checkExternalUrl } from '../view-runtime/external-url';
+import { previewDocument } from '../view-runtime/preview-policy';
 import { fieldsFromSchema } from '../lib/filters';
 import { confirmDialog } from '../components/confirm';
 import { loadSnippets, renderSnippet } from '../lib/snippets';
@@ -41,6 +42,8 @@ interface ViewPayload {
   writes_allowed?: boolean;
   // the view's "Allow snippets" setting
   allow_snippets?: boolean;
+  // where the HTML it previews may load images, styles and fonts from
+  preview_sources?: string[];
 }
 
 // The frame comes from the API, which adds a Content-Security-Policy built from
@@ -48,10 +51,13 @@ interface ViewPayload {
 const FRAME_URL = `${API_BASE}/v1/view-frame`;
 // the CRM's address for links views build (crmUrl in the kit)
 const CRM_URL = `${window.location.origin}${import.meta.env.BASE_URL}`.replace(/\/$/, '');
+// whose /files/ links (public files) show in previewed HTML
+const OWN_ORIGINS = [window.location.origin, API_BASE ? new URL(API_BASE, window.location.href).origin : ''];
 
 // <HtmlPreview> in a view: the frame keeps a box and reports where it is; this
 // page draws a sandboxed iframe over it, clipped to the part the view shows.
-// html is drawn without scripts (srcdoc inherits this page's CSP too); a
+// html is drawn without scripts and loads only from where the view itself may
+// (view-runtime/preview-policy.ts; srcdoc inherits this page's CSP too); a
 // landing page is framed through its own shell, as on its record page.
 // <RecordTabs> works the same way, with the record page's own tabs in the box.
 const MAX_PREVIEWS = 10;
@@ -86,7 +92,7 @@ function boxNow(box: PreviewBox | undefined, last: PreviewBox | null): PreviewBo
 // narrower than this, record tabs are laid out as on a phone
 const NARROW = 480;
 
-function PreviewLayer({ previews, onPush, onCounts }: { previews: Record<string, Preview>; onPush: () => void; onCounts: (id: string, counts: Record<RecordTab, number>) => void }) {
+function PreviewLayer({ previews, sources, onPush, onCounts }: { previews: Record<string, Preview>; sources: string[] | undefined; onPush: () => void; onCounts: (id: string, counts: Record<RecordTab, number>) => void }) {
   return (
     <>
       {Object.entries(previews).map(([id, p]) => {
@@ -109,7 +115,7 @@ function PreviewLayer({ previews, onPush, onCounts }: { previews: Record<string,
           );
         }
         return 'html' in p.content
-          ? <iframe key={id} className="custom-view-preview" style={style} title="Preview" sandbox="" srcDoc={p.content.html} />
+          ? <iframe key={id} className="custom-view-preview" style={style} title="Preview" sandbox="" srcDoc={previewDocument(p.content.html, sources, OWN_ORIGINS)} />
           : <iframe key={id} className="custom-view-preview" style={style} title="Page preview"
               src={`${import.meta.env.BASE_URL}p/page/${p.content.page.slug}${p.content.page.draft ? '?draft=1' : ''}`} />;
       })}
@@ -150,6 +156,8 @@ function parseHash(hash: string): { slug: string; params: Params } {
 }
 
 type Ask = { title: string; lines: string[] };
+// the view a question is about: the one whose frame asked, whatever is open when it is answered
+type AskedBy = { slug: string; draft: boolean; name: string; frame: Window };
 
 // What a view asks to change, in words for the confirmation (values cut short)
 function describeChange(label: (o: string) => string, method: 'createRecord' | 'updateRecord' | 'associateRecords' | 'uploadFile' | 'editLineItems' | 'addOption' | 'updateOption' | 'runAutomation', args: unknown[]): Ask {
@@ -252,7 +260,9 @@ export function CustomView() {
   // allows them for everyone, from then on (0062). Calls made while the
   // question is open wait for the same answer. Integrations are never asked:
   // an admin turning one on is the approval.
-  const [asking, setAsking] = useState<(Ask & { resolve: (ok: boolean) => void }) | null>(null);
+  const [asking, setAsking] = useState<(Ask & { by: AskedBy; resolve: (ok: boolean) => void }) | null>(null);
+  const askingRef = useRef(asking);
+  askingRef.current = asking;
   // a file the view asked to open when the browser blocked the new tab: the
   // viewer opens it with a click of their own
   const [blockedOpen, setBlockedOpen] = useState<string | null>(null);
@@ -340,6 +350,10 @@ export function CustomView() {
 
   useEffect(() => {
     frameLoads.current = 0;
+    // a question the last frame left open is answered no: it is not this view's
+    askingRef.current?.resolve(false);
+    setAsking(null);
+    pendingAsk.current = null;
     setPreviews({});
     setFill(false);
     setStarting(true);
@@ -391,29 +405,38 @@ export function CustomView() {
 
   // what went wrong in the frame goes to the API, where the view's builder
   // (an admin's AI) reads it with get_view_runtime_errors
-  const reportErrors = useCallback((errors: RuntimeError[]) => {
-    const { slug: s, draft: d } = latest.current;
+  const reportErrors = useCallback((errors: RuntimeError[], { slug: s, draft: d }: { slug: string; draft: boolean }) => {
     if (!s || !errors.length) return;
     api('POST', `/v1/views/${encodeURIComponent(s)}/errors${d ? '?draft=1' : ''}`, { errors: errors.slice(0, 20) }).catch(() => undefined);
   }, []);
 
-  const confirmWrite = useCallback((change: Ask) => {
-    if (allowWrites.current) return Promise.resolve(true);
-    if (pendingAsk.current) return pendingAsk.current;
-    const asked = new Promise<boolean>((resolve) => setAsking({ ...change, resolve }));
-    pendingAsk.current = asked;
-    asked.then(() => (pendingAsk.current = null));
-    return asked;
+  // frame: the one that asked. Once another has taken its place the answer is
+  // no, also to a change that was already waiting.
+  const confirmWrite = useCallback(async (change: Ask, frame: Window): Promise<boolean> => {
+    const current = () => frameRef.current?.contentWindow === frame;
+    if (!current()) return false;
+    if (allowWrites.current) return true;
+    let asked = pendingAsk.current;
+    if (!asked) {
+      const { slug: s, draft: d, view: v } = latest.current;
+      asked = new Promise<boolean>((resolve) => setAsking({ ...change, by: { slug: s, draft: d, name: v?.name ?? s, frame }, resolve }));
+      pendingAsk.current = asked;
+      const mine = asked;
+      asked.then(() => { if (pendingAsk.current === mine) pendingAsk.current = null; });
+    }
+    return (await asked) && current();
   }, []);
 
-  function answer(ok: boolean) {
+  function answer(said: boolean) {
+    if (!asking) return;
+    const { slug: s, draft: d, frame } = asking.by;
+    const ok = said && frameRef.current?.contentWindow === frame;
     if (ok) {
       allowWrites.current = true;
-      const { slug: s, draft: d } = latest.current;
       // remembered for everyone; if it fails, only this visit is allowed
       if (s) api('POST', `/v1/views/${encodeURIComponent(s)}/allow-writes${d ? '?draft=1' : ''}`).catch(() => undefined);
     }
-    asking?.resolve(ok);
+    asking.resolve(ok);
     setAsking(null);
   }
 
@@ -476,11 +499,14 @@ export function CustomView() {
     if (view) send({ type: 'pcrm:params', params });
   }, [paramKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // callId: the frame's id for this call, for upload progress messages
-  const runCall = useCallback(async (method: BridgeMethod, args: unknown[], callId: number): Promise<unknown> => {
+  // callId: the frame's id for this call, for upload progress messages.
+  // frame: the one that asked; changes and answers are for it alone.
+  const runCall = useCallback(async (method: BridgeMethod, args: unknown[], callId: number, frame: Window): Promise<unknown> => {
     const { slug: s, params: current, draft: d } = latest.current;
     const str = (v: unknown, what: string) => {
       if (typeof v !== 'string' || v === '') throw new Error(`${what} must be a string`);
+      // the browser reads these as steps up the address, encoded or not
+      if (v === '.' || v === '..') throw new Error(`${what} is not valid`);
       return encodeURIComponent(v);
     };
     const fileId = (v: unknown) => {
@@ -598,7 +624,7 @@ export function CustomView() {
         if (!obj) throw new Error(`no object called ${object}`);
         if (!/^[0-9a-f]{10}$/.test(id)) throw new Error('editLineItems takes a record id (10 characters, 0-9 and a-f)');
         if (lineEditorRef.current) throw new Error('The line items editor is already open');
-        if (!(await confirmWrite(describeChange((o) => objectByName.get(o)?.label_plural ?? o, method, args)))) throw new Error('The viewer did not allow this change');
+        if (!(await confirmWrite(describeChange((o) => objectByName.get(o)?.label_plural ?? o, method, args), frame))) throw new Error('The viewer did not allow this change');
         return new Promise<{ saved: boolean }>((resolve) => setLineEditor({ object, id, resolve }));
       }
       case 'bulkEdit':
@@ -611,6 +637,7 @@ export function CustomView() {
         if (!ids.every((x) => typeof x === 'string' && /^[0-9a-f]{10}$/.test(x))) throw new Error(`${method} takes record ids (10 characters, 0-9 and a-f)`);
         if (bulkRef.current) throw new Error('An Edit all or Delete all dialog is already open');
         const schema = await getSchema(object);
+        if (frameRef.current?.contentWindow !== frame) throw new Error('The view was closed');
         const kind = method === 'bulkEdit' ? 'edit' : 'delete';
         const n = await new Promise<number>((resolve) => setBulk({ kind, object, schema, ids: [...new Set(ids as string[])], resolve }));
         return kind === 'edit' ? { updated: n } : { deleted: n };
@@ -627,7 +654,7 @@ export function CustomView() {
           if (args[1] !== null && args[1] !== undefined && typeof args[1] !== 'string') throw new Error('the file name must be a string');
         }
         const label = (o: string) => objectByName.get(o)?.label_plural ?? o;
-        if (!(await confirmWrite(describeChange(label, method, args)))) throw new Error('The viewer did not allow this change');
+        if (!(await confirmWrite(describeChange(label, method, args), frame))) throw new Error('The viewer did not allow this change');
         break;
       }
       case 'openUrl': {
@@ -649,7 +676,7 @@ export function CustomView() {
         return { opened };
       }
       case 'objectFields': {
-        if (typeof args[0] !== 'string' || !args[0]) throw new Error('useObjectFields takes an object api_name');
+        if (typeof args[0] !== 'string' || !/^[a-z][a-z0-9_]{0,62}$/i.test(args[0])) throw new Error('useObjectFields takes an object api_name');
         return fieldsFromSchema((await getSchema(args[0])).properties);
       }
       case 'composeEmail': {
@@ -716,7 +743,7 @@ export function CustomView() {
           if (!(err instanceof ApiError && err.code === 'confirm_needed')) throw err;
         }
         const label = (o: string) => objectByName.get(o)?.label_plural ?? o;
-        if (!(await confirmWrite(describeChange(label, method, args)))) throw new Error('The viewer did not allow this change');
+        if (!(await confirmWrite(describeChange(label, method, args), frame))) throw new Error('The viewer did not allow this change');
         return api('POST', path, { ...body, confirmed: true });
       }
     }
@@ -734,7 +761,7 @@ export function CustomView() {
           ? { object: String(t.object ?? ''), record_id: String(t.id ?? ''), property: String(t.property ?? '') }
           : null;
         if (target && (!target.object || !target.record_id || !target.property)) throw new Error('uploadFile: object, id and property go together');
-        const id = await uploadFile(file, target, (fraction) => send({ type: 'pcrm:progress', id: callId, fraction }));
+        const id = await uploadFile(file, target, (fraction) => frame.postMessage({ type: 'pcrm:progress', id: callId, fraction } satisfies ToFrame, '*'));
         const [info] = await fileInfo([id]);
         return info ? asViewFile(info) : { id, name, mime_type: file.type || null, size_bytes: file.size };
       }
@@ -794,6 +821,7 @@ export function CustomView() {
     const onMessage = (e: MessageEvent<FromFrame>) => {
       if (!frameRef.current || e.source !== frameRef.current.contentWindow || !e.data || typeof e.data !== 'object') return;
       const msg = e.data;
+      const frame = e.source as Window;
       if (msg.type === 'pcrm:ready') {
         readyFrame.current = frameRef.current.contentWindow;
         startFrame();
@@ -807,7 +835,9 @@ export function CustomView() {
           maxTimer.current = window.setTimeout(reveal, MAX_HIDDEN_MS);
         }
       } else if (msg.type === 'pcrm:report') {
-        if (Array.isArray(msg.errors)) reportErrors(msg.errors);
+        // the width is measured here: people who may not read a report's text still see it
+        const width = frameRef.current.clientWidth;
+        if (Array.isArray(msg.errors)) reportErrors(msg.errors.map((x) => ({ ...x, width })), latest.current);
       } else if (msg.type === 'pcrm:preview') {
         const id = String(msg.id ?? '').slice(0, 40);
         const content = previewContent(msg.content);
@@ -836,24 +866,29 @@ export function CustomView() {
         setError(`This view could not start: ${msg.message}`);
       } else if (msg.type === 'pcrm:call') {
         // queries asked for before the view shows hold it back until they answer
+        // the view that asked: an answer that comes after another view took its
+        // place goes to nobody
+        const { slug: askedSlug, draft: askedDraft } = latest.current;
+        const current = () => frameRef.current?.contentWindow === frame;
+        const reply = (m: ToFrame) => { if (current()) frame.postMessage(m, '*'); };
         const first = HOLDING_CALLS.has(msg.method) && !settledRef.current;
         if (first) {
           pendingQueries.current += 1;
           window.clearTimeout(settleTimer.current);
         }
-        runCall(msg.method, Array.isArray(msg.args) ? msg.args : [], msg.id)
+        runCall(msg.method, Array.isArray(msg.args) ? msg.args : [], msg.id, frame)
           .finally(() => {
-            if (!first) return;
+            if (!first || !current()) return;
             pendingQueries.current = Math.max(0, pendingQueries.current - 1);
             if (pendingQueries.current === 0 && !settledRef.current) settleSoon();
           })
           .then((value) => {
-            send({ type: 'pcrm:reply', id: msg.id, ok: true, value });
+            reply({ type: 'pcrm:reply', id: msg.id, ok: true, value });
             if (msg.method === 'createRecord' || msg.method === 'updateRecord' || msg.method === 'associateRecords') toast();
           })
           .catch((err: Error) => {
-            send({ type: 'pcrm:reply', id: msg.id, ok: false, error: { message: err.message, status: err instanceof ApiError ? err.status : undefined } });
-            if (msg.method === 'query') reportErrors([{ kind: 'query', message: err.message, detail: `query ${String(msg.args?.[0] ?? '')} with params ${JSON.stringify(msg.args?.[1] ?? {}).slice(0, 1000)}` }]);
+            reply({ type: 'pcrm:reply', id: msg.id, ok: false, error: { message: err.message, status: err instanceof ApiError ? err.status : undefined } });
+            if (msg.method === 'query') reportErrors([{ kind: 'query', message: err.message, detail: `query ${String(msg.args?.[0] ?? '')} with params ${JSON.stringify(msg.args?.[1] ?? {}).slice(0, 1000)}` }], { slug: askedSlug, draft: askedDraft });
           });
       }
     };
@@ -923,7 +958,7 @@ export function CustomView() {
               if (frameLoads.current > 1) setError('This view tried to open another page, so it was stopped.');
             }}
           />
-          {!starting && settled && <PreviewLayer previews={previews} onPush={tabsPushed} onCounts={tabsCounted} />}
+          {!starting && settled && <PreviewLayer previews={previews} sources={view?.preview_sources} onPush={tabsPushed} onCounts={tabsCounted} />}
           </div>
         )}
       </div>
@@ -1017,7 +1052,7 @@ export function CustomView() {
             </>
           }
         >
-          <p className="muted small" style={{ marginTop: 0 }}>The view "{view?.name ?? slug}" wants to make this change as you:</p>
+          <p className="muted small" style={{ marginTop: 0 }}>The view "{asking.by.name}" wants to make this change as you:</p>
           <p style={{ fontWeight: 500 }}>{asking.title}</p>
           {asking.lines.length > 0 && <ul className="small" style={{ margin: 0, paddingLeft: 18 }}>{asking.lines.map((l, i) => <li key={i}>{l}</li>)}</ul>}
           <p className="muted small" style={{ marginBottom: 0 }}>Allowing it lets this view make changes for everyone who uses it, from now on, without asking again. Each person's changes still follow their own permissions.</p>

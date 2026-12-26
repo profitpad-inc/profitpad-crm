@@ -1016,7 +1016,7 @@ function registerViewTools(server: McpServer, p: Principal) {
 
   server.registerTool('get_view_runtime_errors', {
     title: 'Get custom view runtime errors',
-    description: 'What went wrong when the view ran in someone\'s browser: crashes ("This view crashed"), uncaught errors, console errors and failed queries, newest first, with how often and at what frame width. By default the draft\'s errors since it was last saved. Errors are only reported when someone opens the view, so ask the user to open the draft_url first.',
+    description: 'What went wrong when the view ran in someone\'s browser: crashes ("This view crashed"), uncaught errors, console errors and failed queries, newest first, with how often and at what frame width. The text of errors other people had is shown to Super Admins only (text_hidden). By default the draft\'s errors since it was last saved. Errors are only reported when someone opens the view, so ask the user to open the draft_url first.',
     inputSchema: z.object({
       view: viewArg,
       published: z.boolean().optional().describe('The published version\'s errors (since it was published) instead of the draft\'s'),
@@ -1782,7 +1782,7 @@ function registerAdminTools(server: McpServer, p: Principal, req?: FastifyReques
 
   server.registerTool('create_webhook_endpoint', {
     title: 'Create webhook endpoint',
-    description: 'Adds an endpoint: an outside URL (https on a public address, e.g. an n8n webhook) that receives record events as signed JSON POSTs, batched: events within 50 ms of each other go in one POST {batch_id, events: [...]}, up to batch_max (default 10, 1 to 1000). Confirm the URL with the admin first. Returns signing_secret once (for checking X-PCRM-Signature); give it to the admin, who can also reveal it later in Settings > Webhooks. Then add subscriptions with create_webhook_subscription. The endpoint and its subscriptions start off: give the admin their approve_url links to review and turn them on in the CRM (test_webhook_endpoint still works meanwhile).',
+    description: 'Adds an endpoint: an outside URL (https on a public address, e.g. an n8n webhook) that receives record events as signed JSON POSTs, batched: events within 50 ms of each other go in one POST {batch_id, events: [...]}, up to batch_max (default 10, 1 to 1000). Confirm the URL with the admin first. Returns signing_secret once (for checking X-PCRM-Signature); give it to the admin, who can also reveal it later in Settings > Webhooks. Then add subscriptions with create_webhook_subscription. The endpoint and its subscriptions start off: give the admin their approve_url links to review and turn them on in the CRM (test_webhook_endpoint still works meanwhile, without the secret_header value).',
     inputSchema: z.object({
       name: z.string(),
       url: z.string(),

@@ -427,7 +427,7 @@ export function EmailCampaignEditor({ record, onChanged }: { record: CrmRecord; 
               <span className="push-right"><button className="btn small" disabled={!!busy} onClick={() => setSendingMore(true)}><UserPlus size={14} /> Send to more</button></span>
             )}
           </div>
-          {check && !check.can_send && <p className="muted">Only an admin signed in to the CRM can send or schedule a campaign.</p>}
+          {check && !check.can_send && <p className="muted">Your role can't edit this campaign, so you can't send or schedule it.</p>}
           {status === 'sent' && check?.can_send && <p className="muted">Sent. Send to more sends it to contacts you pick, straight away.</p>}
           {editable && (
             <div className="campaign-send">

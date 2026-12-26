@@ -149,7 +149,16 @@ export function guessProperty(header: string, props: Property[], used: Set<strin
   return hit?.api_name ?? '';
 }
 
+// Text a spreadsheet would run as a formula gets an apostrophe in front, which
+// an import takes off again (csv-text.ts; api/src/csv-text.ts writes the same).
+// Numbers and phone numbers (-5, +1 555 010 2000) stay as they are.
+const FORMULA = /^'*[=+\-@\t\r\n\uFF1D\uFF0B\uFF0D\uFF20]/;
+const PLAIN_NUMBER = /^[+-][\d\s().,-]*$/;
+
 export function toCsv(rows: string[][]): string {
-  const q = (s: string) => (/[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s);
+  const q = (s: string) => {
+    const t = FORMULA.test(s) && !PLAIN_NUMBER.test(s) ? `'${s}` : s;
+    return /[",\r\n]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t;
+  };
   return rows.map((r) => r.map(q).join(',')).join('\r\n') + '\r\n';
 }

@@ -1,14 +1,14 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { pool, withTx, type Db } from './db.js';
 import { ApiError, badRequest, notFound } from './errors.js';
-import { browserOrigins, publicApiUrl, requireScope, type Principal } from './auth.js';
-import { getRegistry } from './registry.js';
+import { browserOrigins, propertyAccess, publicApiUrl, requireScope, type Principal } from './auth.js';
+import { getObject, getProperty, getRegistry } from './registry.js';
 import { createRecord, onWrite, SLUG_RE, updateRecord } from './records.js';
 import { makeFilePublic, publicFilePath, saveFileBytes } from './files.js';
 import { fetchPublic, publicHttpsUrl } from './safe-fetch.js';
 import { deriveKey } from './secret-box.js';
 import { applyEdits, sourceExcerpt, type SourceEdit } from './views.js';
-import { getBrowser, slot } from './render.js';
+import { withContext } from './render.js';
 import { cspSources, hostAllowed, ownOrigins, STRICT_MODE } from './strict-mode.js';
 
 // Landing pages (migration 0118): public pages written as plain HTML, opened
@@ -123,10 +123,13 @@ export async function duplicatePage(p: Principal, idOrSlug: string, input: { nam
 // The record page's Clone (clone-content.ts) copies
 // properties only; the page's HTML is not one, so it is copied here, inside
 // the clone's transaction: the source's draft (or its published HTML) becomes
-// the copy's draft, never published.
+// the copy's draft, never published. Published HTML the caller's roles hide is
+// left out: they may see the copy's draft.
 export async function copyPageHtml(c: Db, fromId: string, toId: string, p: Principal): Promise<void> {
   const { rows } = await c.query('select draft_html, html from crm.pc_0059 where pc_0059_id = $1', [fromId]);
-  const html: string | null = rows[0]?.draft_html ?? rows[0]?.html ?? null;
+  const published = getProperty(await getObject('landing_pages'), 'html');
+  const visible = !!published && propertyAccess(p, published) !== 'hidden';
+  const html: string | null = rows[0]?.draft_html ?? (visible ? rows[0]?.html : null) ?? null;
   if (!html) return;
   await c.query('update crm.pc_0059 set draft_html = $2 where pc_0059_id = $1', [toId, html]);
   await saveVersion(c, toId, 'draft', html, p);
@@ -314,11 +317,15 @@ export async function draftTokenOk(page: LandingPageRow, token: string): Promise
   const want = Buffer.from(signDraft(page.id, exp, linkId));
   const got = Buffer.from(sig);
   if (want.length !== got.length || !timingSafeEqual(want, got)) return false;
-  if (linkId === undefined) return true;
+  return linkId === undefined || previewLinkActive(page.id, linkId);
+}
+
+// Whether a shared preview link is still on: not revoked, not expired.
+async function previewLinkActive(pageId: string, linkId: string): Promise<boolean> {
   const { rows } = await pool.query(
     `select 1 from ui.landing_page_preview_links
      where id = $1 and page_id = $2 and revoked_at is null and expires_at > now()`,
-    [linkId, page.id]
+    [linkId, pageId]
   );
   return rows.length > 0;
 }
@@ -331,21 +338,28 @@ export async function draftTokenOk(page: LandingPageRow, token: string): Promise
 // (draftPageOut) and adds it to the form request; the public form route then
 // serves a draft form only when the value is good for the page AND the page's
 // draft HTML embeds that form (draftEmbedsForm). An hour, like the draft link;
-// signed apart from it, so one cannot stand in for the other.
-const signFormPreview = (id: string, exp: number) => createHmac('sha256', draftKey()).update(`forms:${id}:${exp}`).digest('base64url');
+// signed apart from it, so one cannot stand in for the other. One given out
+// by a shared preview link names that link and stops working with it. (The
+// older "forms:" signature did not, so it is no longer accepted.)
+const signFormPreview = (id: string, exp: number, linkId?: string) => createHmac('sha256', draftKey())
+  .update(linkId === undefined ? `draft-forms:${id}:${exp}` : `shared-forms:${id}:${exp}:${linkId}`).digest('base64url');
 
-export function formPreviewToken(page: LandingPageRow): string {
-  const exp = Math.floor(Date.now() / 1000) + 3600;
-  return `${exp}.${signFormPreview(page.id, exp)}`;
+export function formPreviewToken(page: LandingPageRow, link?: PreviewLink): string {
+  const hour = Math.floor(Date.now() / 1000) + 3600;
+  const exp = link ? Math.min(hour, Math.floor(link.expires_at.getTime() / 1000)) : hour;
+  return `${exp}.${signFormPreview(page.id, exp, link?.id)}${link ? `.${link.id}` : ''}`;
 }
 
-export function formPreviewTokenOk(page: LandingPageRow, token: string): boolean {
-  const [expText, sig] = token.split('.');
+export async function formPreviewTokenOk(page: LandingPageRow, token: string): Promise<boolean> {
+  const m = /^(\d{1,12})\.([A-Za-z0-9_-]{20,64})(?:\.(\d{1,19}))?$/.exec(token);
+  if (!m) return false;
+  const [, expText, sig, linkId] = m;
   const exp = Number(expText);
-  if (!Number.isInteger(exp) || exp * 1000 <= Date.now() || !sig) return false;
-  const want = Buffer.from(signFormPreview(page.id, exp));
+  if (exp * 1000 <= Date.now()) return false;
+  const want = Buffer.from(signFormPreview(page.id, exp, linkId));
   const got = Buffer.from(sig);
-  return want.length === got.length && timingSafeEqual(want, got);
+  if (want.length !== got.length || !timingSafeEqual(want, got)) return false;
+  return linkId === undefined || previewLinkActive(page.id, linkId);
 }
 
 // Whether the HTML embeds a form under one of these keys (its page address,
@@ -363,10 +377,10 @@ export function draftEmbedsForm(html: string | null, keys: (string | null | unde
 
 // The page a form preview value is good for (by slug), or null.
 export async function pageForFormPreview(slug: string, token: string): Promise<LandingPageRow | null> {
-  if (!/^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$/i.test(slug) || !/^\d{1,12}\.[A-Za-z0-9_-]{20,64}$/.test(token)) return null;
+  if (!/^[a-z0-9][a-z0-9-]{1,58}[a-z0-9]$/i.test(slug)) return null;
   try {
     const page = await loadPage(pool, slug);
-    return formPreviewTokenOk(page, token) ? page : null;
+    return (await formPreviewTokenOk(page, token)) ? page : null;
   } catch {
     return null;
   }
@@ -671,7 +685,7 @@ export function publicPageOut(page: LandingPageRow) {
 
 export function draftPageOut(page: LandingPageRow, link?: PreviewLink) {
   // form_preview: lets draft forms embedded in this draft be seen (formPreviewToken)
-  return { slug: page.slug, title: pageTitle(page, page.draft_html), html_url: draftHtmlUrl(page, link), draft: true, form_preview: formPreviewToken(page) };
+  return { slug: page.slug, title: pageTitle(page, page.draft_html), html_url: draftHtmlUrl(page, link), draft: true, form_preview: formPreviewToken(page, link) };
 }
 
 const originOf = (url: string) => {
@@ -897,6 +911,11 @@ async function renderHostAllowed(raw: string): Promise<boolean> {
   return hostAllowed(raw);
 }
 
+// The same for each address a redirect leads to, before it is asked.
+export async function checkRenderRedirect(to: URL): Promise<void> {
+  if (!(await renderHostAllowed(to.href))) throw badRequest(`redirected to ${to.hostname}, which is not an allowed domain`);
+}
+
 export interface PageRenderOptions {
   width?: number;
   height?: number;
@@ -914,6 +933,10 @@ export interface PageRenderOptions {
 const FORWARD_HEADERS = ['accept', 'accept-language', 'content-type', 'user-agent', 'origin', 'referer', 'range'];
 const MAX_REQUESTS = 400;
 const MAX_TOTAL_BYTES = 80 * 1024 * 1024;
+
+// a whole render, however long the page's own scripts take
+const RENDER_LIMIT_MS = 90_000;
+const FONTS_WAIT_MS = 10_000;
 
 // Scrolls down a screen at a time and back up, so content that appears as it
 // scrolls into view (IntersectionObserver, scroll-reveal libraries) is shown
@@ -958,101 +981,99 @@ export async function renderPage(page: LandingPageRow, o: PageRenderOptions = {}
   const width = o.width ?? 1280;
   const height = o.height ?? 800;
   const settle = o.settle_animations ?? !!o.full_page;
-  return slot(async () => {
-    const b = await getBrowser();
-    const context = await b.newContext({ viewport: { width, height }, serviceWorkers: 'block' });
+  return withContext({ viewport: { width, height }, serviceWorkers: 'block' }, RENDER_LIMIT_MS, async (context) => {
     const consoleErrors: string[] = [];
     const blocked = new Set<string>();
     const failed = new Set<string>();
     let requests = 0;
     let totalBytes = 0;
-    try {
-      await context.route('**/*', async (route) => {
-        const req = route.request();
-        // a draft render shows the draft forms embedded in the draft (withFormPreview)
-        const url = o.published ? req.url() : withFormPreview(req.url(), req.method(), page);
-        if (url.startsWith('data:') || url.startsWith('blob:') || url === 'about:blank') return route.continue();
-        // in Strict mode only what a visitor's browser may load (pageCsp)
-        if (!renderRequestAllowed(url) || !(await renderHostAllowed(url)) || requests >= MAX_REQUESTS || totalBytes >= MAX_TOTAL_BYTES) {
-          blocked.add(url.slice(0, 200));
-          return route.abort('blockedbyclient');
-        }
-        requests++;
-        const sent = req.headers();
-        const headers: Record<string, string> = {};
-        for (const k of FORWARD_HEADERS) if (sent[k]) headers[k] = sent[k];
-        try {
-          const res = await fetchPublic(url, {
-            method: req.method(),
-            headers,
-            body: req.postDataBuffer(),
-            maxBytes: 20 * 1024 * 1024,
-            timeoutMs: 15_000
-          });
-          totalBytes += res.body.length;
-          await route.fulfill({ status: res.status, headers: res.headers, body: res.body });
-        } catch (e) {
-          if (failed.size < 20) failed.add(`${url.slice(0, 200)} (${(e as Error).message.slice(0, 120)})`);
-          await route.abort('failed').catch(() => undefined);
-        }
-      });
-      const tab = await context.newPage();
-      tab.on('console', (m) => {
-        if (m.type() === 'error' && consoleErrors.length < 20) consoleErrors.push(m.text().slice(0, 500));
-      });
-      tab.on('pageerror', (e) => {
-        if (consoleErrors.length < 20) consoleErrors.push(String(e.message ?? e).slice(0, 500));
-      });
-      tab.on('requestfailed', (r) => {
-        const url = r.url();
-        const short = url.slice(0, 200);
-        if (blocked.has(short) || [...failed].some((f) => f.startsWith(short))) return;
-        if (failed.size < 20) failed.add(`${short} (${r.failure()?.errorText ?? 'failed'})`);
-      });
-      await tab.setContent(preparePageHtml(html), { waitUntil: 'load', timeout: 25_000 }).catch(() => undefined);
-      // web fonts in use finish loading before the screenshot
-      await tab.evaluate('document.fonts ? document.fonts.ready.then(() => true) : true').catch(() => undefined);
-      await tab.waitForTimeout(Math.min(Math.max(o.wait_ms ?? 800, 0), 5000));
-      if (settle) {
-        await tab.evaluate(SETTLE_SCRIPT).catch(() => undefined);
-        await tab.waitForTimeout(700);
+    await context.route('**/*', async (route) => {
+      const req = route.request();
+      // a draft render shows the draft forms embedded in the draft (withFormPreview)
+      const url = o.published ? req.url() : withFormPreview(req.url(), req.method(), page);
+      if (url.startsWith('data:') || url.startsWith('blob:') || url === 'about:blank') return route.continue();
+      // in Strict mode only what a visitor's browser may load (pageCsp)
+      if (!renderRequestAllowed(url) || !(await renderHostAllowed(url)) || requests >= MAX_REQUESTS || totalBytes >= MAX_TOTAL_BYTES) {
+        blocked.add(url.slice(0, 200));
+        return route.abort('blockedbyclient');
       }
-      if (o.scroll_y) {
-        await tab.evaluate((y) => window.scrollTo(0, y), o.scroll_y);
-        // let scroll-triggered animations run
-        await tab.waitForTimeout(700);
+      requests++;
+      const sent = req.headers();
+      const headers: Record<string, string> = {};
+      for (const k of FORWARD_HEADERS) if (sent[k]) headers[k] = sent[k];
+      try {
+        const res = await fetchPublic(url, {
+          method: req.method(),
+          headers,
+          body: req.postDataBuffer(),
+          maxBytes: 20 * 1024 * 1024,
+          timeoutMs: 15_000,
+          checkRedirect: checkRenderRedirect
+        });
+        totalBytes += res.body.length;
+        await route.fulfill({ status: res.status, headers: res.headers, body: res.body });
+      } catch (e) {
+        if (failed.size < 20) failed.add(`${url.slice(0, 200)} (${(e as Error).message.slice(0, 120)})`);
+        await route.abort('failed').catch(() => undefined);
       }
-      const pageHeight = (await tab.evaluate('document.documentElement.scrollHeight')) as number;
-      const scrollWidth = (await tab.evaluate('document.documentElement.scrollWidth')) as number;
-      const hidden = ((await tab.evaluate(HIDDEN_SCRIPT).catch(() => [])) as { element: string; top: number; height: number; why: string }[]);
-      const fonts = (await tab.evaluate(`document.fonts ? [...document.fonts].filter((f) => f.status === 'loaded').map((f) => f.family.replace(/["']/g, '')) : []`).catch(() => [])) as string[];
-      const shot = await tab.screenshot({
-        type: 'png',
-        fullPage: !!o.full_page,
-        clip: o.full_page ? { x: 0, y: 0, width, height: Math.min(pageHeight, 8000) } : undefined
-      });
-      return {
-        image: shot.toString('base64'),
-        report: {
-          version: o.published ? 'published' : 'draft',
-          width,
-          height,
-          page_height: pageHeight,
-          sideways_scroll: scrollWidth > width ? `the page is ${scrollWidth}px wide on a ${width}px screen` : null,
-          web_fonts_loaded: [...new Set(fonts)],
-          console_errors: consoleErrors,
-          failed_requests: [...failed],
-          not_loaded_here: [...blocked].slice(0, 20),
-          hidden_areas: hidden.length ? hidden : undefined,
-          note: [
-            blocked.size ? `not_loaded_here lists addresses this checker does not load (not https on a public host, or over its request limit${STRICT_MODE ? ', or, in Strict mode, not on an allowed domain: visitors cannot load those either until an admin adds the domain in Settings > Security' : ''}). Apart from Strict mode ones, they may still work for visitors.` : '',
-            hidden.length ? `hidden_areas lists large parts of the page that are invisible (opacity 0 or visibility hidden)${settle ? ' even after scrolling through the page' : ''}. If they are meant to appear on scroll, check them with full_page or scroll_y; if not, they are a bug.` : ''
-          ].filter(Boolean).join(' ') || undefined
-        }
-      };
-    } finally {
-      await context.close().catch(() => undefined);
+    });
+    const tab = await context.newPage();
+    tab.on('console', (m) => {
+      if (m.type() === 'error' && consoleErrors.length < 20) consoleErrors.push(m.text().slice(0, 500));
+    });
+    tab.on('pageerror', (e) => {
+      if (consoleErrors.length < 20) consoleErrors.push(String(e.message ?? e).slice(0, 500));
+    });
+    tab.on('requestfailed', (r) => {
+      const url = r.url();
+      const short = url.slice(0, 200);
+      if (blocked.has(short) || [...failed].some((f) => f.startsWith(short))) return;
+      if (failed.size < 20) failed.add(`${short} (${r.failure()?.errorText ?? 'failed'})`);
+    });
+    await tab.setContent(preparePageHtml(html), { waitUntil: 'load', timeout: 25_000 }).catch(() => undefined);
+    // web fonts in use finish loading before the screenshot (a page's script can hold this up, so not for long)
+    await Promise.race([
+      tab.evaluate('document.fonts ? document.fonts.ready.then(() => true) : true').catch(() => undefined),
+      tab.waitForTimeout(FONTS_WAIT_MS).catch(() => undefined)
+    ]);
+    await tab.waitForTimeout(Math.min(Math.max(o.wait_ms ?? 800, 0), 5000));
+    if (settle) {
+      await tab.evaluate(SETTLE_SCRIPT).catch(() => undefined);
+      await tab.waitForTimeout(700);
     }
+    if (o.scroll_y) {
+      await tab.evaluate((y) => window.scrollTo(0, y), o.scroll_y);
+      // let scroll-triggered animations run
+      await tab.waitForTimeout(700);
+    }
+    const pageHeight = (await tab.evaluate('document.documentElement.scrollHeight')) as number;
+    const scrollWidth = (await tab.evaluate('document.documentElement.scrollWidth')) as number;
+    const hidden = ((await tab.evaluate(HIDDEN_SCRIPT).catch(() => [])) as { element: string; top: number; height: number; why: string }[]);
+    const fonts = (await tab.evaluate(`document.fonts ? [...document.fonts].filter((f) => f.status === 'loaded').map((f) => f.family.replace(/["']/g, '')) : []`).catch(() => [])) as string[];
+    const shot = await tab.screenshot({
+      type: 'png',
+      fullPage: !!o.full_page,
+      clip: o.full_page ? { x: 0, y: 0, width, height: Math.min(pageHeight, 8000) } : undefined
+    });
+    return {
+      image: shot.toString('base64'),
+      report: {
+        version: o.published ? 'published' : 'draft',
+        width,
+        height,
+        page_height: pageHeight,
+        sideways_scroll: scrollWidth > width ? `the page is ${scrollWidth}px wide on a ${width}px screen` : null,
+        web_fonts_loaded: [...new Set(fonts)],
+        console_errors: consoleErrors,
+        failed_requests: [...failed],
+        not_loaded_here: [...blocked].slice(0, 20),
+        hidden_areas: hidden.length ? hidden : undefined,
+        note: [
+          blocked.size ? `not_loaded_here lists addresses this checker does not load (not https on a public host, or over its request limit${STRICT_MODE ? ', or, in Strict mode, not on an allowed domain: visitors cannot load those either until an admin adds the domain in Settings > Security' : ''}). Apart from Strict mode ones, they may still work for visitors.` : '',
+          hidden.length ? `hidden_areas lists large parts of the page that are invisible (opacity 0 or visibility hidden)${settle ? ' even after scrolling through the page' : ''}. If they are meant to appear on scroll, check them with full_page or scroll_y; if not, they are a bug.` : ''
+        ].filter(Boolean).join(' ') || undefined
+      }
+    };
   });
 }
 

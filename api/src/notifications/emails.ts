@@ -3,7 +3,7 @@ import { STRICT_MODE } from '../strict-mode.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
 import { userPrincipal, type Principal } from '../auth.js';
 import { getObject } from '../registry.js';
-import { getRecord } from '../records.js';
+import { getRecord, visibleProperties } from '../records.js';
 import { mentionText } from '../snippets.js';
 import { cleanEmailHtml, htmlToText } from '../mailbox/html.js';
 import { buildMime } from '../mailbox/mime.js';
@@ -244,7 +244,7 @@ async function activityLink(code: string, id: string, rec: { path: string } | nu
   return `/objects/${obj.api_name}/${id}${comment ? `?${comment}` : ''}`;
 }
 
-interface QueuedRow {
+export interface QueuedRow {
   id: string;
   kind: Kind;
   source_object: string | null;
@@ -271,7 +271,11 @@ const onRecord = (rec: { name: string | null; label: string } | null) =>
   !rec ? '' : STRICT_MODE ? ` on a ${rec.label}` : ` on ${rec.name ? rec.name : `a ${rec.label}`}`;
 const quoteOf = (body: unknown) => (STRICT_MODE ? null : excerpt(String(body ?? '')));
 
-async function write(row: QueuedRow): Promise<Written> {
+// Whether the recipient's role shows them this property
+const shows = async (reader: Principal, object: string, property: string): Promise<boolean> =>
+  visibleProperties(await getObject(object), reader).some((x) => x.api_name === property);
+
+export async function write(row: QueuedRow): Promise<Written> {
   if (!row.user_id || !row.source_object || !row.source_id) return { skip: 'nothing to write' };
   const setting = PREFERENCE[row.kind];
   if (setting) {
@@ -288,6 +292,7 @@ async function write(row: QueuedRow): Promise<Written> {
       [row.source_id, row.user_id]
     );
     if (!rows[0]) return { skip: 'the note was deleted, or no longer mentions them' };
+    if (!(await shows(reader, 'notes', 'body'))) rows[0].body = null;
     const rec = await associatedRecord('pc_0032', row.source_id, reader);
     const on = onRecord(rec);
     const link = await activityLink('pc_0032', row.source_id, rec);
@@ -305,6 +310,7 @@ async function write(row: QueuedRow): Promise<Written> {
       [row.source_id, row.user_id]
     );
     if (!rows[0]) return { skip: 'the comment was deleted, or no longer mentions them' };
+    if (!(await shows(reader, 'pc_0034', 'body'))) rows[0].body = null;
     // a comment is on an activity (note, email, call, task...) or a record
     const target = await associatedRecord('pc_0034', row.source_id, reader);
     let rec = target;
@@ -338,6 +344,10 @@ async function write(row: QueuedRow): Promise<Written> {
     if (!task || task.record_status !== 'active') return { skip: 'the task was deleted' };
     if (task.owner !== row.user_id) return { skip: 'the task was given to someone else before the email went out' };
     if (task.status === 'completed') return { skip: 'the task was completed before the email went out' };
+    // only what their role lets them read of a task; without any of it, that there is one and the link
+    const readable = !reader.permissions || reader.permissions.objects.get('pc_0033')?.read === true;
+    const named = readable && (await shows(reader, 'tasks', 'name'));
+    for (const k of ['body', 'due_at', 'priority']) if (!readable || !(await shows(reader, 'tasks', k))) task[k] = null;
     const name = String(task.name ?? '').trim() || 'Untitled task';
     const details: [string, string][] = [];
     if (task.due_at) {
@@ -348,7 +358,7 @@ async function write(row: QueuedRow): Promise<Written> {
     if (rec && !STRICT_MODE) details.push(['For', rec.name ?? `A ${rec.label}`]);
     const path = await activityLink('pc_0033', row.source_id, rec);
     // Strict mode: the task's name may say who it is about, so it stays in the CRM
-    const what = STRICT_MODE ? 'a task' : `a task: ${name}`;
+    const what = STRICT_MODE || !named ? 'a task' : `a task: ${name}`;
     const heading = row.actor_user_id ? `${actor} assigned you ${what}` : `You were assigned ${what}`;
     return {
       subject: heading,

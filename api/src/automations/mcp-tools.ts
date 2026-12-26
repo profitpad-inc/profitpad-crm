@@ -293,7 +293,7 @@ export function registerAutomationTools(server: McpServer, p: Principal) {
 
   server.registerTool('delete_connection', {
     title: 'Delete a connection',
-    description: 'Deletes a connection you made by mistake: only one that has no key yet, or that no automation or setting uses. A connection with a key that is in use is deleted by a person in Settings > Connections. It cannot be undone (the key, if any, is gone). Ask the user first, naming the connection.',
+    description: 'Deletes a connection you made by mistake: only one that has no key yet, or that no automation or setting uses (an AI key counts as used while any published automation has the ai scope). A connection with a key that is in use is deleted by a person in Settings > Connections. It cannot be undone (the key, if any, is gone). Ask the user first, naming the connection.',
     inputSchema: z.object({ name: z.string() }),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true }
   }, async ({ name }) => run(() => deleteSpareConnection(p, name)));

@@ -378,35 +378,14 @@ async function sendFile(req: FastifyRequest, reply: FastifyReply, f: FileRow, wa
   return reply.send(createReadStream(file, { start, end }));
 }
 
-// Public links are looked up on every request; the most used ones are kept
-// for a minute so a busy file does not hit the database each time.
-const publicCache = new Map<string, { file: FileRow; until: number }>();
-const PUBLIC_CACHE_MAX = 1000;
-
+// Public links are looked up on every request (by their unique index), so one
+// that was turned off, or a file marked as PHI, stops working at once.
 async function publicFile(token: string): Promise<FileRow | null> {
-  const hit = publicCache.get(token);
-  if (hit && hit.until > Date.now()) {
-    // re-insert so the Map's order is least recently used first
-    publicCache.delete(token);
-    publicCache.set(token, hit);
-    return hit.file;
-  }
   const { rows } = await pool.query(
     `select ${FILE_COLUMNS} from crm.pc_0050 where public_token = $1 and record_status = 'active' and status @> '{ready}' and not coalesce(contains_phi, '{}') @> '{true}'`,
     [token]
   );
-  const file: FileRow | null = rows[0] ?? null;
-  if (file) {
-    publicCache.set(token, { file, until: Date.now() + 60_000 });
-    if (publicCache.size > PUBLIC_CACHE_MAX) publicCache.delete(publicCache.keys().next().value!);
-  } else {
-    publicCache.delete(token);
-  }
-  return file;
-}
-
-function forgetPublic(f: FileRow) {
-  if (f.public_token) publicCache.delete(f.public_token);
+  return rows[0] ?? null;
 }
 
 // ---- uploads ---------------------------------------------------------------
@@ -674,7 +653,6 @@ export async function fileRoutes(app: FastifyInstance) {
     const p = req.principal!;
     requireScope(p, 'write');
     const f = await fileFor(pool, p, req.params.id, 'edit');
-    forgetPublic(f);
     if (f.public_token) {
       await withTx({ principal: p }, (c) => c.query('update crm.pc_0050 set public_token = null where pc_0050_id = $1', [f.id]));
     }
@@ -693,7 +671,6 @@ export async function fileRoutes(app: FastifyInstance) {
     if (typeof want !== 'boolean') throw badRequest('contains_phi must be true or false');
     const f = await fileFor(pool, p, req.params.id, 'edit');
     if (isPhi(f) === want) return fileOut(f, req);
-    forgetPublic(f);
     await withTx({ principal: p }, (c) => c.query(
       `update crm.pc_0050 set contains_phi = $2, public_token = case when $3 then null else public_token end where pc_0050_id = $1`,
       [f.id, [want ? 'true' : 'false'], want]
@@ -728,13 +705,11 @@ export async function fileRoutes(app: FastifyInstance) {
     }
     if (!ids.length) return { marked: 0 };
     const { rows: done } = await withTx({ principal: p }, (c) => c.query(
-      `update crm.pc_0050 f set contains_phi = '{true}', public_token = null
-       from (select pc_0050_id, public_token from crm.pc_0050 where pc_0050_id = any ($1) for update) old
-       where f.pc_0050_id = old.pc_0050_id and not coalesce(f.contains_phi, '{}') @> '{true}'
-       returning f.pc_0050_id as id, old.public_token`,
+      `update crm.pc_0050 set contains_phi = '{true}', public_token = null
+       where pc_0050_id = any ($1) and not coalesce(contains_phi, '{}') @> '{true}'
+       returning pc_0050_id as id`,
       [ids]
     ));
-    for (const r of done) if (r.public_token) publicCache.delete(r.public_token);
     await logEvent(req, 'file.phi_changed', {
       target: { type: 'file', id: b.all === true ? 'all' : done.length === 1 ? done[0].id : 'many' },
       details: { contains_phi: true, count: done.length, ids: done.length <= 50 ? done.map((r) => r.id) : undefined }

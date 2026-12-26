@@ -1,8 +1,8 @@
 import { pool, quoteIdent } from '../db.js';
-import { propertyAccess, recordFilter, requireObjectPermission, type Principal } from '../auth.js';
+import { propertyAccess, requireObjectPermission, type Principal } from '../auth.js';
 import { badRequest } from '../errors.js';
 import { getProperty, type ObjectDef, type PropertyDef } from '../registry.js';
-import { filterAssociationContext } from '../records.js';
+import { filterAssociationContext, readFilter } from '../records.js';
 import { compileSearch, type FilterGroup } from '../search.js';
 import { formatProperty } from '../format.js';
 import { loadTheme } from '../routes/ui.js';
@@ -184,7 +184,7 @@ export async function buildChartCard(p: Principal, obj: ObjectDef, o: ChartOptio
   const params: unknown[] = [];
   const assoc = await filterAssociationContext(obj, o.filter_groups, p);
   const q = compileSearch(obj, { query: o.query, filter_groups: o.filter_groups, status: o.status }, params, hidden, assoc);
-  const access = recordFilter(p, obj, params);
+  const access = readFilter(p, obj, params);
   const x = measureProp ? `t.${quoteIdent(measureProp.api_name)}` : 'null::numeric';
   const sql = `select ${g.expr} as k, count(*)::bigint as n, count(${x})::bigint as nx, sum(${x})::numeric as s, min(${x})::numeric as mn, max(${x})::numeric as mx
     from crm.${quoteIdent(obj.object_type_id)} t ${g.lateral ?? ''}

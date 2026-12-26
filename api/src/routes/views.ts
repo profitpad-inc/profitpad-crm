@@ -6,7 +6,7 @@ import { ICON_NAMES } from '../icons.js';
 import { loadSettings as loadAddressSettings } from '../address.js';
 import { sameEtag, viewFrameResponse } from '../view-outside-code.js';
 import {
-  allowWrites, canEditViews, requireViewEdit, createView, getViewSettings, listViewErrors, listViews, loadView, logViewErrors, openView, parseQueries, publishView, revertDraft, runQuery, runViewQuery,
+  allowWrites, canEditViews, requireViewEdit, createView, getViewSettings, listViewErrors, listViews, loadView, logViewErrors, openView, parseQueries, previewSources, publishView, revertDraft, runQuery, runViewQuery,
   saveDraft, setViewSetting, viewOut, writesAllowed, type DraftInput
 } from '../views.js';
 
@@ -61,7 +61,7 @@ export async function viewRoutes(app: FastifyInstance) {
     const p = req.principal!;
     requireScope(p, 'read');
     const v = await loadView(pool, req.params.slug);
-    return { ...openView(p, v, isDraft(req.query)), writes_allowed: await writesAllowed(v.id) };
+    return { ...openView(p, v, isDraft(req.query)), writes_allowed: await writesAllowed(v.id), preview_sources: await previewSources() };
   });
 
   // Someone allowed the view's record changes: nobody is asked again (0062).

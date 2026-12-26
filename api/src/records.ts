@@ -3,8 +3,8 @@ import type pg from 'pg';
 import { channelOf, pool, quoteIdent, withTx, type Db } from './db.js';
 import { badRequest, forbidden, notFound } from './errors.js';
 import { isSignerBearerKey, propertyAccess, recordFilter, requireObjectPermission, requireUserSignInChange, type AccessMode, type Principal } from './auth.js';
-import { activeProperties, getObject, getProperty, getRegistry, isSingleValue, type ObjectDef, type PropertyDef } from './registry.js';
-import { compileSearch, filterAssociationObjects, nextCursor, type AssociationFilterContext, type FilterGroup, type SearchRequest } from './search.js';
+import { activeProperties, cachedObject, getObject, getProperty, getRegistry, isSingleValue, type ObjectDef, type PropertyDef } from './registry.js';
+import { compileSearch, filterAssociationObjects, filterListIds, nextCursor, type AssociationFilterContext, type FilterGroup, type SearchRequest } from './search.js';
 import { emailValueProblem, fromDb, isWritable, toDb } from './values.js';
 import { MultiValueError, isMultiType, normalizeMultiValue, splitMultiText } from './multi-values.js';
 
@@ -42,6 +42,46 @@ export async function mentionGrant(db: Db, p: Principal, obj: ObjectDef, id: str
     [p.userId, obj.object_type_id, id]
   );
   return rows[0].ok === true;
+}
+
+// Who may read a comment follows the record it is on (comments.ts): someone
+// who can read that record, or was @mentioned in it (mentionGrant, as SQL).
+function commentParentFilter(p: Principal, params: unknown[], alias: string): string {
+  const whole: string[] = [];
+  const parts: string[] = [];
+  const on = `select 1 from crm.associations_both cpa`;
+  const mine = `cpa.object_type_id = 'pc_0034' and cpa.record_id = ${alias}.pc_0034_id`;
+  for (const code of MENTION_GRANT_OBJECTS) {
+    const parent = cachedObject(code);
+    if (!parent || !p.permissions?.objects.get(code)?.read) continue;
+    const access = recordFilter(p, parent, params, 'cp');
+    if (access === 'true') whole.push(code);
+    else parts.push(`exists (${on} join crm.${quoteIdent(code)} cp on cp.${quoteIdent(parent.id_column)} = cpa.other_record_id
+      where ${mine} and cpa.other_object_type_id = '${code}' and cp.record_status <> 'deleted' and ${access})`);
+  }
+  if (whole.length > 0) {
+    params.push(whole);
+    parts.push(`exists (${on} where ${mine} and cpa.other_object_type_id = any ($${params.length}::text[]))`);
+  }
+  if (p.userId) {
+    params.push(p.userId);
+    const me = `$${params.length}`;
+    parts.push(`exists (${on} where ${mine} and (
+      (cpa.other_object_type_id = 'pc_0032' and exists (select 1 from ui.mentions m where m.note_id = cpa.other_record_id and m.user_id = ${me}))
+      or exists (select 1 from ui.comment_mentions m
+        join crm.pc_0034 mc on mc.pc_0034_id = m.comment_id and mc.record_status = 'active'
+        join crm.associations_both ma on ma.object_type_id = 'pc_0034' and ma.record_id = mc.pc_0034_id
+        where m.user_id = ${me} and ma.other_object_type_id = cpa.other_object_type_id and ma.other_record_id = cpa.other_record_id)))`);
+  }
+  return parts.length > 0 ? `(${parts.join(' or ')})` : 'false';
+}
+
+// recordFilter for reading records: comments also need their record readable.
+export function readFilter(p: Principal, obj: ObjectDef, params: unknown[], alias = 't', mode: AccessMode = 'read'): string {
+  const own = recordFilter(p, obj, params, alias, mode);
+  if (obj.object_type_id !== 'pc_0034' || !p.permissions) return own;
+  const parent = commentParentFilter(p, params, alias);
+  return own === 'true' ? parent : `(${own}) and ${parent}`;
 }
 
 export function visibleProperties(obj: ObjectDef, principal: Principal, requested?: string[]): PropertyDef[] {
@@ -131,7 +171,7 @@ export async function attachAssociations(db: Db, obj: ObjectDef, principal: Prin
     const props = spec.properties ? visibleProperties(other, principal, spec.properties) : [];
     const limit = spec.limit ?? ASSOC_DEFAULT_LIMIT;
     const params: unknown[] = [obj.object_type_id, ids, other.object_type_id];
-    const access = recordFilter(principal, other, params);
+    const access = readFilter(principal, other, params);
     const { rows } = await db.query(
       `select a.record_id as "__source_id", a.label_id as "__label_id", a.label as "__label", ${selectList(other, props)}
        from crm.associations_both a
@@ -168,16 +208,18 @@ export async function getRecord(
 ): Promise<RecordOut> {
   // the role first; failing that, an @mention of the caller (mentionGrant)
   let viaMention = false;
+  let roleReads = true;
   try {
     requireObjectPermission(principal, obj, 'read');
   } catch (err) {
     if (!(await mentionGrant(db, principal, obj, id))) throw err;
     viaMention = true;
+    roleReads = false;
   }
   const props = visibleProperties(obj, principal, requested);
   for (let hop = 0; hop < 5; hop++) {
     const params: unknown[] = [id];
-    const access = viaMention ? 'true' : recordFilter(principal, obj, params);
+    const access = viaMention ? 'true' : readFilter(principal, obj, params);
     const { rows } = await db.query(
       `select ${selectList(obj, props)} from crm.${quoteIdent(obj.object_type_id)} t
        where t.${quoteIdent(obj.id_column)} = $1 and t.record_status <> 'deleted' and ${access}`,
@@ -193,7 +235,13 @@ export async function getRecord(
       break;
     }
     if (rows[0].record_status === 'merged' && rows[0].merged_into_id) {
-      id = rows[0].merged_into_id;
+      // a mention opens the record it is in, not the one that was merged into
+      id = rows[0].merged_into_id as string;
+      viaMention = false;
+      if (!roleReads) {
+        if (!(await mentionGrant(db, principal, obj, id))) break;
+        viaMention = true;
+      }
       continue;
     }
     const record = serialize(obj, props, rows[0]);
@@ -225,7 +273,7 @@ export async function batchReadRecords(
   let pending = [...new Set(lookup.values())];
   for (let hop = 0; hop < 5 && pending.length > 0; hop++) {
     const params: unknown[] = [pending];
-    const access = recordFilter(principal, obj, params);
+    const access = readFilter(principal, obj, params);
     const { rows } = await db.query(
       `select ${selectList(obj, props)} from crm.${quoteIdent(obj.object_type_id)} t
        where t.${quoteIdent(obj.id_column)} = any ($1) and t.record_status <> 'deleted' and ${access}`,
@@ -272,9 +320,24 @@ export async function batchReadRecords(
 // record access and hidden properties. principal null (checking a saved
 // filter's shape) skips the access checks. undefined when no filter needs one.
 export async function filterAssociationContext(obj: ObjectDef, groups: FilterGroup[] | undefined, principal: Principal | null): Promise<AssociationFilterContext | undefined> {
+  if (principal) await assertListsReadable(principal, filterListIds(groups));
   const names = filterAssociationObjects(groups);
   if (names.length === 0) return undefined;
   return associationContext(obj, names, principal);
+}
+
+// Who is in a list is only for people who can read the list, so a filter on a
+// list they cannot read is refused: leaving the list out would quietly show
+// everyone for "not in". One that is gone answers the same.
+export async function assertListsReadable(p: Principal, ids: string[]): Promise<void> {
+  if (!p.permissions || ids.length === 0) return;
+  const lists = await getObject('lists');
+  requireObjectPermission(p, lists, 'read');
+  const params: unknown[] = [ids];
+  const access = recordFilter(p, lists, params);
+  const { rows } = await pool.query(
+    `select count(*)::int as n from crm.pc_0064 t where t.pc_0064_id = any ($1::text[]) and t.record_status <> 'deleted' and ${access}`, params);
+  if (rows[0].n !== ids.length) throw notFound('A list in these filters was not found. It may have been deleted, or you may not have access to it.');
 }
 
 // The same for any set of associated objects (by api_name): lists name theirs in
@@ -302,7 +365,7 @@ export async function associationContext(obj: ObjectDef, names: string[], princi
   return {
     objects,
     directions,
-    access: (other, alias, params) => (principal ? recordFilter(principal, other, params, alias) : 'true'),
+    access: (other, alias, params) => (principal ? readFilter(principal, other, params, alias) : 'true'),
     isHidden: (p) => principal ? propertyAccess(principal, p) === 'hidden' : isSignerBearerKey(p)
   };
 }
@@ -316,7 +379,7 @@ export async function searchRecords(obj: ObjectDef, principal: Principal, req: S
   const params: unknown[] = [];
   const hidden = (p: PropertyDef) => propertyAccess(principal, p) === 'hidden';
   const q = compileSearch(obj, req, params, hidden, await filterAssociationContext(obj, req.filter_groups, principal));
-  const access = recordFilter(principal, obj, params);
+  const access = readFilter(principal, obj, params);
   const table = `crm.${quoteIdent(obj.object_type_id)}`;
   const counted = `select count(*)::int as n from ${table} t where ${q.where} and ${access}`;
   const page = `select ${selectList(obj, props)} from ${table} t where ${q.where} and ${access} order by ${q.orderBy} limit ${q.limit} offset ${q.offset}`;
@@ -375,7 +438,7 @@ export async function matchingIdsSql(obj: ObjectDef, principal: Principal, req: 
   const hidden = (p: PropertyDef) => propertyAccess(principal, p) === 'hidden';
   const search: SearchRequest = { query: req.query, status: req.status, filter_groups: req.filter_groups };
   const q = compileSearch(obj, search, params, hidden, await filterAssociationContext(obj, req.filter_groups, principal));
-  const access = recordFilter(principal, obj, params, 't', mode);
+  const access = readFilter(principal, obj, params, 't', mode);
   return `select t.${quoteIdent(obj.id_column)} as id from crm.${quoteIdent(obj.object_type_id)} t where ${q.where} and ${access}`;
 }
 
@@ -617,6 +680,31 @@ export async function updateRecord(
   for (const l of afterWriteListeners) await l(client, obj, principal, id, plan.columns, rows[0]);
 }
 
+// A merge fills the winner's empty fields from the loser in SQL, past
+// planWrite. Refused when that would really change a property this caller's
+// role hides or makes read-only. Properties nobody may write (when a contact
+// opted out of texts, ...) still carry over: they are the system's to keep.
+export async function checkMergeFields(client: pg.PoolClient, obj: ObjectDef, p: Principal, winner: string, loser: string): Promise<void> {
+  if (!p.permissions) return;
+  const kept = obj.properties.filter((prop) => isWritable(prop) && prop.api_name !== 'created_at' && propertyAccess(p, prop) !== 'full');
+  if (kept.length === 0) return;
+  const id = quoteIdent(obj.id_column);
+  const changes = kept.map((prop) => {
+    const c = quoteIdent(prop.api_name);
+    return isMultiType(prop) ? `meta.merge_multi(w.${c}, l.${c}) is distinct from w.${c}` : `w.${c} is null and l.${c} is not null`;
+  });
+  const { rows } = await client.query<{ changed: boolean[] }>(
+    `select array[${changes.join(', ')}] as changed
+     from crm.${quoteIdent(obj.object_type_id)} w, crm.${quoteIdent(obj.object_type_id)} l where w.${id} = $1 and l.${id} = $2 for update`,
+    [winner, loser]
+  );
+  const changed = kept.filter((_, i) => rows[0]?.changed[i]);
+  if (changed.length === 0) return;
+  // hidden ones are not named
+  const named = changed.filter((prop) => propertyAccess(p, prop) === 'read_only').map((prop) => prop.label);
+  throw forbidden(`Merging these ${obj.label_plural.toLowerCase()} would change ${named.length ? named.join(', ') : 'a property'}, which your role cannot edit. Ask a Super Admin to merge them.`);
+}
+
 export type MultiMode = 'append' | 'remove' | 'replace';
 export const BULK_MAX = 500;
 
@@ -675,7 +763,8 @@ export async function bulkUpdateRecords(
 // (record-level access, see AccessMode).
 export async function assertAccessible(db: Db, obj: ObjectDef, principal: Principal, ids: string[], mode: AccessMode = 'read'): Promise<void> {
   const params: unknown[] = [ids];
-  const access = recordFilter(principal, obj, params, 't', mode);
+  // an author may change their own comment on a record a mention opened
+  const access = mode === 'read' ? readFilter(principal, obj, params) : recordFilter(principal, obj, params, 't', mode);
   const { rows } = await db.query(
     `select count(*)::int as n from crm.${quoteIdent(obj.object_type_id)} t
      where t.${quoteIdent(obj.id_column)} = any ($1) and t.record_status <> 'deleted' and ${access}`,
@@ -707,8 +796,10 @@ export async function canEditRecord(db: Db, obj: ObjectDef, principal: Principal
   return rows.length > 0;
 }
 
-export async function findIdByUnique(db: Db, obj: ObjectDef, propName: string, value: unknown): Promise<string | null> {
+export async function findIdByUnique(db: Db, obj: ObjectDef, propName: string, value: unknown, principal?: Principal): Promise<string | null> {
   const prop = getProperty(obj, propName);
+  // a hidden property is not matched on: found or not would tell its value
+  if (prop && principal && propertyAccess(principal, prop) === 'hidden') throw badRequest(`unknown property "${propName}"`);
   if (!prop || isSignerBearerKey(prop) || (prop.type !== 'text' && !isMultiType(prop)) || prop.options.unique !== true) {
     throw badRequest(`id_property "${propName}" must be a unique text, email or phone property`);
   }

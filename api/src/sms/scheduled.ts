@@ -7,7 +7,7 @@ import { userPrincipal, USER_CAN_SIGN_IN, type Principal } from '../auth.js';
 import { pool } from '../db.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
 import { sandboxTextRules } from '../sandbox-mode.js';
-import { checkText, contactRow, mayCreate, notifyContacts, sendText, type SmsMessage } from './send.js';
+import { checkText, contactRow, HIDDEN_NUMBER, mayCreate, notifyContacts, sendText, shownTo, type SmsMessage } from './send.js';
 
 const TEXTS = 'pc_0069';
 const MAX_WAITING = 50;
@@ -33,10 +33,13 @@ interface Row {
   media: { file_id: string; content_type: string }[]; user_name?: string | null;
 }
 
-const out = (r: Row): ScheduledText => ({
-  id: String(r.id), body: r.body, to_number: r.to_number, send_at: r.send_at.toISOString(), status: r.status === 'failed' ? 'failed' : 'queued', error: r.reason,
+// Without what the reader's role hides on texts and contacts, as in the
+// conversation. What they wrote themselves they see.
+type Shown = Awaited<ReturnType<typeof shownTo>>;
+export const scheduledOut = (r: Row, p: Principal, shown: Shown): ScheduledText => ({
+  id: String(r.id), body: r.user_id === p.userId || shown.text('body') ? r.body : '', to_number: shown.phone && shown.text('to_number') ? r.to_number : HIDDEN_NUMBER, send_at: r.send_at.toISOString(), status: r.status === 'failed' ? 'failed' : 'queued', error: r.reason,
   sender: { id: r.user_id, name: r.user_name ?? null },
-  media: r.media.map((m, index) => ({ index, content_type: m.content_type, file_id: m.file_id }))
+  media: (r.user_id === p.userId || shown.text('media') ? r.media : []).map((m, index) => ({ index, content_type: m.content_type, file_id: m.file_id }))
 });
 
 // When a text is to go out, or why not.
@@ -65,7 +68,8 @@ export async function scheduledFor(p: Principal, contactId: string): Promise<Sch
     `${SELECT} where t.contact_id = $1 and t.status in ('queued', 'failed') and ($2::text[] is null or t.user_id = any ($2)) order by t.send_at, t.id limit 100`,
     [contactId, visibleSenders(p)]
   );
-  return rows.map(out);
+  const shown = await shownTo(p);
+  return rows.map((r) => scheduledOut(r, p, shown));
 }
 
 export async function scheduleText(input: { principal: Principal; contactId: string; body: string; files?: unknown; to?: string; sendAt: unknown }): Promise<ScheduledText> {
@@ -81,7 +85,7 @@ export async function scheduleText(input: { principal: Principal; contactId: str
     [input.contactId, p.userId, t.to, t.body, JSON.stringify([...t.attachments, ...t.pdfs.map((f) => ({ id: f.id, content_type: 'application/pdf' }))].map((x) => ({ file_id: x.id, content_type: x.content_type }))), at]
   );
   await notifyContacts(pool, [input.contactId], null, p.actor);
-  return out((await load(rows[0]!.id))!);
+  return scheduledOut((await load(rows[0]!.id))!, p, await shownTo(p));
 }
 
 const load = async (id: string): Promise<Row | null> =>
@@ -112,7 +116,7 @@ export async function changeScheduled(p: Principal, id: string, change: { body?:
   );
   if (!rowCount) throw gone();
   await notifyContacts(pool, [r.contact_id], null, p.actor);
-  return out((await load(r.id))!);
+  return scheduledOut((await load(r.id))!, p, await shownTo(p));
 }
 
 export async function cancelScheduled(p: Principal, id: string): Promise<void> {

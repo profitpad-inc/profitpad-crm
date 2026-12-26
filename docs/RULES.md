@@ -51,7 +51,7 @@ Every call is logged in `meta.schema_changes` with the actor (`crm.actor`) and t
 - In the API and MCP, only Super Admins create, change, test or remove a formula, or unarchive a calculation (keys and apps also need the schema scope, as before). The SQL runs as the database owner, so check which properties it reads and who can see the result.
 - One property type covers same-record math and values from associated records.
 - Write one SQL expression. The current record is `r`, a row of `crm.<object>` (friendly view: dropdowns unwrapped, `__label` columns available). Example: `coalesce(r.quantity, 0) * coalesce(r.unit_price, 0)`.
-- To read other records, join through `crm.associations_both` and read `reporting.<object>` (active rows only) or `crm.<object>`. Example (contact's company domain):
+- To read other records, join through `crm.associations_both` and read `reporting.<object>` (active rows only) or `crm.<object>`. Find records in `reporting.*` by id, not by name: other columns do not use an index there (migration 0241). Example (contact's company domain):
 
   ```sql
   (select c.domain
@@ -79,7 +79,7 @@ Every call is logged in `meta.schema_changes` with the actor (`crm.actor`) and t
 
 - Written in a view's `queries` (or tried with `POST /v1/views/try-query`); checked by `meta.analyze_view_query` on every save.
 - One SELECT (or WITH ... SELECT). Only `view_data.*` (unqualified names resolve there). Same text rules and function denylist as calculations. Params are `:name`, declared with a type; `:me` is the viewer.
-- They run as `pc_view_reader`: read-only, 10 seconds, at most 5000 rows, filtered by row-level security to the viewer's records. Never `select *`: a viewer whose roles hide a property gets a 403 for any query that reads it.
+- They run as `pc_view_reader`: read-only, 10 seconds, at most 5000 rows and 20 MB, filtered by row-level security to the viewer's records. Never `select *`: a viewer whose roles hide a property gets a 403 for any query that reads it, also through a whole row (`to_jsonb(c)`).
 - Never add amounts in different currencies together.
 
 ## 7. Before anything destructive

@@ -6,6 +6,8 @@ import {
   DEFAULT_DARK_THEME, DEFAULT_THEME, applyMode, applyTheme, defaultDropdownColors, getColorMode, onSystemModeChange,
   resolveMode, saveColorMode, systemPrefersDark, type ColorMode, type Mode, type Theme
 } from './theme';
+import { clearHistory, openHistory } from './recent';
+import { confirmDialog } from '../components/confirm';
 import { Loading } from '../components/Loading';
 import { setHomeScreenIcon } from '../components/Logo';
 
@@ -126,6 +128,9 @@ export function AppProvider({ me, onSignOut, children }: { me: Me; onSignOut: ()
     };
   }, []);
 
+  // runs before the pages are drawn (they wait for ready)
+  useEffect(() => openHistory(me.user?.id ?? me.actor), [me]);
+
   const reloadObjects = useCallback(async () => {
     const res = await api<{ results: ObjectSummary[] }>('GET', '/v1/schema');
     // admins read every object, including ones created after sign-in (readable_objects is from then)
@@ -175,8 +180,25 @@ export function AppProvider({ me, onSignOut, children }: { me: Me; onSignOut: ()
     saveColorMode(m);
     setColorModeState(m);
   }, []);
-  const signOut = useCallback(() => {
-    api('POST', '/v1/auth/logout').catch(() => undefined).finally(onSignOut);
+  // The screen is left either way (it may be the idle sign-out, nobody there),
+  // but when the server did not confirm, say so and offer to try again: the
+  // session would still work after a reload.
+  const signingOut = useRef(false);
+  const signOut = useCallback(async () => {
+    if (signingOut.current) return;
+    signingOut.current = true;
+    const end = () => api('POST', '/v1/auth/logout').then(() => true, () => false);
+    let ended = await end();
+    clearHistory();
+    onSignOut();
+    while (!ended) {
+      const again = await confirmDialog(
+        'The CRM did not confirm that you are signed out. You may still be signed in on this device, and reloading the page could open your account again.',
+        { title: 'Sign out did not finish', confirmLabel: 'Try again', cancelLabel: 'Close' }
+      );
+      if (!again) return;
+      ended = await end();
+    }
   }, [onSignOut]);
 
   if (!ready) return <div className="splash"><Loading /></div>;

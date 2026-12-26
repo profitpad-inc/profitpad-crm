@@ -1,5 +1,6 @@
 import type { Db } from './db.js';
-import type { Principal } from './auth.js';
+import { propertyAccess, type Principal } from './auth.js';
+import { getObject, getProperty } from './registry.js';
 import { copyPageHtml } from './landing-pages.js';
 import { copyAutomationCode } from './automations/store.js';
 
@@ -18,17 +19,19 @@ export async function copyCloneContent(c: Db, object: string, fromId: string, to
     case 'views':
       // the draft, or the published code when the draft is empty
       await c.query(
-        `update crm.pc_0055 t set draft_source = coalesce(f.draft_source, f.source), draft_queries = coalesce(f.draft_queries, f.queries)
+        `update crm.pc_0055 t set draft_source = coalesce(f.draft_source, case when $3 then f.source end),
+           draft_queries = coalesce(f.draft_queries, case when $4 then f.queries end)
          from crm.pc_0055 f where f.pc_0055_id = $1 and t.pc_0055_id = $2`,
-        [fromId, toId]
+        [fromId, toId, ...(await publishedVisible(object, p))]
       );
       return;
     case 'document_templates':
       // object: which record type the template is for
       await c.query(
-        `update crm.pc_0057 t set object = f.object, draft_source = coalesce(f.draft_source, f.source), draft_queries = coalesce(f.draft_queries, f.queries)
+        `update crm.pc_0057 t set object = f.object, draft_source = coalesce(f.draft_source, case when $3 then f.source end),
+           draft_queries = coalesce(f.draft_queries, case when $4 then f.queries end)
          from crm.pc_0057 f where f.pc_0057_id = $1 and t.pc_0057_id = $2`,
-        [fromId, toId]
+        [fromId, toId, ...(await publishedVisible(object, p))]
       );
       return;
     case 'automations':
@@ -36,6 +39,14 @@ export async function copyCloneContent(c: Db, object: string, fromId: string, to
     case 'email_campaigns':
       return copyCampaignEmails(c, fromId, toId);
   }
+}
+
+// Whether the caller may see the published code and its queries. What is
+// hidden from them must not reach the copy's draft, which they may see.
+async function publishedVisible(object: string, p: Principal): Promise<[boolean, boolean]> {
+  const obj = await getObject(object);
+  const visible = (name: string) => { const prop = getProperty(obj, name); return !!prop && propertyAccess(p, prop) !== 'hidden'; };
+  return [visible('source'), visible('queries')];
 }
 
 // A campaign's emails (auth.email_campaign_steps) and their variants. The new

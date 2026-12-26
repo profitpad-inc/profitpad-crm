@@ -2,7 +2,6 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { pool, withTx } from '../db.js';
 import { ApiError, badRequest, forbidden, notFound } from '../errors.js';
 import { apiBaseUrl, hasPermission, requireObjectPermission, requireRecentSignIn, requireScope, type Principal } from '../auth.js';
-import { canApprove } from '../approval.js';
 import { getObject } from '../registry.js';
 import { rateLimit } from './public.js';
 import { loadEmailSettings, marketingSender, saveEmailSettings, settingsOutWithLinks, webhookAuthOk } from '../email/settings.js';
@@ -13,7 +12,7 @@ import { checkFooter, renderFooter, previewContactData, loadCampaign, renderCamp
 import { cancelCampaign, checkCampaign, listIds, previewAudience, recentAudience, refreshCounts, sendToMore, startCampaign } from '../email/campaigns.js';
 import { EMAIL_ACTOR } from '../email/send.js';
 import { campaignActivity, recipientTimeline } from '../email/activity.js';
-import { loadSteps, pickWinnerNow, previewVariantTemplate, removeStep, requireCampaignAccess, saveStep, stepsOut, variantCampaign } from '../email/steps.js';
+import { canSendCampaign, loadSteps, pickWinnerNow, previewVariantTemplate, removeStep, requireCampaignAccess, requireCampaignSend, saveStep, stepsOut, variantCampaign } from '../email/steps.js';
 import { addTopic, contactTopics, leaveTopic, listTopics, setContactTopics, topicCounts, updateTopic } from '../email/topics.js';
 
 // Email through Postmark (api/src/email/*):
@@ -215,7 +214,7 @@ export async function emailRoutes(app: FastifyInstance) {
     const id = campaignId(req.params.id);
     await requireCampaignAccess(req.principal!, id);
     const c = await checkCampaign(id);
-    return { ready: c.problems.length === 0, problems: c.problems, recipients: c.recipients, can_send: canApprove(req.principal!) };
+    return { ready: c.problems.length === 0, problems: c.problems, recipients: c.recipients, can_send: await canSendCampaign(req.principal!, id) };
   });
 
   app.post<{ Params: { id: string }; Body: { contact_id?: unknown; step_id?: unknown; variant_id?: unknown } }>('/v1/email/campaigns/:id/preview', async (req) => {
@@ -251,13 +250,13 @@ export async function emailRoutes(app: FastifyInstance) {
     return { ...out, steps: await stepsOut(id) };
   });
 
-  // Picking an A/B winner early sends it to everyone left: like sending, only
-  // an admin signed in to the CRM in a browser.
+  // Picking an A/B winner early sends it to everyone left: like sending, for
+  // whoever may edit the campaign, signed in to the CRM in a browser.
   app.post<{ Params: { id: string; stepId: string }; Body: { variant_id?: unknown } }>('/v1/email/campaigns/:id/steps/:stepId/winner', async (req) => {
     const p = req.principal!;
-    if (!canApprove(p)) throw forbidden('Only an admin signed in to the CRM can pick the winner.');
-    requireRecentSignIn(p);
     const id = campaignId(req.params.id);
+    await requireCampaignSend(p, id);
+    requireRecentSignIn(p);
     const out = await pickWinnerNow(id, req.params.stepId, String(req.body?.variant_id ?? ''), p);
     return { ...out, steps: await stepsOut(id) };
   });
@@ -287,11 +286,12 @@ export async function emailRoutes(app: FastifyInstance) {
     return sendCampaignTest(p, campaignId(req.params.id), req.body?.contact_id, req.body?.user_ids, req.body?.step_id, req.body?.variant_id);
   });
 
-  // Sending reaches real inboxes: only an admin signed in to the CRM in a
-  // browser (not an AI, an app or an API key) can do it.
+  // Sending reaches real inboxes: whoever may edit the campaign can do it,
+  // signed in to the CRM in a browser (not an AI, an app or an API key).
   app.post<{ Params: { id: string }; Body: { scheduled_at?: unknown } }>('/v1/email/campaigns/:id/send', async (req) => {
     const p = req.principal!;
-    if (!canApprove(p)) throw forbidden('Only an admin signed in to the CRM can send or schedule a campaign.');
+    const id = campaignId(req.params.id);
+    await requireCampaignSend(p, id);
     requireRecentSignIn(p);
     let at: Date | null = null;
     if (req.body?.scheduled_at !== undefined && req.body.scheduled_at !== null && req.body.scheduled_at !== '') {
@@ -299,24 +299,26 @@ export async function emailRoutes(app: FastifyInstance) {
       if (Number.isNaN(at.getTime())) throw badRequest('scheduled_at must be a date and time');
       if (at.getTime() > Date.now() + 365 * 86400_000) throw badRequest('Campaigns can be scheduled up to a year ahead.');
     }
-    return startCampaign(campaignId(req.params.id), p, at);
+    return startCampaign(id, p, at);
   });
 
   // A campaign that went out, sent straight away to contacts picked by hand.
-  // Like sending, only an admin signed in to the CRM in a browser.
+  // The same rule as sending.
   app.post<{ Params: { id: string }; Body: { contact_ids?: unknown } }>('/v1/email/campaigns/:id/send-more', async (req) => {
     const p = req.principal!;
-    if (!canApprove(p)) throw forbidden('Only an admin signed in to the CRM can send a campaign.');
+    const id = campaignId(req.params.id);
+    await requireCampaignSend(p, id);
     requireRecentSignIn(p);
     const ids = req.body?.contact_ids;
     if (!Array.isArray(ids) || !ids.every((v) => typeof v === 'string' && /^[0-9a-f]{10}$/.test(v))) throw badRequest('contact_ids must be an array of contact ids');
-    return sendToMore(campaignId(req.params.id), p, ids as string[]);
+    return sendToMore(id, p, ids as string[]);
   });
 
   app.post<{ Params: { id: string } }>('/v1/email/campaigns/:id/cancel', async (req) => {
     const p = req.principal!;
-    if (!canApprove(p)) throw forbidden('Only an admin signed in to the CRM can cancel a campaign.');
-    return cancelCampaign(campaignId(req.params.id), p);
+    const id = campaignId(req.params.id);
+    await requireCampaignSend(p, id);
+    return cancelCampaign(id, p);
   });
 
   app.post<{ Params: { id: string } }>('/v1/email/campaigns/:id/refresh', async (req) => {
@@ -443,9 +445,11 @@ export async function emailRoutes(app: FastifyInstance) {
         await setContactTopics(client, c.contactId, b.unsubscribed, c.campaignId ? { id: c.campaignId, topic: campaignTopic } : null);
         if (b.resubscribe === true && c.opted_out && c.reason === 'unsubscribed') {
           await client.query(
-            // the person chose it themselves: that is the legal reason (0156)
+            // the person chose it themselves: that is the legal reason (0156). The reason is
+            // checked again here: staff may have opted them out by hand since it was read
             `update crm.pc_0010 set email_opt_out = '{false}', email_opt_out_reason = null, email_opt_out_at = null,
-               email_opt_in_reason = 'Subscribed again themselves on the email preference page' where pc_0010_id = $1`,
+               email_opt_in_reason = 'Subscribed again themselves on the email preference page'
+             where pc_0010_id = $1 and email_opt_out[1] = 'true' and email_opt_out_reason[1] = 'unsubscribed'`,
             [c.contactId]
           );
         }

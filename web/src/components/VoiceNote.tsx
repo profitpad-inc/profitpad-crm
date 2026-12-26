@@ -9,6 +9,9 @@ import type { Recording } from '../lib/voice-note';
 // room for: one every few pixels, in a bubble or across the message box.
 const PARTS = 480;
 const EVERY_PX = 5;
+// The shape needs the whole sound decoded in memory, and a small file can hold
+// hours of it: a longer sound plays without its shape.
+const SHAPE_SECONDS = 30 * 60;
 export const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s) % 60).padStart(2, '0')}`;
 
 // parts: the power of each part of the sound
@@ -58,7 +61,10 @@ export function VoiceNote({ src, file, label, className, onError }: {
   const [shape, setShape] = useState<Shape | null>(null);
   const [on, setOn] = useState(false);
   const [at, setAt] = useState(0);
-  const [length, setLength] = useState(0);
+  // how long the player says this sound is; Infinity: it cannot tell
+  const [known, setKnown] = useState<{ src: string; seconds: number } | null>(null);
+  const told = known?.src === src ? known.seconds : 0;
+  const length = Number.isFinite(told) ? told : 0;
   const wave = useRef<HTMLDivElement>(null);
   const [count, setCount] = useState(0);
   useLayoutEffect(() => {
@@ -72,7 +78,10 @@ export function VoiceNote({ src, file, label, className, onError }: {
   }, []);
   const bars = useMemo(() => (shape ? barsOf(shape.parts, count) : Array<number>(count).fill(0)), [shape, count]);
 
+  // the user's own recording is drawn at once, anything else when its length is known
+  const drawn = Boolean(file) || (told > 0 && told <= SHAPE_SECONDS);
   useEffect(() => {
+    if (!drawn) return;
     let live = true;
     let found = shapes.get(src);
     if (!found) {
@@ -87,7 +96,7 @@ export function VoiceNote({ src, file, label, className, onError }: {
       if (live && s) setShape(s);
     });
     return () => { live = false; };
-  }, [src, file]);
+  }, [src, file, drawn]);
   // moves smoothly while it plays
   useEffect(() => {
     if (!on) return;
@@ -133,7 +142,7 @@ export function VoiceNote({ src, file, label, className, onError }: {
   return (
     <div className={`voice-note${className ? ` ${className}` : ''}`} role="group" aria-label={label}>
       <audio ref={audio} src={src} preload="metadata" onError={onError}
-        onLoadedMetadata={(e) => { if (Number.isFinite(e.currentTarget.duration)) setLength(e.currentTarget.duration); }}
+        onLoadedMetadata={(e) => setKnown({ src, seconds: e.currentTarget.duration })}
         onPlay={() => setOn(true)} onPause={() => setOn(false)} onEnded={() => { setOn(false); setAt(0); if (audio.current) audio.current.currentTime = 0; }} />
       <button type="button" className="voice-play" onClick={toggle} aria-label={on ? 'Pause' : 'Play'}>
         {on ? <Pause size={15} fill="currentColor" strokeWidth={0} aria-hidden /> : <Play size={15} fill="currentColor" strokeWidth={0} aria-hidden />}

@@ -293,8 +293,8 @@ async function begin(c: pg.PoolClient, campaign: CampaignRow, sentBy: string | n
   return rowCount ?? 0;
 }
 
-// Send now, or at `at` (scheduled). Only admins signed in to the CRM in a
-// browser get here (routes/email.ts checks canApprove).
+// Send now, or at `at` (scheduled). Only people who may edit it, signed in to
+// the CRM in a browser, get here (requireCampaignSend in steps.ts).
 export async function startCampaign(id: string, p: Principal, at: Date | null): Promise<{ status: string; recipients: number }> {
   const later = at && at.getTime() > Date.now() + 60_000 ? at : null;
   const check = await checkCampaign(id, later ?? new Date());
@@ -343,12 +343,15 @@ export interface SendMoreResult {
 // by hand, straight away. The same rules as the audience: active, with an
 // email, not opted out, not unsubscribed from the campaign's subscription
 // type, and one copy per contact and per address. A sent campaign goes back to
-// sending until they are out; its lists are left as they are. Only admins
-// signed in to the CRM in a browser get here (routes/email.ts checks canApprove).
+// sending until they are out; its lists are left as they are. The same people
+// as for sending get here; contacts they cannot read count as not found.
 export async function sendToMore(id: string, p: Principal, contactIds: string[]): Promise<SendMoreResult> {
   const ids = [...new Set(contactIds)];
   if (ids.length === 0) throw badRequest('Pick at least one contact.');
   if (ids.length > SEND_MORE_MAX) throw badRequest(`At most ${SEND_MORE_MAX} contacts at a time.`);
+  const contacts = await getObject('contacts');
+  requireObjectPermission(p, contacts, 'read');
+  const showEmail = visibleProperties(contacts, p).some((x) => x.api_name === 'email');
   const s = await loadEmailSettings();
   const setup = missing(s);
   if (setup.length) throw new ApiError(409, `Email is not set up: it needs ${setup.join(', ')} (Settings > Email).`, 'campaign_not_ready');
@@ -366,6 +369,8 @@ export async function sendToMore(id: string, p: Principal, contactIds: string[])
     if (!first) throw badRequest('This campaign has no email.');
     const variant = first.variants.length === 1 ? first.variants[0].id : first.winner_variant_id;
     if (!variant) throw badRequest('Email 1 is still being A/B tested: Send to more works once its winner is picked.');
+    const params: unknown[] = [id, ids, campaign.subscription_type];
+    const access = recordFilter(p, contacts, params);
     const { rows } = await c.query(
       `select t.pc_0010_id as contact_id, t.email -> 0 ->> 'value' as email,
               case
@@ -376,9 +381,9 @@ export async function sendToMore(id: string, p: Principal, contactIds: string[])
                 when exists (select 1 from auth.email_outbox o where o.campaign_id = $1 and lower(o.email) = lower(t.email -> 0 ->> 'value')) then 'that address already got this campaign'
               end as why
        from crm.pc_0010 t
-       where t.pc_0010_id = any($2) and t.record_status = 'active'
+       where t.pc_0010_id = any($2) and t.record_status = 'active' and ${access}
        order by t.created_at`,
-      [id, ids, campaign.subscription_type]
+      params
     );
     const skipped: SendMoreResult['skipped'] = [];
     const found = new Set(rows.map((r) => r.contact_id as string));
@@ -387,7 +392,7 @@ export async function sendToMore(id: string, p: Principal, contactIds: string[])
     const queue: { contact_id: string; email: string }[] = [];
     for (const r of rows) {
       const why = r.why ?? (seen.has(String(r.email).toLowerCase()) ? 'shares an address with another contact picked' : null);
-      if (why) { skipped.push({ contact_id: r.contact_id, email: r.email, why }); continue; }
+      if (why) { skipped.push({ contact_id: r.contact_id, email: showEmail ? r.email : null, why }); continue; }
       seen.add(String(r.email).toLowerCase());
       queue.push({ contact_id: r.contact_id, email: r.email });
     }

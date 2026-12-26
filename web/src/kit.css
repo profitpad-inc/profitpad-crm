@@ -96,7 +96,7 @@
   background: color-mix(in srgb, var(--primary) 6%, var(--page-background)); border: 1px solid color-mix(in srgb, var(--primary) 20%, var(--border)); color: var(--text); }
 .mcp-notice > svg { flex: none; margin-top: 2px; color: var(--primary); }
 .mcp-notice .link-btn { color: var(--primary); font-weight: 500; }
-.mcp-notice.table-notice { margin: 4px 0 12px; }
+.mcp-notice.table-notice { margin: 14px 0 0; }
 .mcp-explainer section + section { margin-top: 18px; }
 .mcp-explainer h3 { font-size: 15px; font-weight: 600; margin: 0 0 6px; }
 .mcp-explainer p { margin: 0 0 8px; line-height: 1.5; }

@@ -118,14 +118,18 @@ if [[ "$target" == sandbox ]]; then
   # the sandbox's own files, from the commit being deployed, into a folder
   # on the server next to deploy/sandbox/setup.sh
   say "copying the sandbox files of $short to the server"
+  # a new folder only this SSH user can write to: root runs what is in it
+  stage=$(ssh -o ClearAllForwardings=yes "$host" 'mktemp -d /tmp/pcrm-sandbox.XXXXXXXXXX' </dev/null)
+  [[ "$stage" =~ ^/tmp/pcrm-sandbox\.[A-Za-z0-9]{10}$ ]] || die "could not make a folder on the server for the sandbox files"
+  trap 'ssh -o ClearAllForwardings=yes "$host" "rm -rf $stage" </dev/null || true' EXIT
   git archive --format=tar "$sha" deploy/sandbox scripts/generate_sample_data.py scripts/landing-pages scripts/sample-views \
-    | ssh -o ClearAllForwardings=yes "$host" 'set -e; rm -rf /tmp/pcrm-sandbox; mkdir -p /tmp/pcrm-sandbox; tar -x -C /tmp/pcrm-sandbox
-      cd /tmp/pcrm-sandbox && cp scripts/generate_sample_data.py deploy/sandbox/ && cp -r scripts/landing-pages scripts/sample-views deploy/sandbox/'
+    | ssh -o ClearAllForwardings=yes "$host" "set -e; tar -x -C $stage
+      cd $stage && cp scripts/generate_sample_data.py deploy/sandbox/ && cp -r scripts/landing-pages scripts/sample-views deploy/sandbox/"
   if [[ -n "$setup" ]]; then
     say "setting up the sandbox (deploy/sandbox/setup.sh)"
-    ssh -o ClearAllForwardings=yes "$host" "sudo bash /tmp/pcrm-sandbox/deploy/sandbox/setup.sh" </dev/null
+    ssh -o ClearAllForwardings=yes "$host" "sudo bash $stage/deploy/sandbox/setup.sh" </dev/null
   else
-    ssh -o ClearAllForwardings=yes "$host" "set -e; s=/tmp/pcrm-sandbox/deploy/sandbox
+    ssh -o ClearAllForwardings=yes "$host" "set -e; s=$stage/deploy/sandbox
       sudo test -f $dir/.env || { echo 'no sandbox install yet: ./scripts/deploy.sh sandbox --setup' >&2; exit 1; }
       sudo install -m 700 \$s/reset.sh $dir/reset.sh
       sudo install -m 644 \$s/generate_sample_data.py $dir/generate_sample_data.py
@@ -133,10 +137,11 @@ if [[ "$target" == sandbox ]]; then
       sudo install -m 644 \$s/profitpad-sandbox-reset.service \$s/profitpad-sandbox-reset.timer /etc/systemd/system/
       sudo systemctl daemon-reload" </dev/null
     if [[ -n "$keys" ]]; then
-      ssh -o ClearAllForwardings=yes "$host" "sudo bash /tmp/pcrm-sandbox/deploy/sandbox/setup.sh keys" </dev/null
+      ssh -o ClearAllForwardings=yes "$host" "sudo bash $stage/deploy/sandbox/setup.sh keys" </dev/null
     fi
   fi
-  ssh -o ClearAllForwardings=yes "$host" 'rm -rf /tmp/pcrm-sandbox' </dev/null
+  ssh -o ClearAllForwardings=yes "$host" "rm -rf $stage" </dev/null
+  trap - EXIT
 fi
 if [[ -z "$setup" ]]; then
   say "updating $target on the server"

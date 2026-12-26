@@ -125,8 +125,8 @@ export function EraseContactModal({ id, onClose, onErased }: { id: string; onClo
           )}
           <p className="muted small">
             A one-way hash of each email address is kept, so that if the address is imported or added again later, that
-            contact is opted out of marketing email. If the person sends one of your forms again themselves, the hash is
-            removed. The erase is recorded in the security log without any of their data. Backups keep their data until
+            contact is opted out of marketing email. The same happens if the address comes in through a form or a booking.
+            You can opt the person back in with a reason. The erase is recorded in the security log without any of their data. Backups keep their data until
             they expire.
           </p>
           <label className="field">

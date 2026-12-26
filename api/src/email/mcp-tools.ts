@@ -14,12 +14,12 @@ import { recordUrl } from '../record-url.js';
 // associate do the writing); these tools add what records can't: how a
 // campaign stands, the size of an audience, the email drawn for a contact,
 // and a test sent to CRM users. There is deliberately no tool that
-// sends a campaign: only an admin in the CRM can do that.
+// sends a campaign: only a person signed in to the CRM can do that.
 
 export const EMAIL_GUIDE = `Email campaigns (object email_campaigns) send a marketing email to contacts through Postmark.
-- A campaign is one email (or a planned series) to a list, sent by an admin. An email that should go out by itself whenever something happens ("a welcome email to new contacts", "thank people who fill in the form") is an automation instead: read automations_guide.
+- A campaign is one email (or a planned series) to a list, sent by a person in the CRM. An email that should go out by itself whenever something happens ("a welcome email to new contacts", "thank people who fill in the form") is an automation instead: read automations_guide.
 - The email is an email_templates record: subject and body (HTML, Liquid). A simple campaign has one template associated with it and that is all it needs.
-- A campaign holds one or more emails (steps): email 1 goes out when an admin sends or schedules the campaign, each later email at its own scheduled_at (after the one before it), to the contacts who got email 1, or only those of them who did not open (audience "not_opened") or did not click ("not_clicked") an earlier email (audience_step_id). Write them with save_email_campaign_step and remove_email_campaign_step; email_campaign_status lists them with their ids.
+- A campaign holds one or more emails (steps): email 1 goes out when someone sends or schedules the campaign, each later email at its own scheduled_at (after the one before it), to the contacts who got email 1, or only those of them who did not open (audience "not_opened") or did not click ("not_clicked") an earlier email (audience_step_id). Write them with save_email_campaign_step and remove_email_campaign_step; email_campaign_status lists them with their ids.
 - Each email has one to five variants (A to E). A variant can set its own template_id, subject, preheader, from_name and from_address; anything left empty comes from the campaign (and its one associated template). Two or more variants are an A/B test: the variants go to test_percent of the audience (5 to 50, default 20), then after test_wait_minutes (60 to 4320, default 240) the variant with the best win_metric rate ("clicks", default, or "opens") goes to everyone else.
 - Liquid fields: {{ contact.first_name }}, {{ contact.email }} or any contact property, {{ company.name }}, {{ owner.first_name }}, {{ owner.email }}, {{ campaign.name }}, {{ campaign.subscription_type }}, {{ today }}. Use filters like {{ contact.first_name | default: "there" }}.
 - Surveys: for a CSAT or NPS form (create_form with form_type), {{ survey.<form slug>.buttons }} puts one-click score buttons in the email (0 to 10 or 1 to 5; a click records the score and opens the survey for a comment), {{ survey.<form slug>.url }} is the contact's personal survey link, and {{ survey.<form slug>.due }} is false when the contact already answered a survey of that type inside the form's re-survey window. Use survey["my-form"].url when the slug has hyphens. The links know the contact, so the survey does not ask for an email. Previews and tests get plain links, so clicking them never answers for the contact. To respect the re-survey window in a campaign, filter its list on the contact's latest_nps_at or latest_csat_at.
@@ -30,7 +30,7 @@ export const EMAIL_GUIDE = `Email campaigns (object email_campaigns) send a mark
 - Who gets it: the contacts in the lists (object lists, list_object "contacts") associated with the campaign, any number of them; a contact in several gets one copy. Dynamic lists are worked out again when the campaign sends. Make or find a list first (lists_guide explains lists), then associate it with the campaign. Opted-out contacts and contacts without an email are always left out. The old audience property is only a record of who campaigns made before lists went to.
 - Campaign subject (optional, Liquid) overrides the template's, and a variant's overrides the campaign's; preheader is the preview line mail apps show.
 - Campaigns come from the campaign's from_name / from_address, else the marketing sender in Settings > Email, else the one-to-one sender. Leave them empty unless the user wants a different sender for this campaign.
-- Check with email_campaign_status, draw an email with preview_email_campaign (step_id and variant_id pick which), and send_email_campaign_test sends a test to the user (or to other CRM users they name). Sending to the audience is done by an admin in the CRM, on the campaign's page: always give the user its link, the url that create_record and email_campaign_status answer with.`;
+- Check with email_campaign_status, draw an email with preview_email_campaign (step_id and variant_id pick which), and send_email_campaign_test sends a test to the user (or to other CRM users they name). Sending to the audience is done in the CRM, on the campaign's page, by anyone who may edit the campaign: always give the user its link, the url that create_record and email_campaign_status answer with.`;
 
 const ok = (data: unknown): CallToolResult => ({ content: [{ type: 'text', text: JSON.stringify(data) }] });
 
@@ -122,7 +122,7 @@ export function registerEmailTools(server: McpServer, p: Principal): void {
 
   server.registerTool('save_email_campaign_step', {
     title: 'Save campaign email',
-    description: 'Adds an email to a campaign (no step_id: it goes at the end) or changes one that has not gone out. variants, when given, is the whole list in order (A, B, ...): variants left out are removed. Email 1\'s time is set when an admin sends or schedules the campaign; later emails need scheduled_at. Never sends anything.',
+    description: 'Adds an email to a campaign (no step_id: it goes at the end) or changes one that has not gone out. variants, when given, is the whole list in order (A, B, ...): variants left out are removed. Email 1\'s time is set when someone sends or schedules the campaign in the CRM; later emails need scheduled_at. Never sends anything: once the campaign is scheduled or went out, only a person signed in to the CRM can set or change an email with a send time, so leave scheduled_at out (or null) then and give the user the campaign\'s link.',
     inputSchema: z.object({
       campaign: campaignArg,
       step_id: z.string().optional().describe('The email to change (from email_campaign_status); leave out to add one'),

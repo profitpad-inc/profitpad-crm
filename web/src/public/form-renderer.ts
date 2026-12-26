@@ -4,6 +4,7 @@ import { CARET, composePhone, loadPhoneRegions, regionForNumber, regionLabel, re
 import { DROPDOWN_CSS, enhanceSelect, type Dropdown } from './dropdown';
 import { formKeys } from './form-keys';
 import { isGmailTypo } from '../lib/email-typo';
+import { patternMatches } from './pattern-check';
 import { visitorField } from './visitor';
 
 // Renders a published form into a container and submits it. Shared by the
@@ -297,20 +298,17 @@ const isEmpty = (v: unknown) => v === undefined || v === '' || v === false || (A
 
 
 // Same checks as the API (api/src/forms.ts cleanValue), for quicker feedback.
-function formatProblem(f: FormField, v: unknown): string | null {
+// matches: the custom pattern's result (pattern-check.ts).
+function formatProblem(f: FormField, v: unknown, matches: boolean | null = null): string | null {
   if (typeof v !== 'string' || !v) return null;
   if (f.format === 'email' && !/^(?!.*\.\.)[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v)) return `${f.label} must be an email address.`;
   if (f.format === 'email' && isGmailTypo(v)) return `${f.label}: did you mean @gmail.com? Please check the address.`;
   if (f.format === 'url' && !/^https?:\/\/\S+$/.test(v)) return `${f.label} must be a web address starting with http:// or https://.`;
-  if (f.format === 'regex' && f.pattern) {
-    try {
-      if (!new RegExp(`^(?:${f.pattern})$`).test(v)) return f.pattern_message ?? `${f.label} is not in the expected format.`;
-    } catch {
-      return null;
-    }
-  }
+  if (f.format === 'regex' && matches === false) return f.pattern_message ?? `${f.label} is not in the expected format.`;
   return null;
 }
+
+const hasPattern = (f: FormField) => f.format === 'regex' && Boolean(f.pattern);
 
 let counter = 0;
 
@@ -695,10 +693,15 @@ export function renderForm(container: HTMLElement, opts: {
       }
     });
   }
-  const checkFormat = (f: FormField, addErrors: boolean) => {
+  const checkFormat = async (f: FormField, addErrors: boolean) => {
     const v = readValue(form, f);
-    const problem = formatProblem(f, v);
     const error = errors.get(f.name)!;
+    let matches: boolean | null = null;
+    if (hasPattern(f) && typeof v === 'string' && v && (addErrors || error.textContent)) {
+      matches = await patternMatches(f.pattern!, v);
+      if (readValue(form, f) !== v) return; // typed on meanwhile
+    }
+    const problem = formatProblem(f, v, matches);
     if (problem && addErrors) {
       error.textContent = problem;
       setInvalid(f.name, true);
@@ -706,13 +709,12 @@ export function renderForm(container: HTMLElement, opts: {
       error.textContent = '';
       setInvalid(f.name, false);
     }
-    return problem;
   };
   form.addEventListener('focusout', (e) => {
     const f = fieldOf(e.target);
     if (!f) return;
     if (f.format === 'phone') void checkPhoneField(f, e.target as HTMLInputElement);
-    else checkFormat(f, true);
+    else void checkFormat(f, true);
   });
   form.addEventListener('input', (e) => {
     const f = fieldOf(e.target);
@@ -721,11 +723,23 @@ export function renderForm(container: HTMLElement, opts: {
       // being corrected: the error goes, the API checks again on leaving
       errors.get(f.name)!.textContent = '';
       setInvalid(f.name, false);
-    } else checkFormat(f, false);
+    } else void checkFormat(f, false);
   });
 
+  let checking = false;
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (checking) return;
+    const matches = new Map<string, boolean | null>();
+    if (asked.some(hasPattern)) {
+      checking = true;
+      const now = answers();
+      await Promise.all(asked.filter(hasPattern).map(async (f) => {
+        const v = now[f.name];
+        if (typeof v === 'string' && v) matches.set(f.name, await patternMatches(f.pattern!, v));
+      }));
+      checking = false;
+    }
     formError!.textContent = '';
     for (const [name, node] of errors) {
       node.textContent = '';
@@ -749,7 +763,7 @@ export function renderForm(container: HTMLElement, opts: {
         continue;
       }
       const known = f.format === 'phone' ? phones.get(f.name) : undefined;
-      const problem = known && known.input === v && !known.result.valid ? phoneError(f, known.result) : formatProblem(f, v);
+      const problem = known && known.input === v && !known.result.valid ? phoneError(f, known.result) : formatProblem(f, v, matches.get(f.name));
       if (problem) bad(f, problem);
       else {
         values[f.name] = v;

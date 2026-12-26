@@ -92,13 +92,17 @@ export default async function run(ctx) {
     }
   ), { keep: (r) => ({ data: r.data, cost_usd: r.cost_usd }) });
 
-  const props = {};
-  if (found.data.annual_revenue !== null && c.annual_revenue == null) props.annual_revenue = found.data.annual_revenue;
-  if (found.data.employees !== null && c.employee_count == null) props.employee_count = found.data.employees;
-  if (Object.keys(props).length) {
-    await step('Fill in what was found', () => api.patch('/v1/objects/companies/' + ctx.record.id, { properties: props }));
-  }
-  return { filled: Object.keys(props), summary: found.data.summary };
+  const filled = await step('Fill in what was found', async () => {
+    // the research takes a while: look again at what is still empty
+    const path = '/v1/objects/companies/' + ctx.record.id;
+    const now = (await api.get(path)).properties;
+    const props = {};
+    if (found.data.annual_revenue !== null && now.annual_revenue == null) props.annual_revenue = found.data.annual_revenue;
+    if (found.data.employees !== null && now.employee_count == null) props.employee_count = found.data.employees;
+    if (Object.keys(props).length) await api.patch(path, { properties: props });
+    return Object.keys(props);
+  });
+  return { filled, summary: found.data.summary };
 }
 `,
     handoff: `# Example: research new companies
@@ -112,7 +116,7 @@ New companies usually arrive with just a name and a website. Annual revenue and 
 
 ## What it does
 1. Asks Claude Sonnet 5.5, with web search (at most 5 searches), for the company's annual revenue, number of employees and a one or two sentence summary, using its name and website.
-2. Fills in annual revenue and number of employees, only where they are still empty and the AI found a value. If neither applies, nothing is written.
+2. Fills in annual revenue and number of employees, only where they are still empty after the research (it reads the company again) and the AI found a value. If neither applies, nothing is written.
 3. Returns the summary in the run's output (not stored on the company).
 
 ## Reads and writes
@@ -122,7 +126,7 @@ New companies usually arrive with just a name and a website. Annual revenue and 
 
 ## Edge cases
 - Anything the AI is not confident about stays empty.
-- Values someone typed in are never overwritten.
+- Values someone typed in, also during the research, are not overwritten.
 - Companies with common names may be confused with another company; the summary in the run history helps check.
 - If the AI key is missing or the monthly AI cap is reached, the run fails and nothing is written.
 

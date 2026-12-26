@@ -93,11 +93,19 @@ begin
      or (select email_opt_out_reason from crm.pc_0010 where pc_0010_id = v_back) <> '{erased}' then
     raise exception 'an erased address came back without being opted out';
   end if;
-  -- a public form from the person takes the address off the list
+  -- a public form does not take the address off the list (0240): anyone can type it there
   perform set_config('crm.source', 'public_form', true);
-  insert into crm.pc_0010 (name, email) values ('By themselves', '[{"value": "old.address@example.com"}]');
-  if exists (select 1 from auth.erased_emails where email_hash = meta.email_hash('old.address@example.com')) then
-    raise exception 'a public form did not take the address off the list';
+  insert into crm.pc_0010 (name, email) values ('By themselves', '[{"value": "old.address@example.com"}]') returning pc_0010_id into v_back;
+  if not exists (select 1 from auth.erased_emails where email_hash = meta.email_hash('old.address@example.com'))
+     or (select email_opt_out from crm.pc_0010 where pc_0010_id = v_back) is distinct from '{true}' then
+    raise exception 'a public form took an erased address off the list';
+  end if;
+  -- staff can opt the person back in, with a reason
+  perform set_config('crm.source', 'crm_ui', true);
+  update crm.pc_0010 set email_opt_out = '{false}', email_opt_out_reason = null, email_opt_out_at = null, email_opt_in_reason = 'Asked by phone'
+  where pc_0010_id = v_back;
+  if (select email_opt_out from crm.pc_0010 where pc_0010_id = v_back) is distinct from '{false}' then
+    raise exception 'staff could not opt an erased person back in';
   end if;
   perform set_config('crm.source', '', true);
 

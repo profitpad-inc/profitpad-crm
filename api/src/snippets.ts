@@ -1,7 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { pool, quoteIdent } from './db.js';
 import { badRequest, forbidden, notFound } from './errors.js';
-import { requireScope, USER_CAN_SIGN_IN, type Principal } from './auth.js';
+import { propertyAccess, requireScope, USER_CAN_SIGN_IN, type Principal } from './auth.js';
 import { getObject, getProperty, type ObjectDef, type PropertyDef } from './registry.js';
 import { batchReadRecords, getRecord } from './records.js';
 import { isAdmin } from './routes/ui.js';
@@ -138,9 +138,21 @@ async function recordValues(p: Principal, object: string | undefined, id: string
   }
 }
 
+// What /v1/me tells everyone about themselves, whatever their roles say.
+const OWN_PROFILE = new Set(['name', 'first_name', 'last_name', 'email', 'email_signature']);
+
+// The rest of the caller's own user record as their roles allow: a hidden
+// property uses its fallback, and without access to users only the phone and
+// time zone are added.
 async function myValues(p: Principal, names: string[]): Promise<{ obj: ObjectDef; values: Record<string, unknown> }> {
   const obj = await getObject('users');
-  const cols = names.filter((n) => { const prop = getProperty(obj, n); return prop && prop.type !== 'file' && prop.type !== 'calculation'; });
+  const readsUsers = !p.permissions || p.permissions.objects.get(obj.object_type_id)?.read === true;
+  const cols = names.filter((n) => {
+    const prop = getProperty(obj, n);
+    if (!prop || prop.type === 'file' || prop.type === 'calculation') return false;
+    if (OWN_PROFILE.has(prop.api_name)) return true;
+    return propertyAccess(p, prop) !== 'hidden' && (readsUsers || prop.api_name === 'phone' || prop.api_name === 'timezone');
+  });
   if (!p.userId || cols.length === 0) return { obj, values: {} };
   const { rows } = await pool.query(
     `select ${cols.map(quoteIdent).join(', ')} from crm.pc_0000 where pc_0000_id = $1`,

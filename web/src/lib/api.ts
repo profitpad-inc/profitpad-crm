@@ -288,7 +288,7 @@ const schemaCache = new Map<string, Promise<ObjectDef>>();
 export function getSchema(object: string): Promise<ObjectDef> {
   let p = schemaCache.get(object);
   if (!p) {
-    p = api<ObjectDef>('GET', `/v1/schema/${object}`);
+    p = api<ObjectDef>('GET', `/v1/schema/${encodeURIComponent(object)}`);
     p.catch(() => schemaCache.delete(object));
     schemaCache.set(object, p);
   }

@@ -157,7 +157,8 @@ export async function listActivities(obj: ObjectDef, id: string, principal: Prin
     if (query.types && !query.types.includes(other.api_name)) continue;
     const params: unknown[] = [obj.object_type_id, id, other.object_type_id];
     const timeCol = TIME_OF[other.api_name];
-    const at = timeCol ? `coalesce(t.${quoteIdent(timeCol)}, t.created_at)` : 't.created_at';
+    // a date hidden from the caller must not show as the entry's time
+    const at = timeCol && has(timeCol) ? `coalesce(t.${quoteIdent(timeCol)}, t.created_at)` : 't.created_at';
     const where = [`t.record_status = 'active'`, associated, recordFilter(principal, other, params)];
     if (query.since) {
       params.push(query.since);

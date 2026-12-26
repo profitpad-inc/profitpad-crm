@@ -11,7 +11,7 @@ import { compileFilterGroups, type FilterGroup } from './search.js';
 import { serialize } from './records.js';
 import { fromDb } from './values.js';
 import { checkUrl, guardedLookup } from './url-guard.js';
-import { approvalChange, approvalNotice, approvalOut, approveUrl, requireReviewedRevision, type ApprovalRow } from './approval.js';
+import { approvalChange, approvalNotice, approvalOut, approveUrl, canApprove, requireReviewedRevision, type ApprovalRow } from './approval.js';
 import { open, seal, secretBoxReady } from './secret-box.js';
 
 // Webhook subscriptions (migration 0038). Admins, or their AI over MCP with
@@ -45,6 +45,8 @@ const RESERVED_HEADERS = new Set([
   'x-pcrm-signature', 'x-pcrm-event', 'x-pcrm-event-id', 'x-pcrm-delivery-attempt', 'x-pcrm-batch-id', 'x-pcrm-event-count'
 ]);
 const TIMEOUT_MS = 10_000;
+// and the longest one send may take in all, however slowly the answer trickles in
+const SEND_LIMIT_MS = 30_000;
 const MAX_PAYLOAD = 256_000;
 // a batch closes this long after its first event, or when it reaches the endpoint's batch_max
 const BATCH_WINDOW_MS = 50;
@@ -56,8 +58,10 @@ const MAX_SEND_PROPERTIES = 3;
 const RETRY_MINUTES = [1, 5, 30, 120, 360, 720, 1440];
 const MAX_ATTEMPTS = RETRY_MINUTES.length + 1;
 const KEEP_DAYS = 30;
-// sends at once across all endpoints; a slow receiver never holds up the others
+// sends at once across all endpoints, and to one endpoint, so a slow receiver
+// never holds up the others
 const MAX_IN_FLIGHT = 32;
+const MAX_PER_ENDPOINT = 8;
 // fallback check for due retries and a lost LISTEN connection; new changes
 // arrive by NOTIFY webhook_outbox (0041) the moment they commit
 const POLL_MS = 500;
@@ -718,7 +722,7 @@ interface Answer {
   body: string;
 }
 
-function post(endpoint: EndpointRow, body: string, batchId: string, count: number, attempt: number): Promise<Answer> {
+export function post(endpoint: EndpointRow, body: string, batchId: string, count: number, attempt: number, limitMs = SEND_LIMIT_MS): Promise<Answer> {
   const url = new URL(endpoint.url);
   const t = Math.floor(Date.now() / 1000);
   const signature = createHmac('sha256', open(endpoint.signing_secret)).update(`${t}.${body}`).digest('hex');
@@ -732,6 +736,7 @@ function post(endpoint: EndpointRow, body: string, batchId: string, count: numbe
     'x-pcrm-signature': `t=${t},v1=${signature}`
   };
   if (endpoint.secret_header && endpoint.secret_value) headers[endpoint.secret_header] = open(endpoint.secret_value);
+  let limit: NodeJS.Timeout | undefined;
   return new Promise<Answer>((resolve, reject) => {
     const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
     const req = request(url, { method: 'POST', lookup: guardedLookup as never, headers, timeout: TIMEOUT_MS }, (res: IncomingMessage) => {
@@ -747,8 +752,14 @@ function post(endpoint: EndpointRow, body: string, batchId: string, count: numbe
     });
     req.on('timeout', () => req.destroy(new Error(`no answer within ${TIMEOUT_MS / 1000} seconds`)));
     req.on('error', reject);
+    // the timeout above starts again with every byte; this one does not
+    limit = setTimeout(() => {
+      const err = new Error(`no complete answer within ${limitMs / 1000} seconds`);
+      reject(err);
+      req.destroy(err);
+    }, limitMs);
     req.end(body);
-  });
+  }).finally(() => clearTimeout(limit));
 }
 
 // Every POST is a batch, also with one event: {batch_id, endpoint_id,
@@ -779,15 +790,22 @@ async function noteEndpoint(id: string, ok: boolean, error: string | null) {
 export async function testEndpoint(p: Principal, id: unknown) {
   requireAdmin(p);
   const e = await loadEndpoint(id);
-  const result = await attempt(e, randomUUID(), [{
+  // While it waits for approval, its address may be new and its saved header
+  // value somebody else's: only someone who could approve it sends that there.
+  const withheld = e.awaiting_approval && e.secret_value !== null && !canApprove(p);
+  const result = await attempt(withheld ? { ...e, secret_header: null, secret_value: null } : e, randomUUID(), [{
     id: randomUUID(), event: 'test', endpoint_id: Number(e.id), occurred_at: new Date().toISOString(),
     message: 'A test event from ProfitPad CRM. Real events carry object, record_id, record and the change.'
   }], 1);
   await noteEndpoint(e.id, result.ok, result.error);
-  return { ok: result.ok, status: result.status, response_ms: result.ms, error: result.error };
+  return {
+    ok: result.ok, status: result.status, response_ms: result.ms, error: result.error,
+    ...(withheld ? { notice: `Sent without the saved ${e.secret_header} header, because the endpoint waits for approval. A receiver that checks it will refuse this test.` } : {})
+  };
 }
 
 let inFlight = 0;
+const inFlightTo = new Map<string, number>();
 
 // Puts waiting deliveries (no batch_id yet) into batches, per endpoint in id
 // order: a batch is closed when it holds batch_max events (or MAX_BATCH_BYTES),
@@ -850,19 +868,24 @@ async function formBatches(): Promise<number | null> {
 // Claims due batches (a 2-minute lease, so a crash just retries them) and
 // starts sending them without waiting: the worker goes straight back to new
 // changes. Each finished send wakes the worker for anything still due.
-async function sendDue(log: { error: (o: unknown, m: string) => void }): Promise<number> {
+export async function sendDue(log: { error: (o: unknown, m: string) => void }): Promise<number> {
   const room = MAX_IN_FLIGHT - inFlight;
   if (room <= 0) return 0;
   // the re-check of next_attempt_at in the update keeps two workers from taking the same batch
   const { rows } = await pool.query(
-    `with due as (
-       select x.batch_id from auth.webhook_deliveries x join auth.webhook_endpoints e on e.id = x.endpoint_id
+    `with ready as (
+       select x.batch_id, x.endpoint_id, min(x.next_attempt_at) as at
+       from auth.webhook_deliveries x join auth.webhook_endpoints e on e.id = x.endpoint_id
        where x.status = 'pending' and x.batch_id is not null and x.next_attempt_at <= now() and e.enabled
-       group by x.batch_id order by min(x.next_attempt_at) limit $1)
+       group by x.batch_id, x.endpoint_id),
+     ranked as (
+       select r.batch_id, r.at, coalesce(b.n, 0) + row_number() over (partition by r.endpoint_id order by r.at, r.batch_id) as place
+       from ready r left join unnest($2::bigint[], $3::int[]) as b (endpoint_id, n) on b.endpoint_id = r.endpoint_id),
+     due as (select batch_id from ranked where place <= $4 order by at limit $1)
      update auth.webhook_deliveries d set next_attempt_at = now() + interval '2 minutes'
      from due where d.batch_id = due.batch_id and d.status = 'pending' and d.next_attempt_at <= now()
      returning d.*`,
-    [room]
+    [room, [...inFlightTo.keys()], [...inFlightTo.values()], MAX_PER_ENDPOINT]
   );
   if (!rows.length) return 0;
   const endpoints = new Map<string, EndpointRow>();
@@ -874,13 +897,20 @@ async function sendDue(log: { error: (o: unknown, m: string) => void }): Promise
   for (const r of rows) batches.set(r.batch_id, [...(batches.get(r.batch_id) ?? []), r]);
   for (const [batchId, list] of batches) {
     const e = endpoints.get(String(list[0].endpoint_id));
-    if (!e) continue;
+    // The address may have changed since the claim above. This row is the one
+    // used to send, so it must be approved itself; what is skipped waits.
+    if (!e?.enabled || e.awaiting_approval) continue;
+    const to = String(e.id);
     list.sort((a, b) => Number(a.id) - Number(b.id));
     inFlight++;
+    inFlightTo.set(to, (inFlightTo.get(to) ?? 0) + 1);
     deliver(e, batchId, list)
       .catch((err) => log.error(err, `webhook batch ${batchId} could not be recorded`))
       .finally(() => {
         inFlight--;
+        const left = (inFlightTo.get(to) ?? 1) - 1;
+        if (left > 0) inFlightTo.set(to, left);
+        else inFlightTo.delete(to);
         wakeWorker();
       });
   }
