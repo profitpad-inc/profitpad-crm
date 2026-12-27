@@ -6,6 +6,8 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+## v0.4.2 (2026-12-27)
+
 - New built-in view, Deals board: your deals as cards by stage, with counts and totals. Drag a deal to change its stage, or click it to edit it in a side panel. New CRMs have it in the sidebar; in existing ones, add it in Settings > Navigation
 - Custom views: the page scrolls as a whole, and a table's header freezes when it reaches the top of the screen. It used to lag behind and catch up
 - Custom views: clicking a row or card opens the record in a side panel beside the view, where you can edit it; "Open record" goes to its page. Existing views do this too, without changing them
