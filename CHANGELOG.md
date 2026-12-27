@@ -6,6 +6,8 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+## v0.4.4 (2026-12-27)
+
 - Every dropdown keeps the dates it was set to each value, such as when a contact became a customer or how long a deal was in each stage. See them with the clock beside a dropdown on a record. Custom views, formulas and Claude can use them, for any dropdown on any object. Existing records are filled in from their history, so this update takes longer in a CRM with a lot of records
 - Wrong dates can be corrected, on the record or by Claude. This needs a new role permission, Correct dropdown dates, which only Super Admins have at first. The Changes tab keeps what really happened and shows the correction
 - Prospecting: Leads qualified and New customers load faster in CRMs with a lot of contacts
