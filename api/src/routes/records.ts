@@ -13,6 +13,7 @@ import { listActivities } from '../activities.js';
 import { decodeOffset, encodeOffset, ASSOCIATED_DEFAULT, ASSOCIATED_MAX, associatedPage, associatedSummary, pageLimit } from '../associated.js';
 import { logRecordRead } from '../access-log.js';
 import { copyCloneContent } from '../clone-content.js';
+import { correctDropdownDates, dropdownDates } from '../dropdown-dates.js';
 import { actorLabel } from '../actor-label.js';
 import { checkTripMerge, isPackageTrips, isTripApprovalField } from '../trip-approval.js';
 
@@ -405,7 +406,7 @@ export async function recordRoutes(app: FastifyInstance) {
     const limit = Math.min(Number(req.query.limit ?? 100), 1000);
     const via = req.query.via ?? null;
     if (via !== null && !HISTORY_VIA.includes(via)) throw badRequest(`via must be one of ${HISTORY_VIA.join(', ')}`);
-    const hidden = new Set(obj.properties.filter((pr) => propertyAccess(p, pr) === 'hidden').map((pr) => pr.api_name));
+    const hidden = new Set(obj.properties.filter((pr) => propertyAccess(p, pr) === 'hidden').flatMap((pr) => [pr.api_name, `${pr.api_name}__dates`]));
     const params: unknown[] = [obj.object_type_id, req.params.id, [...hidden]];
     // association entries name the other record: only those the caller may read
     const other = "coalesce(h.new_value, h.old_value)";
@@ -430,7 +431,7 @@ export async function recordRoutes(app: FastifyInstance) {
            where k.id = h.api_key_id or (h.api_key_id is null and h.changed_by = 'api:' || k.key_prefix)
            order by k.id desc limit 1
          ) k on true
-         where ($${n + 1}::text is null or h.property = $${n + 1}) and ($${n + 2}::text is null or h.changed_by = $${n + 2}) and ($${n + 3}::text is null or h.via = $${n + 3})
+         where ($${n + 1}::text is null or h.property in ($${n + 1}, $${n + 1} || '__dates')) and ($${n + 2}::text is null or h.changed_by = $${n + 2}) and ($${n + 3}::text is null or h.via = $${n + 3})
          order by h.changed_at desc, h.id desc limit ${limit}`,
         [...params, req.query.property ?? null, req.query.changed_by ?? null, via]
       ),
@@ -453,6 +454,18 @@ export async function recordRoutes(app: FastifyInstance) {
     const f = facets.rows[0];
     const changedBy = (f.changed_by as { changed_by: string; name: string | null }[]).map((c) => ({ ...c, label: actorLabel(c.changed_by, { user: c.name }) }));
     return { results, facets: { ...f, changed_by: changedBy } };
+  });
+
+  // When each of the record's dropdowns was set to each value (migration 0248),
+  // and correcting that
+  app.get<{ Params: RecParams; Querystring: { property?: string } }>('/v1/objects/:object/:id/dropdown-dates', async (req) => {
+    const obj = await objectForWrite(req.params.object);
+    return { results: await dropdownDates(req.principal!, obj, req.params.id, req.query.property) };
+  });
+
+  app.put<{ Params: RecParams & { property: string }; Body: { periods?: unknown } }>('/v1/objects/:object/:id/dropdown-dates/:property', async (req) => {
+    const obj = await objectForWrite(req.params.object);
+    return correctDropdownDates(req.principal!, obj, req.params.id, req.params.property, req.body?.periods);
   });
 
   // Every association of the record with records the caller may read (one row per label), oldest first, up to 1000 a page.

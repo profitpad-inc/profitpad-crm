@@ -28,7 +28,7 @@ export interface ObjectPermission {
 
 // What a role may do besides objects (auth.roles.permissions). Super Admins
 // can do all of it.
-export const ROLE_PERMISSIONS = ['api_keys', 'integrations', 'users', 'roles', 'import', 'export', 'properties', 'security_log', 'owner_rotations', 'views'] as const;
+export const ROLE_PERMISSIONS = ['api_keys', 'integrations', 'users', 'roles', 'import', 'export', 'properties', 'security_log', 'owner_rotations', 'views', 'dropdown_dates'] as const;
 export type RolePermission = (typeof ROLE_PERMISSIONS)[number];
 
 // A role's sharing rule (migration 0012): records of `anchor` matching
@@ -517,7 +517,8 @@ export function requireObjectPermission(p: Principal, obj: ObjectDef, action: 'r
 
 const PERMISSION_LABELS: Record<RolePermission, string> = {
   api_keys: 'API keys', integrations: 'Integrations', users: 'Users', roles: 'Roles',
-  import: 'Import', export: 'Export', properties: 'Properties', security_log: 'Security log', owner_rotations: 'Owner rotations', views: 'Views'
+  import: 'Import', export: 'Export', properties: 'Properties', security_log: 'Security log', owner_rotations: 'Owner rotations', views: 'Views',
+  dropdown_dates: 'Correct dropdown dates'
 };
 
 export function requirePermission(p: Principal, perm: RolePermission, opts: { write?: boolean } = {}): void {

@@ -16,6 +16,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Phone numbers checked and formatted with Google's libphonenumber
 - Address autocomplete through Google Places
 - Record history: every change kept, with who made it and how
+- Dates on every dropdown: when each value was set, on the record, in custom views, in formulas and for Claude; people with the Correct dropdown dates permission can fix wrong ones
 - Merge duplicate records, side by side
 - Archived records, clone, bulk edit and bulk delete (in the background for large sets)
 - Import from CSV or Excel, with import history

@@ -592,6 +592,23 @@ function recordPaths(o: ObjectDef): Record<string, Schema> {
       },
       delete: { tags: [tag], summary: 'Archive', description: 'Archives the record (record_status archived). Restore with /restore.', operationId: `archive_${o.api_name}`, parameters: [idParam], responses: { 204: { description: 'Archived' }, ...errors } }
     },
+    [`${base}/{id}/dropdown-dates`]: {
+      get: {
+        tags: [tag], summary: 'When dropdowns were set', operationId: `dropdown_dates_${o.api_name}`,
+        description: 'For each dropdown, one period per time it had a value, oldest first: value, label, from and to. to null: it has the value now. from null: not known. can_correct says whether you may correct them.',
+        parameters: [idParam, { name: 'property', in: 'query', description: 'One dropdown by api_name', schema: { type: 'string' } }],
+        responses: { 200: json({ type: 'object' }), ...errors }
+      }
+    },
+    [`${base}/{id}/dropdown-dates/{property}`]: {
+      put: {
+        tags: [tag], summary: 'Correct when a dropdown was set', operationId: `correct_dropdown_dates_${o.api_name}`,
+        description: 'Needs the Correct dropdown dates permission. Send every period that should remain: one left out is removed. A period without to ends when the next one starts; the value the record has now stays, as the newest and without to. The change history keeps what happened and gets a row <property>__dates. Starts no automations or webhooks.',
+        parameters: [idParam, { name: 'property', in: 'path', required: true, schema: { type: 'string' } }],
+        requestBody: body({ type: 'object', required: ['periods'], properties: { periods: { type: 'array', maxItems: 500, items: { type: 'object', required: ['value'], properties: { value: { type: 'string' }, from: { type: 'string', format: 'date-time', nullable: true }, to: { type: 'string', format: 'date-time', nullable: true } } } } } }),
+        responses: { 200: json({ type: 'object' }), ...errors }
+      }
+    },
     [`${base}/{id}/history`]: {
       get: {
         tags: [tag], summary: 'Property change history', operationId: `history_${o.api_name}`,

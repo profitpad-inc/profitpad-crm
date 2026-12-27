@@ -51,6 +51,7 @@ import { CallRecording } from '../components/CallRecording';
 import { useCalling, type Dial } from '../lib/calling';
 import { SmsRecordTab, useSmsContacts } from '../components/SmsRecordTab';
 import { SmsThread } from '../components/SmsThread';
+import { DropdownDates } from '../components/DropdownDates';
 
 export type Compose = { object: ComposeObject; key: number; mode?: 'send'; to?: string[]; start?: ComposeStart };
 // the rich text editor is big: loaded when someone writes an email
@@ -1302,6 +1303,8 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
   // in the editor with its preview
   const [htmlEditing, setHtmlEditing] = useState<Property | null>(null);
   const [historyOf, setHistoryOf] = useState<Property | null>(null);
+  // dates being corrected in it, not saved yet
+  const [datesDirty, setDatesDirty] = useState(false);
   // on a phone the row being edited sits at the top and the page holds still
   const listRef = useRef<HTMLDivElement>(null);
   const isMobile = useIsMobile();
@@ -1777,7 +1780,10 @@ export function PropertyList({ schema, record, lock, onSaved, flash = null, chan
       {extraSections.map((sec) => <Fragment key={sec.key}>{section(sec.key, sec.title, sec.list)}</Fragment>)}
       {section('system', 'System', system)}
       {historyOf && (
-        <Modal title={`${historyOf.label} history`} onClose={() => setHistoryOf(null)} wide>
+        <Modal title={`${historyOf.label} history`} onClose={() => { setHistoryOf(null); setDatesDirty(false); }} wide dirty={datesDirty}>
+          {historyOf.type === 'dropdown' && historyOf.record_status === 'active' && (
+            <DropdownDates object={schema.api_name} id={record.id} property={historyOf} renderValue={(v) => historyValue(historyOf, [v])} onDirty={setDatesDirty} />
+          )}
           <ChangeHistory object={schema.api_name} id={record.id} schema={schema} fixedProperty={historyOf.api_name} />
         </Modal>
       )}
@@ -4269,6 +4275,18 @@ function historyValueShown(p: Property | undefined, value: unknown): ReactNode {
   return JSON.stringify(value);
 }
 
+// A correction of a dropdown's dates (components/DropdownDates.tsx) is in the
+// history as "<property>__dates": every value with when it was set, in order.
+const DATES = '__dates';
+function datesValue(p: Property | undefined, value: unknown): ReactNode {
+  const periods = Object.entries(value as Record<string, [string | null, (string | null)?][]>)
+    .flatMap(([v, list]) => list.map(([from, to]) => ({ v, from, at: from ?? to ?? '~' })))
+    .sort((a, b) => (a.at < b.at ? -1 : a.at > b.at ? 1 : 0));
+  const label = (v: string) => p?.dropdown_options?.find((o) => o.api_value === v)?.label ?? v;
+  const text = periods.map((x) => `${label(x.v)}: ${x.from ? friendlyDate(x.from, true) : 'start not known'}`).join('; ');
+  return p?.options.phi === true ? <PhiValue>{text}</PhiValue> : text;
+}
+
 // Who made a change: the user's or API key's name, the raw actor on hover.
 function actorName(h: HistoryRow): { name: string; key: boolean } {
   if (h.changed_by_name) return { name: h.changed_by_name, key: false };
@@ -4360,7 +4378,7 @@ export function ChangeHistory({ object, id, schema, fixedProperty, renderValue, 
     return () => { cancelled = true; };
   }, [object, id, property, changedBy, via, version]);
 
-  const propLabel = (name: string) => (name === 'association' ? 'Association' : schema.properties.find((p) => p.api_name === name)?.label ?? (name === 'merged_into_id' ? 'Merged into' : name));
+  const propLabel = (name: string): string => (name === 'association' ? 'Association' : name.endsWith(DATES) ? `${propLabel(name.slice(0, -DATES.length))} dates` : schema.properties.find((p) => p.api_name === name)?.label ?? (name === 'merged_into_id' ? 'Merged into' : name));
   // associations, then merges (on the record kept and the one merged away), then the rest A to Z
   const propRank = (name: string) => (name === 'association' ? 0 : name === 'merged_ids' || name === 'merged_into_id' ? 1 : 2);
   const filtered = !!((property && !fixedProperty) || changedBy || via);
@@ -4465,7 +4483,9 @@ export function ChangeHistory({ object, id, schema, fixedProperty, renderValue, 
                       );
                     }
                     const r = e.row;
-                    const prop = schema.properties.find((p) => p.api_name === r.property);
+                    const corrected = r.property.endsWith(DATES);
+                    const prop = schema.properties.find((p) => p.api_name === (corrected ? r.property.slice(0, -DATES.length) : r.property));
+                    const shown = (v: unknown) => renderValue?.(r.property, v) ?? (corrected ? datesValue(prop, v) : historyValue(prop, v));
                     return (
                       // a PHI property's whole change line counts as pointing at it
                       <div key={i} className="ledger-entry" {...(prop?.options.phi === true ? PHI_HOVER : {})}>
@@ -4473,9 +4493,9 @@ export function ChangeHistory({ object, id, schema, fixedProperty, renderValue, 
                         <div className="change-body">
                           <strong className="change-what">{propLabel(r.property)}</strong>
                           <div className="change-values">
-                            {r.old_value === null ? <span className="change-value old none">Empty</span> : <ShowMore className="change-value old">{renderValue?.(r.property, r.old_value) ?? historyValue(prop, r.old_value)}</ShowMore>}
+                            {r.old_value === null ? <span className="change-value old none">Empty</span> : <ShowMore className="change-value old">{shown(r.old_value)}</ShowMore>}
                             <ArrowRight size={13} className="change-arrow" aria-label="to" />
-                            {r.new_value === null ? <span className="change-value none">Empty</span> : <ShowMore className="change-value">{renderValue?.(r.property, r.new_value) ?? historyValue(prop, r.new_value)}</ShowMore>}
+                            {r.new_value === null ? <span className="change-value none">Empty</span> : <ShowMore className="change-value">{shown(r.new_value)}</ShowMore>}
                           </div>
                         </div>
                       </div>

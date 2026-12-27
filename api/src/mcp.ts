@@ -59,6 +59,7 @@ import { assignRecord, loadRotation, rotationId } from './rotations/service.js';
 import { rotationOps, rotationsForPicker } from './rotations/routes.js';
 import { clientRequestIdArg, once } from './request-ids.js';
 import { logRecordRead } from './access-log.js';
+import { correctDropdownDates, dropdownDates } from './dropdown-dates.js';
 import {
   deleteUserMenu, HOTBAR_MAX, isAdmin, listMenus, loadFormsSettings, loadTheme, saveDefaultMenu, saveEmbedDomains, saveGroupMenu, saveUserMenuAsAdmin, THEME_KEYS,
   updateTheme, type MenuBody
@@ -392,6 +393,34 @@ export function buildServer(p: Principal, icons: { src: string; mimeType: string
     await withTx({ principal: p, source: 'mcp' }, (c) => updateRecord(c, obj, p, id, properties));
     await drainCalcQueue();
     return { ...(await getRecord(pool, obj, p, id)), url: recordUrl(obj.api_name, id) };
+  }));
+
+  server.registerTool('get_dropdown_dates', {
+    title: 'Get dropdown dates',
+    description: "When a record's dropdowns were set to each value: one period per time it had the value, with from and to (to null: it has it now; from null: not known). Answers when a contact became a customer or how long a deal was in each stage. For many records at once use a view query (run_view_query): every dropdown has a <property>__dates column, and dropdown_dates lists every period (view_guide topic sql).",
+    inputSchema: z.object({ object: objectArg, id: z.string(), property: z.string().optional().describe('One dropdown by api_name; every dropdown with dates when left out') }),
+    annotations: { readOnlyHint: true }
+  }, async ({ object, id, property }) => run(async () => {
+    const obj = await objectForWrite(object);
+    return { results: await dropdownDates(p, obj, id, property) };
+  }));
+
+  server.registerTool('correct_dropdown_dates', {
+    title: 'Correct dropdown dates',
+    description: "Corrects when one record's dropdown was set to each value, for example a contact marked as customer on the wrong day or by mistake. Call get_dropdown_dates first and send every period that should remain, changed where it is wrong: one left out is removed. A period without to ends when the next one starts. The value the record has now must stay, as the newest and without to; to change the value itself use update_record. Reports then use the corrected dates; the record's change history keeps what really happened and shows the correction. Starts no automations. Needs the Correct dropdown dates permission. Only correct dates the user told you.",
+    inputSchema: z.object({
+      object: objectArg, id: z.string(), property: z.string().describe('The dropdown, by api_name'),
+      periods: z.array(z.object({
+        value: z.string().describe('The internal value (describe_object)'),
+        from: z.string().nullable().describe('When it was set, with a time zone: 2026-12-10T09:00:00-05:00. null: not known'),
+        to: z.string().nullable().optional()
+      })).max(500)
+    }),
+    annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true },
+    scopeChallenge: writeChallenge
+  }, async ({ object, id, property, periods }) => run(async () => {
+    const obj = await objectForWrite(object);
+    return { ...(await correctDropdownDates(p, obj, id, property, periods, 'mcp')), url: recordUrl(obj.api_name, id) };
   }));
 
   server.registerTool('list_owner_rotations', {

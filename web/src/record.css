@@ -434,6 +434,17 @@
 }
 .change-actor { color: var(--text); font-weight: 500; font-size: 13px; }
 
+/* When a dropdown was set to each value, above its history */
+.dropdown-dates { padding-bottom: 14px; margin-bottom: 14px; border-bottom: 1px solid var(--hairline); }
+.dropdown-dates-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 30px; }
+.dropdown-dates-head h3 { margin: 0; font-size: 14px; }
+.dropdown-dates-list { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.dropdown-dates-list li { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; min-width: 0; }
+.dropdown-dates-list.editing li > :first-child { flex: 0 1 200px; min-width: 0; }
+.dropdown-dates-now { padding-inline: 6px; }
+.dropdown-dates-actions { display: flex; align-items: center; gap: 8px; margin-top: 10px; }
+.dropdown-dates .error { margin-top: 10px; }
+
 /* Associations: the rail marker is the association icon itself, and the associated records read as a list of names */
 .record-page .association-dot { height: 26px; margin-top: 1px; color: var(--primary); }
 .record-page .association-dot::after { display: none; }
