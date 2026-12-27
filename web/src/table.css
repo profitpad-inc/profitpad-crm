@@ -33,9 +33,10 @@
 .view-tab::after { content: ''; position: absolute; left: 8px; right: 8px; bottom: 0; height: 2px; border-radius: 2px 2px 0 0; background: transparent; }
 .view-tab.active::after { background: var(--primary); }
 .view-tab-name {
-  border: 0; background: none; padding: 10px 10px 11px; color: var(--muted-text); font-weight: 500; white-space: nowrap;
+  border: 0; background: none; padding: 10px 28px 11px 10px; color: var(--muted-text); font-weight: 500; white-space: nowrap;
   border-radius: var(--radius-sm);
 }
+/* only the open view has the options button; the others keep its room (2 + 20 + 6px), so switching moves no tab */
 .view-tab-name:hover { color: var(--text); }
 .view-tab.active .view-tab-name { color: var(--text); padding-right: 2px; }
 .view-tab-name:focus-visible, .view-tab-menu:focus-visible, .view-tab-add:focus-visible { outline-offset: -2px; }
@@ -364,7 +365,7 @@ body.dg-moving .dg-grip { visibility: hidden; }
   .table-search { height: 30px; }
   .table-search .icon-btn { padding: 0; width: 30px; height: 30px; display: grid; place-items: center; margin-right: -4px; }
   .selection-bar .btn.small { height: 30px; }
-  .view-tab-name { padding-top: 6px; padding-bottom: 7px; }
+  .view-tab-name { padding-top: 6px; padding-bottom: 7px; padding-right: 32px; }
   .view-tab-menu { padding: 0; width: 30px; height: 30px; display: grid; place-items: center; margin-right: 0; }
   .view-tab-add { min-height: 30px; }
 

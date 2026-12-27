@@ -173,7 +173,7 @@
 .stage-step > button:disabled { cursor: default; }
 .stage-step.done > button { color: var(--primary); background: var(--primary-soft); border-color: var(--primary-line); }
 /* --primary-fill: in dark --primary is the lighter text tint, too pale under white text */
-.stage-step.current > button { color: #fff; background: var(--primary-fill); border-color: var(--primary-fill); font-weight: 600; }
+.stage-step.current > button { color: #fff; background: var(--primary-fill); border-color: var(--primary-fill); }
 /* closed stages: a hint of their outcome at rest, full colour when the record is in them */
 .stage-step.won:not(.current) > button { border-style: dashed; border-color: color-mix(in srgb, var(--money) 45%, var(--border)); }
 .stage-step.lost:not(.current) > button { border-style: dashed; border-color: color-mix(in srgb, var(--danger) 40%, var(--border)); }
@@ -363,7 +363,7 @@
   background: none; font: inherit; font-size: 13px; text-align: left; color: var(--text); cursor: pointer;
 }
 .activity-associations-nav button:hover { background: var(--surface); }
-.activity-associations-nav button.active { background: var(--surface); font-weight: 600; }
+.activity-associations-nav button.active { background: var(--surface); color: var(--primary); }
 .activity-associations-nav .num { color: var(--muted-text); }
 .activity-associations-list { display: flex; flex-direction: column; gap: 10px; padding: 10px 12px; overflow: auto; }
 .activity-associations-list input { font-size: 13px; padding: 6px 10px; }

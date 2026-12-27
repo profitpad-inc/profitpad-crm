@@ -10,6 +10,11 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 - Custom views: the page scrolls as a whole, and a table's header freezes when it reaches the top of the screen. It used to lag behind and catch up
 - Custom views: clicking a row or card opens the record in a side panel beside the view, where you can edit it; "Open record" goes to its page. Existing views do this too, without changing them
 - Custom views: a built-in board (cards in columns, dragged from one to another), beside the built-in table and side panel, for your AI to use. For something very specific it can put its own copy in a view
+- Tables in custom views: the frozen header moves exactly with the columns when you scroll sideways, instead of catching up
+- Tabs, saved views, deal stages and similar choices keep their size when you pick one, so nothing beside them moves
+- Deals board and other boards: while you drag a card, a dashed slot shows where it will land. Let go and the card glides into it, and the others slide to make room
+- Prospecting: the SMS tab loads once per lead, like Emails, and the updated date shows at the same moment as the created date
+- "Add to menu" on a custom view opens the menu settings with that view already picked, ready to add
 - Weekly maintenance is on by default (off in Strict mode), also for CRMs that already exist. Super Admins can turn it off in Settings > ProfitPad
 - Weekly maintenance uses the time zone of your team; it used UTC when nobody had a time zone set, which could be in the evening
 - Settings > ProfitPad: a tidier progress line while the CRM updates

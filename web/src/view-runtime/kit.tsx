@@ -804,24 +804,61 @@ export function Sticky({ top = 0, children, style, className }: { top?: number; 
   return <div ref={ref} className={cx('v-sticky', (fill || shift > 0) && 'stuck', className)} style={{ zIndex: 5, ...stuck, ...style }}>{children}</div>;
 }
 
+// Sideways scrolling under a header that sits outside the scroller (inside it, it
+// could not stick to the page). The browser moves a scroller's content by itself and
+// tells the script afterwards, so a header that copies its scrollLeft trails the rows
+// and catches up. Here the scroller (.v-x-scroll) moves nothing that shows: it holds an
+// empty track as wide as the content, and the content sits in a box (.v-x-pan) that
+// stays put over it. Each scroll sets the header and that box together, in one step, so
+// they are always drawn at the same place. Never move only the header.
+function moveTogether(scroller: HTMLElement | null, header: HTMLElement | null) {
+  const pan = scroller?.querySelector<HTMLElement>(':scope > .v-x-track > .v-x-pan');
+  if (!scroller || !pan) return;
+  pan.scrollLeft = scroller.scrollLeft;
+  pan.dataset.x = String(pan.scrollLeft);
+  if (header) header.scrollLeft = scroller.scrollLeft;
+}
+// the box was scrolled by something else (Tab to a cell out of sight, scrollIntoView): the scroller follows
+function panMoved({ currentTarget: pan }: { currentTarget: HTMLElement }) {
+  const scroller = pan.parentElement?.parentElement;
+  if (scroller && Math.abs(pan.scrollLeft - Number(pan.dataset.x ?? 0)) > 1) scroller.scrollLeft = pan.scrollLeft;
+}
+
 // A wide area (a kanban board, a wide table) that scrolls sideways under a
-// header that stays at the top of the screen while it scrolls down. The
-// header sits outside the sideways scroller (an overflow container would
-// stop it sticking) and follows its scrollLeft. Give header and body columns
+// header that stays at the top of the screen while it scrolls down, both moved
+// in one step (moveTogether). Give header and body columns
 // the same fixed widths so they line up. top: the gap above the stuck header.
 export function ScrollX({ header, top = 0, children, style, className }: { header: ReactNode; top?: number; children?: ReactNode } & Styled) {
   const head = useRef<HTMLDivElement>(null);
   const body = useRef<HTMLDivElement>(null);
-  const follow = () => {
-    if (head.current && body.current) head.current.style.transform = `translateX(${-body.current.scrollLeft}px)`;
-  };
+  const [size, setSize] = useState<{ track: number; pan: number } | null>(null);
+  const follow = () => moveTogether(body.current, head.current);
+  useLayoutEffect(() => {
+    const el = body.current;
+    const inner = el?.querySelector<HTMLElement>('.v-scrollx-inner');
+    if (!el || !inner) return;
+    const measure = () => setSize((was) => {
+      const next = { track: inner.offsetWidth, pan: el.clientWidth };
+      return was && was.track === next.track && was.pan === next.pan ? was : next;
+    });
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    ro.observe(inner);
+    return () => ro.disconnect();
+  }, []);
+  useLayoutEffect(follow);
   return (
     <div className={cx('v-scrollx', className)} style={style}>
       <Sticky top={top} className="v-scrollx-head">
-        <div ref={head} className="v-scrollx-inner">{header}</div>
+        <div ref={head} className="v-scrollx-top"><div className="v-scrollx-inner">{header}</div></div>
       </Sticky>
-      <div ref={body} className="v-scrollx-body" onScroll={follow}>
-        <div className="v-scrollx-inner">{children}</div>
+      <div ref={body} className="v-scrollx-body v-x-scroll" onScroll={follow}>
+        <div className="v-x-track" style={{ width: size?.track }}>
+          <div className="v-x-pan" style={{ width: size?.pan }} onScroll={panMoved}>
+            <div className="v-scrollx-inner">{children}</div>
+          </div>
+        </div>
       </div>
     </div>
   );
@@ -1137,23 +1174,23 @@ function compareValues(a: unknown, b: unknown): number {
 //   header would stick to the frame instead.
 // - wide: columns that do not fit need a sideways scroll area, which would hold
 //   the header too. So a copy of the header row sits over the real one, outside
-//   that area, and follows it sideways.
+//   that area, and the two move sideways in one step (moveTogether).
 // A frame with a height of its own (maxHeight, a list that fills a fill view)
 // scrolls itself, and the header sticks to it: neither.
-interface PageHead { page: boolean; wide: { widths: number[]; width: number; height: number } | null }
+interface PageHead { page: boolean; wide: { widths: number[]; width: number; height: number; frame: number } | null }
 const OWN_SCROLL: PageHead = { page: false, wide: null };
 function usePageHead(ref: RefObject<HTMLDivElement | null>, on: boolean): PageHead {
   const [head, setHead] = useState<PageHead>(OWN_SCROLL);
   const measure = useCallback(() => {
     const wrap = ref.current;
-    const table = wrap?.querySelector<HTMLTableElement>('.v-table-x > table');
+    const table = wrap?.querySelector<HTMLTableElement>('.v-table-x .v-table');
     let next = OWN_SCROLL;
     if (on && wrap && table && wrap.scrollHeight <= wrap.clientHeight + 1) {
       const row = table.tHead?.rows[0];
       next = {
         page: true,
         wide: row && table.offsetWidth > wrap.clientWidth + 1
-          ? { widths: [...row.cells].map((c) => c.getBoundingClientRect().width), width: table.offsetWidth, height: row.getBoundingClientRect().height }
+          ? { widths: [...row.cells].map((c) => c.getBoundingClientRect().width), width: table.offsetWidth, height: row.getBoundingClientRect().height, frame: wrap.clientWidth }
           : null
       };
     }
@@ -1168,7 +1205,7 @@ function usePageHead(ref: RefObject<HTMLDivElement | null>, on: boolean): PageHe
   // its frame, or its columns, can change size without it drawing again
   useEffect(() => {
     const wrap = ref.current;
-    const table = wrap?.querySelector('.v-table-x > table');
+    const table = wrap?.querySelector('.v-table-x .v-table');
     if (!on || !wrap || !table) return;
     const ro = new ResizeObserver(measure);
     ro.observe(wrap);
@@ -1178,8 +1215,7 @@ function usePageHead(ref: RefObject<HTMLDivElement | null>, on: boolean): PageHe
   return head;
 }
 function syncTableTop({ currentTarget: x }: { currentTarget: HTMLElement }) {
-  const top = x.previousElementSibling;
-  if (top) top.scrollLeft = x.scrollLeft;
+  moveTogether(x, x.previousElementSibling as HTMLElement | null);
 }
 
 // The CRM's table. By default the header row stays in view while the page
@@ -1275,7 +1311,7 @@ export function Table<Row extends Record<string, any>>({
       const active = document.activeElement;
       if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return;
       if (window.getSelection()?.isCollapsed === false) return;
-      const body = wrapRef.current?.querySelector<HTMLTableElement>('.v-table-x > table')?.tBodies[0];
+      const body = wrapRef.current?.querySelector<HTMLTableElement>('.v-table-x .v-table')?.tBodies[0];
       const offset = onPickedChange ? 1 : 0;
       const lines = shown.slice(selBox.r0, selBox.r1 + 1).map((r, i) => columns.slice(selBox.c0, selBox.c1 + 1).map((c, k) => {
         if (!c.render) return cellCopyText(r, c.key, c.format);
@@ -1473,7 +1509,9 @@ export function Table<Row extends Record<string, any>>({
           <table className={tableClass} style={{ width: head.wide.width, tableLayout: 'fixed' }}>{headRow(head.wide.widths)}</table>
         </div>
       )}
-      <div className="v-table-x" onScroll={head.wide ? syncTableTop : undefined}>
+      <div className="v-table-x v-x-scroll" onScroll={head.wide ? syncTableTop : undefined}>
+      <div className="v-x-track" style={{ width: head.wide?.width }}>
+      <div className="v-x-pan" style={{ width: head.wide?.frame }} onScroll={head.wide ? panMoved : undefined}>
       <table className={tableClass}>
         {headRow()}
         <tbody>
@@ -1511,6 +1549,8 @@ export function Table<Row extends Record<string, any>>({
           )}
         </tbody>
       </table>
+      </div>
+      </div>
       </div>
     </div>
   );

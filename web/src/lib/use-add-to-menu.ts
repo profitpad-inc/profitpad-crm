@@ -7,8 +7,9 @@ function inMenu(items: NavItem[], slug: string): boolean {
 }
 
 // Admins: whether a custom view is in the default menu. Adding it happens on
-// Settings, Navigation menus, which the "Add to menu" links open. null for
-// everyone else and until the menu has loaded.
+// Settings > Navigation menus: `to` opens it with the + Add form under Desktop
+// sidebar already on this view (?add=<slug>). null for everyone else and until
+// the menu has loaded.
 export function useAddToMenu(slug: string | null | undefined) {
   const { me } = useApp();
   const [items, setItems] = useState<NavItem[] | null>(null);
@@ -25,5 +26,6 @@ export function useAddToMenu(slug: string | null | undefined) {
   }, [me.is_admin]);
 
   if (!me.is_admin || !items || !slug) return null;
-  return { inMenu: inMenu(items, slug.toLowerCase()) };
+  const added = inMenu(items, slug.toLowerCase());
+  return { inMenu: added, to: added ? '/settings/navigation' : `/settings/navigation?tab=sidebar&add=${encodeURIComponent(slug)}` };
 }

@@ -1339,6 +1339,17 @@ function NavSettings() {
     setPicker(where);
   }
 
+  // "Add to menu" on a custom view opens this page with ?add=<slug>: the sidebar's + Add form
+  // opens on that view. The param is dropped so a reload does not open the form again.
+  const addSlug = params.get('add');
+  useEffect(() => {
+    if (!loaded || !addSlug) return;
+    const slug = customViews.find((v) => v.slug.toLowerCase() === addSlug.toLowerCase())?.slug ?? addSlug;
+    setAdding((a) => ({ ...a, where: 'top', type: 'custom_view', view: slug, label: '' }));
+    setPicker('sidebar');
+    setParams((p) => { const n = new URLSearchParams(p); n.delete('add'); return n; }, { replace: true });
+  }, [loaded, addSlug]);
+
   // the + Add form opens under the list: bring it into view (on a phone it starts below the screen)
   useEffect(() => {
     if (!picker) return;

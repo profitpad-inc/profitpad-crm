@@ -196,7 +196,7 @@ export function ViewCode({ record, onChanged }: { record: CrmRecord; onChanged: 
           </button>
           <Link className="btn small" to={{ pathname: '/view/', search: '?draft=1', hash: `#${code.slug}` }}>Open draft <ExternalLink size={12} /></Link>
           {code.status === 'published' && <Link className="btn small" to={{ pathname: '/view/', hash: `#${code.slug}` }}>Open <ExternalLink size={12} /></Link>}
-          {menu && <Link className="btn small" to="/settings/navigation">{menu.inMenu ? 'In menu' : 'Add to menu'}</Link>}
+          {menu && <Link className="btn small" to={menu.to}>{menu.inMenu ? 'In menu' : 'Add to menu'}</Link>}
           {code.unpublished_changes && code.draft_source && (
             <button className="btn small primary" disabled={busy || dirty} title={dirty ? 'Save the draft first' : undefined} onClick={publish}>Publish</button>
           )}

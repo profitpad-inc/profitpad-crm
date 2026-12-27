@@ -7,7 +7,7 @@ import {
 // Object table (template): the CRM's own list page (/objects/<object>) rebuilt
 // as a view, for contacts. A title with the record count, the CRM's search box
 // kept in the address (?s=), a sortable table in a bordered frame with a frozen
-// header and first column, row checkboxes, "Load more", and one side panel
+// header and first column, row checkboxes, more rows as you scroll, and one side panel
 // beside the table (the kit's SplitView and SidePanel: full screen on phones,
 // Escape closes) that creates a record (?edit=new) or, when a row is clicked,
 // shows that record's fields like its record page's About card, each edited in
@@ -28,7 +28,9 @@ import {
 //   a Select or TextInput in the toolbar that calls setParams.
 // - Bulk actions: picked holds the selected ids; Edit all and Delete all open the
 //   CRM's own dialogs (bulkEdit, bulkDelete). Add more buttons beside them.
-export const frame = 'fill'
+// - The whole page scrolls: the title and anything above the table (metric tiles, charts)
+//   move away, and the table's header freezes at the top. Keep it that way: no
+//   frame = 'fill', and no height or overflow on the table.
 
 const OBJECT = 'contacts'
 const LABEL = 'contact'
@@ -62,11 +64,10 @@ const isList = (f) => f.type === 'email' || f.type === 'phone'
 const isReady = (f) => !!(f.first_name?.trim() || f.last_name?.trim() || f.email?.length || f.phone?.length)
 
 const CSS = `
-.ot-root { height: 100vh; display: flex; flex-direction: column; padding: 20px 24px 0; box-sizing: border-box; gap: 14px; }
+.ot-root { display: flex; flex-direction: column; padding: 20px 24px; box-sizing: border-box; gap: 14px; }
 .ot-title { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
 .ot-title h1 { margin: 0; font-size: 24px; font-weight: 700; }
 .ot-toolbar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-.ot-split { padding-bottom: 20px; }
 /* phones, like the CRM's list: the title row keeps its actions (Create shortened to +, the count
    gives way first) and the search shares a row with the selection buttons */
 .ot-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
@@ -78,13 +79,8 @@ const CSS = `
 .ot-search-btn svg { width: 14px; height: 14px; flex: none; }
 .ot-toolbar > .v-search { flex: 1 1 220px; min-width: 0; max-width: 360px; }
 .ot-cards-bar { display: contents; }
-/* the table fills the page and scrolls inside its own frame, as in the CRM's list; the next page loads near
-   the frame's bottom, so no Load more button */
-.ot-split .v-split-main { overflow: hidden; display: flex; flex-direction: column; }
-.ot-split .v-split-main > .v-table-wrap { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
-.ot-more { display: none !important; }
 @media (max-width: 720px) {
-  .ot-root { padding: 16px 16px 0; gap: 10px; }
+  .ot-root { padding: 16px; gap: 10px; }
   .ot-title h1 { font-size: 20px; }
   .ot-create-label { display: none; }
   .ot-toolbar > .v-search { max-width: none; }
@@ -93,10 +89,6 @@ const CSS = `
   .ot-toolbar { flex-wrap: nowrap; }
   .ot-toolbar.has-picked { flex-wrap: wrap; }
   .ot-toolbar > .v-search { flex: 1 1 0; }
-  /* the cards scroll inside their own frame, so its rounded top edge stays put, as in the CRM's list */
-  .ot-split .v-split-main { overflow: hidden; display: flex; flex-direction: column; }
-  .ot-split .v-cards-outer { flex: 1; min-height: 0; }
-  .ot-split .v-cards-wrap { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
   .ot-search-btn { display: inline-flex; }
   /* kept in the page (not display: none) so the icon's tap can focus it straight away: iOS only opens
      the keyboard for a focus made inside the tap itself */
@@ -235,20 +227,17 @@ export default function ObjectTable() {
   const owners = useQuery('owners')
   const count = total.data[0]?.n
   const hasMore = !!(rows.truncated || (count != null && rows.data.length < count && rows.data.length >= limit))
-  // phones: the cards scroll inside their own frame; nearing its bottom loads the next page, as in the CRM's list
+  // nearing the bottom of the page loads the next 100, as in the CRM's list
   const moreRef = useRef({ hasMore, loading: rows.loading })
   moreRef.current = { hasMore, loading: rows.loading }
   useEffect(() => {
-    // the cards' frame on phones, the table's on wider screens
-    const wrap = document.querySelector('.ot-split .v-cards-wrap, .ot-split .v-split-main > .v-table-wrap')
-    if (!wrap) return
     const onScroll = () => {
       const { hasMore, loading } = moreRef.current
-      if (hasMore && !loading && wrap.scrollTop + wrap.clientHeight >= wrap.scrollHeight - 300) setLimit((l) => l + PAGE)
+      if (hasMore && !loading && window.scrollY + window.innerHeight >= document.documentElement.scrollHeight - 300) setLimit((l) => l + PAGE)
     }
-    wrap.addEventListener('scroll', onScroll, { passive: true })
-    return () => wrap.removeEventListener('scroll', onScroll)
-  }, [rows.data.length > 0])
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => window.removeEventListener('scroll', onScroll)
+  }, [])
   const close = () => setParams({ edit: '' })
 
   async function editAll() {

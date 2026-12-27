@@ -17,7 +17,10 @@ export function builtInWarnings(source: string | null): string[] {
     out.push(`This view has its own drag and drop. For cards moving between columns the built-in <Kanban> does it, with frozen column headers and a move that goes back when it fails. ${COPY}`);
   }
   if (/\bscrollTop\b/.test(code) && /translate(Y|3d)?\(/.test(code)) {
-    out.push('This view moves something with the scroll by script, which trails the scroll. <Table>, <Kanban> and <ScrollX> hold their headers with CSS.');
+    out.push('This view moves something with the scroll by script, which trails the scroll. <Table>, <Kanban> and <ScrollX> keep their headers in place without it.');
+  }
+  if (/\.scrollLeft\b/.test(code) && (/translate(X|3d)?\(/.test(code) || /\.scrollLeft\s*=[^=]*\.scrollLeft\b/.test(code))) {
+    out.push('This view moves something sideways with the scroll by script, so it trails and catches up. <Table>, <Kanban> and <ScrollX> move the header and the content in one step.');
   }
   if (/onRowClick=\{[^\n]*as:\s*['"]page['"]/.test(code)) {
     out.push('A row click here leaves for the record page. The default is the side panel: openRecord(object, id) without { as: \'page\' }, unless the user asked for the page.');

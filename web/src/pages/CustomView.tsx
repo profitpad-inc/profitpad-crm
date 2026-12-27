@@ -954,7 +954,7 @@ export function CustomView() {
             {view.status === 'published' && (
               <Link to={{ pathname: '/view/', search: draft ? '' : '?draft=1', hash: location.hash }}>{draft ? 'See published' : 'See draft'}</Link>
             )}
-            {!mobile && menu && <Link to="/settings/navigation">{menu.inMenu ? 'In menu' : 'Add to menu'}</Link>}
+            {!mobile && menu && <Link to={menu.to}>{menu.inMenu ? 'In menu' : 'Add to menu'}</Link>}
             {!mobile && <Link to={`/objects/views/${view.id}`}>Code</Link>}
             {!view.draft && (
               <button className="link-btn custom-view-bar-hide" title="Hide view tools" aria-label="Hide view tools" onClick={() => setBarOpen(false)}>

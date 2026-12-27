@@ -13,7 +13,7 @@
 /* steps: earlier ones are buttons that go back */
 .bk-steps { display: flex; align-items: center; gap: 4px 6px; flex-wrap: wrap; margin-top: 20px; font-size: 13px; color: var(--muted-text); }
 .bk-step-pill { font: inherit; color: inherit; background: none; padding: 3px 11px; border-radius: 999px; border: 1px solid var(--border); }
-.bk-step-pill.on { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 8%, transparent); color: var(--primary); font-weight: 600; }
+.bk-step-pill.on { border-color: var(--primary); background: color-mix(in srgb, var(--primary) 8%, transparent); color: var(--primary); }
 button.bk-step-pill { cursor: pointer; color: var(--text); transition: border-color .15s, color .15s; }
 button.bk-step-pill:hover { border-color: var(--primary); color: var(--primary); }
 .bk-step-sep { color: var(--muted-text); padding: 0 1px; }

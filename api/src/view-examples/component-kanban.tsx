@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode, type RefObject } from 'react';
 import {
   Empty, ErrorBox, formatDate, formatMoney, formatNumber, Loading, openRecord, Page, updateRecord, useFitHeight, useQuery, type Styled
 } from '@pcrm/view';
@@ -16,7 +16,7 @@ const CSS = `
 /* only a slow reload dims it: a quick one after a move should not flicker */
 .kc.busy { opacity: 0.6; transition-delay: 0.4s; }
 /* as wide as its columns and as tall as the longest one: a header sticks for its column's whole height */
-.kc-cols { display: flex; align-items: stretch; gap: 10px; width: max-content; min-height: 100%; }
+.kc-cols { position: relative; display: flex; align-items: stretch; gap: 10px; width: max-content; min-height: 100%; }
 .kc-col { flex: none; width: var(--kc-width, 272px); box-sizing: border-box; background: var(--surface); border-radius: var(--radius-lg); }
 .kc-head { position: sticky; top: 0; z-index: 2; padding: 9px 12px 8px; background: var(--surface); border-top: 3px solid var(--kc-tone, var(--primary)); border-bottom: 1px solid var(--border); border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
 .kc-name { display: flex; justify-content: space-between; gap: 8px; font-weight: 600; }
@@ -30,8 +30,11 @@ const CSS = `
 .kc-card.clickable { cursor: pointer; }
 .kc-card.clickable:hover { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); }
 .kc-card:focus-visible, .kc-card.on { outline: 2px solid var(--primary); outline-offset: -1px; }
-.kc-card.saving { opacity: 0.6; cursor: progress; }
+/* dims only when saving takes a while, not while the card lands */
+.kc-card.saving { opacity: 0.6; cursor: progress; transition: opacity 0.15s 0.5s; }
 .kc-card.dragging { opacity: 0.4; }
+/* where the dragged card would land */
+.kc-slot { flex: none; box-sizing: border-box; border: 2px dashed color-mix(in srgb, var(--primary) 55%, transparent); border-radius: var(--radius); background: color-mix(in srgb, var(--primary) 6%, transparent); }
 .kc-more { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 4px 4px 6px; text-align: center; }
 @media (max-width: 720px) {
   .kc-col { width: min(82vw, var(--kc-width, 272px)); }
@@ -82,6 +85,44 @@ interface BoardProps<Card> extends Styled {
 }
 
 interface Move { from: string; to: string; saving: boolean }
+interface Spot { x: number; y: number }
+
+// Shows where a card goes: after a move every card slides from where it was to
+// where it is now, and a dropped one starts where it was let go. Only while a
+// move is under way, so a new search or filter does not send cards flying.
+// Positions are the layout's own (offsetLeft, offsetTop), so neither scrolling
+// nor a slide still running changes them.
+function useCardSlide(cols: RefObject<HTMLDivElement | null>, dropped: RefObject<(Spot & { id: string }) | null>, active: boolean) {
+  const last = useRef(new Map<string, Spot>());
+  const wasActive = useRef(false);
+  useLayoutEffect(() => {
+    const now = new Map<string, Spot>();
+    const from = dropped.current;
+    const slide = (active || wasActive.current) && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    for (const el of cols.current?.querySelectorAll<HTMLElement>('[data-card]') ?? []) {
+      const id = el.dataset.card ?? '';
+      const to = { x: el.offsetLeft, y: el.offsetTop };
+      now.set(id, to);
+      const was = last.current.get(id);
+      if (!slide || !was || (was.x === to.x && was.y === to.y)) continue;
+      const flies = was.x !== to.x;
+      const start = flies && from?.id === id ? from : was;
+      // a slide still running goes on from where the card is drawn
+      const drawn = new DOMMatrixReadOnly(getComputedStyle(el).transform);
+      const dx = start.x - to.x + drawn.m41;
+      const dy = start.y - to.y + drawn.m42;
+      el.getAnimations().forEach((a) => { if (a.id === 'card-slide') a.cancel(); });
+      const lift = flies ? { zIndex: 3, position: 'relative' } : {};
+      el.animate([{ transform: `translate(${dx}px, ${dy}px)`, ...lift }, { transform: 'none', ...lift }],
+        { id: 'card-slide', duration: flies ? 340 : 220, easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)' });
+      // then a ring that fades, so the eye finds it
+      if (flies) el.animate([{ boxShadow: '0 0 0 2px var(--primary)' }, { boxShadow: '0 0 0 2px var(--primary)', offset: 0.5 }, { boxShadow: '0 0 0 2px transparent' }], { duration: 1200 });
+      if (flies && from?.id === id) dropped.current = null;
+    }
+    last.current = now;
+    wasActive.current = active;
+  });
+}
 // how long a saved move shows without the new data that confirms it
 const SETTLE_MS = 8000;
 
@@ -95,6 +136,11 @@ function KanbanCopy<Card extends { id: string }>({
   const [moveError, setMoveError] = useState<string | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
+  const cols = useRef<HTMLDivElement>(null);
+  // the dragged card: its height, and where in it the pointer took hold
+  const grab = useRef({ x: 0, y: 0, height: 0 });
+  const dropped = useRef<(Spot & { id: string }) | null>(null);
+  useCardSlide(cols, dropped, dragId !== null || Object.keys(moves).length > 0);
   const drop = (id: string, move?: Move) => setMoves((m) => {
     if (!m[id] || (move && m[id] !== move)) return m;
     const next = { ...m };
@@ -135,13 +181,15 @@ function KanbanCopy<Card extends { id: string }>({
   // a moved card shows on top of its new column until the data places it
   for (const c of arrived) byKey.get(at(c))?.cards.unshift(c);
 
-  async function move(to: BoardColumn) {
+  async function move(to: BoardColumn, point: { clientX: number; clientY: number }) {
     const card = cards.find((c) => c.id === dragId);
     setDragId(null);
     setOver(null);
     if (!card || !onMove || to.locked || at(card) === to.key || moves[card.id]?.saving) return;
     const started: Move = { from: columnOf(card), to: to.key, saving: true };
     setMoveError(null);
+    const box = cols.current?.getBoundingClientRect();
+    dropped.current = box ? { id: card.id, x: point.clientX - box.left - grab.current.x, y: point.clientY - box.top - grab.current.y } : null;
     setMoves((m) => ({ ...m, [card.id]: started }));
     try {
       await onMove(card, to.key);
@@ -166,10 +214,12 @@ function KanbanCopy<Card extends { id: string }>({
       {moveError && <ErrorBox error={moveError} />}
       <div ref={ref} className={`kc${loading ? ' busy' : ''}${className ? ` ${className}` : ''}`} aria-busy={loading}
         style={{ maxHeight: fit, ...(columnWidth ? { '--kc-width': `${columnWidth}px` } as CSSProperties : {}), ...style }}>
-        <div className="kc-cols">
+        <div ref={cols} className="kc-cols">
           {board.map(({ column, cards: list, count, total }) => {
             const n = count ?? list.length;
             const takes = !!onMove && !column.locked && dragId !== null;
+            // where the dragged card would land
+            const slot = takes && over === column.key && !list.some((c) => c.id === dragId);
             return (
               <section key={column.key} aria-label={column.label}
                 className={`kc-col${column.muted ? ' muted-col' : ''}${takes && over === column.key ? ' over' : ''}`}
@@ -180,8 +230,13 @@ function KanbanCopy<Card extends { id: string }>({
                   e.dataTransfer.dropEffect = 'move';
                   if (over !== column.key) setOver(column.key);
                 }}
-                onDragLeave={(e: DragEvent) => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver((o) => (o === column.key ? null : o)); }}
-                onDrop={(e: DragEvent) => { if (!takes) return; e.preventDefault(); void move(column); }}>
+                onDragLeave={(e: DragEvent) => {
+                  // by the pointer, not relatedTarget: Safari leaves that empty between two cards of one column
+                  const r = e.currentTarget.getBoundingClientRect();
+                  if (e.clientX > r.left && e.clientX < r.right && e.clientY > r.top && e.clientY < r.bottom) return;
+                  setOver((o) => (o === column.key ? null : o));
+                }}
+                onDrop={(e: DragEvent) => { if (!takes) return; e.preventDefault(); void move(column, e); }}>
                 <div className="kc-head">
                   <div className="kc-name"><span title={column.label}>{column.label}</span><span className="muted kc-num">{formatNumber(n)}</span></div>
                   {(total != null || column.note) && (
@@ -189,24 +244,25 @@ function KanbanCopy<Card extends { id: string }>({
                   )}
                 </div>
                 <div className="kc-cards">
+                  {slot && <div className="kc-slot" style={{ height: grab.current.height }} aria-hidden="true" />}
                   {list.map((c) => {
                     const saving = !!moves[c.id]?.saving;
                     const drags = !!onMove && !saving && (canMove?.(c) ?? true);
                     return (
-                      <div key={c.id} draggable={drags}
+                      <div key={c.id} data-card={c.id} draggable={drags}
                         className={`kc-card${onCardClick ? ' clickable' : ''}${selected?.(c) ? ' on' : ''}${saving ? ' saving' : ''}${dragId === c.id ? ' dragging' : ''}`}
                         {...(onCardClick ? {
                           role: 'button', tabIndex: 0,
                           onClick: (e: MouseEvent) => { if (!inner(e)) onCardClick(c); },
                           onKeyDown: (e: KeyboardEvent) => { if ((e.key === 'Enter' || e.key === ' ') && !inner(e)) { e.preventDefault(); onCardClick(c); } }
                         } : {})}
-                        onDragStart={(e: DragEvent) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', c.id); setDragId(c.id); }}
+                        onDragStart={(e: DragEvent) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', c.id); const r = e.currentTarget.getBoundingClientRect(); grab.current = { x: e.clientX - r.left, y: e.clientY - r.top, height: r.height }; setDragId(c.id); }}
                         onDragEnd={() => { setDragId(null); setOver(null); }}>
                         {renderCard(c, { saving, column })}
                       </div>
                     );
                   })}
-                  {!list.length && !loading && <div className="small muted">{emptyColumn}</div>}
+                  {!list.length && !slot && !loading && <div className="small muted">{emptyColumn}</div>}
                   {n > list.length && list.length > 0 && (
                     <div className="kc-more small muted"><span>Showing {formatNumber(list.length)} of {formatNumber(n)}</span>{more?.(column)}</div>
                   )}

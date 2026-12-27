@@ -81,7 +81,7 @@ button.campaign-stat:focus-visible { outline: 2px solid var(--primary); outline-
 .campaign-step-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .campaign-variant-tabs { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .campaign-variant-tab { font: inherit; font-size: 13px; padding: 4px 12px; border: 1px solid var(--hairline); border-radius: 999px; background: none; color: var(--muted-text); cursor: pointer; }
-.campaign-variant-tab.active { border-color: var(--primary); color: var(--text); font-weight: 600; }
+.campaign-variant-tab.active { border-color: var(--primary); color: var(--text); }
 .campaign-variant { display: flex; flex-direction: column; gap: 10px; }
 .campaign-variant .field .select-face, .campaign-variant .field input { width: 100%; }
 .campaign-variant .field-row .field.grow, .campaign-step .field-row .field.grow { flex: 1 1 220px; }

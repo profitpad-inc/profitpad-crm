@@ -102,10 +102,13 @@ a, .v-link { color: var(--primary); cursor: pointer; text-decoration: none; }
 /* a table that opens a card with no title starts at the card's top edge, not below its padding */
 .v-card > .v-table-wrap:first-child { margin-top: -12px; border-radius: calc(var(--radius-lg) - 1px); }
 /* the page scrolls and the header stops at its top (usePageHead in kit.tsx) */
-.v-table-x { display: contents; }
+.v-table-x, .v-table-x > .v-x-track, .v-table-x > .v-x-track > .v-x-pan { display: contents; }
 .v-table-wrap.v-on-page { overflow: clip; }
-/* wider than its frame: only this part scrolls sideways, under a copy of the header */
-.v-table-wrap.v-wide > .v-table-x { display: block; overflow-x: auto; }
+/* wider than its frame: only this part scrolls sideways, under a copy of the header; the
+   header and the rows (.v-x-pan) are moved in one step, so neither trails (moveTogether in kit.tsx) */
+.v-table-wrap.v-wide > .v-table-x, .v-table-wrap.v-wide > .v-table-x > .v-x-track, .v-table-wrap.v-wide > .v-table-x > .v-x-track > .v-x-pan { display: block; }
+.v-x-scroll { overflow-x: auto; }
+.v-x-pan { position: sticky; left: 0; overflow: hidden; }
 .v-table-top { position: sticky; top: 0; z-index: 4; overflow: hidden; }
 /* separate borders so the frozen header and first column keep their lines */
 .v-table { width: 100%; border-collapse: separate; border-spacing: 0; }
@@ -139,13 +142,14 @@ a, .v-link { color: var(--primary); cursor: pointer; text-decoration: none; }
    active tab's underline */
 .v-tabs { display: flex; gap: 4px; box-shadow: inset 0 -1px 0 var(--border); overflow-x: auto; scrollbar-width: none; }
 .v-tabs::-webkit-scrollbar { display: none; }
-.v-tabs button { flex: none; white-space: nowrap; border: 0; background: none; font: inherit; color: var(--muted-text); padding: 8px 10px; cursor: pointer; border-bottom: 2px solid transparent; }
-.v-tabs button.active { color: var(--text); border-bottom-color: var(--primary); font-weight: 500; }
+.v-tabs button { flex: none; white-space: nowrap; border: 0; background: none; font: inherit; font-weight: 500; color: var(--muted-text); padding: 8px 10px; cursor: pointer; border-bottom: 2px solid transparent; }
+/* the selected tab changes colors only: a heavier font would widen it and push the others along */
+.v-tabs button.active { color: var(--text); border-bottom-color: var(--primary); }
 .v-tab-count { margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 11px; font-weight: 600; line-height: 18px; color: var(--muted-text); background: var(--surface); }
 .v-tabs button.active .v-tab-count { color: var(--primary); background: color-mix(in srgb, var(--primary) 12%, transparent); }
 /* look="record": the record page's strip (record.css .tabs-scroll) */
 .v-tabs.record { gap: 20px; margin-bottom: 16px; }
-.v-tabs.record button { display: inline-flex; align-items: center; padding: 10px 0 11px; font-weight: 500; }
+.v-tabs.record button { display: inline-flex; align-items: center; padding: 10px 0 11px; }
 .v-tabs.record button:hover { color: var(--text); }
 .v-tabs.record .v-tab-count { display: inline-block; }
 
@@ -208,7 +212,7 @@ a, .v-link { color: var(--primary); cursor: pointer; text-decoration: none; }
 
 /* ScrollX: a header that stays at the top above a body that scrolls sideways */
 .v-scrollx-head { overflow: hidden; background: var(--page-background); }
-.v-scrollx-body { overflow-x: auto; }
+.v-scrollx-top { overflow: hidden; }
 .v-scrollx-inner { width: max-content; min-width: 100%; }
 
 .v-loading, .v-empty { padding: 16px 0; text-align: center; }

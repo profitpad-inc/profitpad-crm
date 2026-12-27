@@ -21,7 +21,7 @@
   font: inherit; font-size: 13.5px; font-weight: 500; color: var(--text); cursor: pointer;
 }
 .bk-len:hover:not(:disabled) { border-color: var(--primary-line); }
-.bk-len.on { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); font-weight: 600; }
+.bk-len.on { border-color: var(--primary); background: var(--primary-soft); color: var(--primary); }
 .bk-len.add { border-style: dashed; color: var(--muted-text); }
 .bk-len:disabled { opacity: .6; cursor: default; }
 .bk-len-other { display: inline-flex; align-items: center; gap: 6px; }

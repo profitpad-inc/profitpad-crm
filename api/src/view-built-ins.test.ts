@@ -7,6 +7,8 @@ test('built-in warnings: hand-made tables, boards, scripted headers and row clic
   assert.equal(builtInWarnings('<table className="x"><thead/></table>').length, 1);
   assert.equal(builtInWarnings('<div onDrop={drop}><div draggable /></div>').length, 1);
   assert.equal(builtInWarnings('const { scrollTop } = useViewport(); const s = { transform: `translateY(${scrollTop}px)` }').length, 1);
+  assert.equal(builtInWarnings('head.style.transform = `translateX(${-body.scrollLeft}px)`').length, 1);
+  assert.equal(builtInWarnings('head.current.scrollLeft = body.current.scrollLeft').length, 1);
   assert.equal(builtInWarnings("<Table onRowClick={(r) => openRecord('deals', r.id, { as: 'page' })} />").length, 1);
 });
 
