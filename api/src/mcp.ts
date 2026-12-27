@@ -758,7 +758,7 @@ export function buildServer(p: Principal, icons: { src: string; mimeType: string
 }
 
 const viewArg = z.string().describe('The view\'s slug (page address) or id');
-const queriesArg = z.union([z.string(), z.record(z.string(), z.union([z.string(), z.object({ sql: z.string(), params: z.record(z.string(), z.string()).optional() })]))])
+export const queriesArg = z.union([z.string(), z.record(z.string(), z.union([z.string(), z.object({ sql: z.string(), params: z.record(z.string(), z.string()).optional(), cache_minutes: z.number().int().min(1).max(60).optional() })]))])
   .describe('Named queries: {"name": {"sql": "select ...", "params": {"p": "text"}}} or {"name": "select ..."}; see view_guide topic sql');
 const propertyArg = z.string().describe('Property api_name');
 const SCHEMA_SOURCE = 'mcp';

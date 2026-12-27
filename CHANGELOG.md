@@ -6,6 +6,12 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+## v0.4.3 (2026-12-27)
+
+- Custom views: when Claude saves a query, its `cache_minutes` setting is kept. It was dropped before
+- Prospecting opens faster in CRMs with a lot of contacts, and so do other custom views that go through many records
+- Prospecting no longer shows a number of leads beside its title. It stopped at 2,000; the stage tabs show the real numbers
+
 ## v0.4.2 (2026-12-27)
 
 - New built-in view, Deals board: your deals as cards by stage, with counts and totals. Drag a deal to change its stage, or click it to edit it in a side panel. New CRMs have it in the sidebar; in existing ones, add it in Settings > Navigation

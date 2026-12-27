@@ -24,7 +24,7 @@ begin
     end;
     n := n + 1;
   end loop;
-  if n <> 8 then raise exception 'expected 8 queries, got %', n; end if;
+  if n <> 7 then raise exception 'expected 7 queries, got %', n; end if;
 
   raise notice 'ok prospecting view';
 end

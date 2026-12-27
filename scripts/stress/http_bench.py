@@ -248,8 +248,14 @@ def builtin_prospecting():
         y, m = divmod(today.tm_year * 12 + today.tm_mon - 1 + months, 12)
         return f'{y}-{m + 1:02}-01'
 
-    return open_view('prospecting-lead-stages', {'stages': {}, 'owners': {}, 'my_count': {}, 'counts': who, 'rows': {**who, 'stage': None}, 'metrics': {
+    return open_view('prospecting-lead-stages', {'stages': {}, 'owners': {}, 'counts': {}, 'rows': {**who, 'stage': None}, 'metrics': {
         **who, 'qual': 'sql', 'won': 'customer', 'tz': 'America/Toronto', 'y0': f'{today.tm_year}-01-01', 'mlast': first(-1), 'mthis': first(0), 'mnext': first(1)}})
+
+
+def deals_board():
+    # as it opens, or narrowed to one salesperson
+    return open_view('deals-board', {'stages': {}, 'options': {}, 'users': {}, 'base': {},
+                                     'cards': {'pipeline': None, 'owner': random.choice([None, random.choice(OWNERS)]), 'open_only': False, 'pattern': None, 'per': 50}})
 
 
 def custom_view(v):
@@ -323,6 +329,7 @@ FULL_SCENARIOS = {
     'tasks_table': table_page('tasks', properties=['name', 'status', 'priority', 'due_at', 'owner'], sorts=[{'property': 'due_at', 'direction': 'asc'}]),
     'record_page_deal': record_page('deals'),
     'list_page': list_page,
+    'builtin_deals_board': deals_board,
     'builtin_reporting': lambda: open_view('reporting', {'counts': {}, 'money_by_currency': {}, 'won_by_month': {}, 'open_deals_by_stage': {}, 'top_open_deals': {'limit': 10}}),
     'builtin_prospecting': builtin_prospecting,
     'contact_timeline': contact_timeline,
@@ -352,7 +359,7 @@ if FULL:
     MIX += [('contact_timeline', 30), ('contact_timeline_search', 3), ('contact_text_thread', 10), ('emails_table_newest', 5),
             ('calls_table_newest', 5), ('meetings_by_owner', 5), ('log_call', 10),
             ('open_app', 10), ('home_page', 15), ('tasks_table', 5), ('record_page_deal', 10), ('list_page', 3),
-            ('builtin_reporting', 4), ('builtin_prospecting', 4)]
+            ('builtin_reporting', 4), ('builtin_prospecting', 4), ('builtin_deals_board', 4)]
     # salespeople keep their own pages open all day; reports are looked at now and then
     MIX += [('view_' + v['slug'][len('stress-'):].replace('-', '_'), 6 if v['kind'] == 'sales' else 2) for v in VIEWS]
 

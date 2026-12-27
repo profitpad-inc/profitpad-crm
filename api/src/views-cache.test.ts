@@ -31,3 +31,9 @@ test('cache_minutes is a whole number from 1 to 60', () => {
   assert.ok(!('cache_minutes' in parseQueries({ q: 'select 1' }).q));
   for (const bad of [0, 61, 1.5, '5', null]) assert.throws(() => parseQueries({ q: { sql: 'select 1', cache_minutes: bad } }), /cache_minutes/);
 });
+
+test('Claude can set cache_minutes: the connector passes it on', async () => {
+  const { queriesArg } = await import('./mcp.js');
+  const q = { totals: { sql: 'select 1', params: {}, cache_minutes: 5 } };
+  assert.deepEqual(parseQueries(queriesArg.parse(q)), q);
+});
