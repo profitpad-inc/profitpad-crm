@@ -352,7 +352,7 @@ Before this, the server ran `deploy/docker-compose.yml` from `/srv/profitpad_crm
          - "127.0.0.1:<db port>:5432"
    ```
    then `sudo docker compose up -d`, and give `pc_migrator` the password that is in `~/.pgpass` on your Mac: `sudo docker compose run --rm migrate psql`, then `\password pc_migrator`.
-8. **nginx**: both names forward everything to the port from step 6 (shown in `/opt/profitpad-crm/docker-compose.override.yml`; `nginx-proxy.conf` says 8080, change it to match).
+8. **nginx** (since 2026-12-27 both names are in one site file, `/etc/nginx/sites-available/crm.profitpad.com`, on one certificate; the steps here are how it was first set up): both names forward everything to the port from step 6 (shown in `/opt/profitpad-crm/docker-compose.override.yml`; `nginx-proxy.conf` says 8080, change it to match).
    - `crm.profitpad.com`: a new site from `deploy/install/nginx-proxy.conf` with `server_name crm.profitpad.com`, enabled, then `sudo certbot --nginx -d crm.profitpad.com`.
    - `api.crm.profitpad.com`: in its existing site, keep the lines certbot added (`listen 443 ssl`, `ssl_certificate`, the redirect server) and replace everything else in the HTTPS server with the body of `nginx-proxy.conf` (body size, request buffering and the one `location /`).
    - Add `http2 on;` to both HTTPS servers (live updates hold a connection per open record page). `/etc/nginx/conf.d/pcrm-limits.conf` is no longer used (Caddy does the rate limits); delete it or leave it.
