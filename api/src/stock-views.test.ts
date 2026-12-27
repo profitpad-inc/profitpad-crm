@@ -5,7 +5,10 @@ import { checkInputs, compileSource, parseQueries } from './views.js';
 
 // Views a migration puts in every CRM never go through the save that checks a
 // view's code, so check it here. Their SQL is checked in db/tests.
-const STOCK = [{ slug: 'prospecting-lead-stages', file: '0215_prospecting_view.sql' }];
+const STOCK = [
+  { slug: 'prospecting-lead-stages', file: '0215_prospecting_view.sql' },
+  { slug: 'deals-board', file: '0245_deals_board_view.sql' }
+];
 
 for (const { slug, file } of STOCK) {
   test(`stock view ${slug}: compiles and its queries parse`, () => {

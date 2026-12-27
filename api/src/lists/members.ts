@@ -4,7 +4,7 @@ import { ApiError, badRequest, notFound } from '../errors.js';
 import { noneHidden, propertyAccess, recordFilter, requireObjectPermission, type AccessMode, type Principal } from '../auth.js';
 import { getObject, type ObjectDef, type PropertyDef } from '../registry.js';
 import { assertListsReadable, associationContext, attachAssociations, matchingIdsSql, readFilter, selectList, serialize, visibleProperties } from '../records.js';
-import { compileSearch, listIdsIn, nextCursor, type SearchRequest } from '../search.js';
+import { compileSearch, countMode, listIdsIn, nextCursor, type SearchRequest } from '../search.js';
 import { compileDefinition, definitionObjects, parseDefinition, type ListDefinition } from './compile.js';
 import { formatSql, renderSql } from './sql.js';
 
@@ -269,7 +269,8 @@ export async function removeMembers(p: Principal, listId: string, ids: unknown):
 
 // A page of a list's members the caller may open, newest first, each with
 // when it joined.
-export async function memberRecords(p: Principal, listId: string, opts: { properties?: string[]; limit?: number; after?: string | null; query?: string; associations?: string[] }) {
+export async function memberRecords(p: Principal, listId: string, opts: { properties?: string[]; limit?: number; after?: string | null; query?: string; associations?: string[]; count?: unknown }) {
+  const counting = countMode(opts.count);
   const list = await listFor(p, listId);
   const obj = await listedObject(list.list_object);
   requireObjectPermission(p, obj, 'read');
@@ -284,9 +285,12 @@ export async function memberRecords(p: Principal, listId: string, opts: { proper
     ? ` and ${compileSearch(obj, { query: opts.query.trim() }, params, (pr) => propertyAccess(p, pr) === 'hidden').where}` : '';
   const from = `from meta.list_members lm join crm.${quoteIdent(obj.object_type_id)} t on t.${quoteIdent(obj.id_column)} = lm.record_id
                 where lm.list_id = $1 and t.record_status = 'active' and ${access}${search}`;
-  const [page, count] = await Promise.all([
+  const countRows = async () => (counting === 'none' ? null : (await pool.query(`select count(*)::int as n ${from}`, params)).rows[0].n as number);
+  const listInfo = { id: list.id, name: list.name, object: obj.api_name, type: list.list_type, member_count: list.member_count, last_refreshed_at: list.last_refreshed_at };
+  if (counting === 'only') return { list: listInfo, total: await countRows(), results: [], next: null };
+  const [page, total] = await Promise.all([
     pool.query(`select ${selectList(obj, props)}, lm.added_at ${from} order by lm.added_at desc, lm.record_id limit ${limit} offset ${offset}`, params),
-    pool.query(`select count(*)::int as n ${from}`, params)
+    countRows()
   ]);
   const results = page.rows.map((r) => ({ ...serialize(obj, props, r), added_at: r.added_at }));
   // associated records' names, for association columns (up to 10 objects)
@@ -294,8 +298,8 @@ export async function memberRecords(p: Principal, listId: string, opts: { proper
   if (objects.length > 10) throw badRequest('at most 10 associated objects');
   await attachAssociations(pool, obj, p, results, objects.map((o) => ({ object: o, properties: ['name'], limit: 25 })));
   return {
-    list: { id: list.id, name: list.name, object: obj.api_name, type: list.list_type, member_count: list.member_count, last_refreshed_at: list.last_refreshed_at },
-    total: count.rows[0].n as number,
+    list: listInfo,
+    total,
     results,
     next: nextCursor(offset, limit, page.rows.length)
   };

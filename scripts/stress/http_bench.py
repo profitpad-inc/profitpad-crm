@@ -9,7 +9,9 @@
 PCRM_MIX=full adds the rest of the CRM to concurrent and ramp: opening the app, the home page, tasks, lists, deal pages, timelines,
 texts, activity tables, logging calls, the CRM's own report pages, the custom views of views.py, and landing page visits beside the users
 (needs load_emails, load_sms, load_calls, load_tasks, load_page, load_traffic and views.py). The default mix is the November 2026 one, for comparing.
-PCRM_PAGE_VISITS=90 sets the page visits a minute sent beside the users (the CRM counts at most 120 a minute from one address).
+PCRM_SKIP=name,name leaves scenarios out of the mix, such as pages that cannot load at all (say so in the results).
+PCRM_OLD_COUNT=1 asks for rows and total in one request, for servers up to v0.4.1. Without it a table's time is until its rows show; the total is still counted.
+PCRM_PAGE_VISITS=9 sets the page visits a minute sent beside the users (web/Caddyfile allows one address 30 public requests a minute, and a visit makes 3).
 
 Needs PCRM_API_KEY (or a key file path in PCRM_API_KEY_FILE) and PCRM_API_URL (default https://crm.profitpad.com).
 """
@@ -22,6 +24,8 @@ KEY = os.environ.get('PCRM_API_KEY') or open(os.environ['PCRM_API_KEY_FILE']).re
 TIMEOUT = 60
 OWNERS = [f'000000000{i}' for i in range(3, 9)]  # the placeholder salespeople (load_owners.sql)
 FULL = os.environ.get('PCRM_MIX') == 'full'
+NAME = ['name']
+OLD_COUNT = os.environ.get('PCRM_OLD_COUNT') == '1'  # rows and total in one request, as the web app did up to v0.4.1
 PAGE = 'stress-test-page'
 
 
@@ -43,8 +47,23 @@ def call(method, path, body=None):
     return status, (time.perf_counter() - t) * 1000, payload
 
 
+def rows_then_total(rows, total):
+    # the web app shows the rows as soon as they arrive and the total when it is
+    # counted, so the time is the rows' own; the action ends, and fails, with both
+    got = []
+    th = threading.Thread(target=lambda: got.append(call(*total)))
+    th.start()
+    s, ms, p = call(*rows)
+    th.join()
+    return (s, ms, p) if s != 200 or got[0][0] == 200 else (got[0][0], ms, got[0][2])
+
+
 def search(obj, **body):
-    return lambda: call('QUERY', f'/v1/objects/{obj}/search', body)
+    path = f'/v1/objects/{obj}/search'
+    if ('query' in body or 'filter_groups' in body) and not OLD_COUNT:
+        what = {k: body[k] for k in ('query', 'filter_groups') if k in body}
+        return lambda: rows_then_total(('QUERY', path, {**body, 'count': 'none'}), ('QUERY', path, {**what, 'count': 'only', 'properties': NAME}))
+    return lambda: call('QUERY', path, body)
 
 
 STRESS_IDS = []
@@ -72,7 +91,6 @@ def edit_contact():
     return run
 
 
-NAME = ['name']
 CONTACT_COLS = ['name', 'owner', 'first_name', 'last_name', 'email', 'phone', 'lifecycle_stage', 'job_title']
 SAMPLE_IDS = {}
 
@@ -207,7 +225,9 @@ def list_page():
     s, t1, p = call('GET', '/v1/objects/lists/0000000001')
     if s != 200:
         return s, t1, p
-    s, t2, p = call('GET', '/v1/lists/0000000001/records?properties=name,email,phone,owner,created_at&limit=50')
+    path = '/v1/lists/0000000001/records?properties='
+    s, t2, p = (call('GET', path + 'name,email,phone,owner,created_at&limit=50') if OLD_COUNT else
+                rows_then_total(('GET', path + 'name,email,phone,owner,created_at&limit=50&count=none', None), ('GET', path + 'name&count=only', None)))
     return s, t1 + t2, p
 
 
@@ -336,6 +356,11 @@ if FULL:
     # salespeople keep their own pages open all day; reports are looked at now and then
     MIX += [('view_' + v['slug'][len('stress-'):].replace('-', '_'), 6 if v['kind'] == 'sales' else 2) for v in VIEWS]
 
+SKIP = set(filter(None, os.environ.get('PCRM_SKIP', '').split(',')))
+if SKIP - {n for n, _ in MIX}:
+    raise SystemExit(f'PCRM_SKIP: not in the mix: {sorted(SKIP - {n for n, _ in MIX})}')
+MIX = [(n, w) for n, w in MIX if n not in SKIP]
+
 
 def pct(xs, p):
     xs = sorted(xs)
@@ -401,7 +426,7 @@ def concurrent(users, seconds, think=(0.5, 2.0), warmup=0):
     # the clock starts once the ids above are picked
     t0 = time.time()
     stop, measure_from = t0 + warmup + seconds, t0 + warmup
-    per_minute = float(os.environ.get('PCRM_PAGE_VISITS', '90')) if FULL else 0
+    per_minute = float(os.environ.get('PCRM_PAGE_VISITS', '9')) if FULL else 0
     ths = [threading.Thread(target=user, daemon=True) for _ in range(users)]
     if per_minute:
         ths.append(threading.Thread(target=visitors, args=(per_minute,), daemon=True))

@@ -150,6 +150,15 @@ export interface SearchRequest {
   after?: string;
   status?: 'active' | 'archived';
   associations?: { object: string; properties?: string[]; limit?: number }[];
+  // counting every match can take far longer than finding the first page:
+  // 'none' leaves total null, 'only' returns the total and no records
+  count?: CountMode;
+}
+export type CountMode = 'with' | 'none' | 'only';
+export function countMode(v: unknown): CountMode {
+  if (v === undefined || v === null || v === '') return 'with';
+  if (v !== 'with' && v !== 'none' && v !== 'only') throw badRequest('count must be with, none or only');
+  return v;
 }
 
 export const OPERATORS = [

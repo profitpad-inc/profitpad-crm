@@ -6,9 +6,17 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+- New built-in view, Deals board: your deals as cards by stage, with counts and totals. Drag a deal to change its stage, or click it to edit it in a side panel. New CRMs have it in the sidebar; in existing ones, add it in Settings > Navigation
+- Custom views: the page scrolls as a whole, and a table's header freezes when it reaches the top of the screen. It used to lag behind and catch up
+- Custom views: clicking a row or card opens the record in a side panel beside the view, where you can edit it; "Open record" goes to its page. Existing views do this too, without changing them
+- Custom views: a built-in board (cards in columns, dragged from one to another), beside the built-in table and side panel, for your AI to use. For something very specific it can put its own copy in a view
 - Weekly maintenance is on by default (off in Strict mode), also for CRMs that already exist. Super Admins can turn it off in Settings > ProfitPad
 - Weekly maintenance uses the time zone of your team; it used UTC when nobody had a time zone set, which could be in the evening
 - Settings > ProfitPad: a tidier progress line while the CRM updates
+- Tables you search or filter show their rows first; the total follows once it is counted. Lists do the same, and a list with a lot of members opens much faster
+- Prospecting loads in CRMs with a lot of history. Its counts by month, and the totals and charts in Reporting, may be up to 5 minutes old
+- Custom views can reuse the result of a slow query for up to an hour (`cache_minutes`)
+- Custom views and the Prospecting page that look up associated records (a contact's company, a deal's last call) are much faster in CRMs with a lot of data
 - Email campaigns: people with limited access only open, preview, test and edit the campaigns they have access to, including who opened and clicked. Audience counts and example contacts only use lists you can read, and you can only pick email templates you can read
 - Lists: filters can only use fields you can read when you preview, save or refresh a list by hand
 - The lock on emails already sent, and the reason needed to opt a contact back in to marketing email, now also hold when the API is sent field names in capitals. Sending the same field twice is refused
@@ -109,6 +117,9 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 - Google and Microsoft sign-in, and signing out, are protected against other websites on the same domain
 - Security updates to the packages the CRM uses, including the one that cleans incoming emails
 - Settings > Roles: choose object access while creating a role, instead of only after saving it
+- Settings > Roles: object access switches now wait for Save role, like the rest of the role, and leaving with unsaved changes asks first
+- Settings > Roles: reloading or coming back to the page opens the role you were looking at
+- **Breaking:** Settings > Roles: Create and Edit are now one permission, Create and edit. A role that had only one of them gets both, with edit for the records its users own. Check your roles if you kept them apart on purpose. In the API, `can_create` and `can_edit` turn each other on
 
 ## v0.4.1 (2026-12-25)
 

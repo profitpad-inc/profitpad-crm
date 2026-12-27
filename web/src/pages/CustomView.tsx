@@ -19,6 +19,7 @@ import { LineItemsEditor } from '../components/LineItemsEditor';
 import { BulkDeleteModal, BulkEditModal } from './ObjectTable';
 import { ViewEmailComposer, type ViewEmailRequest } from '../components/ViewEmailComposer';
 import { keepRecordTabs, recordTabsKey, ViewRecordTabs } from '../components/ViewRecordTabs';
+import { PAGE_ONLY, ViewRecordPanel, type PanelRecord } from '../components/ViewRecordPanel';
 import { printDocument, saveBlob } from '../lib/print-document';
 
 // A custom view (/view/#<slug>?param=value). The view's code runs in a
@@ -472,6 +473,29 @@ export function CustomView() {
 
   const send = useCallback((msg: ToFrame) => frameRef.current?.contentWindow?.postMessage(msg, '*'), []);
 
+  // The record openRecord opened beside the view. It lives in the history
+  // entry, like the record tabs' place: Back closes it and a reload keeps it.
+  const panelRecord = (location.state as { recordPanel?: PanelRecord } | null)?.recordPanel ?? null;
+  const panelStep = useRef<number | null>(null);
+  const historyStep = () => (window.history.state as { idx?: number } | null)?.idx ?? null;
+  const setPanel = (next: PanelRecord | undefined, replace: boolean) => {
+    const { search, hash } = window.location;
+    navigate({ pathname: location.pathname, search, hash }, { replace, state: { ...keepRecordTabs(), recordPanel: next } });
+  };
+  const openPanel = (next: PanelRecord) => {
+    const open = !!keepRecordTabs()?.recordPanel;
+    // the step this adds; another row while it is open swaps the record without one
+    if (!open) panelStep.current = (historyStep() ?? 0) + 1;
+    setPanel(next, open);
+  };
+  const closePanel = () => {
+    const pushed = panelStep.current !== null && panelStep.current === historyStep();
+    panelStep.current = null;
+    // the step that opened it is taken back; after a view's own step or a reload it only goes away
+    if (pushed) navigate(-1);
+    else setPanel(undefined, true);
+  };
+
   // an email opened in the view's record tabs is a history step of its own, so
   // closing the view's panel can no longer be a step back (setParams below)
   const tabsPushed = useCallback(() => { pushedOpen.current = null; }, []);
@@ -560,6 +584,11 @@ export function CustomView() {
       case 'setSetting':
         return api('PUT', `/v1/views/${str(s, 'slug')}/settings/${str(args[0], 'setting key')}${d ? '?draft=1' : ''}`, { value: args[1] ?? null });
       case 'openRecord':
+        // a click on a row or card: beside the view, not instead of it
+        if (args[2] === 'panel' && !PAGE_ONLY.has(str(args[0], 'object'))) {
+          openPanel({ object: str(args[0], 'object'), id: str(args[1], 'id') });
+          return null;
+        }
         // the trail (lib/trail.tsx) brings the viewer back here, to this address with its open panel and filters
         navigate(`/objects/${str(args[0], 'object')}/${str(args[1], 'id')}`);
         return null;
@@ -606,7 +635,8 @@ export function CustomView() {
         const push = opened.length > 0 || (args[1] as { push?: unknown } | undefined)?.push === true;
         const open = pushedOpen.current;
         // closing it again (back to exactly the address it was opened from) takes that step back, not a new one
-        if (open && open.slug === s && open.hash === was && open.backHash === hash) {
+        // (not while the record panel is open: the last step is that one's)
+        if (open && open.slug === s && open.hash === was && open.backHash === hash && !keepRecordTabs()?.recordPanel) {
           pushedOpen.current = null;
           navigate(-1);
           return null;
@@ -962,6 +992,9 @@ export function CustomView() {
           </div>
         )}
       </div>
+      {panelRecord && slug && !error && (
+        <ViewRecordPanel key={`${panelRecord.object}:${panelRecord.id}`} {...panelRecord} onClose={closePanel} onChanged={() => send({ type: 'pcrm:records-changed' })} />
+      )}
       {lineEditor && (
         <LineItemsEditor
           parent={{ object: lineEditor.object, id: lineEditor.id }}

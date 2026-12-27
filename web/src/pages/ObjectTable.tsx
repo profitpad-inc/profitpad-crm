@@ -148,7 +148,9 @@ function ObjectTableFor({ object }: { object: string }) {
       return next;
     }, { replace: true });
   }
-  const [data, setData] = useState<SearchResult | null>(null);
+  const countedSearch = useRef('');
+  // total is null while it is counted, which can take longer than the rows
+  const [data, setData] = useState<(Omit<SearchResult, 'total'> & { total: number | null }) | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // a new search or filter is loading while the old results are still shown
@@ -384,14 +386,28 @@ function ObjectTableFor({ object }: { object: string }) {
       // a new first page supersedes any still loading: only the latest one is shown
       const id = after ? lastSearch.current : ++lastSearch.current;
       if (!after) setReloading(true);
+      const what = {
+        query: debounced || undefined,
+        status: archived ? 'archived' : undefined,
+        // quick filters apply on top of every filter group
+        filter_groups: searchGroups.length
+          ? searchGroups.map((g) => ({ filters: [...quickFilters, ...g.filters] }))
+          : quickFilters.length ? [{ filters: quickFilters }] : undefined
+      };
+      // searched or filtered: the rows show as soon as they are found, the
+      // exact total follows. The whole table's total is quick (a running count).
+      const apart = !after && !!(what.query || what.filter_groups);
+      // reloading the same search keeps its total until the new one arrives
+      const key = JSON.stringify([object, what]);
+      const same = countedSearch.current === key;
+      if (!after) countedSearch.current = key;
+      const counted = apart
+        ? api<{ total: number }>('QUERY', `/v1/objects/${object}/search`, { ...what, count: 'only', properties: ['name'] }).then((r) => r.total, () => null)
+        : null;
       try {
-        const res = await api<SearchResult>('QUERY', `/v1/objects/${object}/search`, {
-          query: debounced || undefined,
-          status: archived ? 'archived' : undefined,
-          // quick filters apply on top of every filter group
-          filter_groups: searchGroups.length
-            ? searchGroups.map((g) => ({ filters: [...quickFilters, ...g.filters] }))
-            : quickFilters.length ? [{ filters: quickFilters }] : undefined,
+        const res = await api<Omit<SearchResult, 'total'> & { total: number | null }>('QUERY', `/v1/objects/${object}/search`, {
+          ...what,
+          count: apart || after ? 'none' : undefined,
           sorts,
           limit: PAGE,
           after,
@@ -399,7 +415,10 @@ function ObjectTableFor({ object }: { object: string }) {
           associations: assocObjects.map((o) => ({ object: o, properties: nameProperties(otherSchemas[o].properties) }))
         });
         if (id !== lastSearch.current) return;
-        setData((prev) => (after && prev ? { ...res, results: [...prev.results, ...res.results] } : res));
+        setData((prev) => (after && prev ? { ...res, total: prev.total, results: [...prev.results, ...res.results] } : { ...res, total: res.total ?? (same && prev ? prev.total : null) }));
+        counted?.then((n) => {
+          if (n !== null && id === lastSearch.current) setData((prev) => prev && { ...prev, total: n });
+        });
       } catch (err) {
         if (id === lastSearch.current) setError((err as Error).message);
       } finally {
@@ -1173,7 +1192,7 @@ function ObjectTableFor({ object }: { object: string }) {
         <div className="table-title">
           <Icon size={20} strokeWidth={1.75} aria-hidden />
           <h1>{schema.label_plural}</h1>
-          {data && <span className="table-count">{data.total.toLocaleString()} {data.total === 1 ? 'record' : 'records'}</span>}
+          {data && data.total !== null && <span className="table-count">{data.total.toLocaleString()} {data.total === 1 ? 'record' : 'records'}</span>}
           {data && reloading && <Loading inline label="Updating results…" className="table-count-loading" />}
         </div>
         <div className="table-head-actions">
@@ -1658,7 +1677,7 @@ function ObjectTableFor({ object }: { object: string }) {
         )}
         {data && data.results.length > 0 && (loading || data.next) && (
           <div className="table-foot">
-            <span>{data.results.length.toLocaleString()} of {data.total.toLocaleString()} shown</span>
+            <span>{data.results.length.toLocaleString()}{data.total !== null && ` of ${data.total.toLocaleString()}`} shown</span>
             {loading ? (
               <Loading inline className="table-foot-loading" />
             ) : (

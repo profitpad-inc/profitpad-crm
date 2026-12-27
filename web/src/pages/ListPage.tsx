@@ -489,7 +489,10 @@ function MembersTab({ record, schema, dynamic, archived, waiting, onChanged }: {
   const [labels, setLabels] = useState<AssociationLabel[]>([]);
   const [picking, setPicking] = useState(false);
   const [rows, setRows] = useState<Member[] | null>(null);
-  const [total, setTotal] = useState(0);
+  // null while it is counted, which can take longer than the rows
+  const [total, setTotal] = useState<number | null>(null);
+  const lastLoad = useRef(0);
+  const counted = useRef('');
   const [next, setNext] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState('');
@@ -556,20 +559,32 @@ function MembersTab({ record, schema, dynamic, archived, waiting, onChanged }: {
 
   const load = useCallback(async (after?: string | null) => {
     if (!columns) return;
+    const id = after ? lastLoad.current : ++lastLoad.current;
     try {
       const props = columns.flatMap((c) => (c.type === 'property' ? [c.property] : []));
       const objects = [...new Set(columns.flatMap((c) => (c.type === 'association' ? [c.object] : [])))];
-      const q = new URLSearchParams({ properties: ['name', ...props].join(','), limit: '50' });
+      const q = new URLSearchParams({ properties: ['name', ...props].join(','), limit: '50', count: 'none' });
       if (objects.length) q.set('associations', objects.join(','));
       if (after) q.set('after', after);
       if (query.trim()) q.set('q', query.trim());
-      const r = await api<{ total: number; results: Member[]; next: string | null }>('GET', `/v1/lists/${record.id}/records?${q}`);
+      if (!after) {
+        // reloading the same members keeps their total until the new one arrives
+        const key = `${record.id}:${query.trim()}`;
+        if (counted.current !== key) setTotal(null);
+        counted.current = key;
+        const c = new URLSearchParams({ properties: 'name', count: 'only' });
+        if (query.trim()) c.set('q', query.trim());
+        api<{ total: number }>('GET', `/v1/lists/${record.id}/records?${c}`)
+          .then((r) => { if (id === lastLoad.current) setTotal(r.total); })
+          .catch(() => undefined); // the rows still show without it
+      }
+      const r = await api<{ results: Member[]; next: string | null }>('GET', `/v1/lists/${record.id}/records?${q}`);
+      if (id !== lastLoad.current) return;
       setRows((cur) => (after && cur ? [...cur, ...r.results] : r.results));
-      setTotal(r.total);
       setNext(r.next);
       setError(null);
     } catch (e) {
-      setError((e as Error).message);
+      if (id === lastLoad.current) setError((e as Error).message);
     }
   }, [record.id, columns, query]);
   useEffect(() => {
@@ -608,7 +623,7 @@ function MembersTab({ record, schema, dynamic, archived, waiting, onChanged }: {
           <Search size={15} aria-hidden />
           <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={`Search ${plural} in this list`} aria-label={`Search ${plural} in this list`} />
         </div>
-        <span className="muted small">{rows ? `${total.toLocaleString()} ${total === 1 ? schema.label_singular.toLowerCase() : plural}${query.trim() ? ' found' : ''}` : ''}</span>
+        <span className="muted small">{rows && total !== null ? `${total.toLocaleString()} ${total === 1 ? schema.label_singular.toLowerCase() : plural}${query.trim() ? ' found' : ''}` : ''}</span>
         <span className="list-bar-gap" />
         {editable && picked.size > 0 && <button className="btn small danger-text" onClick={remove}><Trash2 size={14} aria-hidden /> Remove {picked.size}</button>}
         {editable && !adding && <button className="btn small" onClick={() => setAdding(true)}><Plus size={14} aria-hidden /> Add {plural}</button>}

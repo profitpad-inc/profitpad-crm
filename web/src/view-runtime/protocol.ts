@@ -19,6 +19,8 @@ export interface ViewInit {
   // the CRM's own web address (https://crm.example.com, no trailing slash), for
   // links a view builds (crmUrl in the kit); the frame has no origin of its own
   crm_url?: string;
+  // a full-page render_view: the frame grows to the whole view instead of the view scrolling
+  full_page?: boolean;
 }
 
 // An <HtmlPreview> in the view. The frame cannot show other pages, so the CRM
@@ -104,6 +106,8 @@ export type ToFrame =
   | { type: 'pcrm:params'; params: Params }
   // the viewer switched light or dark (or an admin changed the palette): the new colours
   | { type: 'pcrm:theme'; theme: Record<string, string>; mode: 'light' | 'dark' }
+  // a record was changed in the side panel openRecord opened: queries run again
+  | { type: 'pcrm:records-changed' }
   // how many emails and texts the record of a <RecordTabs> (id) has, whenever that changes
   | { type: 'pcrm:record-counts'; id: string; counts: Record<RecordTab, number> }
   // how far an uploadFile call (id) has got, 0 to 1
@@ -116,7 +120,8 @@ export type FromFrame =
   | { type: 'pcrm:call'; id: number; method: BridgeMethod; args: unknown[] }
   | { type: 'pcrm:height'; height: number }
   | { type: 'pcrm:error'; message: string }
-  | { type: 'pcrm:mode'; fill: boolean }
+  // fill: the view scrolls inside a frame as tall as the screen; long: as one long page
+  | { type: 'pcrm:mode'; fill: boolean; long?: boolean }
   | { type: 'pcrm:report'; errors: RuntimeError[] }
   // previews: content when it changes (null removes one), boxes as they move
   | { type: 'pcrm:preview'; id: string; content: PreviewContent | null }

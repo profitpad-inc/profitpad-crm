@@ -1,9 +1,9 @@
 import {
-  Component, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ErrorInfo, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type TouchEvent as ReactTouchEvent, type ReactNode
+  Component, useCallback, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ErrorInfo, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type TouchEvent as ReactTouchEvent, type ReactNode, type RefObject
 } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import { createRoot } from 'react-dom/client';
-import { call, countListeners, getInit, getParams, getViewport, post, report, subscribeParams, subscribeViewport } from './bridge';
+import { call, countListeners, getInit, getParams, getViewport, post, report, subscribeParams, subscribeRecords, subscribeViewport } from './bridge';
 import type { Params, RecordTab, ViewFile, Viewport } from './protocol';
 import { Select as Dropdown } from '../components/Select';
 import { DatePicker } from '../components/DatePicker';
@@ -26,6 +26,9 @@ import { ArrowDown, ArrowUp, ArrowUpDown, Check, Copy, Lock, Pencil, Search, X }
 // What views import from '@pcrm/view': data hooks, actions, layout and UI
 // pieces styled like the CRM, and formatters. Documented for the AI in
 // api/src/views-guide.ts; keep the two in step.
+
+// a board of cards in columns, in its own file
+export { Kanban, type KanbanColumn, type KanbanProps } from './kanban';
 
 // ---- data -------------------------------------------------------------------------
 
@@ -60,6 +63,8 @@ export function useQuery<Row = Record<string, any>>(name: string, params: Record
     };
   }, [name, key, enabled, tick]);
   const refresh = useCallback(() => setTick((t) => t + 1), []);
+  // a record was changed in the CRM's side panel over the view
+  useEffect(() => subscribeRecords(refresh), [refresh]);
   return { ...state, refresh };
 }
 
@@ -68,12 +73,11 @@ export function useParams(): Params {
   return useSyncExternalStore(subscribeParams, getParams);
 }
 
-// Where the view is on screen. The frame grows to fit its content and the CRM
-// page scrolls, so the view cannot see its own scroll: scrollTop is how many
-// pixels of the view are scrolled out of sight above, viewportHeight how tall
-// the visible area is. The visible part of the view is therefore
-// scrollTop to scrollTop + viewportHeight. In a fill view (export const
-// frame = 'fill') it is the view's own scroll.
+// Where the view is on screen: scrollTop is how many pixels of it are scrolled
+// out of sight above, viewportHeight how tall the visible area is, so the
+// visible part is scrollTop to scrollTop + viewportHeight. The view's own page
+// scrolls (v-fill, main.tsx); only a full-page render_view grows the frame to
+// its content instead, and hears from the page around it where it is.
 const isFill = () => document.documentElement.classList.contains('v-fill');
 let ownViewport: Viewport = { scrollTop: 0, viewportHeight: window.innerHeight };
 function subscribeOwn(fn: () => void): () => void {
@@ -95,6 +99,44 @@ function subscribeOwn(fn: () => void): () => void {
 export function useViewport(): Viewport {
   const fill = isFill();
   return useSyncExternalStore(fill ? subscribeOwn : subscribeViewport, fill ? () => ownViewport : getViewport);
+}
+
+// How tall el may be so that it ends at the bottom of the screen: what is left
+// below it, or nearly the whole screen when it starts too far down for that.
+// It then scrolls inside itself and position: sticky holds its header, with
+// nothing moved by script. Undefined while off.
+export function useFitHeight(ref: RefObject<HTMLElement | null>, on: boolean): number | undefined {
+  const fill = isFill();
+  // only the height: following the scroll would redraw a long table on every step
+  const screen = useSyncExternalStore(fill ? subscribeOwn : subscribeViewport, () => (fill ? ownViewport : getViewport()).viewportHeight);
+  const [max, setMax] = useState<number>();
+  const measure = () => {
+    const el = ref.current;
+    if (!on || !el) return setMax(undefined);
+    // where it starts with everything scrolled to the top, and the padding under it
+    let top = el.getBoundingClientRect().top + window.scrollY;
+    let below = 0;
+    for (let p = el.parentElement; p && p !== document.documentElement; p = p.parentElement) {
+      top += p.scrollTop;
+      const s = getComputedStyle(p);
+      below += (parseFloat(s.paddingBottom) || 0) + (parseFloat(s.borderBottomWidth) || 0);
+    }
+    const left = Math.ceil(screen - top - below);
+    const pane = fill ? el.closest('.v-split-main') : null;
+    const whole = pane ? Math.min(screen, pane.clientHeight) : screen;
+    setMax(left >= Math.max(280, screen / 2) ? left : Math.max(200, whole - 24));
+  };
+  const latest = useRef(measure);
+  latest.current = measure;
+  useLayoutEffect(() => latest.current());
+  // what is above it can change size without this drawing again
+  useEffect(() => {
+    if (!on) return;
+    const ro = new ResizeObserver(() => latest.current());
+    ro.observe(document.body);
+    return () => ro.disconnect();
+  }, [on]);
+  return max;
 }
 
 // value, once it has stopped changing for ms (for search boxes that set
@@ -135,9 +177,23 @@ export function crmUrl(path = '/'): string {
 
 // ---- actions (run by the CRM page with the viewer's permissions) ------------------
 
-export const openRecord = (object: string, id: string) => call<void>('openRecord', [object, id]);
+// Whether this runs from a click (or key press) on a row, a card or a chart,
+// not on a link or a button.
+function fromRow(): boolean {
+  const e = window.event;
+  if (!(e instanceof MouseEvent || e instanceof KeyboardEvent)) return false;
+  return e.target instanceof Element && !e.target.closest('a, button');
+}
+// Opens a record: from a row or card in the CRM's side panel beside the view,
+// from a link or a button (Open record) on its page. as picks one.
+export const openRecord = (object: string, id: string, opts: { as?: 'panel' | 'page' } = {}) =>
+  call<void>('openRecord', [object, id, opts?.as ?? (fromRow() ? 'panel' : 'page')]);
 // paths inside the CRM, like '/objects/deals' or '/view/#other-view'
-export const navigate = (path: string) => call<void>('navigate', [path]);
+export const navigate = (path: string) => {
+  // a row that goes to a record's page gets the side panel too
+  const record = /^\/objects\/([a-z][a-z0-9_]*)\/([0-9a-f]{10})\/?$/.exec(String(path));
+  return record && fromRow() ? openRecord(record[1], record[2], { as: 'panel' }) : call<void>('navigate', [path]);
+};
 // merges into the address params; undefined or '' removes a param
 // push: true adds a browser history step (use it when opening a panel or a record inside the view, so Back closes it)
 export const setParams = (next: Record<string, string | number | undefined | null>, options?: { push?: boolean }) => call<void>('setParams', [next, options ?? {}]);
@@ -1074,6 +1130,58 @@ function compareValues(a: unknown, b: unknown): number {
   return String(a).localeCompare(String(b), undefined, { numeric: true, sensitivity: 'base' });
 }
 
+// How a table's header freezes. The page scrolls (or whatever the table is in),
+// not the table, and the header stops at the top of the screen: CSS position:
+// sticky, nothing moved by script.
+// - page: the frame around the table is no scroll area (overflow: clip), or the
+//   header would stick to the frame instead.
+// - wide: columns that do not fit need a sideways scroll area, which would hold
+//   the header too. So a copy of the header row sits over the real one, outside
+//   that area, and follows it sideways.
+// A frame with a height of its own (maxHeight, a list that fills a fill view)
+// scrolls itself, and the header sticks to it: neither.
+interface PageHead { page: boolean; wide: { widths: number[]; width: number; height: number } | null }
+const OWN_SCROLL: PageHead = { page: false, wide: null };
+function usePageHead(ref: RefObject<HTMLDivElement | null>, on: boolean): PageHead {
+  const [head, setHead] = useState<PageHead>(OWN_SCROLL);
+  const measure = useCallback(() => {
+    const wrap = ref.current;
+    const table = wrap?.querySelector<HTMLTableElement>('.v-table-x > table');
+    let next = OWN_SCROLL;
+    if (on && wrap && table && wrap.scrollHeight <= wrap.clientHeight + 1) {
+      const row = table.tHead?.rows[0];
+      next = {
+        page: true,
+        wide: row && table.offsetWidth > wrap.clientWidth + 1
+          ? { widths: [...row.cells].map((c) => c.getBoundingClientRect().width), width: table.offsetWidth, height: row.getBoundingClientRect().height }
+          : null
+      };
+    }
+    setHead((was) => (JSON.stringify(was) === JSON.stringify(next) ? was : next));
+  }, [ref, on]);
+  useLayoutEffect(() => {
+    measure();
+    // a copy just drawn starts where the table is
+    const x = ref.current?.querySelector<HTMLElement>('.v-table-x');
+    if (x) syncTableTop({ currentTarget: x });
+  });
+  // its frame, or its columns, can change size without it drawing again
+  useEffect(() => {
+    const wrap = ref.current;
+    const table = wrap?.querySelector('.v-table-x > table');
+    if (!on || !wrap || !table) return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(wrap);
+    ro.observe(table);
+    return () => ro.disconnect();
+  });
+  return head;
+}
+function syncTableTop({ currentTarget: x }: { currentTarget: HTMLElement }) {
+  const top = x.previousElementSibling;
+  if (top) top.scrollLeft = x.scrollLeft;
+}
+
 // The CRM's table. By default the header row stays in view while the page
 // scrolls past the table (stickyHeader), and clicking a column header sorts
 // by it: ascending, descending, then back to the rows' own order (sortable;
@@ -1148,6 +1256,7 @@ export function Table<Row extends Record<string, any>>({
       .map((x) => x.r)
     : rows;
 
+  const wrapRef = useRef<HTMLDivElement>(null);
   const selBox = cellSel && {
     r0: Math.min(cellSel.anchor.row, cellSel.focus.row), r1: Math.max(cellSel.anchor.row, cellSel.focus.row),
     c0: Math.min(cellSel.anchor.col, cellSel.focus.col), c1: Math.max(cellSel.anchor.col, cellSel.focus.col)
@@ -1166,7 +1275,7 @@ export function Table<Row extends Record<string, any>>({
       const active = document.activeElement;
       if (active instanceof HTMLInputElement || active instanceof HTMLTextAreaElement) return;
       if (window.getSelection()?.isCollapsed === false) return;
-      const body = tableRef.current?.tBodies[0];
+      const body = wrapRef.current?.querySelector<HTMLTableElement>('.v-table-x > table')?.tBodies[0];
       const offset = onPickedChange ? 1 : 0;
       const lines = shown.slice(selBox.r0, selBox.r1 + 1).map((r, i) => columns.slice(selBox.c0, selBox.c1 + 1).map((c, k) => {
         if (!c.render) return cellCopyText(r, c.key, c.format);
@@ -1214,36 +1323,7 @@ export function Table<Row extends Record<string, any>>({
   }
   const inSel = (row: number, col: number) => !!selBox && row >= selBox.r0 && row <= selBox.r1 && col >= selBox.c0 && col <= selBox.c1;
 
-  // the header row follows the page's scroll (as Sticky does); with maxHeight
-  // the table scrolls itself and CSS sticky does it
-  const tableRef = useRef<HTMLTableElement>(null);
-  const headRef = useRef<HTMLTableSectionElement>(null);
-  const { scrollTop } = useViewport();
-  // a fill view scrolls inside itself, never the page this measures, so CSS sticky does it there
-  // (following would shift the header by the table's own scroll each time it redraws)
-  const follow = stickyHeader && !maxHeight && !isFill();
-  const [shift, setShift] = useState(0);
-  const [, setSize] = useState(0);
-  useLayoutEffect(() => {
-    const table = tableRef.current;
-    const head = headRef.current;
-    if (!follow || !table || !head) {
-      if (shift) setShift(0);
-      return;
-    }
-    const box = table.getBoundingClientRect();
-    const naturalTop = box.top + window.scrollY;
-    const room = box.height - head.getBoundingClientRect().height;
-    const next = Math.round(Math.max(0, Math.min(scrollTop - naturalTop, room)));
-    if (next !== shift) setShift(next);
-  });
-  useEffect(() => {
-    const table = tableRef.current;
-    if (!follow || !table) return;
-    const ro = new ResizeObserver(() => setSize((n) => n + 1));
-    ro.observe(table);
-    return () => ro.disconnect();
-  }, [follow]);
+  const head = usePageHead(wrapRef, stickyHeader);
 
   if (error) return <ErrorBox error={error} />;
   const picking = !!onPickedChange;
@@ -1261,7 +1341,6 @@ export function Table<Row extends Record<string, any>>({
     lastPick.current = row;
     onPickedChange?.([...next]);
   }
-  const lift = follow && shift ? { transform: `translateY(${shift}px)` } : {};
   const colSpan = columns.length + (picking ? 1 : 0);
   const frozen = (i: number) => freezeFirst && i === 0 && columns.length > 1;
   if (cards && narrow) {
@@ -1352,14 +1431,13 @@ export function Table<Row extends Record<string, any>>({
       </div>
     );
   }
-  return (
-    <div className={cx('v-table-wrap', className)} style={{ ...(maxHeight ? { maxHeight } : {}), ...style }}>
-      <table ref={tableRef} className={cx('v-table', follow && 'v-follow-head', !stickyHeader && 'v-no-sticky', picking && 'v-picking')}>
-        <thead ref={headRef}>
+  // widths: the copy of the header a table wider than its frame has (usePageHead)
+  const headRow = (widths?: number[]) => (
+        <thead>
           <tr>
             {picking && (
-              <th className={cx('v-pick-cell', follow && shift > 0 && 'stuck')} style={lift}>
-                <input type="checkbox" aria-label="Select all" checked={allPicked}
+              <th className="v-pick-cell">
+                <input type="checkbox" aria-label="Select all" checked={allPicked} tabIndex={widths ? -1 : undefined}
                   ref={(el) => { if (el) el.indeterminate = somePicked; }}
                   onChange={() => onPickedChange?.(allPicked ? (picked ?? []).filter((x) => !ids.includes(String(x))) : [...new Set([...(picked ?? []).map(String), ...ids])])} />
               </th>
@@ -1370,8 +1448,8 @@ export function Table<Row extends Record<string, any>>({
               return (
                 <th
                   key={c.key}
-                  style={{ textAlign: c.align ?? 'left', width: c.width, ...lift }}
-                  className={cx(c.hideOnMobile && 'v-hide-mobile', canSort && 'v-sortable', dir && 'v-sorted', frozen(i) && 'v-lead', follow && shift > 0 && 'stuck') || undefined}
+                  style={{ textAlign: c.align ?? 'left', width: widths ? widths[i + (picking ? 1 : 0)] : c.width }}
+                  className={cx(c.hideOnMobile && 'v-hide-mobile', canSort && 'v-sortable', dir && 'v-sorted', frozen(i) && 'v-lead') || undefined}
                   aria-sort={dir === 'asc' ? 'ascending' : dir === 'desc' ? 'descending' : undefined}
                   onClick={canSort ? () => sortBy(c) : undefined}
                 >
@@ -1386,6 +1464,18 @@ export function Table<Row extends Record<string, any>>({
             })}
           </tr>
         </thead>
+  );
+  const tableClass = cx('v-table', !stickyHeader && 'v-no-sticky', picking && 'v-picking');
+  return (
+    <div ref={wrapRef} className={cx('v-table-wrap', head.page && 'v-on-page', head.wide && 'v-wide', className)} style={{ ...(maxHeight ? { maxHeight } : {}), ...style }}>
+      {head.wide && (
+        <div className="v-table-top" aria-hidden="true" style={{ marginBottom: -head.wide.height }}>
+          <table className={tableClass} style={{ width: head.wide.width, tableLayout: 'fixed' }}>{headRow(head.wide.widths)}</table>
+        </div>
+      )}
+      <div className="v-table-x" onScroll={head.wide ? syncTableTop : undefined}>
+      <table className={tableClass}>
+        {headRow()}
         <tbody>
           {loading ? (
             <tr><td colSpan={colSpan}><Loading /></td></tr>
@@ -1421,6 +1511,7 @@ export function Table<Row extends Record<string, any>>({
           )}
         </tbody>
       </table>
+      </div>
     </div>
   );
 }

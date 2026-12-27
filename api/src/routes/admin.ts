@@ -246,14 +246,16 @@ async function countShared(rule: SharingRule, obj: ObjectDef): Promise<number> {
 const OBJECT_SWITCHES = ['can_read', 'can_create', 'can_edit', 'can_delete', 'can_read_all', 'can_edit_all', 'can_delete_all'] as const;
 type ObjectSwitches = Record<(typeof OBJECT_SWITCHES)[number], boolean>;
 
-// "all" includes "own"; create, edit and delete include read; edit all and
+// "all" includes "own"; create and edit are one permission (either one turns on
+// both, migration 0243); create, edit and delete include read; edit all and
 // delete all include read all
 export function normalizeObjectSwitches(v: ObjectSwitches): ObjectSwitches {
   const o = { ...v };
-  if (o.can_edit_all) o.can_edit = true;
+  if (o.can_edit_all || o.can_create) o.can_edit = true;
+  if (o.can_edit) o.can_create = true;
   if (o.can_delete_all) o.can_delete = true;
   if (o.can_edit_all || o.can_delete_all) o.can_read_all = true;
-  if (o.can_read_all || o.can_create || o.can_edit || o.can_delete) o.can_read = true;
+  if (o.can_read_all || o.can_edit || o.can_delete) o.can_read = true;
   return o;
 }
 
@@ -487,7 +489,8 @@ export async function adminRoutes(app: FastifyInstance) {
 
   // can_read, can_edit and can_delete reach the records the role's users own;
   // the *_all switches reach every record and include their "own" switch, and
-  // create, edit and delete include read (all of this is filled in here).
+  // create, edit and delete include read. can_create and can_edit are one
+  // permission: either one turns on both (all of this is filled in here).
   app.put<{ Params: { id: string; object: string }; Body: Partial<Record<(typeof OBJECT_SWITCHES)[number], boolean>> }>(
     '/v1/roles/:id/object-permissions/:object',
     async (req) => {

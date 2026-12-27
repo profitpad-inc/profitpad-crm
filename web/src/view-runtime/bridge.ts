@@ -59,6 +59,12 @@ export function report(kind: RuntimeError['kind'], message: string, detail?: str
     flushTimer = null;
   }, 500);
 }
+// the queries, which run again when the CRM's side panel changed a record
+const recordListeners = new Set<() => void>();
+export function subscribeRecords(fn: () => void): () => void {
+  recordListeners.add(fn);
+  return () => recordListeners.delete(fn);
+}
 // <RecordTabs onCounts>, by the id of its box
 export const countListeners = new Map<string, (counts: Record<RecordTab, number>) => void>();
 export const getParams = () => params;
@@ -98,6 +104,8 @@ export function listen(onInit: (msg: ViewInit) => void): void {
     } else if (msg.type === 'pcrm:params') {
       params = msg.params ?? {};
       listeners.forEach((fn) => fn());
+    } else if (msg.type === 'pcrm:records-changed') {
+      recordListeners.forEach((fn) => fn());
     } else if (msg.type === 'pcrm:record-counts') {
       countListeners.get(msg.id)?.(msg.counts);
     } else if (msg.type === 'pcrm:progress') {

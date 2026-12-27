@@ -4,7 +4,7 @@ import { channelOf, pool, quoteIdent, withTx, type Db } from './db.js';
 import { badRequest, forbidden, notFound } from './errors.js';
 import { isSignerBearerKey, propertyAccess, recordFilter, requireObjectPermission, requireUserSignInChange, type AccessMode, type Principal } from './auth.js';
 import { activeProperties, cachedObject, getObject, getProperty, getRegistry, isSingleValue, type ObjectDef, type PropertyDef } from './registry.js';
-import { compileSearch, filterAssociationObjects, filterListIds, nextCursor, type AssociationFilterContext, type FilterGroup, type SearchRequest } from './search.js';
+import { compileSearch, countMode, filterAssociationObjects, filterListIds, nextCursor, type AssociationFilterContext, type FilterGroup, type SearchRequest } from './search.js';
 import { emailValueProblem, fromDb, isWritable, toDb } from './values.js';
 import { MultiValueError, isMultiType, normalizeMultiValue, splitMultiText } from './multi-values.js';
 
@@ -375,6 +375,7 @@ const FEW_MATCHES = 1000;
 
 export async function searchRecords(obj: ObjectDef, principal: Principal, req: SearchRequest) {
   requireObjectPermission(principal, obj, 'read');
+  const counting = countMode(req.count);
   const props = visibleProperties(obj, principal, req.properties);
   const params: unknown[] = [];
   const hidden = (p: PropertyDef) => propertyAccess(principal, p) === 'hidden';
@@ -383,8 +384,19 @@ export async function searchRecords(obj: ObjectDef, principal: Principal, req: S
   const table = `crm.${quoteIdent(obj.object_type_id)}`;
   const counted = `select count(*)::int as n from ${table} t where ${q.where} and ${access}`;
   const page = `select ${selectList(obj, props)} from ${table} t where ${q.where} and ${access} order by ${q.orderBy} limit ${q.limit} offset ${q.offset}`;
+  // the whole table, which the caller may read in full: the running count
+  // (migration 0147) instead of counting every row
+  const whole = !req.query && !req.filter_groups?.length && access === 'true';
+  const total = async (): Promise<number | null> => {
+    if (counting === 'none') return null;
+    const { rows: c } = whole
+      ? await pool.query('select meta.record_count($1, $2)::int as n', [obj.object_type_id, req.status ?? 'active'])
+      : await pool.query(counted, params);
+    return c[0].n as number;
+  };
+  if (counting === 'only') return { total: await total(), results: [], next: null };
   let rows: Record<string, unknown>[];
-  let n: number;
+  let n: number | null;
   if (req.query || req.filter_groups?.length) {
     // A search or filter. Postgres often guesses thousands of matches where
     // there are few or none, and then walks the whole table in sort order
@@ -393,7 +405,7 @@ export async function searchRecords(obj: ObjectDef, principal: Principal, req: S
     // page query; a few, fetch exactly those and sort them; many, the usual
     // query. The exact count runs alongside.
     const id = quoteIdent(obj.id_column);
-    const countP = pool.query(counted, params);
+    const countP = total();
     countP.catch(() => undefined); // awaited below; this keeps an early probe failure from leaving it unhandled
     const { rows: probe } = await pool.query(`select t.${id} as id from ${table} t where ${q.where} and ${access} limit ${FEW_MATCHES + 1}`, params);
     if (probe.length === 0 || q.offset >= probe.length && probe.length <= FEW_MATCHES) {
@@ -406,20 +418,11 @@ export async function searchRecords(obj: ObjectDef, principal: Principal, req: S
     } else {
       rows = (await pool.query(page, params)).rows;
     }
-    n = (await countP).rows[0].n as number;
-  } else if (access === 'true') {
-    // the whole table, which the caller may read in full: the running count
-    // (migration 0147) instead of counting every row
-    const [p, c] = await Promise.all([
-      pool.query(page, params),
-      pool.query('select meta.record_count($1, $2)::int as n', [obj.object_type_id, req.status ?? 'active'])
-    ]);
-    rows = p.rows;
-    n = c.rows[0].n as number;
+    n = await countP;
   } else {
-    const [p, c] = await Promise.all([pool.query(page, params), pool.query(counted, params)]);
+    const [p, c] = await Promise.all([pool.query(page, params), total()]);
     rows = p.rows;
-    n = c.rows[0].n as number;
+    n = c;
   }
   const results = rows.map((r) => serialize(obj, props, r));
   await attachAssociations(pool, obj, principal, results, validateSpecs(req.associations));

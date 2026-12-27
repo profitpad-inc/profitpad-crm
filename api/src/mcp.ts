@@ -71,6 +71,7 @@ import {
   createEndpoint, createSubscription, deleteEndpoint, deleteSubscription, EVENT_NAMES, EVENTS, listDeliveries, listEndpoints, testEndpoint,
   updateEndpoint, updateSubscription
 } from './webhooks.js';
+import { builtInWarnings } from './view-built-ins.js';
 import { outsideCodeWarnings, requestViewDomains, VIEW_DOMAIN_PRESETS, viewScriptDomains } from './view-outside-code.js';
 
 // MCP server (Streamable HTTP at /mcp) for AI clients such as Claude. Callers
@@ -766,7 +767,7 @@ const SCHEMA_SOURCE = 'mcp';
 // not publish on its own.
 const draftSaved = async (v: ViewRow, withCode = false) => {
   // outside code the view loads from domains views may not use yet (view-outside-code.ts)
-  const warnings = await outsideCodeWarnings(v.draft_source);
+  const warnings = [...(await outsideCodeWarnings(v.draft_source)), ...builtInWarnings(v.draft_source)];
   return {
     ...(withCode ? viewOut(v) : viewSummary(v)),
     ...(await publishState(v)),
@@ -837,7 +838,7 @@ function registerViewTools(server: McpServer, p: Principal) {
 
   server.registerTool('view_guide', {
     title: 'Custom view guide',
-    description: `How to build custom views (workflow, React runtime, UI kit, styling, SQL rules, the data, property rules and full examples), document templates and landing pages. Read "overview" first for views, "document_templates" for templates and "landing_pages" for landing pages. Topics: ${GUIDE_TOPICS.join(', ')}. For "schema", object narrows it to one object with dropdown values. "examples" lists finished views to copy (open deals report, record page, object table, landing page workspace, kanban board, markdown generator, scored form, dashboard); with example, it returns that one's code and queries.`,
+    description: `How to build custom views (workflow, React runtime, UI kit, styling, SQL rules, the data, property rules and full examples), document templates and landing pages. Read "overview" first for views, "document_templates" for templates and "landing_pages" for landing pages. Topics: ${GUIDE_TOPICS.join(', ')}. For "schema", object narrows it to one object with dropdown values. "examples" lists finished views to copy (open deals report, record page, object table, landing page workspace, kanban board, markdown generator, scored form, dashboard) and copies of the built-in table and board for changes their props cannot make; with example, it returns that one's code and queries.`,
     inputSchema: z.object({
       topic: z.enum(GUIDE_TOPICS).optional(),
       object: z.string().optional(),
@@ -975,14 +976,14 @@ function registerViewTools(server: McpServer, p: Principal) {
 
   server.registerTool('render_view', {
     title: 'Render custom view',
-    description: `Draws a view (the draft by default) in a headless browser as you, at a given screen size and scroll position, and returns a screenshot plus a report: the boxes of the elements on screen (tag, class, text, x, y, w, h in screenshot pixels, and issues: text_cut when text is wider than its box, overflow when content spills or scrolls, off_right past the screen edge), the console errors and failed queries of that render, and whether the frame is grow or fill. Use it after each change to check layout before asking the user to look, at each of these sizes: ${CHECK_SIZES_TEXT}. Views must look right on phones unless the user said a view is desktop only. The browser runs in timezone (default: your user's zone, else the one most users have; the report says which), so formatDateTime shows what that person sees. click runs up to 8 steps in order before the screenshot, each found by visible text or CSS selector: a click (a selected row, an open panel, a tab), or with type, typing into that box key by key so onChange and debounces run (an autocomplete). Selections kept in address params can be rendered with params instead. Record changes and uploadFile are refused (listed in not_run); getFiles, getFileBlob and useFileUrl / FileImage read real files as you, and openFile is listed in navigations. openUrl and ExternalLink open nothing: the address shows in navigations. runAutomation is refused unless you give automation_answers (a canned output per key: nothing runs, good for checking how results look) or call_automations (read-only automations really run, as the view would, as you); automation_calls in the report lists every call with the input the view sent and how it was answered. screenshot: false returns the report only (cheaper).`,
+    description: `Draws a view (the draft by default) in a headless browser as you, at a given screen size and scroll position, and returns a screenshot plus a report: the boxes of the elements on screen (tag, class, text, x, y, w, h in screenshot pixels, and issues: text_cut when text is wider than its box, overflow when content spills or scrolls, off_right past the screen edge), the console errors and failed queries of that render, and whether the view is one long page or fills the screen (frame: page or fill). Use it after each change to check layout before asking the user to look, at each of these sizes: ${CHECK_SIZES_TEXT}. Views must look right on phones unless the user said a view is desktop only. The browser runs in timezone (default: your user's zone, else the one most users have; the report says which), so formatDateTime shows what that person sees. click runs up to 8 steps in order before the screenshot, each found by visible text or CSS selector: a click (a selected row, an open panel, a tab), or with type, typing into that box key by key so onChange and debounces run (an autocomplete). Selections kept in address params can be rendered with params instead. Record changes and uploadFile are refused (listed in not_run); getFiles, getFileBlob and useFileUrl / FileImage read real files as you, and openFile is listed in navigations. openUrl and ExternalLink open nothing: the address shows in navigations. runAutomation is refused unless you give automation_answers (a canned output per key: nothing runs, good for checking how results look) or call_automations (read-only automations really run, as the view would, as you); automation_calls in the report lists every call with the input the view sent and how it was answered. screenshot: false returns the report only (cheaper).`,
     inputSchema: z.object({
       view: viewArg,
       width: z.number().int().min(320).max(2400).optional().describe(`Screen width in pixels (default 1280). Check every view at each width of ${CHECK_SIZES_TEXT}`),
       height: z.number().int().min(300).max(2000).optional().describe('Screen height (default 800); use the height that goes with each check size'),
       scroll_y: z.number().int().min(0).max(100000).optional().describe('Scroll down this many pixels before the screenshot'),
       params: z.record(z.string(), z.string()).optional().describe('Address params, as in /view/#slug?stage=won'),
-      full_page: z.boolean().optional().describe('The whole page instead of one screen (grow views; at most 8000px tall)'),
+      full_page: z.boolean().optional().describe('The whole page instead of one screen (not for fill views; at most 8000px tall)'),
       screenshot: z.boolean().optional().describe('false: only the report'),
       styles: z.boolean().optional().describe('Add each box\'s font size, line height and weight'),
       published: z.boolean().optional().describe('Render the published version instead of the draft'),

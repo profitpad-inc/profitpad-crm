@@ -476,9 +476,9 @@ export async function buildListCard(
     records = out.results.sort((a, b) => (order.get(a.requested_id ?? a.id) ?? 0) - (order.get(b.requested_id ?? b.id) ?? 0));
     total = records.length;
   } else {
-    const out = await searchRecords(obj, p, { ...opts.search, properties: request });
+    const out = await searchRecords(obj, p, { ...opts.search, properties: request, count: 'with' });
     records = out.results;
-    total = out.total;
+    total = out.total ?? records.length;
     next = out.next;
   }
   // a card scan's row opens the contact it was saved as

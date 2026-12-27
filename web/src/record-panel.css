@@ -1,0 +1,16 @@
+/* The record a custom view's row opens (components/ViewRecordPanel.tsx): the
+   create panel's card (create-panel.css), with the record page's properties
+   (record.css, .list-props) in place of its form fields. */
+.record-panel {
+  position: fixed; top: var(--create-panel-gap); right: var(--create-panel-gap); bottom: var(--create-panel-gap); z-index: 44;
+  width: min(var(--create-panel-width), calc(100vw - 2 * var(--create-panel-gap)));
+  display: flex; flex-direction: column; overflow: hidden; outline: none;
+  background: var(--raised); border: 1px solid var(--border); border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-pop); animation: create-panel-in 0.18s ease;
+}
+/* wide screens: the view makes room, so its rows stay in reach */
+@media (min-width: 900px) {
+  .app:has(.record-panel) .main-col { margin-right: calc(var(--create-panel-width) + var(--create-panel-gap)); }
+}
+.record-panel-actions { display: flex; align-items: center; gap: 6px; flex: none; }
+.record-panel .create-panel-title h2 { overflow-wrap: anywhere; }

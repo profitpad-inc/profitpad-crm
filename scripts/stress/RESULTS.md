@@ -316,3 +316,69 @@ Up to 300 users the times barely move. At 400 the p95 more than doubles (the com
 **Sizing:** a Medium server meets the "p95 under 2 s" bar at 400 real-paced users and fails at 500. The README's Medium row says 300, leaving headroom for background work (list refreshes, campaign sends, imports, the slow association filter), none of which ran during the test. The 2 vCPU Base row has not been ramped this way; its 50 users is still worked out from round 4's actions per second.
 
 After the test the defense CRM was started again and both installs set to the installer's 8 GB row (shared_buffers 2GB, effective_cache_size 6GB, work_mem 32MB, maintenance_work_mem 512MB), which is what two installs on a 16 GB server get. Earlier `.env` copies are in `.env.bak-*` in each install folder.
+
+## Round 6, hosting.com's Linux VPS 8GB with activities and custom views, 2026-12-27 (v0.4.1)
+
+devcrm.profitpad.com: unmanaged hosting.com VPS, 4 vCPU, 8 GB, 160 GB NVMe, no swap, Debian 13, the only CRM on it. Postgres on the installer's 8 GB row. The simulated users ran on a Mac over the internet, so times include that trip.
+
+Data: 1M contacts, 200k companies, 300k deals, and for the first time activities: 500k emails, 250k texts, 250k calls and meetings, 200k tasks, 1M landing page views; 3.05M associations. Database 14 GB (record history 8.2 GB). The load took about 66 minutes, one failed batch included. The data, 6 placeholder users, 14 custom views and the landing page were kept on devcrm. The temporary key was revoked afterwards (401 confirmed).
+
+Raw output: `http_single_results_hostingcom.txt`, `http_ramp_results_hostingcom.txt`, `http_ramp_results_hostingcom_full.txt`, `http_ramp_results_hostingcom_full_no_slow_lookups.txt`.
+
+### Same mix as round 5
+
+| Users | p95, round 5 (4 vCPU, 16 GB) | p95, hosting.com (4 vCPU, 8 GB) | p50 | Max | Errors |
+|---|---|---|---|---|---|
+| 50 | 336 ms | 570 ms | 232 ms | 1.1 s | 0 |
+| 100 | 337 ms | 533 ms | 230 ms | 1.1 s | 0 |
+| 150 | 327 ms | 561 ms | 228 ms | 1.2 s | 0 |
+| 200 | 337 ms | 610 ms | 238 ms | 1.3 s | 0 |
+| 300 | 373 ms | 564 ms | 234 ms | 1.5 s | 0 |
+| 400 | 834 ms | 604 ms | 242 ms | 2.1 s | 0 |
+| 500 | 5.0 s | 801 ms | 263 ms | 4.3 s | 0 |
+
+Not a pure server comparison: the CRM version, the data and the distance to the server differ.
+
+### The whole CRM (`PCRM_MIX=full`)
+
+Eight pages could not load even with one user, so they were left out of every step: the built-in Prospecting page and the custom views Revenue by industry, My day, Call list, Deals going quiet, Opened but not called, My recent meetings and Company finder. Each passed the 10 second limit for view queries.
+
+| Users | p50 | p95 | Errors | p95 without My pipeline and Pipeline by stage | Errors |
+|---|---|---|---|---|---|
+| 50 | 264 ms | 1.8 s | 0 | not run | |
+| 100 | 261 ms | 1.8 s | 3 of 951 | not run | |
+| 150 | 306 ms | 2.5 s, stopped | 19 of 1,419 | 1.7 s | 0 |
+| 200 | | | | 1.3 s | 0 |
+| 300 | | | | 5.2 s, stopped | 0 |
+
+All 22 errors were view queries over the 10 second limit: 21 on My pipeline, 1 on Pipeline by stage. Both use the lookup described below. The second set of columns leaves those two out as well, to see what the server holds without that fault.
+
+**The limit is the database's CPU** (about 385% of 400% in the last two steps). Lowest free memory was 3.2 GB; no swap, nothing killed.
+
+**Landing page traffic was hardly tested.** In the first full ramp 622 of 675 visits got 429: the script sent 90 a minute, and `web/Caddyfile` allows one address 30 requests a minute on `/v1/public/*`, 3 of which go to each visit. The default is now 9 a minute; the last ramp ran with that, 22 visits a step, no errors.
+
+### Findings
+
+1. **`view_data.associations` cannot use its index when filtered by object name.** Views filter with `a.object = 'contacts'`, which is `meta.pc_0001.api_name`, joined on. The indexes `pc_0005_from_idx` and `pc_0005_to_idx` start with the object type id, which the planner does not know at that point, so the `to_id` side reads the whole 3M-row unique index for every record looked up. One lookup as `pc_view_reader`: 1,332 ms. The same with `object_type_id = 'pc_0010'` and `other_object_type_id = 'pc_0030'`: 0.2 ms, and My day's rows went from over 10 s to 107 ms. Not fixed. To try: indexes starting with `from_id` and `to_id`, or translating the names to ids before planning. The seven failing custom views and Prospecting all use this lookup; only My day's query was timed with ids, and Revenue by industry joins every deal's association at once, so it may need more than this.
+2. **Calculations take hours to catch up after a bulk load.** `meta.expand_calc_chains(5000)` runs every 30 s, about 12 hours for this load. It was drained by hand with batches of 1M before the test.
+3. **One large transaction can deadlock with the calculation worker** (emails 150,001 to 200,000, rolled back, then loaded in batches of 10,000). `run_load.sh` now retries a batch.
+4. **Visitors sharing one address get about 10 landing page visits a minute** between them (an office, an event), because of the 30 a minute limit.
+
+Not covered: imports, campaign sends, automations and AI connections running beside the users, and browser rendering.
+
+**Sizing:** sufficient for the README's Base row (50 users) with room to spare. The README says 150 for this size: 200 passed, 300 did not, and background work needs headroom. That counts on finding 1 being fixed for CRMs with this many associations.
+
+### Page fixes after round 6 (2026-12-27, not load tested yet)
+
+Database time of one run each, alone, on the same data. Not comparable with the page times above, which include the network and every query of a page.
+
+| Query | Before | After | What changed |
+|---|---|---|---|
+| Associated records in 9 test views | 4 to over 10 s for the page | 0.05 to 0.6 s; Revenue by industry 3.5 s | migration 0242: the lookup view can use the association indexes |
+| Prospecting, leads by stage | over 10 s | 1.0 s | migration 0242 |
+| Prospecting, counts by month | over 10 s | 2.6 s, then reused for 5 minutes | migration 0244: index on the history of stages (110 MB, built in 9 s) |
+| List, first 50 members of 1M | 0.9 s | 0.6 ms | migration 0244: index on newest members. The total still takes about 0.7 s, now after the rows |
+| Contacts by company industry | rows waited for the count, 0.8 to 2.4 s | rows take about 20 ms | the web app asks for the total separately |
+| Reporting, totals | about 1 s for every viewer | the same once, then reused for 5 minutes | `cache_minutes` |
+
+`http_bench.py` now times searched or filtered tables and lists until their rows arrive, as people see it, and still counts the total. Use `PCRM_OLD_COUNT=1` for the old way, to compare with earlier rounds.

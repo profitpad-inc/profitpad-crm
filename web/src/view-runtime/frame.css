@@ -35,9 +35,13 @@ body {
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
 }
-/* export const frame = 'fill': the frame is as tall as the visible page and
-   the view scrolls itself, so position: sticky works as usual */
+/* the frame is as tall as the visible page and the view's page scrolls in it,
+   so position: sticky works as usual (not in a full-page render_view) */
 html.v-fill body { overflow: visible; }
+/* a view that is one long page (no export const frame = 'fill'): the list of a
+   SplitView scrolls with the page, and the open panel stays on screen beside it */
+html.v-long .v-split-main { overflow: visible; }
+@media (min-width: 900px) { html.v-long .v-split > .v-panel { position: sticky; top: 12px; align-self: start; max-height: calc(100vh - 24px); } }
 h1, h2, h3 { font-weight: 600; margin: 0; letter-spacing: -0.015em; line-height: 1.2; }
 h1 { font-size: 20px; }
 h2 { font-size: 16px; }
@@ -97,6 +101,12 @@ a, .v-link { color: var(--primary); cursor: pointer; text-decoration: none; }
 .v-card .v-table-wrap { margin: 0 -14px -12px; border: 0; border-radius: 0 0 calc(var(--radius-lg) - 1px) calc(var(--radius-lg) - 1px); }
 /* a table that opens a card with no title starts at the card's top edge, not below its padding */
 .v-card > .v-table-wrap:first-child { margin-top: -12px; border-radius: calc(var(--radius-lg) - 1px); }
+/* the page scrolls and the header stops at its top (usePageHead in kit.tsx) */
+.v-table-x { display: contents; }
+.v-table-wrap.v-on-page { overflow: clip; }
+/* wider than its frame: only this part scrolls sideways, under a copy of the header */
+.v-table-wrap.v-wide > .v-table-x { display: block; overflow-x: auto; }
+.v-table-top { position: sticky; top: 0; z-index: 4; overflow: hidden; }
 /* separate borders so the frozen header and first column keep their lines */
 .v-table { width: 100%; border-collapse: separate; border-spacing: 0; }
 .v-table th { position: sticky; top: 0; z-index: 2; background: var(--surface); color: var(--muted-text); font-size: 14px; font-weight: 600; padding: 8px 14px; border-bottom: 1px solid var(--border); white-space: nowrap; }
@@ -104,7 +114,6 @@ a, .v-link { color: var(--primary); cursor: pointer; text-decoration: none; }
 .v-table td.v-wrap { white-space: normal; max-width: none; }
 .v-table tbody tr:last-child td { border-bottom: 0; }
 .v-table tr.clickable { cursor: pointer; }
-.v-table.v-follow-head th { position: relative; z-index: 4; }
 .v-table.v-no-sticky th { position: static; }
 /* a header that scrolls away still keeps its frozen cells over their columns sideways */
 .v-table.v-no-sticky th.v-lead, .v-table.v-no-sticky th.v-pick-cell { position: sticky; top: auto; }
@@ -123,7 +132,6 @@ a, .v-link { color: var(--primary); cursor: pointer; text-decoration: none; }
 .v-table .v-lead { position: sticky; left: 0; z-index: 1; box-shadow: inset -1px 0 0 var(--border); }
 .v-table.v-picking .v-lead { left: 40px; }
 .v-table th.v-pick-cell, .v-table th.v-lead { z-index: 3; }
-.v-table.v-follow-head th.v-pick-cell, .v-table.v-follow-head th.v-lead { position: sticky; z-index: 5; }
 .v-empty-cell { text-align: center; padding: 18px 14px; }
 
 /* more tabs than fit (phones): the bar scrolls sideways and labels stay on one

@@ -161,7 +161,7 @@ function hostHtml(init: unknown): string {
 </head><body><iframe id="f" sandbox="allow-scripts" src="${FRAME_URL}"></iframe><script>
 const INIT = ${json};
 const f = document.getElementById('f');
-const st = { ready: false, pending: 0, last: Date.now(), fill: false, params: INIT.params };
+const st = { ready: false, pending: 0, last: Date.now(), fill: false, long: false, params: INIT.params };
 const send = (m) => f.contentWindow.postMessage(m, '*');
 // HtmlPreview boxes, drawn over the frame as the CRM page does (CustomView.tsx).
 // Nothing loads from the network here, so html is drawn (images stay blank)
@@ -199,6 +199,7 @@ function viewport() {
 window.__pcrm = {
   settled: () => st.ready && st.pending === 0 && Date.now() - st.last > ${SETTLE_MS},
   fill: () => st.fill,
+  long: () => st.long,
   previews: () => [...previews.values()].map((p) => ({ kind: p.content.html !== undefined ? 'html' : p.content.record ? 'record_tabs' : 'landing_page', ...(p.content.record || {}), ...(p.content.page ? { slug: p.content.page.slug, draft: p.content.page.draft } : {}), shown: !!(p.box && p.box.clip) }))
 };
 window.addEventListener('scroll', () => { st.last = Date.now(); viewport(); }, { passive: true });
@@ -223,6 +224,7 @@ window.addEventListener('message', async (e) => {
     if (!st.fill) f.style.height = Math.max(200, Math.min(Number(m.height) || 0, 100000)) + 'px';
   } else if (m.type === 'pcrm:mode') {
     st.fill = m.fill === true;
+    st.long = m.long === true;
     if (st.fill) f.style.height = window.innerHeight + 'px';
   } else if (m.type === 'pcrm:error' || m.type === 'pcrm:report') {
     window.pcrmEvent(m);
@@ -419,7 +421,8 @@ export async function renderView(p: Principal, slug: string, o: RenderOptions = 
       theme,
       me: { id: p.userId, name: meRows[0]?.name ?? null, is_admin: p.permissions === null },
       view: { id: v.id, name: v.name, slug: v.slug, draft: opened.draft },
-      crm_url: (process.env.UI_URL ?? '').replace(/\/$/, '')
+      crm_url: (process.env.UI_URL ?? '').replace(/\/$/, ''),
+      full_page: !!o.full_page
     }
   };
   const built = frameParts(await loadFrameHtml());
@@ -571,6 +574,7 @@ export async function renderView(p: Principal, slug: string, o: RenderOptions = 
     await page.goto(HOST_URL, { waitUntil: 'load', timeout: LOAD_TIMEOUT });
     let settled = await settle();
     const fill = await page.evaluate('window.__pcrm.fill()') as boolean;
+    const long = await page.evaluate('window.__pcrm.long()') as boolean;
     const view = page.frames().find((f) => f.url() === FRAME_URL);
     // steps (clicks and typing), each followed by whatever it loads
     const clicked: { click: string; ok: boolean; error?: string }[] = [];
@@ -613,6 +617,7 @@ export async function renderView(p: Principal, slug: string, o: RenderOptions = 
       box.x += Math.round(iframe.x);
       box.y += Math.round(iframe.y + (full ? iframe.scrollY : 0));
     }
+    const pageHeight = view && long ? await view.evaluate('document.documentElement.scrollHeight') as number : height;
     let image: string | null = null;
     if (o.screenshot !== false) {
       const shot = full
@@ -631,8 +636,8 @@ export async function renderView(p: Principal, slug: string, o: RenderOptions = 
         timezone: zone.zone,
         timezone_from: zone.from,
         ...(clicked.length ? { clicked } : {}),
-        frame: fill ? 'fill' : 'grow',
-        page_height: fill ? height : Math.round(iframe.docHeight),
+        frame: long ? 'page' : 'fill',
+        page_height: fill ? (long ? pageHeight : height) : Math.round(iframe.docHeight),
         page_width: layout.page_width,
         ...(full && iframe.docHeight > MAX_FULL_HEIGHT ? { note: `the screenshot stops at ${MAX_FULL_HEIGHT}px` } : {}),
         ...(settled ? {} : { warning: `the view was still loading after ${LOAD_TIMEOUT / 1000} seconds; this is what it showed then` }),

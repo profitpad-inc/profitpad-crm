@@ -30,6 +30,8 @@ const NAME_RE = /^[a-z][a-z0-9_]{0,62}$/;
 export interface QuerySpec {
   sql: string;
   params: Record<string, ParamType>;
+  // how long a result may be reused, for slow totals (see runQuery)
+  cache_minutes?: number;
 }
 export type Queries = Record<string, QuerySpec>;
 
@@ -113,7 +115,9 @@ export function parseQueries(raw: unknown): Queries {
     for (const used of scanParams(sql)) {
       if (used.name !== 'me' && !params[used.name]) throw badRequest(`query "${name}" uses :${used.name}, which is not in its params`);
     }
-    out[name] = { sql, params };
+    const cache = (s as { cache_minutes?: unknown }).cache_minutes;
+    if (cache !== undefined && (typeof cache !== 'number' || !Number.isInteger(cache) || cache < 1 || cache > 60)) throw badRequest(`query "${name}": cache_minutes must be a whole number from 1 to 60`);
+    out[name] = cache === undefined ? { sql, params } : { sql, params, cache_minutes: cache as number };
   }
   return out;
 }
@@ -349,6 +353,29 @@ export const cappedSql = (sql: string, limit: number, maxBytes = RESULT_MAX_BYTE
      from (select * from (${sql}) q limit ${limit + 1}) pcrm_row
    ) pcrm_sized where case when pcrm_bytes <= ${maxBytes} then true else (pcrm_bytes || ' ${TOO_LARGE}')::boolean end`;
 
+// Results of queries with cache_minutes, so many people opening the same slow
+// report run it once. A result is reused only for the same SQL, values and
+// access settings; every caller still passes checkQueryAccess first. Callers
+// with sharing rules are left out: what a rule shares can change under the
+// same id. Errors are not kept, nor are results over CACHE_ROWS rows.
+const CACHE_ROWS = 200;
+const CACHE_ENTRIES = 500;
+const cached = new Map<string, { until: number; result: Promise<QueryResult> }>();
+
+export function reuseResult(key: string, minutes: number, run: () => Promise<QueryResult>, now = Date.now()): Promise<QueryResult> {
+  const hit = cached.get(key);
+  if (hit && hit.until > now) return hit.result.then((r) => structuredClone(r));
+  cached.delete(key);
+  for (const [k, v] of cached) if (v.until <= now || cached.size >= CACHE_ENTRIES) cached.delete(k);
+  const entry = { until: now + minutes * 60_000, result: run() };
+  cached.set(key, entry);
+  const drop = () => { if (cached.get(key) === entry) cached.delete(key); };
+  return entry.result.then(
+    (r) => { if (r.rows.length > CACHE_ROWS) drop(); return structuredClone(r); },
+    (err) => { drop(); throw err; }
+  );
+}
+
 // Runs one query read-only as pc_view_reader with the viewer's
 // row-level security settings, a 10s timeout, a row cap and a size cap.
 export async function runQuery(
@@ -371,6 +398,15 @@ export async function runQuery(
   });
   const [access, owners, rules, allObjects] = rlsSettings(p);
   const hidden = textArray(await hiddenForHistory(p));
+  const run = () => execute(name, sql, values, info, { access, owners, rules, allObjects, hidden }, limit);
+  if (!spec.cache_minutes || rules.length) return run();
+  return reuseResult(JSON.stringify([sql, values, access, owners, allObjects, hidden, limit]), spec.cache_minutes, run);
+}
+
+async function execute(
+  name: string, sql: string, values: unknown[], info: QueryAnalysis,
+  { access, owners, rules, allObjects, hidden }: { access: string; owners: string[]; rules: number[]; allObjects: string[]; hidden: string }, limit: number
+): Promise<QueryResult> {
   const client = await pool.connect();
   try {
     await client.query('begin read only');

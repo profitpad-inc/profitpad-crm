@@ -1,0 +1,47 @@
+me                               median      169 ms  min     129  max     219
+home_counts                      median      178 ms  min     144  max     264
+contacts_table_default_view      median      162 ms  min     152  max     178
+contacts_filter_company_industry median      817 ms  min     750  max    1000
+contacts_filter_first_name_cs    median      176 ms  min     150  max     304
+contacts_table_newest            median      155 ms  min     149  max     285
+contacts_table_page_100          median      170 ms  min     142  max     283
+contacts_search_smith            median      241 ms  min     208  max     313
+contacts_search_rare             median      310 ms  min     287  max     465
+contacts_filter_owner_stage      median      223 ms  min     214  max     295
+companies_table_default_view     median      148 ms  min     127  max     267
+companies_search_acme            median      161 ms  min     148  max     245
+deals_table_default_view         median      181 ms  min     150  max     228
+global_search_acme               median      179 ms  min     157  max     264
+global_search_sarah              median      279 ms  min     249  max     326
+edit_contact                     median      160 ms  min     141  max     212
+record_page_contact              median      461 ms  min     433  max     515
+record_page_company              median      484 ms  min     433  max     546
+open_app                         median      190 ms  min     173  max     265
+home_page                        median      296 ms  min     261  max    1057
+tasks_table                      median      311 ms  min     252  max     433
+record_page_deal                 median      477 ms  min     403  max     592
+list_page                        median     1430 ms  min    1289  max    1683
+builtin_reporting                median     1132 ms  min    1128  max    1304
+builtin_prospecting              median    10407 ms  min   10361  max   10467  ERRORS [504, 504, 504, 504, 504] b'{"error":"timeout","message":"query \\"rows\\" took longer than 10s","details":{"query":"rows"}}'
+contact_timeline                 median      177 ms  min     148  max     240
+contact_timeline_search          median      166 ms  min     163  max     226
+contact_text_thread              median      143 ms  min     127  max     162
+emails_table_newest              median      334 ms  min     310  max     346
+calls_table_newest               median      254 ms  min     228  max     494
+meetings_by_owner                median      186 ms  min     164  max     287
+log_call                         median      181 ms  min     151  max     272
+landing_page_visit               median      645 ms  min     574  max     680
+view_pipeline                    median     3767 ms  min    3699  max    4199
+view_won_by_month                median      573 ms  min     452  max     650
+view_leaderboard                 median     1198 ms  min     653  max    1404
+view_activity_trend              median     1139 ms  min     853  max    1317
+view_email_results               median      676 ms  min     452  max    1043
+view_lead_sources                median     1143 ms  min     710  max    1645
+view_industries                  median    10351 ms  min   10311  max   10409  ERRORS [504, 504, 504, 504, 504] b'{"error":"timeout","message":"query \\"rows\\" took longer than 10s","details":{"query":"rows"}}'
+view_my_day                      median    10427 ms  min   10342  max   10473  ERRORS [504, 504, 504, 504, 504] b'{"error":"timeout","message":"query \\"rows\\" took longer than 10s","details":{"query":"rows"}}'
+view_my_pipeline                 median     5834 ms  min    5656  max    6325
+view_call_list                   median    10426 ms  min   10338  max   10636  ERRORS [504, 504, 504, 504, 504] b'{"error":"timeout","message":"query \\"rows\\" took longer than 10s","details":{"query":"rows"}}'
+view_stale_deals                 median    10347 ms  min   10318  max   10468  ERRORS [504, 504, 504, 504, 504] b'{"error":"timeout","message":"query \\"rows\\" took longer than 10s","details":{"query":"rows"}}'
+view_warm_emails                 median    10429 ms  min   10377  max   10476  ERRORS [504, 504, 504, 504, 504] b'{"error":"timeout","message":"query \\"rows\\" took longer than 10s","details":{"query":"rows"}}'
+view_meetings                    median    10329 ms  min   10314  max   10473  ERRORS [504, 504, 504, 504, 504] b'{"error":"timeout","message":"query \\"rows\\" took longer than 10s","details":{"query":"rows"}}'
+view_company_finder              median    10420 ms  min   10275  max   10463  ERRORS [504, 504, 504, 504, 504] b'{"error":"timeout","message":"query \\"rows\\" took longer than 10s","details":{"query":"rows"}}'

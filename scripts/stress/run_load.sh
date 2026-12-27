@@ -9,7 +9,12 @@ s=$FROM
 while [ "$s" -le "$TO" ]; do
   e=$((s + STEP - 1)); [ "$e" -gt "$TO" ] && e=$TO
   t0=$(date +%s)
-  psql -X -q -v ON_ERROR_STOP=1 -v s=$s -v e=$e -f load_$T.sql || { echo "$(date '+%H:%M:%S') $T $s-$e FAILED" >> "$LOG"; exit 1; }
+  # a batch is one transaction, so a failed one leaves nothing behind; it can deadlock with the CRM's calculation worker, hence the retries
+  try=1
+  until psql -X -q -v ON_ERROR_STOP=1 -v s=$s -v e=$e -f load_$T.sql; do
+    [ "$try" -ge 5 ] && { echo "$(date '+%H:%M:%S') $T $s-$e FAILED" >> "$LOG"; exit 1; }
+    echo "$(date '+%H:%M:%S') $T $s-$e try $try failed, again" >> "$LOG"; try=$((try + 1)); sleep 5
+  done
   t1=$(date +%s)
   n=$((e - s + 1)); d=$((t1 - t0)); [ "$d" -eq 0 ] && d=1
   echo "$(date '+%H:%M:%S') $T $s-$e ${d}s $((n / d)) rows/s" >> "$LOG"

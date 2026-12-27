@@ -1,0 +1,26 @@
+/* <Kanban>: the board scrolls both ways inside its own frame, so each column's
+   header is held at the top by position: sticky, with nothing moved by script. */
+.v-kanban { overflow: auto; overscroll-behavior: contain; min-height: 0; min-width: 0; transition: opacity 0.12s; }
+/* only a slow reload dims it: a quick one after a move should not flicker */
+.v-kanban.busy { opacity: 0.6; transition-delay: 0.4s; }
+/* as wide as its columns and as tall as the longest one: a header sticks for its column's whole height */
+.v-kanban-cols { display: flex; align-items: stretch; gap: 10px; width: max-content; min-height: 100%; }
+.v-kanban-col { flex: none; width: var(--v-kanban-width, 272px); box-sizing: border-box; background: var(--surface); border-radius: var(--radius-lg); }
+.v-kanban-head { position: sticky; top: 0; z-index: 2; padding: 9px 12px 8px; background: var(--surface); border-top: 3px solid var(--v-kanban-tone, var(--primary)); border-bottom: 1px solid var(--border); border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
+.v-kanban-name { display: flex; justify-content: space-between; gap: 8px; font-weight: 600; }
+.v-kanban-name > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.v-kanban-col.muted-col .v-kanban-name > span:first-child { color: var(--muted-text); }
+.v-kanban-num { font-variant-numeric: tabular-nums; }
+.v-kanban-col.over { background: var(--primary-soft); }
+.v-kanban-col.over .v-kanban-head { background: linear-gradient(var(--primary-soft), var(--primary-soft)), var(--page-background); }
+.v-kanban-cards { display: flex; flex-direction: column; gap: 8px; padding: 8px; }
+.v-kanban-card { padding: 10px 12px; background: var(--page-background); border: 1px solid var(--border); border-radius: var(--radius); box-shadow: 0 1px 2px rgba(16, 24, 40, 0.06); overflow-wrap: anywhere; }
+.v-kanban-card.clickable { cursor: pointer; }
+.v-kanban-card.clickable:hover { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); }
+.v-kanban-card:focus-visible, .v-kanban-card.on { outline: 2px solid var(--primary); outline-offset: -1px; }
+.v-kanban-card.saving { opacity: 0.6; cursor: progress; }
+.v-kanban-card.dragging { opacity: 0.4; }
+.v-kanban-more { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 4px 4px 6px; text-align: center; }
+@media (max-width: 720px) {
+  .v-kanban-col { width: min(82vw, var(--v-kanban-width, 272px)); }
+}

@@ -30,13 +30,14 @@ const TAB_OF: Record<RecordTab, ActivityTab> = { emails: 'emails', sms: 'sms_mes
 // they live in the history entry's state instead: the browser's Back still
 // closes an opened email, and a reload keeps it open.
 interface Place { search: string; state: unknown; key: string }
-interface HistoryState { recordTabs?: Record<string, Place> }
+interface HistoryState { recordTabs?: Record<string, Place>; recordPanel?: { object: string; id: string } }
 // (BrowserRouter keeps a navigation's state in usr)
 const historyState = () => ((window.history.state as { usr?: HistoryState } | null)?.usr ?? null);
-// what the view's own navigations carry along, so they do not close an email
-export const keepRecordTabs = () => {
-  const kept = historyState()?.recordTabs;
-  return kept ? { recordTabs: kept } : undefined;
+// what the view's own navigations carry along, so they close neither an email
+// nor the record panel (ViewRecordPanel.tsx)
+export const keepRecordTabs = (): HistoryState | undefined => {
+  const { recordTabs, recordPanel } = historyState() ?? {};
+  return recordTabs || recordPanel ? { ...(recordTabs && { recordTabs }), ...(recordPanel && { recordPanel }) } : undefined;
 };
 
 function TabsRouter({ id, onPush, children }: { id: string; onPush: () => void; children: ReactNode }) {

@@ -78,15 +78,10 @@ const CSS = `
 .ot-search-btn svg { width: 14px; height: 14px; flex: none; }
 .ot-toolbar > .v-search { flex: 1 1 220px; min-width: 0; max-width: 360px; }
 .ot-cards-bar { display: contents; }
-/* the table scrolls inside its own frame, as in the CRM's list, so its header row sticks to the frame's top
-   (in a fill view the kit's header follows the page, which does not scroll); the next page loads near the
-   frame's bottom, so no Load more button */
+/* the table fills the page and scrolls inside its own frame, as in the CRM's list; the next page loads near
+   the frame's bottom, so no Load more button */
 .ot-split .v-split-main { overflow: hidden; display: flex; flex-direction: column; }
 .ot-split .v-split-main > .v-table-wrap { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; }
-.ot-split .v-table.v-follow-head th { position: sticky; top: 0; }
-/* the kit's own header tracking measures the page's scroll and, once more rows load, shifts the header
-   by how far this frame is scrolled, pushing it out of sight: switch it off, sticky does the work */
-.ot-split .v-table.v-follow-head th { transform: none !important; }
 .ot-more { display: none !important; }
 @media (max-width: 720px) {
   .ot-root { padding: 16px 16px 0; gap: 10px; }

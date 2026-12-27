@@ -192,9 +192,11 @@ test('record filter: team scope uses teammates', () => {
 
 test('object switches: all includes own, changes include read', () => {
   const off = { can_read: false, can_create: false, can_edit: false, can_delete: false, can_read_all: false, can_edit_all: false, can_delete_all: false };
-  assert.deepEqual(normalizeObjectSwitches({ ...off, can_edit_all: true }), { ...off, can_read: true, can_edit: true, can_read_all: true, can_edit_all: true });
+  assert.deepEqual(normalizeObjectSwitches({ ...off, can_edit_all: true }), { ...off, can_read: true, can_create: true, can_edit: true, can_read_all: true, can_edit_all: true });
   assert.deepEqual(normalizeObjectSwitches({ ...off, can_delete_all: true }), { ...off, can_read: true, can_delete: true, can_read_all: true, can_delete_all: true });
-  assert.deepEqual(normalizeObjectSwitches({ ...off, can_create: true }), { ...off, can_read: true, can_create: true });
+  // create and edit are one permission
+  assert.deepEqual(normalizeObjectSwitches({ ...off, can_create: true }), { ...off, can_read: true, can_create: true, can_edit: true });
+  assert.deepEqual(normalizeObjectSwitches({ ...off, can_edit: true }), { ...off, can_read: true, can_create: true, can_edit: true });
   assert.deepEqual(normalizeObjectSwitches({ ...off, can_read_all: true }), { ...off, can_read: true, can_read_all: true });
 });
 

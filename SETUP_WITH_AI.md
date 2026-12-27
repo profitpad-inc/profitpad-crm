@@ -47,7 +47,7 @@ Ask these together, in one short message, then summarise the plan you will follo
 1. **The address.** Do they own a domain? Which address should the CRM have (`crm.theircompany.com` is typical)? Where is the domain's DNS managed (GoDaddy, Cloudflare, Google, Namecheap, their IT person)? No domain yet: they need to buy one first, from any registrar.
 2. **Email and accounts.** Does the team use Google Workspace or Microsoft 365? This guide uses Google for sign-in. For Microsoft, follow the Microsoft steps in [docs/self-hosting.md](docs/self-hosting.md#2-sign-in-apps) at phase 4 instead.
 3. **Health records.** Will the CRM hold health information (PHI) or other sensitive data under a law like HIPAA? If yes, they turn on Strict mode at install, and they work through [docs/hipaa.md](docs/hipaa.md) as well (a BAA with the server's provider before any health data goes in, among other things). This guide's server, hosting.com, has not been checked for a BAA: use a provider that signs one, such as Google Cloud, unless hosting.com confirms in writing that it will. Say so now, and do not skip it later.
-4. **Size.** Roughly how many records (contacts, companies, deals) and how many people working in it at once? Pick the row from the README's [Server size](README.md#server-size) table, then the smallest hosting.com plan that meets it (phase 2). Most small businesses fit **Base**, which is the **Linux VPS 8GB** plan. The table was measured on Google Cloud servers; hosting.com has not been load tested yet, so treat its limits as estimates there.
+4. **Size.** Roughly how many records (contacts, companies, deals) and how many people working in it at once? Pick the row from the README's [Server size](README.md#server-size) table, then the smallest hosting.com plan that meets it (phase 2). Most small businesses fit **Base**, which is the **Linux VPS 8GB** plan. That plan was load tested on 2026-12-27 (the table's **Base plus** row: up to 150 people at once with 1.5 million records and 1.2 million activities; a few pages that look up associated records are too slow at that size, see the notes under the table). The other hosting.com plans have not been tested, so treat their limits as estimates.
 5. **A server already?** If they already have a Linux server with Docker that has 4 GB of memory free, skip phase 2. If that server already runs a website on ports 80 and 443, the install needs a reverse proxy (see [HTTPS and ports](docs/self-hosting.md#https-and-ports)); this guide assumes a new, dedicated server.
 
 ### Phase 2: Buy the server
@@ -59,7 +59,7 @@ This guide uses an unmanaged Linux VPS from hosting.com. Any Linux server with a
    | Plan | CPU cores | Memory | Disk | README row it covers |
    |---|---|---|---|---|
    | Linux VPS 4GB | 2 | 4 GB | 80 GB | Minimum |
-   | **Linux VPS 8GB** | **4** | **8 GB** | **160 GB** | **Base** |
+   | **Linux VPS 8GB** | **4** | **8 GB** | **160 GB** | **Base**, **Base plus** |
    | Linux VPS 16GB | 8 | 16 GB | 320 GB | Medium |
    | Linux VPS 32GB | 16 | 32 GB | 640 GB | Large |
 

@@ -37,7 +37,7 @@ begin
   if not v_failed then raise exception 'read all without read own was accepted'; end if;
   v_failed := false;
   begin
-    insert into auth.role_object_permissions (role_id, object_type_id, can_read, can_edit, can_edit_all) values (v_role, 'pc_0010', true, true, true);
+    insert into auth.role_object_permissions (role_id, object_type_id, can_read, can_create, can_edit, can_edit_all) values (v_role, 'pc_0010', true, true, true, true);
   exception when check_violation then v_failed := true;
   end;
   if not v_failed then raise exception 'edit all without read all was accepted'; end if;

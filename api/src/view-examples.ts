@@ -48,13 +48,23 @@ export const VIEW_EXAMPLES: ViewExample[] = [
     adapt: 'Built for contacts. COLUMNS and FIELDS at the top, plus the rows, total and record queries. get_object_list_config and get_object_create_form give the native columns and create form for any object.'
   },
   {
+    key: 'component_table', name: 'Copy of the data table', dir: 'templates', file: 'component-table',
+    shows: 'The code of a table like <Table>, to paste into a view and change. Only for what <Table>\'s props cannot do (topic ui_kit says when).',
+    adapt: 'Take TableCopy, SortArrow, compare and TABLE_CSS into the view; the page under them only shows how it is used.'
+  },
+  {
+    key: 'component_kanban', name: 'Copy of the board', dir: 'templates', file: 'component-kanban',
+    shows: 'The code of <Kanban>, to paste into a view and change. Only for what its props cannot do.',
+    adapt: 'Take KanbanCopy and its CSS into the view; the page under them only shows how it is used.'
+  },
+  {
     key: 'landing_page', name: 'Landing page workspace', dir: 'templates', file: 'landing-page',
     shows: 'A list and detail layout for landing pages: Draft / Published and Preview / HTML / Details switches, the page drawn with HtmlPreview, HTML in a CodeBlock, Open draft, Open and Copy link (crmUrl, openUrl, copyText), unpublished-changes badge, search and share card. The pattern for anything with draft and published text or HTML.',
     adapt: 'For HTML that is not a landing page (email bodies, documents), use <HtmlPreview html={text} /> in place of landingPage. The comment at the top says more.'
   },
   {
     key: 'kanban_board', name: 'Defense pipeline (kanban board)', dir: 'defense', file: 'defense-pipeline',
-    shows: 'Deals on a drag-and-drop board by stage (ScrollX with pinned column headers), a workspace list as a second mode, filters in the address, and the house-style side panel to edit or add a deal.',
+    shows: 'Deals on a drag-and-drop board by stage (for a new board use <Kanban>), a workspace list as a second mode, filters in the address, and the house-style side panel to edit or add a deal.',
     adapt: 'From the defense package: it reads the "defense" pipeline and defense-only deal properties (pwin, contract_vehicle, product_category, customer_type, region and others) and an escalations object. Swap those for this CRM\'s pipeline and properties (view_guide topic schema).'
   },
   {

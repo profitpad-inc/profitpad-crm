@@ -138,8 +138,14 @@ listen(async (msg) => {
   try {
     await loadUrlImports(msg.module);
     const { View, fill } = load(msg.module);
-    if (fill) document.documentElement.classList.add('v-fill');
-    post({ type: 'pcrm:mode', fill });
+    // Either way the view's page scrolls, inside a frame as tall as the screen.
+    // (The frame used to grow and the CRM page scroll around it, but then a
+    // header could only be moved after the scroll, by script, and trailed it.)
+    // fill: the view lays itself out to that height; else it is one long page.
+    const scrolls = fill || !msg.full_page;
+    document.documentElement.classList.toggle('v-fill', scrolls);
+    document.documentElement.classList.toggle('v-long', !fill);
+    post({ type: 'pcrm:mode', fill: scrolls, long: !fill });
     ReactDOMClient.createRoot(el).render(
       <kit.ErrorBoundary>
         <View />
@@ -152,8 +158,8 @@ listen(async (msg) => {
   }
 });
 
-// the page sizes the iframe to its content, so the CRM page scrolls, not the
-// frame (fill views scroll themselves and the page ignores this). Measured on
+// a full-page render_view sizes the iframe to its content (otherwise the view
+// scrolls itself and the page ignores this). Measured on
 // body, which is as tall as its content: the root element is never shorter
 // than the frame itself, so measuring it would let the frame grow but never
 // shrink (a short tab after a long one, or the next view after a long one).

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { ChevronLeft, EllipsisVertical, Plus, ShieldCheck, Table2, Trash2, Users, X } from 'lucide-react';
 import { API_BASE, api, can, type RolePermission, type SearchResult } from '../lib/api';
@@ -15,6 +15,7 @@ import { SaveHint } from '../components/SaveHint';
 import { CreateUserModal, preloadCreateUser } from '../components/CreateUserModal';
 import { CALENDAR_ERRORS } from './CalendarSettings';
 import { useIsMobile } from '../lib/use-mobile';
+import { useDirty } from '../lib/use-dirty';
 import { SANDBOX_LOCKED, useSandbox } from '../lib/sandbox';
 import '../settings-access.css';
 
@@ -74,21 +75,20 @@ const CALENDAR_PROVIDER = { google: 'Google Calendar', microsoft: 'Outlook calen
 
 type PermissionKey = keyof Omit<ObjectPermission, 'object_type_id'>;
 
-// the table's columns, grouped under Read, Create, Edit and Delete
+// the table's columns, grouped under Read, Create and edit, and Delete. Create and edit are one permission:
+// can_create always follows can_edit (applyPermission), so it has no column of its own
 const PERMISSION_GROUPS: { label: string; columns: { key: PermissionKey; label: string }[] }[] = [
   { label: 'Read', columns: [{ key: 'can_read', label: 'Own' }, { key: 'can_read_all', label: 'All' }] },
-  { label: 'Create', columns: [{ key: 'can_create', label: 'All' }] },
-  { label: 'Edit', columns: [{ key: 'can_edit', label: 'Own' }, { key: 'can_edit_all', label: 'All' }] },
+  { label: 'Create and edit', columns: [{ key: 'can_edit', label: 'Own' }, { key: 'can_edit_all', label: 'All' }] },
   { label: 'Delete', columns: [{ key: 'can_delete', label: 'Own' }, { key: 'can_delete_all', label: 'All' }] }
 ];
 const PERMISSION_COLUMNS = PERMISSION_GROUPS.flatMap((g) => g.columns.map((c) => ({ ...c, group: g.label })));
-// Create has no Own and All split (its one column is headed All so it lines up with the others), so its name is just Create
-const columnName = (c: { key: PermissionKey; group: string; label: string }) => (c.key === 'can_create' ? c.group : `${c.group} ${c.label === 'Own' ? 'own records' : 'all records'}`);
+const columnName = (c: { group: string; label: string }) => `${c.group} ${c.label === 'Own' ? 'own records' : 'all records'}`;
 
 const NO_ACCESS = { can_read: false, can_create: false, can_edit: false, can_delete: false, can_read_all: false, can_edit_all: false, can_delete_all: false };
 
 // Turning one switch on or off keeps the rest consistent (the API does the
-// same): "all" includes "own", create/edit/delete include read, edit all and
+// same): "all" includes "own", create follows edit, edit/delete include read, edit all and
 // delete all include read all. Off works the other way round.
 function applyPermission(cur: ObjectPermission, key: PermissionKey, value: boolean): ObjectPermission {
   const n = { ...cur, [key]: value };
@@ -96,19 +96,20 @@ function applyPermission(cur: ObjectPermission, key: PermissionKey, value: boole
     if (key === 'can_edit_all') n.can_edit = true;
     if (key === 'can_delete_all') n.can_delete = true;
     if (n.can_edit_all || n.can_delete_all) n.can_read_all = true;
-    if (n.can_read_all || n.can_create || n.can_edit || n.can_delete) n.can_read = true;
+    if (n.can_read_all || n.can_edit || n.can_delete) n.can_read = true;
   } else {
     if (key === 'can_read') Object.assign(n, NO_ACCESS);
     if (key === 'can_read_all') Object.assign(n, { can_edit_all: false, can_delete_all: false });
     if (key === 'can_edit') n.can_edit_all = false;
     if (key === 'can_delete') n.can_delete_all = false;
   }
+  n.can_create = n.can_edit;
   return n;
 }
 
 // Permissions besides objects, in the order shown
 const ROLE_PERMISSIONS: { key: RolePermission; label: string; hint: string }[] = [
-  { key: 'users', label: 'Users', hint: 'Add users, give and take roles, send invites, see sign-in history and sign people out. Adding and deactivating users also needs Create and Edit on Users under Object access.' },
+  { key: 'users', label: 'Users', hint: 'Add users, give and take roles, send invites, see sign-in history and sign people out. Adding and deactivating users also needs Create and edit on Users under Object access.' },
   { key: 'roles', label: 'Roles', hint: 'Create and change roles, their object access, permissions and sharing rules, and give roles to users.' },
   { key: 'properties', label: 'Properties', hint: 'Add, change and archive properties and dropdown choices, and manage option lists.' },
   { key: 'import', label: 'Import', hint: 'Import records from a spreadsheet, for objects the role can create.' },
@@ -547,6 +548,7 @@ const draftOf = (r: Role): RoleDraft => ({
   name: r.name, description: r.description ?? '', is_admin: r.is_admin, record_access: r.record_access, knowledge_access: r.knowledge_access, permissions: r.permissions ?? [], phi_files: r.phi_files ?? 'none'
 });
 const samePermissions = (a: RolePermission[], b: RolePermission[]) => a.length === b.length && a.every((x) => b.includes(x));
+const sameAccess = (a: ObjectPermission, b: ObjectPermission) => (Object.keys(NO_ACCESS) as PermissionKey[]).every((k) => a[k] === b[k]);
 
 export function RoleSettings() {
   const { me, objects: allObjects } = useApp();
@@ -555,9 +557,13 @@ export function RoleSettings() {
   const { roles, users, loaded, error, setError, reloadRoles } = useAccessData();
   const [selected, setSelected] = useState<string | null>(null);
   const [draft, setDraft] = useState<RoleDraft>(EMPTY_DRAFT);
-  // a new role's object access, by object type id: kept here until the role exists, then saved with it
-  const [newAccess, setNewAccess] = useState<Record<string, ObjectPermission>>({});
-  const [creating, setCreating] = useState(false);
+  // object access changed but not saved yet, by object type id: saved with the rest of the role
+  const [accessEdits, setAccessEdits] = useState<Record<string, ObjectPermission>>({});
+  const [saving, setSaving] = useState(false);
+  // the open role lives in the URL (?role=), so coming back to the page opens it again
+  const [params, setParams] = useSearchParams();
+  const askedRole = params.get('role');
+  const opened = useRef(false);
   const [message, setMessage] = useState<string | null>(null);
   // phones: the roles are cards like the record tables; picking one opens it in place of the list
   const isMobile = useIsMobile();
@@ -566,12 +572,24 @@ export function RoleSettings() {
   // Super Admin roles are changed by Super Admins only (the API refuses others)
   const locked = !!role?.is_admin && !me.is_admin;
 
-  // unsaved changes to the role's details (object access and sharing rules save as they change, except on a new role)
+  const savedAccess = (objectTypeId: string): ObjectPermission =>
+    role?.object_permissions.find((p) => p.object_type_id === objectTypeId) ?? { object_type_id: objectTypeId, ...NO_ACCESS };
+  const permissionOf = (objectTypeId: string): ObjectPermission => accessEdits[objectTypeId] ?? savedAccess(objectTypeId);
+  // Super Admin roles use every object, so they get no rows of their own
+  const accessChanges = draft.is_admin ? [] : objects.filter((o) => !sameAccess(permissionOf(o.object_type_id), savedAccess(o.object_type_id)));
+
+  // unsaved changes to the role (sharing rules save on their own)
   const dirty = selected === 'new'
     ? draft.name.trim() !== '' || draft.description.trim() !== '' || draft.is_admin || draft.permissions.length > 0
-      || Object.values(newAccess).some((p) => p.can_read)
-    : !!role && (draft.name !== role.name || draft.description !== (role.description ?? '') || draft.is_admin !== role.is_admin || draft.record_access !== role.record_access
-      || draft.knowledge_access !== role.knowledge_access || draft.phi_files !== (role.phi_files ?? 'none') || !samePermissions(draft.permissions, role.permissions ?? []));
+      || accessChanges.length > 0
+    : !!role && (detailsDirty(role) || accessChanges.length > 0);
+  // only registers it, so leaving the page asks first (UnsavedGuard); the page starts out clean
+  useDirty(dirty);
+
+  function detailsDirty(role: Role) {
+    return draft.name !== role.name || draft.description !== (role.description ?? '') || draft.is_admin !== role.is_admin || draft.record_access !== role.record_access
+      || draft.knowledge_access !== role.knowledge_access || draft.phi_files !== (role.phi_files ?? 'none') || !samePermissions(draft.permissions, role.permissions ?? []);
+  }
 
   // id is a role id or 'new'
   async function pick(id: string | null, list = roles) {
@@ -586,11 +604,27 @@ export function RoleSettings() {
     setError(null);
     const r = list.find((x) => x.id === id);
     setDraft(r ? draftOf(r) : EMPTY_DRAFT);
-    setNewAccess({});
+    setAccessEdits({});
   }
 
+  // the URL follows the open role. Before the effect that opens the first one, so it never clears the role asked for
+  const openId = role?.id ?? null;
   useEffect(() => {
-    if (loaded && selected === null && roles.length && !isMobile) pick(roles[0].id);
+    if (!opened.current || askedRole === openId) return;
+    setParams((prev) => {
+      const n = new URLSearchParams(prev);
+      if (openId) n.set('role', openId);
+      else n.delete('role');
+      return n;
+    }, { replace: true });
+  }, [askedRole, openId, setParams]);
+
+  useEffect(() => {
+    if (!loaded) return;
+    const asked = opened.current ? undefined : roles.find((r) => r.id === askedRole);
+    opened.current = true;
+    if (asked) load(asked.id);
+    else if (selected === null && roles.length && !isMobile) load(roles[0].id);
   }, [loaded, roles, isMobile]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function run(fn: () => Promise<unknown>, done?: string) {
@@ -609,7 +643,7 @@ export function RoleSettings() {
 
   async function save(e?: FormEvent) {
     e?.preventDefault();
-    if (!dirty || creating) return;
+    if (!dirty || saving) return;
     const body = {
       name: draft.name.trim(), description: draft.description.trim() || null, is_admin: draft.is_admin, record_access: draft.record_access,
       knowledge_access: draft.knowledge_access, permissions: draft.permissions,
@@ -617,29 +651,29 @@ export function RoleSettings() {
       ...(me.is_admin ? { phi_files: draft.phi_files } : {})
     };
     if (!body.name) return setError('A role needs a name.');
-    if (selected === 'new') {
-      // Super Admin roles use every object, so they get no rows of their own
-      const access = draft.is_admin ? [] : objects.filter((o) => newAccess[o.object_type_id]?.can_read);
-      setCreating(true);
-      let failed: string[] = [];
-      const created = (await run(async () => {
-        const made = await api<Role>('POST', '/v1/roles', body);
-        // the role exists from here on, so a failed row is reported on it instead of failing the whole save
-        const saved = await Promise.allSettled(access.map((o) => putPermission(made.id, o.api_name, newAccess[o.object_type_id])));
-        failed = access.filter((_, i) => saved[i].status === 'rejected').map((o) => o.label_plural);
-        return made;
-      })) as Role | undefined;
-      setCreating(false);
-      if (created) {
-        setSelected(created.id);
-        setDraft(draftOf(created));
-        setNewAccess({});
-        if (failed.length) setError(`The role was created, but its access to these objects was not saved: ${failed.join(', ')}. Set it again under Object access.`);
-        else setMessage(draft.is_admin || access.length ? 'Role created.' : 'Role created. Now choose which objects it can use.');
-      }
-    } else if (role) {
-      await run(() => api('PATCH', `/v1/roles/${role.id}`, body), 'Saved.');
+    const isNew = selected === 'new';
+    const access = accessChanges.map((o) => ({ o, next: permissionOf(o.object_type_id) }));
+    setSaving(true);
+    let failed: string[] = [];
+    const done = (await run(async () => {
+      const saved = isNew ? await api<Role>('POST', '/v1/roles', body) : role!;
+      if (!isNew && detailsDirty(saved)) await api('PATCH', `/v1/roles/${saved.id}`, body);
+      // the details are saved from here on, so a failed row is reported on its own and stays unsaved
+      const rows = await Promise.allSettled(access.map(({ o, next }) => putPermission(saved.id, o.api_name, next)));
+      failed = access.filter((_, i) => rows[i].status === 'rejected').map(({ o }) => o.label_plural);
+      const kept = access.filter((_, i) => rows[i].status === 'fulfilled');
+      return { saved, kept };
+    })) as { saved: Role; kept: typeof access } | undefined;
+    setSaving(false);
+    if (!done) return;
+    // drops what was saved, not a switch changed again in the meantime
+    setAccessEdits((cur) => Object.fromEntries(Object.entries(cur).filter(([id, p]) => !done.kept.some(({ next }) => next === p && next.object_type_id === id))));
+    if (isNew) {
+      setSelected(done.saved.id);
+      setDraft(draftOf(done.saved));
     }
+    if (failed.length) setError(`The role was saved, but its access to these objects was not: ${failed.join(', ')}. Save again to retry.`);
+    else setMessage(!isNew ? 'Saved.' : draft.is_admin || access.length ? 'Role created.' : 'Role created. Now choose which objects it can use.');
   }
 
   async function remove() {
@@ -651,35 +685,20 @@ export function RoleSettings() {
     }
   }
 
-  // a saved role follows what is saved, a new one the switch in the form
-  const accessAdmin = role ? role.is_admin : draft.is_admin;
-  const permissionOf = (objectTypeId: string): ObjectPermission =>
-    (role ? role.object_permissions.find((p) => p.object_type_id === objectTypeId) : newAccess[objectTypeId])
-      ?? { object_type_id: objectTypeId, ...NO_ACCESS };
-
   function putPermission(roleId: string, apiName: string, next: ObjectPermission) {
     const { object_type_id: _, ...body } = next;
     return api('PUT', `/v1/roles/${roleId}/object-permissions/${apiName}`, body);
   }
 
-  function setPermission(objectTypeId: string, apiName: string, key: PermissionKey, value: boolean) {
-    const next = applyPermission(permissionOf(objectTypeId), key, value);
-    if (role) run(() => putPermission(role.id, apiName, next));
-    else setNewAccess((cur) => ({ ...cur, [objectTypeId]: next }));
+  function setPermission(objectTypeId: string, key: PermissionKey, value: boolean) {
+    setMessage(null);
+    setAccessEdits((cur) => ({ ...cur, [objectTypeId]: applyPermission(cur[objectTypeId] ?? savedAccess(objectTypeId), key, value) }));
   }
 
-  // ticks or clears one column for every object, saving only the rows that change
+  // ticks or clears one column for every object
   function setColumn(key: PermissionKey, value: boolean) {
-    const changes = objects
-      .map((o) => ({ o, cur: permissionOf(o.object_type_id) }))
-      .map(({ o, cur }) => ({ o, cur, next: applyPermission(cur, key, value) }))
-      .filter(({ cur, next }) => PERMISSION_COLUMNS.some((c) => cur[c.key] !== next[c.key]));
-    if (!changes.length) return;
-    if (!role) {
-      setNewAccess((cur) => ({ ...cur, ...Object.fromEntries(changes.map(({ o, next }) => [o.object_type_id, next])) }));
-      return;
-    }
-    run(() => Promise.all(changes.map(({ o, next }) => putPermission(role.id, o.api_name, next))));
+    setMessage(null);
+    setAccessEdits(Object.fromEntries(objects.map((o) => [o.object_type_id, applyPermission(permissionOf(o.object_type_id), key, value)])));
   }
 
   const members = role
@@ -865,16 +884,14 @@ export function RoleSettings() {
             {(role || selected === 'new') && (
               <SettingsSection
                 title="Object access"
-                description={accessAdmin
+                description={draft.is_admin
                   ? 'Super Admin roles can use every object.'
-                  : !role
-                  ? 'Own reaches the records they own (see Details); All reaches every record and includes Own. Create, edit and delete each include read. Saved when you create the role.'
-                  : 'Own reaches the records they own (see Details); All reaches every record and includes Own. Create, edit and delete each include read. These switches save as soon as you change them; Save role is only for Details and Permissions.'}
+                  : `Own reaches the records they own (see Details); All reaches every record and includes Own. Create and edit is one permission: with either switch they can also create records. It includes Read, and so does Delete. Saved with the role's details.`}
               >
-                {role && !role.is_admin && !role.object_permissions.some((p) => p.can_read) && (
+                {role && !draft.is_admin && !objects.some((o) => permissionOf(o.object_type_id).can_read) && (
                   <div className="callout warn">This role cannot read any object yet, so its users see nothing. Turn on Read for the objects they should use.</div>
                 )}
-                {!accessAdmin && (
+                {!draft.is_admin && (
                   <ul className="access-table access-cards">
                     {accessCard('every', 'Every object', (c) => {
                       const { checked, partial } = columnState(c.key);
@@ -895,13 +912,13 @@ export function RoleSettings() {
                           type="checkbox"
                           aria-label={`${o.label_plural}: ${columnName(c)}`}
                           checked={p[c.key]}
-                          onChange={(e) => setPermission(o.object_type_id, o.api_name, c.key, e.target.checked)}
+                          onChange={(e) => setPermission(o.object_type_id, c.key, e.target.checked)}
                         />
                       ));
                     })}
                   </ul>
                 )}
-                {!accessAdmin && (
+                {!draft.is_admin && (
                   <div className="access-table object-access-frame">
                     <table className="grid object-access">
                       <thead>
@@ -925,7 +942,7 @@ export function RoleSettings() {
                                     type="checkbox"
                                     aria-label={`${o.label_plural}: ${columnName(c)}`}
                                     checked={p[c.key]}
-                                    onChange={(e) => setPermission(o.object_type_id, o.api_name, c.key, e.target.checked)}
+                                    onChange={(e) => setPermission(o.object_type_id, c.key, e.target.checked)}
                                   />
                                 </td>
                               ))}
@@ -945,12 +962,12 @@ export function RoleSettings() {
       )}
       {loaded && (role || selected === 'new') && !locked && (
         <SaveBar dirty={dirty} message={message}>
-          <button className="btn" disabled={!dirty || creating} onClick={() => {
+          <button className="btn" disabled={!dirty || saving} onClick={() => {
             if (selected === 'new') { setSelected(null); if (roles.length && !isMobile) load(roles[0].id); return; }
-            if (role) setDraft(draftOf(role));
+            if (role) load(role.id);
           }}>{selected === 'new' ? 'Cancel' : 'Discard'}</button>
           {selected === 'new' && dirty && <SaveHint missing={[!draft.name.trim() && 'a name']} />}
-          <button className="btn primary" disabled={!dirty || creating || (selected === 'new' && !draft.name.trim())} onClick={() => void save()}>{selected === 'new' ? 'Create role' : 'Save role'}</button>
+          <button className="btn primary" disabled={!dirty || saving || (selected === 'new' && !draft.name.trim())} onClick={() => void save()}>{selected === 'new' ? 'Create role' : 'Save role'}</button>
         </SaveBar>
       )}
     </SettingsPage>

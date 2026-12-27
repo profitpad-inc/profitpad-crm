@@ -221,7 +221,7 @@ const isAcceptedQuote = (r: CrmRecord) => {
   const s = r.properties.status;
   return (Array.isArray(s) ? s[0] : s) === 'accepted';
 };
-function recordLock(object: string, record: CrmRecord, associated: Associated[]): RecordLock | null {
+export function recordLock(object: string, record: CrmRecord, associated: Associated[]): RecordLock | null {
   if (object === 'quotes' && isAcceptedQuote(record)) return { props: ACCEPTED_QUOTE_LOCKED, reason: 'Locked because the quote is accepted' };
   if (object === 'lines' && associated.some((a) => a.object === 'quotes' && a.records.some((r) => isAcceptedQuote(r.record)))) {
     return { props: 'all', reason: 'Locked because it is on an accepted quote' };

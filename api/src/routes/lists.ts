@@ -26,11 +26,11 @@ const listId = (id: string) => {
 };
 
 export async function listRoutes(app: FastifyInstance) {
-  app.get<{ Params: { id: string }; Querystring: { properties?: string; limit?: string; after?: string; q?: string; associations?: string } }>('/v1/lists/:id/records', async (req) => {
+  app.get<{ Params: { id: string }; Querystring: { properties?: string; limit?: string; after?: string; q?: string; associations?: string; count?: string } }>('/v1/lists/:id/records', async (req) => {
     const p = req.principal!;
     requireScope(p, 'read');
     const properties = req.query.properties ? req.query.properties.split(',').map((s) => s.trim()).filter(Boolean) : undefined;
-    return memberRecords(p, listId(req.params.id), { properties, limit: req.query.limit ? Number(req.query.limit) : undefined, after: req.query.after, query: req.query.q,
+    return memberRecords(p, listId(req.params.id), { properties, limit: req.query.limit ? Number(req.query.limit) : undefined, after: req.query.after, query: req.query.q, count: req.query.count,
       associations: req.query.associations ? req.query.associations.split(',').map((s) => s.trim()).filter(Boolean) : undefined });
   });
 

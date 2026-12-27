@@ -1,0 +1,5 @@
+{
+  "stages": "select o.api_value as value, o.label, o.color from property_options o where o.object_type_id = 'pc_0012' and o.property = 'stage' and o.record_status = 'active' and not coalesce(o.is_closed, false) order by o.display_order",
+  "base": "select code from currencies where is_base limit 1",
+  "deals": "with r as materialized (select d.pc_0012_id as id, d.stage, row_number() over (partition by d.stage order by d.close_date nulls last, d.pc_0012_id) as n, count(*) over (partition by d.stage) as stage_count, sum(d.amount_base) over (partition by d.stage) as stage_total from deals d join property_options o on o.api_value = d.stage where o.object_type_id = 'pc_0012' and o.property = 'stage' and o.record_status = 'active' and not coalesce(o.is_closed, false)) select d.pc_0012_id as id, d.name, d.stage, d.amount, d.currency, d.amount_base, d.close_date, r.stage_count, r.stage_total from r join deals d on d.pc_0012_id = r.id where r.n <= 50 order by d.stage, r.n"
+}
