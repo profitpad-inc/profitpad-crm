@@ -2,12 +2,14 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { pool, withTx, type Db } from '../db.js';
+import { withTxAndLookups } from '../lookups.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
 import { browserOrigins, type Principal } from '../auth.js';
 import { getObject } from '../registry.js';
 import { assertAccessible, createRecord, onWrite, updateRecord } from '../records.js';
 import { checkPhone } from '../phone.js';
 import { MAX_GUESTS, readGuests } from '../calendar/guests.js';
+import { inBookingLine } from '../calendar/booking-line.js';
 import { readEmailSettings, SettingsError, type BookingEmailKind, type EmailSettings } from '../calendar/booking-email-text.js';
 import { cancelReminders, queueBookingEmails } from '../calendar/booking-emails.js';
 import { numberToText, queueBookingTexts, textReminderProblem, textSetupProblem } from '../calendar/booking-texts.js';
@@ -407,7 +409,10 @@ async function openSlots(db: Db, page: BookingPage, from: Date, to: Date, fresh 
   if (!page.rules || !page.host) return [];
   // buffers reach outside the window
   const pad = (page.rules.bufferBeforeMinutes + page.rules.bufferAfterMinutes + page.rules.durationMinutes) * 60000;
-  const [bFrom, bTo] = [new Date(from.getTime() - pad), new Date(to.getTime() + pad)];
+  // Whole hours: the page asks from this very second, and visitors who come
+  // within a minute of each other then share one answer from the calendar
+  const HOUR = 3600000;
+  const [bFrom, bTo] = [new Date(Math.floor((from.getTime() - pad) / HOUR) * HOUR), new Date(Math.ceil((to.getTime() + pad) / HOUR) * HOUR)];
   const people = checkedOf(page);
   const busy = (await Promise.all(people.map((u) => hostBusy(db, u, bFrom, bTo, fresh, exclude)))).flat();
   return computeSlots(page.rules, busy, await bookedPerDay(db, page, from, to, exclude?.callId), new Date(), from, to);
@@ -439,14 +444,14 @@ async function rotationSlots(db: Db, page: BookingPage, from: Date, to: Date, fr
   const rot = await loadRotation(db, page.rotationId!).catch(() => null);
   if (!rot) return [];
   const all = new Map<number, Date>();
-  for (const m of await rotationHosts(db, rot)) {
-    let slots: Date[];
-    try {
-      slots = await openSlots(db, { ...page, host: m.userId, rotationId: null }, from, to, fresh);
-    } catch {
-      continue; // one member's calendar failing does not close the page
-    }
-    for (const s of slots) if (!isAway(m, s)) all.set(s.getTime(), s);
+  // several calendars at once: each may take a moment to answer
+  const members = await rotationHosts(db, rot);
+  for (let i = 0; i < members.length; i += 8) {
+    await Promise.all(members.slice(i, i + 8).map(async (m) => {
+      // one member's calendar failing does not close the page
+      const slots = await openSlots(db, { ...page, host: m.userId, rotationId: null }, from, to, fresh).catch(() => [] as Date[]);
+      for (const s of slots) if (!isAway(m, s)) all.set(s.getTime(), s);
+    }));
   }
   return [...all.values()].sort((a, b) => a.getTime() - b.getTime());
 }
@@ -864,7 +869,7 @@ export async function bookingRoutes(app: FastifyInstance) {
     const manageKey = randomBytes(32).toString('base64url');
 
     try {
-      const result = await withTx({ actor: BOOKING_PRINCIPAL.actor, source: 'booking_page' }, async (client: pg.PoolClient) => {
+      const result = await inBookingLine(reply.raw, 'nothing was booked', () => withTxAndLookups({ actor: BOOKING_PRINCIPAL.actor, source: 'booking_page' }, async (client, settled) => {
         const dayStart = new Date(start.getTime() - 86400000);
         const dayEnd = new Date(start.getTime() + 86400000);
         // one booking per person at a time (the host and every co-host), so two
@@ -926,6 +931,8 @@ export async function bookingRoutes(app: FastifyInstance) {
         const calendarId = conn.write_calendar_id;
         // group meetings: the co-hosts are invited to the host's event
         const coHostEmails = await calendarEmails(client, page.coHosts);
+        // from here on it may not start again: the calendar changes
+        settled();
         const ev = await makeEvent(req.log, conn, page, {
           start, end, title, lines,
           attendee: { email: attendee.email!, name: attendee.name },
@@ -971,7 +978,7 @@ export async function bookingRoutes(app: FastifyInstance) {
         await tellVisitor(client, page, { callId, host, email: attendee.email, name: attendee.name, timezone: visitorZone, manageKey, textNumber: numberToText(answers) },
           { start, end }, ev.meetingUrl, ['confirmation', 'reminder']);
         return { meetingUrl: ev.meetingUrl };
-      });
+      }));
       for (const u of hostsOf(page)) forgetBusy(u);
       wakeMailWorker();
       reply.code(201);
@@ -1066,11 +1073,11 @@ export async function bookingRoutes(app: FastifyInstance) {
 
   // Cancels the meeting: the calendar event is cancelled (the provider tells
   // the visitor) and the CRM meeting is marked cancelled, or neither.
-  app.post<{ Params: { mkey: string }; Body: { reason?: unknown } }>('/v1/public/booking/manage/:mkey/cancel', { bodyLimit: 8 * 1024 }, async (req) => {
+  app.post<{ Params: { mkey: string }; Body: { reason?: unknown } }>('/v1/public/booking/manage/:mkey/cancel', { bodyLimit: 8 * 1024 }, async (req, reply) => {
     await requireOrigin(req.headers.origin);
     rateLimit(req, 'booking-manage', 10);
     const reason = typeof req.body?.reason === 'string' ? req.body.reason.trim().slice(0, 2000) || null : null;
-    const host = await withTx({ actor: BOOKING_PRINCIPAL.actor, source: 'booking_page' }, async (client) => {
+    const host = await inBookingLine(reply.raw, 'the meeting was not cancelled', () => withTx({ actor: BOOKING_PRINCIPAL.actor, source: 'booking_page' }, async (client) => {
       const m = await loadMeeting(client, req.params.mkey, true);
       assertChangeable(m);
       const conn = await meetingConnection(client, m.event);
@@ -1095,7 +1102,7 @@ export async function bookingRoutes(app: FastifyInstance) {
         if (zoomReady(z) && sameZoomAccount(z, m.zoom)) await deleteZoomMeeting(z, m.zoom).catch((err) => req.log.warn({ err }, 'booking: Zoom meeting could not be deleted'));
       }
       return [m.host, ...m.coHosts];
-    });
+    }));
     for (const u of host) if (u) forgetBusy(u);
     wakeMailWorker();
     return { status: 'cancelled' };
@@ -1106,7 +1113,7 @@ export async function bookingRoutes(app: FastifyInstance) {
   app.post<{ Params: { mkey: string }; Body: { start?: unknown; duration?: unknown } }>(
     '/v1/public/booking/manage/:mkey/reschedule',
     { bodyLimit: 8 * 1024 },
-    async (req) => {
+    async (req, reply) => {
       await requireOrigin(req.headers.origin);
       rateLimit(req, 'booking-manage', 10);
       const b = req.body ?? {};
@@ -1119,7 +1126,7 @@ export async function bookingRoutes(app: FastifyInstance) {
       if (!base || base.status !== 'published' || !base.rules || !base.host) throw new ApiError(409, 'this meeting cannot be moved online', 'conflict');
       const page = withDuration(base, b.duration);
       const end = new Date(start.getTime() + page.rules!.durationMinutes * 60000);
-      const result = await withTx({ actor: BOOKING_PRINCIPAL.actor, source: 'booking_page' }, async (client) => {
+      const result = await inBookingLine(reply.raw, 'the meeting was not moved', () => withTx({ actor: BOOKING_PRINCIPAL.actor, source: 'booking_page' }, async (client) => {
         await lockPeople(client, hostsOf(page));
         const m = await loadMeeting(client, req.params.mkey, true);
         assertChangeable(m);
@@ -1153,7 +1160,7 @@ export async function bookingRoutes(app: FastifyInstance) {
           callId: m.id, host: m.host ?? page.host!, email: m.attendeeEmail, name: m.attendeeName, timezone: m.attendeeTimezone, manageKey: req.params.mkey
         }, { start, end }, m.meetingUrl, ['rescheduled', 'reminder']);
         return { meetingUrl: m.meetingUrl };
-      });
+      }));
       for (const u of hostsOf(page)) forgetBusy(u);
       wakeMailWorker();
       return {

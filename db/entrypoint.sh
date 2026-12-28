@@ -6,8 +6,17 @@
 #                                        API's login, then every new
 #                                        migration. Safe to re-run; compose
 #                                        runs it on every "up".
+#   online                               the same, but only the migrations that
+#                                        are safe while the CRM is in use, up
+#                                        to the first that is not (migrate.sh);
+#                                        exits with 10 when some are left. The
+#                                        installer runs it before it stops the
+#                                        old version.
 #   add-admin <email> <first> <last>     a user with the admin role, who can
 #                                        then sign in with Google or Microsoft
+#   vacuum                               tidies tables a migration rewrote
+#                                        (vacuum.sh); install.sh starts it
+#                                        once the CRM is up
 #   psql                                 superuser shell
 #   restore [--yes] [latest|<stamp>|<dump> [<files tar>]]
 #                                        replaces the database (and the
@@ -58,18 +67,27 @@ wait_for_db() {
 cmd="${1:-migrate}"
 [[ $# -gt 0 ]] && shift
 case "$cmd" in
-  migrate)
+  migrate|online)
     wait_for_db
     [[ -n "${PCRM_API_PASSWORD:-}" ]] || die "PCRM_API_PASSWORD is not set (PGPASSWORD in .env)"
     echo "roles and settings"
     as_super -f "$dir/bootstrap/000_superuser.sql"
     echo "API login"
     as_super -f "$dir/bootstrap/001_api_login.sql"
+    # Which queries take the most time (docker-compose.yml loads the library).
+    # In the postgres database, so it is in no backup or export, and only the
+    # superuser may read it: docker compose run --rm migrate psql -d postgres
+    PGOPTIONS="-c client_min_messages=warning" as_super -d postgres \
+      -c "create extension if not exists pg_stat_statements" \
+      -c "revoke all on pg_stat_statements, pg_stat_statements_info from public" \
+      -c "revoke all on function pg_stat_statements(boolean), pg_stat_statements_info() from public" \
+      || echo "query statistics are not available; the update goes on" >&2
     # Migrations run as pc_migrator, which owns everything they create. The
     # superuser connects (pc_migrator has no password) and switches role at
     # the start of the session, so nothing runs with superuser rights.
     echo "migrations"
-    PGOPTIONS="-c role=pc_migrator" "$dir/migrate.sh"
+    how=(); [[ "$cmd" == migrate ]] || how=(online)
+    PGOPTIONS="-c role=pc_migrator" "$dir/migrate.sh" ${how[@]+"${how[@]}"}
     ;;
   add-admin)
     wait_for_db
@@ -107,6 +125,10 @@ from crm.pc_0000 where email @> jsonb_build_array(jsonb_build_object('value', lo
 \echo :msg_format
 commit;
 SQL
+    ;;
+  vacuum)
+    wait_for_db
+    PGOPTIONS="-c role=pc_migrator" exec "$dir/vacuum.sh"
     ;;
   psql)
     wait_for_db
@@ -171,8 +193,41 @@ SQL
     # roles and database settings first (owner, timezone, grants): pg_restore
     # without --create does not carry them
     PGDATABASE="$new" PGOPTIONS="-c client_min_messages=warning" as_super -f "$dir/bootstrap/000_superuser.sql"
-    echo "restore: loading the database (one transaction; nothing changes if it fails)"
-    if ! unpack "$db_file" | pg_restore -d "$new" --exit-on-error --single-transaction; then
+    # Several jobs at once need the dump as a plain file. A decrypted one goes
+    # into a folder only root can open, inside this container, and is deleted
+    # as soon as it is loaded; Docker deletes the container's files with it
+    # (run --rm) should this be killed first. Without the room for it, or on one
+    # processor, it is read straight from the encrypted file as before.
+    load() {
+      local jobs plain="$db_file" size free
+      jobs="$(nproc)"; [[ "$jobs" -le 4 ]] || jobs=4
+      if [[ "$jobs" -gt 1 && "$db_file" == *.gpg ]]; then
+        # mktemp -d: a folder only its owner can open
+        private="$(mktemp -d /tmp/pcrm-restore.XXXXXX)"
+        # the loaded database is about as large as the one there is now
+        size="$(psql -X -At -d postgres -c "select pg_database_size('$PGDATABASE')")"
+        size=$((size + $(stat -c %s "$db_file") + 1073741824))
+        free="$(df -PB1 "$private" | awk 'NR == 2 { print $4 }')"
+        if [[ "$free" -gt "$size" ]]; then
+          plain="$private/db.dump"
+          unpack "$db_file" > "$plain" || return 1
+        else
+          jobs=1
+          echo "restore: not enough free disk space to load it with several jobs at once; this takes longer"
+        fi
+      fi
+      if [[ "$jobs" -gt 1 ]]; then
+        pg_restore -d "$new" --exit-on-error -j "$jobs" "$plain" || return 1
+        [[ -z "$private" ]] || rm -rf -- "${private:?}"
+      else
+        unpack "$db_file" | pg_restore -d "$new" --exit-on-error --single-transaction
+      fi
+    }
+    private=""
+    trap '[[ -z "$private" ]] || rm -rf -- "${private:?}"' EXIT
+    trap 'exit 1' INT TERM HUP
+    echo "restore: loading the database (into a new one; nothing changes if it fails)"
+    if ! load; then
       psql -X -q -d postgres -c "drop database if exists \"$new\"" || true
       die "loading the backup failed (see above); the database was not changed"
     fi
@@ -504,7 +559,7 @@ EOF
     echo "them from this server once the client confirms they arrived (docs/offboarding.md)."
     ;;
   *)
-    sed -n '2,35p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,45p' "$0" | sed 's/^# \{0,1\}//'
     exit 1
     ;;
 esac

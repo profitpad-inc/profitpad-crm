@@ -105,6 +105,24 @@ export class MailSendError extends Error {
   }
 }
 
+// The provider asked to wait: too many calls. Nothing was done; waitMs is how
+// long it said, or null when it did not say.
+export class MailLimited extends MailSendError {
+  constructor(message: string, public waitMs: number | null) {
+    super(message, true);
+  }
+}
+
+// A Retry-After header: seconds, or a date. At most a day.
+export function retryAfterMs(v: string | null, now = Date.now()): number | null {
+  if (!v?.trim()) return null;
+  const ms = /^\d+$/.test(v.trim()) ? Number(v) * 1000 : Date.parse(v) - now;
+  return Number.isFinite(ms) ? Math.min(Math.max(ms, 0), 86_400_000) : null;
+}
+
+// Gmail also answers 403 for its limits, with one of these reasons.
+const LIMIT_REASONS = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'dailyLimitExceeded']);
+
 // ---- Google service account key ---------------------------------------------------
 
 export interface GoogleKey {
@@ -235,13 +253,18 @@ async function call(cfg: ProviderRow, mailbox: string, url: string, init: Reques
       sends && !NOT_CONNECTED.has((err as { cause?: { code?: string } }).cause?.code ?? ''));
   }
   if (res.ok) return res;
-  const data = (await res.json().catch(() => ({}))) as { error?: { message?: string; code?: string | number } | string };
+  const data = (await res.json().catch(() => ({}))) as { error?: { message?: string; code?: string | number; errors?: { reason?: string }[] } | string };
   const message = (typeof data.error === 'object' ? data.error?.message : data.error) || `HTTP ${res.status}`;
   const who = cfg.provider === 'google' ? 'Gmail' : 'Microsoft';
   if (res.status === 401) {
     tokens.clear();
     throw new MailAuthError(`${who} refused the organization's credentials: ${message}`);
   }
+  const reasons = typeof data.error === 'object' ? data.error?.errors ?? [] : [];
+  if (res.status === 429 || (res.status === 403 && reasons.some((r) => LIMIT_REASONS.has(r.reason ?? '')))) {
+    throw new MailLimited(`${who}: ${message}`, retryAfterMs(res.headers.get('retry-after')));
+  }
+  if (read && res.status === 503 && res.headers.get('retry-after')) throw new MailLimited(`${who}: ${message}`, retryAfterMs(res.headers.get('retry-after')));
   if (read && res.status === 403) {
     throw new MailReadDenied(
       cfg.provider === 'microsoft'

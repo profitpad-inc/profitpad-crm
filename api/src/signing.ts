@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type pg from 'pg';
 import { pool, quoteIdent, withTx } from './db.js';
+import { withTxAndLookups } from './lookups.js';
 import { ApiError, badRequest, forbidden, notFound } from './errors.js';
 import { requireNotSandboxAutomation } from './sandbox-mode.js';
 import { propertyAccess, recordFilter, requireObjectPermission, requireScope, type Principal } from './auth.js';
@@ -8,7 +9,7 @@ import { getObject, type ObjectDef } from './registry.js';
 import { agreedToTexts, recordSmsConsent } from './sms/consent.js';
 import { cleanAnswers, publicDefinition, readDefinition, summarize, type FormDefinition } from './forms.js';
 import { loadTemplate, renderData, renderPdf, signingSigners, templateData, type TemplateRow } from './templates.js';
-import { saveFileBytes } from './files.js';
+import { saveFileBytesIn } from './files.js';
 import { assertAssociationTargetReadable, canEditRecord, createRecord, updateRecord } from './records.js';
 import { queueSigningNotice } from './notifications/emails.js';
 import { primaryValue } from './multi-values.js';
@@ -463,51 +464,57 @@ export async function sweepExpired(): Promise<number> {
 }
 
 // When everyone has signed: print the PDF with its certificate, save it, and
-// finish the request. Safe to call again (a failed print is retried by the
-// next call); an advisory lock keeps two calls from both saving a file.
+// finish the request. Safe to call again: a failed print is retried by the
+// next call. Calls for one request take turns, so two signers who finish
+// together print once. Nothing is held in the database meanwhile (printing
+// takes seconds and asks for connections of its own): between two servers, the
+// lock on the request decides, and only the one that finishes it saves a file.
+const finishing = new Map<string, Promise<unknown>>();
 export async function completeIfDone(requestId: string): Promise<{ completed: boolean; warnings: string[] }> {
-  const lockClient = await pool.connect();
-  const lockKey = `signing:${requestId}`;
+  const before = finishing.get(requestId) ?? Promise.resolve();
+  const mine = before.catch(() => undefined).then(() => finishRequest(requestId));
+  finishing.set(requestId, mine);
   try {
-    const { rows: got } = await lockClient.query('select pg_try_advisory_lock(hashtext($1)) as ok', [lockKey]);
-    if (!got[0].ok) return { completed: false, warnings: [] };
-    try {
-      const r = await loadRequest(pool, requestId);
-      if (r.status !== 'awaiting_signatures' || r.final_file_id) return { completed: false, warnings: [] };
-      const signers = await loadRecipients(pool, r.id);
-      if (!allSigned(signers)) return { completed: false, warnings: [] };
-      const cfg = requestConfig(r);
-      const doc = await currentDocument(r);
-      const pdf = await renderPdf(doc.template, withCertificate(doc.html, certificateHtml(r, signers, doc.sha)));
-      const fileName = `${(r.name ?? 'signed-document').replace(/[^A-Za-z0-9 _.-]+/g, '').trim().replace(/\s+/g, '-') || 'signed-document'}-signed.pdf`;
-      const fileId = await saveFileBytes(SYSTEM, fileName, 'application/pdf', pdf);
-      const linked = await associatedRecords(pool, r.id);
-      await withTx({ actor: 'system:signing' }, async (c) => {
-        const now = await loadRequest(c, r.id, true);
-        if (now.status !== 'awaiting_signatures' || now.final_file_id) throw new ApiError(409, 'the request changed while it was being finished', 'conflict');
-        await c.query(
-          `update crm.pc_0067 set status = '{completed}', completed_at = now(), final_file_id = $2, final_sha256 = $3 where pc_0067_id = $1`,
-          [r.id, fileId, sha256(pdf)]
-        );
-        await c.query('select meta.associate($1, $2, $3, $4)', ['pc_0067', r.id, 'pc_0050', fileId]);
-        for (const to of cfg.save_to) {
-          for (const id of linked[to]) await c.query('select meta.associate($1, $2, $3, $4)', ['pc_0050', fileId, SAVE_TO_CODE[to], id]);
-        }
-      });
-      const warnings = await writeMappings(r, cfg, signers, linked);
-      await queueSigningNotice(r.owner, {
-        requestId: r.id, subject: `Signed by everyone: ${r.name ?? 'document'}`,
-        text: `Everyone has signed "${r.name ?? 'the document'}". The signed PDF, with its certificate of completion, is saved on the request${cfg.save_to.length ? ` and on the ${cfg.save_to.join(', ')} it belongs to` : ''}.` +
-          (warnings.length ? `\n\nSome answers could not be saved to properties:\n${warnings.join('\n')}` : ''),
-        linkLabel: 'Open the request'
-      });
-      return { completed: true, warnings };
-    } finally {
-      await lockClient.query('select pg_advisory_unlock(hashtext($1))', [lockKey]).catch(() => undefined);
-    }
+    return await mine;
   } finally {
-    lockClient.release();
+    if (finishing.get(requestId) === mine) finishing.delete(requestId);
   }
+}
+
+async function finishRequest(requestId: string): Promise<{ completed: boolean; warnings: string[] }> {
+  const r = await loadRequest(pool, requestId);
+  if (r.status !== 'awaiting_signatures' || r.final_file_id) return { completed: false, warnings: [] };
+  const signers = await loadRecipients(pool, r.id);
+  if (!allSigned(signers)) return { completed: false, warnings: [] };
+  const cfg = requestConfig(r);
+  const doc = await currentDocument(r);
+  const pdf = await renderPdf(doc.template, withCertificate(doc.html, certificateHtml(r, signers, doc.sha)));
+  const fileName = `${(r.name ?? 'signed-document').replace(/[^A-Za-z0-9 _.-]+/g, '').trim().replace(/\s+/g, '-') || 'signed-document'}-signed.pdf`;
+  const linked = await associatedRecords(pool, r.id);
+  const finished = await withTx({ actor: 'system:signing' }, async (c) => {
+    const now = await loadRequest(c, r.id, true);
+    // finished, voided or declined while this was printing
+    if (now.status !== 'awaiting_signatures' || now.final_file_id) return false;
+    const fileId = await saveFileBytesIn(c, fileName, 'application/pdf', pdf);
+    await c.query(
+      `update crm.pc_0067 set status = '{completed}', completed_at = now(), final_file_id = $2, final_sha256 = $3 where pc_0067_id = $1`,
+      [r.id, fileId, sha256(pdf)]
+    );
+    await c.query('select meta.associate($1, $2, $3, $4)', ['pc_0067', r.id, 'pc_0050', fileId]);
+    for (const to of cfg.save_to) {
+      for (const id of linked[to]) await c.query('select meta.associate($1, $2, $3, $4)', ['pc_0050', fileId, SAVE_TO_CODE[to], id]);
+    }
+    return true;
+  });
+  if (!finished) return { completed: false, warnings: [] };
+  const warnings = await writeMappings(r, cfg, signers, linked);
+  await queueSigningNotice(r.owner, {
+    requestId: r.id, subject: `Signed by everyone: ${r.name ?? 'document'}`,
+    text: `Everyone has signed "${r.name ?? 'the document'}". The signed PDF, with its certificate of completion, is saved on the request${cfg.save_to.length ? ` and on the ${cfg.save_to.join(', ')} it belongs to` : ''}.` +
+      (warnings.length ? `\n\nSome answers could not be saved to properties:\n${warnings.join('\n')}` : ''),
+    linkLabel: 'Open the request'
+  });
+  return { completed: true, warnings };
 }
 
 export async function associatedRecords(db: pg.PoolClient | typeof pool, requestId: string): Promise<Record<SaveTo, string[]>> {
@@ -542,7 +549,7 @@ async function writeMappings(r: RequestRow, cfg: FlowConfig, signers: RecipientR
     if (value === undefined || !id) continue;
     try {
       const obj = await getObject(m.object);
-      await withTx({ actor: 'system:signing', source: 'signing' }, (c) => updateRecord(c, obj, SYSTEM, id, { [m.property]: value }));
+      await withTxAndLookups({ actor: 'system:signing', source: 'signing' }, (c) => updateRecord(c, obj, SYSTEM, id, { [m.property]: value }));
     } catch (err) {
       warnings.push(`${m.field} to ${m.object}.${m.property}: ${(err as Error).message}`);
     }

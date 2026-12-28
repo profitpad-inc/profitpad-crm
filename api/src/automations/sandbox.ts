@@ -25,7 +25,9 @@ export type SandboxResult =
   | { ok: true; value: unknown; cpuMs: number }
   | { ok: false; error: string; suspended?: boolean; stack?: string; crashed?: boolean; timedOut?: boolean };
 
-const CHILD = fileURLToPath(new URL('./sandbox-child.ts', import.meta.url));
+// compiled in the image (compile.mjs), as it is in development
+const COMPILED = import.meta.url.endsWith('.js');
+export const CHILD = fileURLToPath(new URL(COMPILED ? './sandbox-child.js' : './sandbox-child.ts', import.meta.url));
 const BASE_SIZE = Math.max(1, Number(process.env.AUTOMATION_SANDBOXES ?? 2));
 // nested runs (an automation calling another and waiting) may borrow more
 const MAX_SIZE = Math.max(BASE_SIZE, Number(process.env.AUTOMATION_SANDBOXES_MAX ?? 8));
@@ -71,7 +73,7 @@ let stopped = false;
 
 function spawn(): Slot {
   const child = fork(CHILD, [], {
-    execArgv: ['--import', 'tsx', '--no-node-snapshot'],
+    execArgv: [...(COMPILED ? [] : ['--import', 'tsx']), '--no-node-snapshot'],
     // nothing secret: no database URL, no keys
     env: { PATH: process.env.PATH ?? '', NODE_ENV: process.env.NODE_ENV ?? 'production' },
     serialization: 'json',

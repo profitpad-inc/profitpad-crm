@@ -6,6 +6,49 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+- Menus near the bottom of the screen, such as the survey menu in the text message box, open upward instead of running off the screen. Long menus scroll
+- Call transcripts are ready sooner: they use more of the server when nobody else needs it (at least a quarter of the processor, up to three quarters), and calls you have open go first, then the newest
+- Prospecting: Leads qualified and New customers load faster for All owners too, in CRMs with a lot of contacts
+- Call transcripts: the speech model downloads again. Its publisher replaced the file on December 25, so CRMs without it could not get it. It now comes from our own copy (670 MB). CRMs that already have it are not affected
+- Fixed: the CRM could stop answering until it was restarted when about 20 people saved, signed or booked at the same moment
+- Fixed: exporting a filtered table exported every record. The file now holds what the table shows, with its search, filters and sorting. "All archived" exports the archived records, and after "Select all" every match can be exported
+- Fixed: Claude and other AI apps saw only the 100 oldest emails, calls and other associated records of a record. They now see how many there are, with the newest first
+- The CRM opens faster, most of all on phones, and tables, records and custom views use much less data
+- Going back from a record returns to the same rows and place in the table, with its search, filters, sorting and loaded pages
+- While the CRM restarts or your connection is down, it says so and opens by itself afterwards, instead of showing the sign-in page. Pages opened meanwhile fill in, and live updates come back by themselves
+- Home no longer jumps while it loads, and its Mentions card counts up to 100 unread mentions
+- Tables respond much faster when you search, tick rows or select cells, most of all with hundreds of rows showing
+- Filtering contacts by email or phone, and sorting by last name, owner, phone, amount or close date, is much faster in CRMs with a lot of records
+- Fixed: a text search could be much slower than it should be when the database misjudged how common a word is
+- Searches of one or two letters stop counting at 10,000 and show "10,000+". Every other total stays exact
+- Saving is faster, and no longer works through calculations that other people's changes left waiting. After a large import, calculations catch up much sooner
+- Dashboards and reports over associated records are much faster, most of all for people who see only their own records. Record pages stay quick while many people open reports, and leaving a report stops its work
+- Saved report totals show at once while they refresh, so they can be up to twice as old as their set time
+- Imports are about twice as fast, and checking a file no longer makes others wait to open or edit records. If an import fails as a whole, the dropdown choices it added stay
+- Adding a dropdown choice or a user no longer holds up everyone else. Reordering a long list of choices saves at once
+- Exports, merging records and editing many records at once are faster
+- Settings > Users shows everyone, not only the first 200, with a search
+- AI apps get shorter answers, so they reply sooner and use less of your limits: blank properties are left out and long texts in lists are shortened. They can count records without reading them, and cannot save a shortened text over the full one
+- Landing pages, quotes, signing pages and booking pages open faster, most of all on phones. PDFs for customers no longer wait behind previews
+- New embed code for forms and booking pages keeps their space free, so your website's text no longer jumps while they load. Copy the code again to get this; the old code keeps working
+- Slow address lookups, and many bookings at once, no longer slow down the rest of the CRM
+- Lists of files open much faster for people with limited access, and pictures you already opened are not downloaded again
+- Automations start within a moment after a large import or bulk edit, and a busy automation no longer holds up the others
+- Fixed: a restart or update could lose or repeat automation runs. A run cut off by a database restart goes on from its last finished step. If a step may already have done something outside the CRM, the run stops and says so instead of doing it twice
+- Fixed: mailbox logging skipped mail when more than 500 arrived at once. It now goes on where it stopped, and waits when Google or Microsoft asks it to
+- Email campaigns pause while Postmark cannot be reached and go on by themselves. An email that may already have gone out is marked as failed instead of being sent again; if it is delivered, opened or clicked after all, that is corrected
+- Notification emails go out up to five at a time, and connected calendars are checked with far less work
+- Updates interrupt the CRM for a few seconds where a release allows it; it was about 20 seconds in the same test. If an update fails before the switch, the version from before keeps running. During longer updates, pages show "Back in a minute"
+- Fixed: the CRM stopped when its database restarted. It now keeps running and says when something was not saved
+- After an update, large tables are tidied in the background while you work
+- Imports cut off by a restart are shown as failed instead of running for ever
+- Nightly backups run at 00:15 in your team's time zone, unless you set a time yourself; it was 02:30 UTC, a working evening in America. Restoring a backup is faster
+- Updates remove older versions from the server's disk and keep the previous one
+- The blur behind video controls and in text message threads shows in Chrome again
+- An API key's "last used" time is updated at most once a minute
+- Custom views that Claude and other AI apps build open faster: they now see how long each query takes, get a warning about slow ones, and have a guide to making them fast
+- Fixed: when an AI app tested a view, a table sorted by date could show its rows in the wrong order
+
 ## v0.4.4 (2026-12-27)
 
 - Every dropdown keeps the dates it was set to each value, such as when a contact became a customer or how long a deal was in each stage. See them with the clock beside a dropdown on a record. Custom views, formulas and Claude can use them, for any dropdown on any object. Existing records are filled in from their history, so this update takes longer in a CRM with a lot of records

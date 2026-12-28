@@ -153,6 +153,20 @@ export async function handleEvent(p: Payload, traceId: string | undefined): Prom
     const email = type === 'SubscriptionChange' && !p.MessageID ? null : await findEmail(c, p);
     const campaign = await campaignOf(c, email);
     if (campaign) dirtyCampaigns.add(campaign);
+    // written off for want of an answer from Postmark (campaigns.ts), but here it is
+    if (email?.status === 'failed' && campaign && ['Delivery', 'Open', 'Click', 'Bounce', 'SpamComplaint'].includes(type)) {
+      const { rows: out } = await c.query(
+        `update auth.email_outbox set status = 'sent', sent_at = coalesce(sent_at, handed_at), handed_at = null, error = null
+         where campaign_id = $1 and email_id = $2 and status = 'failed' and handed_at is not null returning sent_at`,
+        [campaign, email.id]
+      );
+      if (out[0]) {
+        await c.query(
+          `update crm.pc_0031 set status = '{sent}', error = null, sent_at = coalesce(sent_at, $2), provider_message_id = coalesce(provider_message_id, $3) where pc_0031_id = $1`,
+          [email.id, out[0].sent_at, str(p.MessageID)]
+        );
+      }
+    }
 
     switch (type) {
       case 'Delivery':

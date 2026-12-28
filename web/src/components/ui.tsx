@@ -95,7 +95,9 @@ export function Modal({ title, onClose, children, footer, wide, locked, classNam
 
 // Small menu anchored to a trigger; closes on outside click, Escape, scroll
 // or resize. The popup is rendered on <body> with fixed positioning so
-// scrolling containers (tab strip, table) can't clip it.
+// scrolling containers (tab strip, table) can't clip it. It opens below the
+// trigger, or above it when it does not fit below and there is more room
+// above; a menu taller than that room scrolls inside.
 // Keyboard: the trigger reports aria-haspopup and aria-expanded; opening it
 // from the keyboard (Enter, Space or ArrowDown) moves focus to the first item;
 // ArrowUp, ArrowDown, Home and End move between items; Escape closes and puts
@@ -125,11 +127,38 @@ export function Menu({ trigger, children, align = 'left' }: { trigger: (open: ()
     t.setAttribute('aria-haspopup', 'menu');
     t.setAttribute('aria-expanded', open ? 'true' : 'false');
   });
+  // before the menu is painted, and again when its content changes size
+  useLayoutEffect(() => {
+    const menu = menuRef.current;
+    if (!rect || !menu) return;
+    let up = false;
+    const place = () => {
+      const vv = window.visualViewport;
+      const seenTop = vv ? vv.offsetTop : 0;
+      const seenBottom = vv ? vv.offsetTop + vv.height : window.innerHeight;
+      const below = seenBottom - rect.bottom - 12;
+      const above = rect.top - seenTop - 12;
+      const height = menu.scrollHeight + menu.offsetHeight - menu.clientHeight;
+      // once above it stays there, so it does not jump while in use
+      up = up || (height > below && above > below);
+      const room = Math.max(up ? above : below, 0);
+      menu.style.top = up ? 'auto' : `${rect.bottom + 4}px`;
+      menu.style.bottom = up ? `${window.innerHeight - rect.top + 4}px` : 'auto';
+      menu.style.maxHeight = `${room}px`;
+      menu.style.overflowY = height > room ? 'auto' : '';
+    };
+    place();
+    const watch = new ResizeObserver(place);
+    watch.observe(menu);
+    return () => watch.disconnect();
+  }, [rect]);
   useEffect(() => {
     if (!open) return;
     // opened from the keyboard: focus moves into the menu
     if (performance.now() - pointerAt.current > 600 && !menuRef.current?.contains(document.activeElement)) items()[0]?.focus({ preventScroll: true });
     const close = () => setRect(null);
+    // scrolling a tall menu itself keeps it open
+    const onScroll = (e: Event) => { if (!menuRef.current?.contains(e.target as Node)) close(); };
     const onDown = (e: MouseEvent) => {
       const t = e.target as Node;
       if (!anchorRef.current?.contains(t) && !menuRef.current?.contains(t)) close();
@@ -144,14 +173,14 @@ export function Menu({ trigger, children, align = 'left' }: { trigger: (open: ()
     document.addEventListener('mousedown', onDown);
     document.addEventListener('keydown', onKey);
     window.addEventListener('resize', close);
-    window.addEventListener('scroll', close, true);
+    window.addEventListener('scroll', onScroll, true);
     const offFrame = onFrameFocus(close);
     return () => {
       offFrame();
       document.removeEventListener('mousedown', onDown);
       document.removeEventListener('keydown', onKey);
       window.removeEventListener('resize', close);
-      window.removeEventListener('scroll', close, true);
+      window.removeEventListener('scroll', onScroll, true);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);

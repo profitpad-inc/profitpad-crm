@@ -8,7 +8,7 @@ import { mentionText } from '../snippets.js';
 import { cleanEmailHtml, htmlToText } from '../mailbox/html.js';
 import { buildMime } from '../mailbox/mime.js';
 import {
-  gmailSendAs, listAliases, loadProviders, MailAuthError, MailSendError, providerFor, providerReady, sendMessage, type MailProvider, type OutgoingMessage,
+  gmailSendAs, listAliases, loadProviders, MailAuthError, MailLimited, MailSendError, providerFor, providerReady, sendMessage, type MailProvider, type OutgoingMessage,
   type ProviderRow
 } from '../mailbox/providers.js';
 import { fromHeader, loadEmailSettings } from '../email/settings.js';
@@ -151,6 +151,7 @@ async function sendWithPostmark(sender: SenderRow, to: string, subject: string, 
     return res.MessageID;
   } catch (err) {
     if (err instanceof PostmarkError) {
+      if (err.status === 429) throw new MailLimited(`Postmark: ${err.message}`, null);
       throw new MailSendError(`Postmark: ${err.message}`, err.status === 0 || err.status === 429 || err.status >= 500);
     }
     throw err;
@@ -522,6 +523,12 @@ async function finish(id: string, o: { status: Status; error?: string | null; ne
   );
 }
 
+// Emails the worker sends side by side. Halved each time the provider asks to
+// slow down, and back up by one after every ten that went out.
+const SENDS_AT_ONCE = 5;
+let sideBySide = SENDS_AT_ONCE;
+export const sendsAtOnce = () => Math.max(1, Math.floor(sideBySide));
+
 // Sends one email (its row must already say sending). retry: whether a
 // failure that may pass is tried again later (the worker) or reported at once.
 export async function deliver(id: string, opts: { retry: boolean }): Promise<{ ok: boolean; status: Status; error: string | null }> {
@@ -582,12 +589,15 @@ export async function deliver(id: string, opts: { retry: boolean }): Promise<{ o
       ? await sendMessage(cfg, msg, () => buildMime(msg))
       : await sendWithPostmark(sender, row.to_address, subject, html, row.kind);
     await finish(id, { status: 'sent', messageId, sender });
+    sideBySide = Math.min(SENDS_AT_ONCE, sideBySide + 0.1);
     return { ok: true, status: 'sent', error: null };
   } catch (err) {
     const message = (err as Error).message || 'sending failed';
     const retryable = err instanceof MailSendError && err.retryable;
+    if (err instanceof MailLimited) sideBySide = Math.max(1, Math.floor(sideBySide / 2));
     if (opts.retry && retryable && row.attempts < MAX_ATTEMPTS) {
-      const nextAt = new Date(Date.now() + RETRY_AFTER_MS[Math.min(row.attempts - 1, RETRY_AFTER_MS.length - 1)]);
+      const wait = Math.max(RETRY_AFTER_MS[Math.min(row.attempts - 1, RETRY_AFTER_MS.length - 1)], err instanceof MailLimited ? err.waitMs ?? 0 : 0);
+      const nextAt = new Date(Date.now() + wait);
       await finish(id, { status: 'queued', error: message, nextAt, sender });
       return { ok: false, status: 'queued', error: message };
     }
@@ -723,17 +733,18 @@ export function startNotificationEmailWorker(log: { error: (o: unknown, m: strin
     try {
       do {
         again = false;
-        for (;;) {
+        while (!stopped) {
           const { rows } = await pool.query<{ id: string }>(
             `update auth.notification_emails e set status = 'sending', attempts = attempts + 1, updated_at = now()
              where e.id in (
                select id from auth.notification_emails
                where status = 'queued' and coalesce(next_attempt_at, created_at) <= now()
-               order by coalesce(next_attempt_at, created_at) limit 10 for update skip locked)
-             returning e.id::text as id`
+               order by coalesce(next_attempt_at, created_at) limit $1 for update skip locked)
+             returning e.id::text as id`,
+            [sendsAtOnce()]
           );
           if (!rows.length) break;
-          for (const r of rows) await deliver(r.id, { retry: true }).catch((err) => log.error(err, `notification email ${r.id} failed`));
+          await Promise.all(rows.map((r) => deliver(r.id, { retry: true }).catch((err) => log.error(err, `notification email ${r.id} failed`))));
         }
       } while (again && !stopped);
     } catch (err) {

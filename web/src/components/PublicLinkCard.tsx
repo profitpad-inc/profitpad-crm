@@ -7,6 +7,7 @@ import { StatusPill } from './settings';
 import { localToday } from './DatePicker';
 import { confirmDialog } from './confirm';
 import { pendingEdits } from '../lib/pending-edits';
+import { BOOKING_HEIGHT, formHeight } from '../lib/embed-height';
 
 // Record page card for quotes, invoices, forms and booking pages: Publish
 // (quote to Sent, invoice to Open, form and booking page to Published, making
@@ -46,8 +47,20 @@ export function PublicLinkCard({ object, record, onChanged }: {
   const expiration = isQuote && typeof record.properties.expiration_date === 'string' ? record.properties.expiration_date.slice(0, 10) : null;
   const expired = !!expiration && expiration < localToday();
   const [busy, setBusy] = useState(false);
+  // kept free on the website until the form is drawn there
+  const [height, setHeight] = useState<number | null>(null);
+  const shownForm = isForm && savedSlug && status === 'published' ? savedSlug : null;
+  const formContent = isForm ? JSON.stringify([record.properties.definition, record.properties.html]) : null;
+  useEffect(() => {
+    setHeight(null);
+    if (!shownForm) return;
+    let current = true;
+    formHeight(shownForm).then((h) => { if (current) setHeight(h); }, () => undefined);
+    return () => { current = false; };
+  }, [shownForm, formContent]);
+  const room = isBooking ? BOOKING_HEIGHT : height;
   const snippet = key && !isDoc
-    ? `<div data-pcrm-${isBooking ? 'booking' : 'form'}="${key}"></div>\n<script src="${window.location.origin}/p/embed.js" async></script>`
+    ? `<div data-pcrm-${isBooking ? 'booking' : 'form'}="${key}"${room ? ` style="min-height:${room}px"` : ''}></div>\n<script src="${window.location.origin}/p/embed.js" async></script>`
     : null;
 
   async function saveSlug() {

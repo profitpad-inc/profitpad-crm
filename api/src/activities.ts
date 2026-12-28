@@ -1,7 +1,7 @@
 import { pool, quoteIdent } from './db.js';
 import { badRequest } from './errors.js';
 import { recordFilter, requireObjectPermission, type Principal } from './auth.js';
-import { ACTIVITY_OBJECTS, getObject, type ObjectDef } from './registry.js';
+import { ACTIVITY_OBJECTS, getRegistry, type ObjectDef } from './registry.js';
 import { selectList, serialize, visibleProperties, type RecordOut } from './records.js';
 // calls and notes get a readable name on create (registers write hooks)
 import './activity-names.js';
@@ -119,10 +119,11 @@ export async function listActivities(obj: ObjectDef, id: string, principal: Prin
 
   // the activity objects this record associates with that the caller may read
   // (a custom object only shows the ones turned on for it)
+  const { byKey } = await getRegistry();
   const objects: ObjectDef[] = [];
   for (const name of ACTIVITY_OBJECTS) {
     if (!obj.associates_with.includes(name) || !obj.activity_types.includes(name)) continue;
-    const other = await getObject(name).catch(() => null);
+    const other = byKey.get(name);
     if (!other) continue;
     try {
       requireObjectPermission(principal, other, 'read');
@@ -132,11 +133,26 @@ export async function listActivities(obj: ObjectDef, id: string, principal: Prin
     objects.push(other);
   }
 
+  // How many associations the record has to each type: most records have a few
+  // types only, and the others need no queries. It is at least the number of
+  // activities (archived ones and second labels count here too).
+  const associations = new Map<string, number>();
+  if (objects.length) {
+    const { rows } = await pool.query(
+      `select a.other_object_type_id as code, count(*)::int as n from crm.associations_both a
+       where a.object_type_id = $1 and a.record_id = $2 and a.other_object_type_id = any ($3) group by 1`,
+      [obj.object_type_id, id, objects.map((o) => o.object_type_id)]
+    );
+    for (const r of rows) associations.set(r.code as string, r.n as number);
+  }
+
   // Each query has its own params ($1 the record's object, $2 its id, $3 the
   // activity object); the types have their own columns, so they run apart
   // and are merged here.
-  type Query = { sql: string; params: unknown[] };
+  type Query = { sql: string; params: unknown[]; object: string };
   const countQueries: Query[] = [];
+  // types whose page also gives their count
+  const wholePages = new Set<string>();
   const pageQueries: Query[] = [];
   const propsOf = new Map<string, ReturnType<typeof visibleProperties>>();
   for (const other of objects) {
@@ -149,12 +165,19 @@ export async function listActivities(obj: ObjectDef, id: string, principal: Prin
     const associated = `${idCol} in (select a.other_record_id from crm.associations_both a
       where a.object_type_id = $1 and a.record_id = $2 and a.other_object_type_id = $3)`;
     const countParams: unknown[] = [obj.object_type_id, id, other.object_type_id];
-    countQueries.push({
-      sql: `select count(*)::int as n from ${table} t where t.record_status = 'active' and ${associated} and ${recordFilter(principal, other, countParams)}`,
-      params: countParams
-    });
+    const listed = !query.types || query.types.includes(other.api_name);
+    const total = associations.get(other.object_type_id) ?? 0;
+    // the first page without filters has them all when they fit on it: no count needed
+    const whole = listed && total <= limit && !cursor && !query.since && !patterns.length && !(query.callType && other.api_name === 'calls');
+    if (whole) wholePages.add(other.api_name);
+    else if (total > 0) {
+      countQueries.push({
+        sql: `select count(*)::int as n from ${table} t where t.record_status = 'active' and ${associated} and ${recordFilter(principal, other, countParams)}`,
+        params: countParams, object: other.api_name
+      });
+    }
 
-    if (query.types && !query.types.includes(other.api_name)) continue;
+    if (!listed) continue;
     const params: unknown[] = [obj.object_type_id, id, other.object_type_id];
     const timeCol = TIME_OF[other.api_name];
     // a date hidden from the caller must not show as the entry's time
@@ -182,13 +205,14 @@ export async function listActivities(obj: ObjectDef, id: string, principal: Prin
         where.push(`(${text}) ilike $${params.length}`);
       }
     }
+    if (total === 0) continue;
     // each type's own newest first, one more than a page; the time as text
     // to the microsecond, so the cursor loses nothing
     pageQueries.push({
       sql: `select $3::text as "__object", to_char(${at} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as "__at", ${selectList(other, props)}
         from ${table} t where ${where.join(' and ')}
         order by ${at} desc, ${idCol} collate "C" desc limit ${limit + 1}`,
-      params
+      params, object: other.api_name
     });
   }
 
@@ -197,8 +221,9 @@ export async function listActivities(obj: ObjectDef, id: string, principal: Prin
     Promise.all(countQueries.map((q) => pool.query(q.sql, q.params))),
     Promise.all(pageQueries.map((q) => pool.query(q.sql, q.params)))
   ]);
-  const counts: Record<string, number> = {};
-  countRows.forEach((r, i) => { counts[objects[i]!.api_name] = r.rows[0].n as number; });
+  const counts: Record<string, number> = Object.fromEntries(objects.map((o) => [o.api_name, 0]));
+  countRows.forEach((r, i) => { counts[countQueries[i]!.object] = r.rows[0].n as number; });
+  pageRows.forEach((r, i) => { const o = pageQueries[i]!.object; if (wholePages.has(o)) counts[o] = r.rows.length; });
 
   // newest first; ties by object code, then id, both descending in byte
   // order (as the cursor compares, collate "C")

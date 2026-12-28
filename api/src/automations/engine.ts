@@ -1,13 +1,15 @@
-import { newClient, pool, quoteIdent, withTx, type Db } from '../db.js';
+import type pg from 'pg';
+import { databaseLost, newClient, pool, quoteIdent, withTx, type Db } from '../db.js';
+import { whenDatabaseIsBack } from '../db-patience.js';
 import { ApiError, badRequest, forbidden } from '../errors.js';
 import { noneHidden, type Principal } from '../auth.js';
 import { getRegistry, type ObjectDef } from '../registry.js';
 import { compileFilterGroups, type FilterGroup } from '../search.js';
 import { queueApiEmail } from '../notifications/emails.js';
 import { currentVersionId, loadAutomation, loadVersion, type AutomationRow } from './store.js';
-import { storedConfig, type AutomationConfig, type Trigger } from './model.js';
+import { DEFAULT_CONFIG, storedConfig, type AutomationConfig, type Trigger } from './model.js';
 import { executeRun, loadRun, type RunOutcome, type RunRow } from './runtime.js';
-import { sandboxBusy, sandboxCapacity } from './sandbox.js';
+import { sandboxCapacity } from './sandbox.js';
 import { nextRun } from './schedule.js';
 import { personRunScopes, requireCoverage, requireDraftConnectionAccess, type PersonRunScope } from './access.js';
 import { parseScope } from './model.js';
@@ -24,6 +26,25 @@ const RETRY_MINUTES = [1, 5, 30, 120, 360];
 const PAUSE_AFTER_FAILURES = 5;
 const MAX_RUNS_PER_RECORD_MINUTE = 10;
 const CRITERIA_BATCH = 1000;
+// history rows turned into runs per transaction; runs start between batches
+const OUTBOX_ROWS = 500;
+// tries before a change is set aside, and the waits between them
+const CHANGE_TRIES = 5;
+const CHANGE_WAIT_SECONDS = [10, 60, 300, 1800];
+const SET_ASIDE_DAYS = 30;
+const COUNT_EVERY_TICKS = 5;
+// a stop waits this long for the batch in progress; one cut off is undone whole
+const STOP_WAIT_MS = 8000;
+// A run ended while the database was away: its outcome waits as long as its
+// lease lasts, since after that it would be run again. Someone who waits for
+// the answer gets it, or an error, after the shorter time.
+const LEASE_MINUTES = 20;
+const OUTCOME_WAIT_MS = (LEASE_MINUTES - 1) * 60_000;
+const ANSWER_WAIT_MS = 20_000;
+// times a run goes back in the queue because the database went away under it;
+// after that it counts as failed, in case the run itself is what brings it down
+const MAX_LOST = 5;
+const SYSTEM = { actor: 'system:automations', source: 'automations' };
 // event-started runs wait while their automation is off; these always run
 const ON_REQUEST = new Set(['view', 'template', 'automation', 'mcp', 'manual', 'test', 'replay']);
 
@@ -52,8 +73,8 @@ async function liveAutomations(force = false): Promise<LiveAutomation[]> {
   return live;
 }
 
-async function settings() {
-  const { rows } = await pool.query('select enabled, max_chain_depth from auth.automation_settings');
+async function settings(db: Db = pool) {
+  const { rows } = await db.query('select enabled, max_chain_depth from auth.automation_settings');
   return rows[0] ?? { enabled: true, max_chain_depth: 5 };
 }
 
@@ -62,6 +83,7 @@ async function settings() {
 // timers start over).
 export async function syncTriggers(reset?: string): Promise<void> {
   const list = await liveAutomations(true);
+  limitsAt = 0;
   const reg = await getRegistry();
   const client = await pool.connect();
   try {
@@ -120,7 +142,7 @@ export async function enqueueRun(i: EnqueueInput): Promise<string> {
     `insert into auth.automation_runs (automation_id, version_id, draft, dry_run, trigger, trigger_detail, object_type_id, record_id, acts_as, started_by,
        status, run_at, parent_run_id, enrollment_id, input, started_at, locked_until, person_scopes, child_history_scopes)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15,
-       case when $11 = 'running' then now() end, case when $11 = 'running' then now() + interval '20 minutes' end, $16, '{}')
+       case when $11 = 'running' then now() end, case when $11 = 'running' then now() + make_interval(mins => ${LEASE_MINUTES}) end, $16, '{}')
      returning id::text as id`,
     [i.automationId, versionId, !!i.draft, !!i.dryRun, i.trigger, JSON.stringify(i.triggerDetail ?? {}), i.objectTypeId ?? null, i.recordId ?? null,
       i.actsAs, i.startedBy ?? null, i.status ?? 'queued', i.runAt ?? new Date(), i.parentRunId ?? null, i.enrollmentId ?? null,
@@ -137,7 +159,16 @@ export async function enqueueRun(i: EnqueueInput): Promise<string> {
 // Writes what happened. Failed runs retry (from the failed step) when the
 // failure looks passing and the automation allows retries; too many failures
 // in a row pause the automation.
-async function finish(run: RunRow, outcome: RunOutcome, exec: Awaited<ReturnType<typeof executeRun>>['exec'], log?: Log): Promise<void> {
+// Waits while the database is away. again: an earlier try may have gone through
+// already, and the run may even be going on elsewhere since, so then only the
+// row this turn of the run left is written (its lease).
+type RunExec = Awaited<ReturnType<typeof executeRun>>['exec'];
+function finish(run: RunRow, outcome: RunOutcome, exec: RunExec, log?: Log): Promise<void> {
+  return whenDatabaseIsBack((again) => writeOutcome(run, outcome, exec, again, log), OUTCOME_WAIT_MS);
+}
+
+async function writeOutcome(run: RunRow, outcome: RunOutcome, exec: RunExec, again: boolean, log?: Log): Promise<void> {
+  const row = `id = $1${again && run.lease ? ` and status = 'running' and extract(epoch from locked_until) = ${Number(run.lease)}` : ''}`;
   const base = [
     run.id,
     exec ? JSON.stringify({ value: outcome.status === 'succeeded' ? outcome.output ?? null : null, logs: exec.logs }) : null,
@@ -149,21 +180,26 @@ async function finish(run: RunRow, outcome: RunOutcome, exec: Awaited<ReturnType
   const set = `output = coalesce($2::jsonb, output), scopes_used = (select array(select distinct unnest(scopes_used || $3::text[]))),
     records_touched = records_touched || $4::jsonb, ai_tokens = ai_tokens + $5, ai_cost_usd = ai_cost_usd + $6, locked_until = null`;
   if (outcome.status === 'succeeded') {
-    await pool.query(`update auth.automation_runs set ${set}, status = 'succeeded', error = null, state = '{}', finished_at = now() where id = $1`, base);
+    await pool.query(`update auth.automation_runs set ${set}, status = 'succeeded', error = null, state = '{}', finished_at = now() where ${row}`, base);
   } else if (outcome.status === 'waiting') {
-    await pool.query(`update auth.automation_runs set ${set}, status = 'waiting', run_at = $7 where id = $1`, [...base, outcome.until]);
+    await pool.query(`update auth.automation_runs set ${set}, status = 'waiting', run_at = $7 where ${row}`, [...base, outcome.until]);
   } else if (outcome.status === 'canceled') {
-    await pool.query(`update auth.automation_runs set ${set}, status = 'canceled', error = $7, state = '{}', finished_at = now() where id = $1`, [...base, outcome.reason]);
+    await pool.query(`update auth.automation_runs set ${set}, status = 'canceled', error = $7, state = '{}', finished_at = now() where ${row}`, [...base, outcome.reason]);
+  } else if (outcome.lost && run.database_lost < MAX_LOST) {
+    // not the automation's doing: no attempt is used up, and it goes on from its last finished step
+    await pool.query(`update auth.automation_runs set ${set}, status = 'queued', database_lost = database_lost + 1, error = $7, run_at = now() + make_interval(secs => $8) where ${row}`,
+      [...base, 'the CRM lost its connection to the database during the run; it goes on from the last finished step', 2 ** run.database_lost]);
+    return;
   } else {
     const version = run.version_id ? await pool.query('select config from ui.automation_versions where id = $1', [run.version_id]) : null;
     const retries = storedConfig(version?.rows[0]?.config).retries;
     if (outcome.retryable && !ON_REQUEST.has(run.trigger) && run.attempt < retries) {
       const minutes = RETRY_MINUTES[Math.min(run.attempt, RETRY_MINUTES.length - 1)];
-      await pool.query(`update auth.automation_runs set ${set}, status = 'queued', attempt = attempt + 1, error = $7, run_at = now() + make_interval(mins => $8) where id = $1`,
+      await pool.query(`update auth.automation_runs set ${set}, status = 'queued', attempt = attempt + 1, error = $7, run_at = now() + make_interval(mins => $8) where ${row}`,
         [...base, outcome.error, minutes]);
       return;
     }
-    await pool.query(`update auth.automation_runs set ${set}, status = 'failed', error = $7, state = '{}', finished_at = now() where id = $1`, [...base, outcome.error.slice(0, 4000)]);
+    await pool.query(`update auth.automation_runs set ${set}, status = 'failed', error = $7, state = '{}', finished_at = now() where ${row}`, [...base, outcome.error.slice(0, 4000)]);
   }
   if (run.enrollment_id && outcome.status !== 'waiting') {
     await pool.query(`update auth.automation_enrollments set status = $2, left_at = now(), reason = $3 where id = $1 and status = 'active'`,
@@ -198,14 +234,33 @@ async function maybePause(automationId: string, log?: Log) {
   }
 }
 
+// Runs someone asked for that hold a sandbox process or wait for one: the
+// worker leaves room for them.
+let asked = 0;
+
 // Runs a run now, in this request (views, the MCP, tests and child runs that
 // wait), and returns how it ended.
 export async function runNow(i: EnqueueInput, historyParents: readonly string[] = []): Promise<{ run_id: string; status: string; output: unknown; error: string | null; until?: Date }> {
   const id = await enqueueRun({ ...i, status: 'running' });
   const run = await loadRun(id);
-  await noteRun(run);
-  const { outcome, exec } = await executeRun(run, historyParents);
-  await finish(run, outcome, exec);
+  noteRun(run);
+  // a child run borrows a process of its own (sandbox.ts)
+  const own = historyParents.length ? 0 : 1;
+  asked += own;
+  const ended = await executeRun(run, historyParents)
+    .catch((err: Error) => {
+      if (!databaseLost(err)) throw err;
+      return { outcome: { status: 'failed', error: err.message, retryable: false } as RunOutcome, exec: null };
+    })
+    .finally(() => (asked -= own));
+  const { exec } = ended;
+  // someone waits for this answer, so it is not put back in the queue
+  const outcome: RunOutcome = ended.outcome.status === 'failed' ? { ...ended.outcome, lost: false } : ended.outcome;
+  const saved = finish(run, outcome, exec);
+  let limit: NodeJS.Timeout | undefined;
+  await Promise.race([saved, new Promise((_, no) => {
+    limit = setTimeout(() => no(new ApiError(503, 'The automation ran, but how it ended is not saved yet: the CRM has no connection to the database. Check its execution history before you run it again.', 'database_unavailable')), ANSWER_WAIT_MS);
+  })]).finally(() => clearTimeout(limit));
   return {
     run_id: id,
     status: outcome.status,
@@ -334,198 +389,368 @@ async function matches(obj: ObjectDef, groups: FilterGroup[] | undefined, ids: s
   return new Set(rows.map((r) => r.id));
 }
 
-async function currentValues(obj: ObjectDef, id: string, props: string[]): Promise<Record<string, unknown>> {
+async function currentValues(db: Db, obj: ObjectDef, id: string, props: string[]): Promise<Record<string, unknown>> {
   if (!props.length) return {};
   const cols = props.filter((p) => obj.byName.has(p)).map(quoteIdent);
   if (!cols.length) return {};
-  const { rows } = await pool.query(`select ${cols.join(', ')} from crm.${quoteIdent(obj.object_type_id)} where ${quoteIdent(obj.id_column)} = $1`, [id]);
+  const { rows } = await db.query(`select ${cols.join(', ')} from crm.${quoteIdent(obj.object_type_id)} where ${quoteIdent(obj.id_column)} = $1`, [id]);
   return rows[0] ?? {};
 }
 
 // Whether a record that (now) meets a trigger enrolls, and if so its enrollment
-// id. Without enrollment settings every event runs.
-async function enroll(a: LiveAutomation, obj: ObjectDef, recordId: string): Promise<{ ok: boolean; enrollmentId: string | null }> {
+// id. Without enrollment settings every event runs. Part of the caller's
+// transaction, so an enrollment never stands without its run.
+async function enroll(client: pg.PoolClient, a: LiveAutomation, obj: ObjectDef, recordId: string): Promise<{ ok: boolean; enrollmentId: string | null }> {
   const e = a.config.enrollment;
   if (!e) return { ok: true, enrollmentId: null };
-  const watch = await currentValues(obj, recordId, e.reenroll_properties);
-  const client = await pool.connect();
-  try {
-    await client.query('begin');
-    const { rows } = await client.query(
-      'select id::text as id, status, matching, watch_values from auth.automation_enrollments where automation_id = $1 and object_type_id = $2 and record_id = $3 for update',
-      [a.id, obj.object_type_id, recordId]
+  const watch = await currentValues(client, obj, recordId, e.reenroll_properties);
+  const { rows } = await client.query(
+    'select id::text as id, status, matching, watch_values from auth.automation_enrollments where automation_id = $1 and object_type_id = $2 and record_id = $3 for update',
+    [a.id, obj.object_type_id, recordId]
+  );
+  const row = rows[0];
+  let ok = false;
+  if (!row) ok = true;
+  else if (row.status === 'active') ok = false;
+  else if (e.reenroll === 'never') ok = false;
+  else if (e.reenroll === 'rematch') ok = row.matching === false;
+  else ok = JSON.stringify(row.watch_values ?? {}) !== JSON.stringify(watch);
+  let id: string | null = row?.id ?? null;
+  if (ok) {
+    const up = await client.query<{ id: string }>(
+      `insert into auth.automation_enrollments (automation_id, object_type_id, record_id, status, matching, watch_values)
+       values ($1, $2, $3, 'active', true, $4)
+       on conflict (automation_id, object_type_id, record_id) do update set status = 'active', matching = true, times = auth.automation_enrollments.times + 1,
+         watch_values = $4, enrolled_at = now(), left_at = null, reason = null, run_id = null
+       returning id::text as id`,
+      [a.id, obj.object_type_id, recordId, JSON.stringify(watch)]
     );
-    const row = rows[0];
-    let ok = false;
-    if (!row) ok = true;
-    else if (row.status === 'active') ok = false;
-    else if (e.reenroll === 'never') ok = false;
-    else if (e.reenroll === 'rematch') ok = row.matching === false;
-    else ok = JSON.stringify(row.watch_values ?? {}) !== JSON.stringify(watch);
-    let id: string | null = row?.id ?? null;
-    if (ok) {
-      const up = await client.query<{ id: string }>(
-        `insert into auth.automation_enrollments (automation_id, object_type_id, record_id, status, matching, watch_values)
-         values ($1, $2, $3, 'active', true, $4)
-         on conflict (automation_id, object_type_id, record_id) do update set status = 'active', matching = true, times = auth.automation_enrollments.times + 1,
-           watch_values = $4, enrolled_at = now(), left_at = null, reason = null, run_id = null
-         returning id::text as id`,
-        [a.id, obj.object_type_id, recordId, JSON.stringify(watch)]
-      );
-      id = up.rows[0].id;
-    } else if (row && !row.matching) {
-      await client.query('update auth.automation_enrollments set matching = true where id = $1', [row.id]);
-    }
-    await client.query('commit');
-    return { ok, enrollmentId: id };
-  } catch (err) {
-    await client.query('rollback').catch(() => undefined);
-    throw err;
-  } finally {
-    client.release();
+    id = up.rows[0].id;
+  } else if (row && !row.matching) {
+    await client.query('update auth.automation_enrollments set matching = true where id = $1', [row.id]);
   }
+  return { ok, enrollmentId: id };
 }
 
-async function noLongerMatching(a: LiveAutomation, obj: ObjectDef, ids: string[]) {
+async function noLongerMatching(db: Db, a: LiveAutomation, obj: ObjectDef, ids: string[]) {
   if (!ids.length || !a.config.enrollment) return;
-  const { rows } = await pool.query(
+  const { rows } = await db.query(
     `update auth.automation_enrollments set matching = false where automation_id = $1 and object_type_id = $2 and record_id = any($3) and matching
      returning id::text as id, status`,
     [a.id, obj.object_type_id, ids]
   );
   if (a.config.enrollment.unenroll_when_not_matching) {
     const active = rows.filter((r) => r.status === 'active').map((r) => r.id);
-    if (active.length) await cancelWaiting(active, 'stopped meeting the enrollment criteria');
+    if (active.length) await cancelWaiting(db, active, 'stopped meeting the enrollment criteria');
   }
 }
 
-async function cancelWaiting(enrollmentIds: string[], reason: string) {
-  const { rows } = await pool.query(
+async function cancelWaiting(db: Db, enrollmentIds: string[], reason: string) {
+  const { rows } = await db.query(
     `update auth.automation_runs set status = 'canceled', error = $2, state = '{}', finished_at = now()
      where enrollment_id = any($1::bigint[]) and status in ('waiting', 'queued') returning enrollment_id::text as e`,
     [enrollmentIds, reason]
   );
   if (rows.length) {
-    await pool.query(`update auth.automation_enrollments set status = 'unenrolled', left_at = now(), reason = $2 where id = any($1::bigint[])`, [rows.map((r) => r.e), reason]);
+    await db.query(`update auth.automation_enrollments set status = 'unenrolled', left_at = now(), reason = $2 where id = any($1::bigint[])`, [rows.map((r) => r.e), reason]);
   }
 }
 
-async function tooBusy(automationId: string, recordId: string): Promise<boolean> {
-  const { rows } = await pool.query(
-    `select count(*)::int as n from auth.automation_runs where automation_id = $1 and record_id = $2 and created_at > now() - interval '1 minute'`,
-    [automationId, recordId]
+// One record's changes in one transaction, as the triggers see them.
+interface Change {
+  obj: string;
+  id: string;
+  events: string[];
+  changed: string[];
+  by: string | null;
+  byAutomation: string | null;
+  byRun: string | null;
+  depth: number;
+}
+
+type RecordTrigger = Extract<Trigger, { type: 'record' } | { type: 'criteria' }>;
+
+function fires(t: RecordTrigger, x: Change): boolean {
+  if (t.type === 'criteria') return true; // a change may make the record start (or stop) matching
+  return t.events.some((ev) => {
+    if (ev === 'property_changed') return x.changed.some((p) => t.properties?.includes(p));
+    if (ev === 'updated') return x.events.includes('updated') && (!t.properties?.length || x.changed.some((p) => t.properties!.includes(p)));
+    return x.events.includes(ev);
+  });
+}
+
+// Makes one trigger's runs for the changes that fired it. Everything here,
+// the enrollments too, goes through the caller's transaction and nothing
+// through the pool: a transaction that waits for a second connection can wait
+// for ever, and a run must stand or fall with the change it came from.
+async function makeRuns(client: pg.PoolClient, a: LiveAutomation, index: number, t: RecordTrigger, obj: ObjectDef, hits: Change[], log: Log): Promise<void> {
+  const ids = [...new Set(hits.map((x) => x.id))];
+  const ok = await matches(obj, t.filter_groups, ids, client);
+  await noLongerMatching(client, a, obj, ids.filter((id) => !ok.has(id)));
+  let go = hits.filter((x) => ok.has(x.id));
+  if (go.length && t.type === 'criteria' && !a.config.enrollment) {
+    // without enrollment settings, a criteria trigger still runs only when
+    // the record starts matching
+    const { rows: started } = await client.query(
+      `insert into auth.automation_enrollments (automation_id, object_type_id, record_id, status, matching)
+       select $1, $2, x, 'finished', true from unnest($3::text[]) x
+       on conflict (automation_id, object_type_id, record_id) do update set matching = true where not auth.automation_enrollments.matching
+       returning record_id`,
+      [a.id, obj.object_type_id, [...new Set(go.map((x) => x.id))]]
+    );
+    const fresh = new Set(started.map((r) => r.record_id as string));
+    go = go.filter((x) => fresh.delete(x.id));
+  }
+  if (!go.length) return;
+  const { rows: recent } = await client.query(
+    `select record_id, count(*)::int as n from auth.automation_runs
+     where automation_id = $1 and object_type_id = $2 and record_id = any($3) and created_at > now() - interval '1 minute' group by 1`,
+    [a.id, obj.object_type_id, [...new Set(go.map((x) => x.id))]]
   );
-  return rows[0].n >= MAX_RUNS_PER_RECORD_MINUTE;
+  const lately = new Map(recent.map((r) => [r.record_id as string, r.n as number]));
+  const add: { x: Change; enrollmentId: string | null }[] = [];
+  for (const x of go) {
+    const n = lately.get(x.id) ?? 0;
+    if (n >= MAX_RUNS_PER_RECORD_MINUTE) {
+      log.warn?.({ automation: a.key, record: x.id }, 'automation skipped: more than 10 runs for this record in a minute');
+      continue;
+    }
+    const { ok: enrolled, enrollmentId } = await enroll(client, a, obj, x.id);
+    if (!enrolled) continue;
+    lately.set(x.id, n + 1);
+    add.push({ x, enrollmentId });
+  }
+  if (!add.length) return;
+  const { rows: version } = await client.query<{ id: string }>(
+    `select id::text as id from ui.automation_versions where automation_id = $1 and kind = 'published' order by id desc limit 1`, [a.id]
+  );
+  if (!version[0]) throw badRequest('this automation has not been published yet');
+  await client.query(
+    `with r as (
+       insert into auth.automation_runs (automation_id, version_id, trigger, trigger_detail, object_type_id, record_id, acts_as, run_at, parent_run_id, enrollment_id, child_history_scopes)
+       select $1, $2, $3, x.detail, $4, x.id, 'automation', clock_timestamp(), x.parent, x.enrollment, '{}'
+       from unnest($5::text[], $6::jsonb[], $7::bigint[], $8::bigint[]) with ordinality as x(id, detail, parent, enrollment, n) order by x.n
+       returning id, enrollment_id)
+     update auth.automation_enrollments e set run_id = r.id from r where e.id = r.enrollment_id`,
+    [a.id, version[0].id, t.type, obj.object_type_id, add.map((r) => r.x.id),
+      add.map(({ x }) => JSON.stringify({ trigger_index: index, events: x.events, changed: x.changed, changed_by: x.by, ...(x.byAutomation ? { from_automation: x.byAutomation } : {}) })),
+      add.map((r) => r.x.byRun), add.map((r) => r.enrollmentId)]
+  );
 }
 
-async function processOutbox(log: Log): Promise<number> {
-  const client = await pool.connect();
-  let rows: OutboxRow[] = [];
+// ---- changes that could not be handled ---
+
+// The chain limits (auth.admit_child_run, migration 0233): meant, not a fault.
+const chainLimit = (err: unknown) => (err as { code?: string }).code === 'PCA01';
+// Trouble with the database itself, not with the change: a lost connection, a
+// deadlock, no memory or connections left, a restart.
+const passing = (err: unknown): boolean => {
+  const { code, message } = err as { code?: string; message?: string };
+  if (typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code)) return code !== '57014' && /^(08|40|53|55|57)/.test(code);
+  return !!code?.startsWith?.('E') || /connection terminated|timeout exceeded when trying to connect|not queryable|cannot use a pool/i.test(message ?? '');
+};
+const text = (err: unknown) => String((err as Error).message ?? err).replaceAll('\u0000', '').slice(0, 1000);
+
+async function keepForLater(client: pg.PoolClient, a: LiveAutomation, index: number, t: RecordTrigger, list: Change[], err: unknown, log: Log): Promise<void> {
+  // a filter on a property that is gone fails the same way every time
+  const final = err instanceof ApiError && err.status < 500;
+  await client.query(
+    `insert into auth.automation_retries (automation_id, trigger_index, trigger, object_type_id, record_id, change, next_at, error, set_aside_at)
+     select $1, $2, $3, c ->> 'obj', c ->> 'id', c, now() + make_interval(secs => $5), $6, case when $7 then now() end from unnest($4::jsonb[]) c`,
+    [a.id, index, JSON.stringify(t), list.map((x) => JSON.stringify(x)), CHANGE_WAIT_SECONDS[0], text(err), final]
+  );
+  log.error({ err, automation: a.key, records: list.slice(0, 20).map((x) => x.id), changes: list.length },
+    final ? `automation ${a.key}: ${list.length} changes were set aside, its trigger ${index} does not work: ${text(err)}`
+      : `automation ${a.key}: could not handle a change, trying again later: ${text(err)}`);
+}
+
+// Runs fn so that a failure undoes only fn.
+async function attempt(client: pg.PoolClient, fn: () => Promise<void>): Promise<{ err: unknown } | null> {
+  await client.query('savepoint trigger_runs');
   try {
-    await client.query('begin');
-    const { rows: txs } = await client.query('select distinct txid from (select txid from meta.automation_outbox order by id limit 500 for update skip locked) x');
-    if (txs.length) {
-      const del = await client.query<OutboxRow>(
-        `delete from meta.automation_outbox where txid = any($1) returning txid::text, object_type_id, record_id, property, old_value, new_value,
-           changed_at, changed_by, automation_id, automation_run_id::text`,
-        [txs.map((t) => t.txid)]
-      );
-      rows = del.rows;
-    }
-    await client.query('commit');
+    await fn();
+    await client.query('release savepoint trigger_runs');
+    return null;
   } catch (err) {
-    await client.query('rollback').catch(() => undefined);
-    throw err;
-  } finally {
-    client.release();
+    // the connection is gone: nothing of this transaction stays
+    if (passing(err) && !/^(40|55)/.test((err as { code?: string }).code ?? '')) throw err;
+    await client.query('rollback to savepoint trigger_runs');
+    await client.query('release savepoint trigger_runs');
+    return { err };
   }
-  if (!rows.length) return 0;
-  const { enabled, max_chain_depth } = await settings();
-  if (!enabled) return rows.length;
-  const list = await liveAutomations();
-  const reg = await getRegistry();
-  const groups = new Map<string, OutboxRow[]>();
+}
+
+// The changes kept for later whose time has come.
+async function processRetries(client: pg.PoolClient, list: LiveAutomation[], reg: Awaited<ReturnType<typeof getRegistry>>, log: Log): Promise<number> {
+  const { rows } = await client.query<{ id: string; automation_id: string; trigger: string; change: Change; attempts: number; exists: boolean }>(
+    `select r.id::text as id, r.automation_id, r.trigger, r.change, r.attempts,
+       exists (select 1 from crm.pc_0065 a where a.pc_0065_id = r.automation_id and a.record_status = 'active') as exists
+     from auth.automation_retries r where r.set_aside_at is null and r.next_at <= now() order by r.id limit 100 for update of r`
+  );
   for (const r of rows) {
-    const k = `${r.txid}:${r.object_type_id}:${r.record_id}`;
-    groups.set(k, [...(groups.get(k) ?? []), r]);
-  }
-  for (const g of groups.values()) {
-    const obj = reg.byKey.get(g[0].object_type_id);
-    if (!obj) continue;
-    const recordId = g[0].record_id;
-    const { events, changed } = eventsOf(g);
-    const byAutomation = g.find((r) => r.automation_id)?.automation_id ?? null;
-    const byRun = g.find((r) => r.automation_run_id)?.automation_run_id ?? null;
-    let depth = 0;
-    if (byRun) {
-      const { rows: parent } = await pool.query('select chain_depth from auth.automation_runs where id = $1', [byRun]);
-      depth = (parent[0]?.chain_depth ?? 0) + 1;
+    const a = list.find((x) => x.id === r.automation_id);
+    const obj = reg.byKey.get(r.change.obj);
+    if (!r.exists || !obj) {
+      await client.query('delete from auth.automation_retries where id = $1', [r.id]);
+      continue;
     }
-    for (const a of list) {
-      for (const [index, t] of a.config.triggers.entries()) {
-        if ((t.type !== 'record' && t.type !== 'criteria') || reg.byKey.get(t.object)?.object_type_id !== obj.object_type_id) continue;
-        try {
-          if (byAutomation === a.id && !(t.type === 'record' && t.include_own_changes)) continue;
-          if (depth > max_chain_depth) {
-            log.warn?.({ automation: a.key, record: recordId }, `automation chain stopped at depth ${max_chain_depth}`);
-            continue;
-          }
-          if (t.type === 'record') {
-            const hit = t.events.some((ev) => {
-              if (ev === 'property_changed') return changed.some((p) => t.properties?.includes(p));
-              if (ev === 'updated') return events.has('updated') && (!t.properties?.length || changed.some((p) => t.properties!.includes(p)));
-              return events.has(ev);
-            });
-            if (!hit) continue;
-            const ok = await matches(obj, t.filter_groups, [recordId]);
-            if (!ok.has(recordId)) {
-              await noLongerMatching(a, obj, [recordId]);
-              continue;
-            }
-          } else {
-            // criteria: a change may make the record start (or stop) matching
-            const ok = await matches(obj, t.filter_groups, [recordId]);
-            if (!ok.has(recordId)) {
-              await noLongerMatching(a, obj, [recordId]);
-              continue;
-            }
-            if (!a.config.enrollment) {
-              // without enrollment settings, a criteria trigger still runs
-              // only when the record starts matching
-              const { rows: seen } = await pool.query(
-                `insert into auth.automation_enrollments (automation_id, object_type_id, record_id, status, matching)
-                 values ($1, $2, $3, 'finished', true)
-                 on conflict (automation_id, object_type_id, record_id) do update set matching = true where not auth.automation_enrollments.matching
-                 returning (xmax = 0) as inserted`,
-                [a.id, obj.object_type_id, recordId]
-              );
-              if (!seen.length) continue;
-            }
-          }
-          if (await tooBusy(a.id, recordId)) {
-            log.warn?.({ automation: a.key, record: recordId }, 'automation skipped: more than 10 runs for this record in a minute');
-            continue;
-          }
-          const { ok, enrollmentId } = await enroll(a, obj, recordId);
-          if (!ok) continue;
-          const runId = await enqueueRun({
-            automationId: a.id, trigger: t.type, actsAs: 'automation', objectTypeId: obj.object_type_id, recordId,
-            triggerDetail: { trigger_index: index, events: [...events], changed, changed_by: g[0].changed_by, ...(byAutomation ? { from_automation: byAutomation } : {}) },
-            parentRunId: byRun, enrollmentId
-          });
-          if (enrollmentId) await pool.query('update auth.automation_enrollments set run_id = $2 where id = $1', [enrollmentId, runId]);
-        } catch (err) {
-          log.error(err, `automation ${a.key}: could not handle a ${obj.api_name} change`);
-        }
-      }
+    if (!a) {
+      // off for now: like its waiting runs, this waits until it is on again
+      await client.query(`update auth.automation_retries set next_at = now() + interval '1 minute' where id = $1`, [r.id]);
+      continue;
     }
+    const index = a.config.triggers.findIndex((t) => JSON.stringify(t) === r.trigger);
+    const failed = await attempt(client, async () => {
+      const { rowCount } = await client.query(`select 1 from crm.${quoteIdent(obj.object_type_id)} where ${quoteIdent(obj.id_column)} = $1`, [r.change.id]);
+      if (index >= 0 && rowCount) await makeRuns(client, a, index, a.config.triggers[index] as RecordTrigger, obj, [r.change], log);
+    });
+    if (!failed || chainLimit(failed.err)) {
+      if (index < 0) log.warn?.({ automation: a.key, record: r.change.id }, 'a change kept for later was dropped: the automation no longer has that trigger');
+      await client.query('delete from auth.automation_retries where id = $1', [r.id]);
+      continue;
+    }
+    const attempts = r.attempts + 1;
+    const aside = attempts >= CHANGE_TRIES;
+    await client.query(
+      `update auth.automation_retries set attempts = $2, error = $3, next_at = now() + make_interval(secs => $4), set_aside_at = case when $5 then now() end where id = $1`,
+      [r.id, attempts, text(failed.err), CHANGE_WAIT_SECONDS[Math.min(attempts, CHANGE_WAIT_SECONDS.length) - 1], aside]
+    );
+    if (aside) log.error({ err: failed.err, automation: a.key, record: r.change.id, retry: r.id }, `automation ${a.key}: a change to ${obj.api_name} ${r.change.id} was set aside after ${attempts} tries, so its run was not made: ${text(failed.err)}`);
   }
   return rows.length;
 }
 
+// ---- the outbox ---
+
+// Smaller after a batch failed, so that one change that cannot be handled ends
+// up alone.
+let batchRows = OUTBOX_ROWS;
+let aloneFailures = 0;
+
+// The oldest history rows, with the rest of their record's rows from the same
+// transaction (they make one event together), taken out of the outbox.
+async function takeChanges(client: pg.PoolClient, limit: number): Promise<OutboxRow[]> {
+  const { rows } = await client.query<OutboxRow & { id: string }>(
+    `with g as (select distinct txid, object_type_id, record_id from (select txid, object_type_id, record_id from meta.automation_outbox order by id limit $1) x)
+     delete from meta.automation_outbox o using g where o.txid = g.txid and o.object_type_id = g.object_type_id and o.record_id = g.record_id
+     returning o.id::text as id, o.txid::text, o.object_type_id, o.record_id, o.property, o.old_value, o.new_value, o.changed_at, o.changed_by, o.automation_id, o.automation_run_id::text`,
+    [limit]
+  );
+  return rows.sort((a, b) => Number(BigInt(a.id) - BigInt(b.id)));
+}
+
+// One worker at a time, over every API process: two would wait on each
+// other's rows, and the limit per record and minute could not be kept.
+const outboxLock = async (client: pg.PoolClient) => (await client.query("select pg_try_advisory_xact_lock(hashtext('automation-outbox')) as got")).rows[0].got as boolean;
+
+// Turns waiting record changes into runs. The changes leave the outbox in the
+// same transaction their runs are made in, so a stop at any moment leaves
+// either the changes or their runs, never neither and never both.
+export async function processOutbox(log: Log): Promise<number> {
+  const { rows: waiting } = await pool.query(
+    `select exists (select 1 from meta.automation_outbox) as changes,
+            exists (select 1 from auth.automation_retries where set_aside_at is null and next_at <= now()) as retries`
+  );
+  if (!waiting[0]?.changes && !waiting[0]?.retries) return 0;
+  // asked before the transaction: they use the pool
+  const list = await liveAutomations();
+  const reg = await getRegistry();
+  const limit = batchRows;
+  try {
+    const n = await withTx(SYSTEM, async (client) => {
+      if (!(await outboxLock(client))) return 0;
+      const { enabled, max_chain_depth } = await settings(client);
+      const rows = await takeChanges(client, limit);
+      if (!enabled) return rows.length;
+      await handleChanges(client, rows, list, reg, max_chain_depth, log);
+      return rows.length + (await processRetries(client, list, reg, log));
+    });
+    aloneFailures = 0;
+    batchRows = Math.min(OUTBOX_ROWS, batchRows * 4);
+    return n;
+  } catch (err) {
+    if (passing(err)) throw err;
+    if (limit > 1) {
+      batchRows = Math.max(1, Math.floor(limit / 8));
+      throw err;
+    }
+    if (++aloneFailures < CHANGE_TRIES) throw err;
+    await setAsideFirst(err, log);
+    aloneFailures = 0;
+    return 1;
+  }
+}
+
+async function handleChanges(client: pg.PoolClient, rows: OutboxRow[], list: LiveAutomation[], reg: Awaited<ReturnType<typeof getRegistry>>, maxDepth: number, log: Log): Promise<void> {
+  const groups = new Map<string, OutboxRow[]>();
+  for (const r of rows) {
+    const k = `${r.txid}:${r.object_type_id}:${r.record_id}`;
+    const g = groups.get(k);
+    if (g) g.push(r);
+    else groups.set(k, [r]);
+  }
+  const changes: Change[] = [...groups.values()].map((g) => {
+    const { events, changed } = eventsOf(g);
+    return {
+      obj: g[0].object_type_id, id: g[0].record_id, events: [...events], changed, by: g[0].changed_by,
+      byAutomation: g.find((r) => r.automation_id)?.automation_id ?? null, byRun: g.find((r) => r.automation_run_id)?.automation_run_id ?? null, depth: 0
+    };
+  });
+  const parents = [...new Set(changes.map((x) => x.byRun).filter((v) => v !== null))];
+  if (parents.length) {
+    const { rows: found } = await client.query('select id::text as id, chain_depth from auth.automation_runs where id = any($1::bigint[])', [parents]);
+    const depths = new Map(found.map((r) => [r.id as string, r.chain_depth as number]));
+    for (const x of changes) if (x.byRun) x.depth = (depths.get(x.byRun) ?? 0) + 1;
+  }
+  for (const a of list) {
+    for (const [index, t] of a.config.triggers.entries()) {
+      if (t.type !== 'record' && t.type !== 'criteria') continue;
+      const obj = reg.byKey.get(t.object);
+      if (!obj) continue;
+      const hits = changes.filter((x) => {
+        if (x.obj !== obj.object_type_id || (x.byAutomation === a.id && !(t.type === 'record' && t.include_own_changes))) return false;
+        if (x.depth > maxDepth) {
+          log.warn?.({ automation: a.key, record: x.id }, `automation chain stopped at depth ${maxDepth}`);
+          return false;
+        }
+        return fires(t, x);
+      });
+      if (!hits.length) continue;
+      const failed = await attempt(client, () => makeRuns(client, a, index, t, obj, hits, log));
+      if (!failed) continue;
+      if (failed.err instanceof ApiError && failed.err.status < 500) {
+        await keepForLater(client, a, index, t, hits, failed.err, log);
+        continue;
+      }
+      // one of them is the trouble: each by itself, so the others get their runs
+      for (const x of hits) {
+        const alone = hits.length > 1 ? await attempt(client, () => makeRuns(client, a, index, t, obj, [x], log)) : failed;
+        if (!alone) continue;
+        if (chainLimit(alone.err)) log.warn?.({ automation: a.key, record: x.id }, text(alone.err));
+        else await keepForLater(client, a, index, t, [x], alone.err, log);
+      }
+    }
+  }
+}
+
+// A change that failed by itself again and again, outside any one automation.
+async function setAsideFirst(why: unknown, log: Log): Promise<void> {
+  await withTx(SYSTEM, async (client) => {
+    if (!(await outboxLock(client))) return;
+    const rows = await takeChanges(client, 1);
+    if (!rows.length) return;
+    const { rows: kept } = await client.query(
+      `insert into auth.automation_retries (object_type_id, record_id, change, attempts, error, set_aside_at) values ($1, $2, $3, $4, $5, now()) returning id::text as id`,
+      [rows[0].object_type_id, rows[0].record_id, JSON.stringify({ changed: rows.map((r) => r.property), by: rows[0].changed_by }), CHANGE_TRIES, text(why)]
+    );
+    log.error({ err: why, object: rows[0].object_type_id, record: rows[0].record_id, retry: kept[0].id },
+      `a change to ${rows[0].object_type_id} ${rows[0].record_id} was set aside after ${CHANGE_TRIES} tries: no automation ran for it: ${text(why)}`);
+  });
+}
+
 // ---- schedules and criteria -----------------------------------------------------------
 
-async function processTimers(log: Log): Promise<void> {
+export async function processTimers(log: Log): Promise<void> {
   const { enabled } = await settings();
   if (!enabled) return;
   const { rows: due } = await pool.query<{ automation_id: string; trigger_index: number }>(
@@ -543,20 +768,28 @@ async function processTimers(log: Log): Promise<void> {
     }
     // claim it: move next_at first, so another API process skips it
     const next = t.type === 'schedule' ? nextRun(t, new Date()) : new Date(Date.now() + t.check_every_minutes * 60_000);
-    const { rowCount } = await pool.query(
-      'update auth.automation_timers set next_at = $3 where automation_id = $1 and trigger_index = $2 and next_at <= now()',
-      [a.id, d.trigger_index, next]
-    );
-    if (!rowCount) continue;
-    try {
-      if (t.type === 'schedule') {
-        const { rows: running } = await pool.query(
-          `select 1 from auth.automation_runs where automation_id = $1 and trigger = 'schedule' and status in ('queued', 'running') limit 1`, [a.id]
-        );
-        // a slow schedule never piles up runs
-        if (!running.length) await enqueueRun({ automationId: a.id, trigger: 'schedule', actsAs: 'automation', triggerDetail: { trigger_index: d.trigger_index } });
-        continue;
+    const move = (db: Db, at: Date | null) => db.query(
+      'update auth.automation_timers set next_at = $3 where automation_id = $1 and trigger_index = $2 and next_at <= now()', [a.id, d.trigger_index, at]);
+    if (t.type === 'schedule') {
+      try {
+        const versionId = await currentVersionId(await loadAutomation(a.id), false);
+        // the run and the next time together: a stop in between loses neither
+        await withTx(SYSTEM, async (client) => {
+          if (!(await move(client, next)).rowCount) return;
+          const { rows: running } = await client.query(
+            `select 1 from auth.automation_runs where automation_id = $1 and trigger = 'schedule' and status in ('queued', 'running') limit 1`, [a.id]
+          );
+          // a slow schedule never piles up runs
+          if (!running.length) await enqueueRun({ automationId: a.id, versionId, trigger: 'schedule', actsAs: 'automation', triggerDetail: { trigger_index: d.trigger_index }, db: client });
+        });
+      } catch (err) {
+        log.error(err, `automation ${a.key}: trigger ${d.trigger_index} failed`);
+        await move(pool, passing(err) ? new Date(Date.now() + 60_000) : next).catch(() => undefined);
       }
+      continue;
+    }
+    if (!(await move(pool, next)).rowCount) continue;
+    try {
       const obj = reg.byKey.get(t.object);
       if (!obj) continue;
       const params: unknown[] = [];
@@ -573,7 +806,7 @@ async function processTimers(log: Log): Promise<void> {
         [a.id, obj.object_type_id, ids]
       );
       if (gone.length && hits.length < CRITERIA_BATCH) {
-        if (a.config.enrollment) await noLongerMatching(a, obj, gone.map((g) => g.record_id));
+        if (a.config.enrollment) await noLongerMatching(pool, a, obj, gone.map((g) => g.record_id));
         else await pool.query('update auth.automation_enrollments set matching = false where automation_id = $1 and object_type_id = $2 and record_id = any($3)', [a.id, obj.object_type_id, gone.map((g) => g.record_id)]);
       }
       const { rows: known } = await pool.query(
@@ -581,21 +814,31 @@ async function processTimers(log: Log): Promise<void> {
         [a.id, obj.object_type_id, ids]
       );
       const already = new Set(known.map((k) => k.record_id));
+      if (ids.every((id) => already.has(id))) continue;
+      const versionId = await currentVersionId(await loadAutomation(a.id), false);
       for (const id of ids) {
         if (already.has(id)) continue;
-        if (!a.config.enrollment) {
-          await pool.query(
-            `insert into auth.automation_enrollments (automation_id, object_type_id, record_id, status, matching) values ($1, $2, $3, 'finished', true)
-             on conflict (automation_id, object_type_id, record_id) do update set matching = true`,
-            [a.id, obj.object_type_id, id]
-          );
-          await enqueueRun({ automationId: a.id, trigger: 'criteria', actsAs: 'automation', objectTypeId: obj.object_type_id, recordId: id, triggerDetail: { trigger_index: d.trigger_index } });
-          continue;
-        }
-        const { ok, enrollmentId } = await enroll(a, obj, id);
-        if (!ok) continue;
-        const runId = await enqueueRun({ automationId: a.id, trigger: 'criteria', actsAs: 'automation', objectTypeId: obj.object_type_id, recordId: id, triggerDetail: { trigger_index: d.trigger_index }, enrollmentId });
-        await pool.query('update auth.automation_enrollments set run_id = $2 where id = $1', [enrollmentId, runId]);
+        // a record counts as matching only together with its run
+        await withTx(SYSTEM, async (client) => {
+          let enrollment: string | null = null;
+          if (a.config.enrollment) {
+            const { ok, enrollmentId } = await enroll(client, a, obj, id);
+            if (!ok) return;
+            enrollment = enrollmentId;
+          } else {
+            const { rowCount } = await client.query(
+              `insert into auth.automation_enrollments (automation_id, object_type_id, record_id, status, matching) values ($1, $2, $3, 'finished', true)
+               on conflict (automation_id, object_type_id, record_id) do update set matching = true where not auth.automation_enrollments.matching`,
+              [a.id, obj.object_type_id, id]
+            );
+            if (!rowCount) return; // a change just started it
+          }
+          const runId = await enqueueRun({
+            automationId: a.id, versionId, trigger: 'criteria', actsAs: 'automation', objectTypeId: obj.object_type_id, recordId: id,
+            triggerDetail: { trigger_index: d.trigger_index }, enrollmentId: enrollment, db: client
+          });
+          if (enrollment) await client.query('update auth.automation_enrollments set run_id = $2 where id = $1', [enrollment, runId]);
+        });
       }
     } catch (err) {
       log.error(err, `automation ${a.key}: trigger ${d.trigger_index} failed`);
@@ -627,44 +870,81 @@ async function unenrollReason(run: RunRow): Promise<string | null> {
   return null;
 }
 
-async function claim(n: number): Promise<RunRow[]> {
+// How many runs of each automation may run at once (its published settings).
+let limits: { ids: string[]; most: number[] } = { ids: [], most: [] };
+let limitsAt = 0;
+async function concurrencyLimits() {
+  if (Date.now() - limitsAt < 10_000) return limits;
+  const { rows } = await pool.query<{ id: string; config: string | null }>("select pc_0065_id as id, config from crm.pc_0065 where record_status = 'active' and config is not null");
+  const most = rows.map((r) => {
+    try {
+      return storedConfig(JSON.parse(r.config!)).concurrency;
+    } catch {
+      return DEFAULT_CONFIG.concurrency;
+    }
+  });
+  limits = { ids: rows.map((r) => r.id), most };
+  limitsAt = Date.now();
+  return limits;
+}
+
+// The next runs, at most n: each automation's oldest due run first, then each
+// one's second, so a long queue of one automation does not hold up the
+// others. An automation at its limit is left out, and its runs stay queued.
+// Its lease is chosen first: when the connection is lost before the answer is
+// in, the runs may have been taken all the same, and the lease finds them again.
+const unsureLeases = new Set<string>();
+export async function claim(n: number): Promise<RunRow[]> {
+  for (const lease of unsureLeases) {
+    await pool.query(`update auth.automation_runs set status = case when state = '{}'::jsonb then 'queued' else 'waiting' end, locked_until = null where status = 'running' and locked_until = $1::timestamptz`, [lease]);
+    unsureLeases.delete(lease);
+  }
   if (n <= 0) return [];
-  const { enabled } = await settings();
-  const { rows } = await pool.query<{ id: string }>(
-    `with c as (
-       select r.id from auth.automation_runs r
-       join crm.pc_0065 a on a.pc_0065_id = r.automation_id and a.record_status = 'active'
-       where r.status in ('queued', 'waiting') and r.run_at <= now()
-         and ($2 or r.trigger = any($3))
-         and (r.draft or r.trigger = any($3) or a.state @> '{on}')
-       order by r.run_at limit $1 for update of r skip locked)
-     update auth.automation_runs r set status = 'running', started_at = coalesce(r.started_at, now()), locked_until = now() + interval '20 minutes'
-     from c where r.id = c.id returning r.id::text as id`,
-    [n * 3, enabled, [...ON_REQUEST]]
-  );
+  const { rows: due } = await pool.query("select exists (select 1 from auth.automation_runs where status in ('queued', 'waiting') and run_at <= now()) as due, now() as now");
+  if (!due[0]?.due) return [];
+  // to the microsecond, so no two are the same
+  const lease = new Date((due[0].now as Date).getTime() + LEASE_MINUTES * 60_000).toISOString().replace('Z', `${String(Math.floor(Math.random() * 1000)).padStart(3, '0')}Z`);
+  try {
+    return await claimUntil(lease, n);
+  } catch (err) {
+    unsureLeases.add(lease);
+    throw err;
+  }
+}
+
+async function claimUntil(lease: string, n: number): Promise<RunRow[]> {
+  const { ids, most } = await concurrencyLimits();
+  const claimed = await withTx(SYSTEM, async (client) => {
+    // one at a time over every API process, or two could pass a limit together
+    await client.query("select pg_advisory_xact_lock(hashtext('automation-claim'))");
+    const { enabled } = await settings(client);
+    const { rows } = await client.query<{ id: string }>(
+      `with a as (
+         select a.pc_0065_id as id, a.state @> '{on}' as is_on,
+                coalesce(l.most, $6) - (select count(*)::int from auth.automation_runs x where x.automation_id = a.pc_0065_id and x.status = 'running') as room
+         from crm.pc_0065 a left join unnest($4::text[], $5::int[]) as l(id, most) on l.id = a.pc_0065_id
+         where a.record_status = 'active'
+           and exists (select 1 from auth.automation_runs w where w.automation_id = a.pc_0065_id and w.status in ('queued', 'waiting') and w.run_at <= now())),
+       q as (
+         select d.id, d.run_at, row_number() over (partition by a.id order by d.run_at, d.id) as turn
+         from a cross join lateral (
+           select r.id, r.run_at from auth.automation_runs r
+           where r.automation_id = a.id and r.status in ('queued', 'waiting') and r.run_at <= now()
+             and ($2 or r.trigger = any($3))
+             and (r.draft or r.trigger = any($3) or a.is_on)
+           order by r.run_at, r.id limit least(greatest(a.room, 0), $1)) d),
+       c as (
+         select r.id from auth.automation_runs r
+         where r.id in (select id from q order by turn, run_at limit $1) and r.status in ('queued', 'waiting') for update skip locked)
+       update auth.automation_runs r set status = 'running', started_at = coalesce(r.started_at, now()), locked_until = $7::timestamptz
+       from c where r.id = c.id returning r.id::text as id`,
+      [n, enabled, [...ON_REQUEST], ids, most, DEFAULT_CONFIG.concurrency, lease]
+    );
+    return rows;
+  });
   const runs: RunRow[] = [];
-  for (const r of rows) runs.push(await loadRun(r.id));
-  // concurrency per automation: put back what is over the limit
-  const counts = new Map<string, number>();
-  const { rows: running } = await pool.query(
-    `select automation_id, count(*)::int as n from auth.automation_runs where status = 'running' and id <> all($1::bigint[]) group by 1`,
-    [rows.map((r) => r.id)]
-  );
-  for (const r of running) counts.set(r.automation_id, r.n);
-  const take: RunRow[] = [];
-  const back: string[] = [];
-  for (const run of runs) {
-    const limit = storedConfig((await pool.query('select config from ui.automation_versions where id = $1', [run.version_id])).rows[0]?.config).concurrency;
-    const used = counts.get(run.automation_id) ?? 0;
-    if (take.length < n && used < limit) {
-      take.push(run);
-      counts.set(run.automation_id, used + 1);
-    } else back.push(run.id);
-  }
-  if (back.length) {
-    await pool.query(`update auth.automation_runs set status = case when state = '{}'::jsonb then 'queued' else 'waiting' end, locked_until = null where id = any($1::bigint[])`, [back]);
-  }
-  return take;
+  for (const r of claimed.sort((x, y) => Number(BigInt(x.id) - BigInt(y.id)))) runs.push(await loadRun(r.id));
+  return runs;
 }
 
 // Runs whose API process stopped mid-run: tried again (from the last finished step).
@@ -677,6 +957,31 @@ async function recover(): Promise<void> {
     `update auth.automation_runs set status = 'failed', locked_until = null, finished_at = now(), error = 'the server stopped during this run three times'
      where status = 'running' and locked_until < now()`
   );
+  await pool.query('delete from auth.automation_retries where created_at < now() - make_interval(days => $1)', [SET_ASIDE_DAYS]);
+}
+
+// The runs an API process left "running" when it stopped (an update, a crash)
+// count towards their automation's limit, so without this they would hold up
+// all its other runs until their lease ends. Every API process keeps a shared
+// lock on its listening connection; one that gets the lock for itself alone is
+// the only one there is, so runs taken before it started belong to nobody.
+// False: another process is there, so only the lease can tell.
+const ALIVE = "hashtext('automation-api')";
+export async function takeOver(client: Pick<pg.Client, 'query'>, startedSecondsAgo = process.uptime()): Promise<boolean> {
+  const alone = (await client.query(`select pg_try_advisory_lock(${ALIVE}) as got`)).rows[0].got as boolean;
+  try {
+    if (alone) {
+      await pool.query(
+        `update auth.automation_runs set locked_until = now()
+         where status = 'running' and locked_until > now() and locked_until < now() + make_interval(mins => $1, secs => -$2::float8)`,
+        [LEASE_MINUTES, startedSecondsAgo]
+      );
+    }
+  } finally {
+    if (alone) await client.query(`select pg_advisory_unlock(${ALIVE})`);
+  }
+  if (alone) await recover();
+  return alone;
 }
 
 // The automation's first_run_at and last_run_at (migration 0179) and
@@ -684,25 +989,46 @@ async function recover(): Promise<void> {
 // runs), and without record history, so runs do not fill the automation's
 // Changes tab. The run's counted flag counts it once, though a waiting,
 // retried or recovered run comes through here again.
-async function noteRun(run: RunRow): Promise<void> {
-  if (run.draft || run.dry_run || run.trigger === 'test') return;
-  await withTx({ actor: 'system:automations', source: 'automations' }, async (c) => {
+// Written together every few seconds: one update per automation instead of
+// two per run, which made runs of one automation wait for each other.
+const noted = new Set<string>();
+function noteRun(run: RunRow): void {
+  if (!run.draft && !run.dry_run && run.trigger !== 'test') noted.add(run.id);
+}
+
+export async function countRuns(): Promise<void> {
+  if (!noted.size) return;
+  const ids = [...noted];
+  noted.clear();
+  await withTx(SYSTEM, async (c) => {
     await c.query("select set_config('crm.skip_history', 'on', true)");
     await c.query(
-      `with r as (update auth.automation_runs set counted = true where id = $1 and not counted returning automation_id)
-       update crm.pc_0065 set run_count = coalesce(run_count, 0) + 1 where pc_0065_id in (select automation_id from r)`,
-      [run.id]
+      `with r as (update auth.automation_runs set counted = true where id = any($1::bigint[]) and not counted returning automation_id),
+            t as (select automation_id, min(created_at) as first, max(created_at) as last from auth.automation_runs where id = any($1::bigint[]) group by 1),
+            n as (select automation_id, count(*)::int as n from r group by 1)
+       update crm.pc_0065 a set run_count = coalesce(a.run_count, 0) + coalesce(n.n, 0), first_run_at = coalesce(a.first_run_at, t.first), last_run_at = greatest(a.last_run_at, t.last)
+       from t left join n using (automation_id)
+       where a.pc_0065_id = t.automation_id and (n.n > 0 or a.first_run_at is null or a.last_run_at is null or a.last_run_at < t.last)`,
+      [ids]
     );
-    await c.query(
-      `update crm.pc_0065 set first_run_at = coalesce(first_run_at, $2), last_run_at = greatest(last_run_at, $2)
-       where pc_0065_id = $1 and (first_run_at is null or last_run_at is null or last_run_at < $2)`,
-      [run.automation_id, run.created_at]
-    );
-  }).catch(() => undefined);
+  }).catch(() => {
+    for (const id of ids) noted.add(id);
+  });
+}
+
+// Runs a process that stopped at once had started but not counted yet.
+async function countMissed(): Promise<void> {
+  const { rows } = await pool.query<{ id: string }>(
+    `select id::text as id from auth.automation_runs
+     where created_at > now() - interval '1 day' and started_at is not null and not counted and not draft and not dry_run and trigger <> 'test'`
+  );
+  for (const r of rows) noted.add(r.id);
+  await countRuns();
 }
 
 async function runOne(run: RunRow, log: Log): Promise<void> {
-  await noteRun(run);
+  noteRun(run);
+  let ended = false;
   try {
     const reason = await unenrollReason(run);
     if (reason) {
@@ -710,10 +1036,17 @@ async function runOne(run: RunRow, log: Log): Promise<void> {
       return;
     }
     const { outcome, exec } = await executeRun(run);
+    ended = true;
     await finish(run, outcome, exec, log);
   } catch (err) {
     log.error(err, `automation run ${run.id} failed in the engine`);
-    await finish(run, { status: 'failed', error: (err as Error).message, retryable: true }, null, log).catch(() => undefined);
+    const lost = databaseLost(err);
+    // its outcome could not be saved in all that time: taken up when its lease ends (recover)
+    if (ended && lost) return;
+    // lost before the code started: nothing was done yet. After it ended, only
+    // a run whose outcome is not written yet is marked
+    const failed: RunOutcome = { status: 'failed', error: (err as Error).message, retryable: !ended, lost };
+    await whenDatabaseIsBack((again) => writeOutcome(run, failed, null, ended || again, log), OUTCOME_WAIT_MS).catch(() => undefined);
   }
 }
 
@@ -735,12 +1068,25 @@ export function startAutomationWorker(log: Log) {
     try {
       do {
         again = false;
-        while ((await processOutbox(log)) > 0) {
-          // keep going while there is a backlog
-        }
+        // one batch at a time: runs start while a large change is still being
+        // worked through. A batch that fails is tried again on the next tick
+        // and does not keep the runs already made waiting
+        const handled = await processOutbox(log).catch((err) => {
+          log.error(err, 'automation worker could not handle the waiting changes');
+          return 0;
+        });
+        if (handled > 0) again = true;
+        if (stopped) break;
         await processTimers(log);
-        const free = sandboxCapacity() - sandboxBusy() - inFlight.size;
-        for (const r of await claim(free)) {
+        if (stopped) break;
+        const free = sandboxCapacity() - inFlight.size - asked;
+        const next = await claim(free);
+        if (stopped) {
+          // not started: the next process takes them at once
+          await pool.query(`update auth.automation_runs set status = case when state = '{}'::jsonb then 'queued' else 'waiting' end, locked_until = null where id = any($1::bigint[])`, [next.map((r) => r.id)]);
+          break;
+        }
+        for (const r of next) {
           const p = runOne(r, log).finally(() => {
             inFlight.delete(p);
             wakeWorker();
@@ -754,18 +1100,32 @@ export function startAutomationWorker(log: Log) {
       running = false;
     }
   };
+  let current: Promise<void> = Promise.resolve();
   wakeWorker = () => {
-    if (!stopped) void run();
+    if (stopped) return;
+    if (running) again = true;
+    else current = run();
   };
   const tick = setInterval(() => {
     ticks++;
     if (ticks % 30 === 0) {
+      if (!tookOver && listener) void checkLeft(listener);
       void recover().catch((err) => log.error(err, 'automation recovery failed'));
       void syncTriggers().catch((err) => log.error(err, 'automation trigger sync failed'));
     }
+    if (ticks % COUNT_EVERY_TICKS === 0) void countRuns();
     wakeWorker();
   }, POLL_MS);
 
+  let tookOver = false;
+  const checkLeft = async (client: ReturnType<typeof newClient>) => {
+    try {
+      tookOver = await takeOver(client);
+      if (tookOver) wakeWorker();
+    } catch (err) {
+      log.error(err, 'could not take over the automation runs left by the last start');
+    }
+  };
   let listener: ReturnType<typeof newClient> | null = null;
   let reconnect: NodeJS.Timeout | null = null;
   const listen = async () => {
@@ -786,6 +1146,8 @@ export function startAutomationWorker(log: Log) {
       await client.query('listen automation_outbox');
       if (stopped) return void client.end().catch(() => undefined);
       listener = client;
+      await client.query(`select pg_advisory_lock_shared(${ALIVE})`);
+      if (!tookOver) await checkLeft(client);
       wakeWorker();
     } catch (err) {
       fail(err);
@@ -793,11 +1155,16 @@ export function startAutomationWorker(log: Log) {
   };
   void listen();
   void syncTriggers().catch((err) => log.error(err, 'automation trigger sync failed'));
+  void countMissed().catch((err) => log.error(err, 'automation run counts could not be brought up to date'));
 
-  return () => {
+  // resolves once the batch in progress and the run counts are saved
+  return async () => {
     stopped = true;
     clearInterval(tick);
     if (reconnect) clearTimeout(reconnect);
     listener?.end().catch(() => undefined);
+    let limit: NodeJS.Timeout | undefined;
+    await Promise.race([current.then(countRuns), new Promise((done) => (limit = setTimeout(done, STOP_WAIT_MS)))]);
+    clearTimeout(limit);
   };
 }

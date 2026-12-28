@@ -382,3 +382,50 @@ Database time of one run each, alone, on the same data. Not comparable with the 
 | Reporting, totals | about 1 s for every viewer | the same once, then reused for 5 minutes | `cache_minutes` |
 
 `http_bench.py` now times searched or filtered tables and lists until their rows arrive, as people see it, and still counts the total. Use `PCRM_OLD_COUNT=1` for the old way, to compare with earlier rounds.
+
+## Round 7, the same server on v0.4.4, 2026-12-27
+
+Same server and data as round 6, simulated users again on a Mac over the internet. Nothing was skipped this time. The temporary key was revoked afterwards (401 confirmed). Raw output: `http_single_results_hostingcom_v0.4.4.txt`, `http_ramp_results_hostingcom_v0.4.4.txt`, `http_ramp_results_hostingcom_full_v0.4.4.txt`.
+
+**One user at a time:** no errors, and every page loads. Slowest medians: Revenue by industry 3.9 s, Prospecting 2.1 s (over 10 s in round 6), Activity trend 1.5 s, Call list 1.4 s. All others are under 0.9 s.
+
+**Same mix as round 5:** no errors at any step.
+
+| Users | p50 | p95 | Max | p95, round 6 |
+|---|---|---|---|---|
+| 50 | 170 ms | 418 ms | 440 ms | 570 ms |
+| 100 | 172 ms | 412 ms | 551 ms | 533 ms |
+| 150 | 171 ms | 415 ms | 480 ms | 561 ms |
+| 200 | 174 ms | 416 ms | 509 ms | 610 ms |
+| 300 | 175 ms | 421 ms | 742 ms | 564 ms |
+| 400 | 178 ms | 437 ms | 745 ms | 604 ms |
+| 500 | 186 ms | 464 ms | 1.1 s | 801 ms |
+
+**The whole CRM (`PCRM_MIX=full`), every page:** 150 users passed, just under the 2 s limit; 200 did not.
+
+| Users | p50 | p95 | Max | Errors |
+|---|---|---|---|---|
+| 50 | 250 ms | 1.1 s | 5.6 s | 0 |
+| 100 | 271 ms | 1.97 s | 8.1 s | 0 |
+| 150 | 300 ms | 1.93 s | 7.5 s | 0 |
+| 200 | 833 ms | 6.6 s, stopped | 15.2 s | 4 of 1,777 |
+
+The 4 errors were 504s: 3 on Revenue by industry, 1 on Prospecting. Round 6 passed 200 users only with ten pages left out, so its full ramp is not comparable.
+
+The database's CPU was the limit again (about 375 to 382% of 400% in the samples of the full ramp; load average 15.3 at the end). Lowest free memory was 2.7 GB, and no container restarted. At 150 users the slowest pages at p95 were Revenue by industry 7.5 s, Prospecting 5.1 s, Activity trend 4.9 s, Leaderboard 4.2 s and Call list 3.8 s.
+
+## Round 8, a sales team's day with call transcripts, v0.4.4, 2026-12-27
+
+Same server and data as round 7. New mix, `PCRM_MIX=sales`: 51% of actions open a dashboard, 9% a plain table (weights are an estimate, not usage data). `PCRM_CALLS` transcribed recorded calls on the server meanwhile with the CRM's own speech code: 60 an hour for every 50 users (20 sales reps at 2.5, 10 customer service reps at 1), 2 to 20 minutes long around 8. Left out: fetching recordings from Twilio and saving the text. The speech model was copied from the live server by hand, because its download was broken. The temporary key was revoked afterwards (401 confirmed). Raw output: `http_ramp_results_hostingcom_sales_calls_v0.4.4.txt`.
+
+| Users | p50 | p95 | Max | Errors | Calls in | Transcribed | Waiting at the end |
+|---|---|---|---|---|---|---|---|
+| 25 | 419 ms | 1.7 s | 4.6 s | 0 | 1 | 0 | 1 |
+| 50 | 416 ms | 1.99 s | 4.6 s | 0 | 4 | 1 | 4 |
+| 75 | 465 ms | 3.1 s, stopped | 8.8 s | 0 | 8 | 2 | 10 |
+
+**Dashboards:** 50 users passed, just under the 2 s limit. The p95 starts high because half the actions are dashboards and some take 1 to 4 s even alone. At 75 users the salespeople's own pages stayed usable (My day p95 1.1 s, My pipeline 1.3 s, My recent meetings 0.5 s, Call list 3.3 s); Revenue by industry (8.8 s), Activity trend (7.1 s), Prospecting (6.7 s) and Leaderboard (5.3 s) did not.
+
+**Transcripts cannot keep up:** an 8 minute call took about 130 to 136 s, so the server does about 26 calls an hour at the average length of 8.3 minutes. That is about 22 users at these call rates; 50 users need more than twice that. Only 3 calls finished, and the made-up call has almost no silence, so real calls may go faster.
+
+Transcribing used half a core and about 0.9 GB of memory. The database reached 378% of 400% in samples. Lowest free memory was 2.3 GB, close to the 2 GB below which transcripts wait. No restarts. Not measured: the same mix without transcripts, so their share of the slowdown is not known.

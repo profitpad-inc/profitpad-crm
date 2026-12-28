@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Script } from 'node:vm';
@@ -191,6 +192,29 @@ test('helper script: reports the scroll position and restores it when the shell 
   assert.deepEqual(events.map((e) => e.detail), [{ y: 900, state: '4' }]);
 });
 
+test('helper script: says again what the shell missed before its script ran', () => {
+  const js = lp.preparePageHtml('<p>x</p>').match(/<script data-pcrm-page>([\s\S]*?)<\/script>/)![1];
+  const body = js.slice(js.indexOf('var moved=false'), js.indexOf('var CARRY=[];'));
+  const on: Record<string, (e?: unknown) => void> = {};
+  const posted: unknown[] = [];
+  const parent = {};
+  const window = { scrollY: 0, addEventListener: (t: string, fn: () => void) => { on[t] = fn; } };
+  const document = { readyState: 'loading', addEventListener: () => undefined };
+  const asked = { 3: { pcrmBridge: 'fetch', id: 3, path: '/v1/public/forms/a' } };
+  new Function('window', 'document', 'parent', 'framed', 'post', 'sendTitle', 'asked', body)(
+    window, document, parent, true, (m: unknown) => posted.push(m), () => posted.push('title'), asked
+  );
+  on.message({ source: {}, data: { pcrmShell: 'hello' } });
+  assert.deepEqual(posted, []);
+  // still loading: it will say its title and that it is ready by itself
+  on.message({ source: parent, data: { pcrmShell: 'hello' } });
+  assert.deepEqual(posted, [{ again: true, ...asked[3] }]);
+  posted.length = 0;
+  document.readyState = 'complete';
+  on.message({ source: parent, data: { pcrmShell: 'hello' } });
+  assert.deepEqual(posted, ['title', { pcrmPage: 'ready' }, { again: true, ...asked[3] }]);
+});
+
 test('sniffType: reads the file type from its first bytes', () => {
   assert.equal(lp.sniffType(Buffer.from('89504e470d0a1a0a0000', 'hex')), 'image/png');
   assert.equal(lp.sniffType(Buffer.from('ffd8ffe000104a46', 'hex')), 'image/jpeg');
@@ -217,6 +241,20 @@ test('shellWithHead: title, description, canonical and preview tags; noindex rem
   assert.match(own, /<title>Hi &quot;there&quot; &lt;b&gt;<\/title>/);
   assert.match(own, /content="Ours"/);
   assert.doesNotMatch(own, /og:image/);
+});
+
+test('shellWithHead: the page\'s frame is in the shell, with the visitor\'s params and not the CRM own ones', () => {
+  const shell = '<!doctype html><html><head><title>&#8203;</title></head><body><div id="root"></div></body></html>';
+  const page = row({ slug: 'acme-demo', html: `<title>Save $& "now" <b></title>`, meta_title: null });
+  const frame = (query: string) => lp.shellWithHead(shell, page, new URLSearchParams(query)).match(/<div id="root">.*?(<iframe [^>]*><\/iframe>)<\/div>/)![1];
+  assert.match(frame(''), /src="https:\/\/[^"?]*\/v1\/public\/pages\/acme-demo\/html"/);
+  assert.match(frame(''), /title="Save \$&amp; &quot;now&quot; &lt;b&gt;"/);
+  assert.match(frame('utm_source=a%22b&draft=0&preview=&x=1'), /\/html\?utm_source=a%22b&amp;x=1"/);
+  // the same rights as a frame the shell's script makes (web/src/public/page.ts)
+  const script = readFileSync(new URL('../../web/src/public/page.ts', import.meta.url), 'utf8');
+  const listed = [...script.slice(script.indexOf('const SANDBOX = ['), script.indexOf("].join(' ')")).matchAll(/'(allow-[a-z-]+)'/g)].map((m) => m[1]);
+  assert.deepEqual(frame('').match(/sandbox="([^"]*)"/)![1].split(' '), listed);
+  assert.equal(frame('').match(/ allow="([^"]*)"/)![1], script.match(/const ALLOW = '([^']*)'/)![1]);
 });
 
 test('page addresses: the path form', () => {

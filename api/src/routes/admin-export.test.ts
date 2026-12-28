@@ -38,6 +38,8 @@ test('exports bound the selected columns and cumulative encoded response', async
     })) };
     if (/from meta\.(?:pc_0003|option_list_members)|from crm\.pc_0000/.test(sql)) return { rows: [] };
     if (sql.includes('meta.record_count')) return { rows: [{ n: large ? 600 : 1 }] };
+    // the order first, then the records page by page
+    if (sql.startsWith(`select t."${id}" from crm."pc_0010"`)) return { rows: Array.from({ length: large ? 600 : 1 }, (_, i) => ({ [id]: String(i + 1) })) };
     if (sql.includes('from crm."pc_0010"')) {
       pages++;
       return { rows: large

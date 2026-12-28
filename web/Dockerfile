@@ -13,7 +13,7 @@ COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY . .
 ENV VITE_API_URL=
-RUN npm run build
+RUN npm run build && node precompress.mjs
 
 # Caddy with the rate limit module
 FROM --platform=$BUILDPLATFORM caddy:2.10.2-builder AS caddy

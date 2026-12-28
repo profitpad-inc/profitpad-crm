@@ -1,7 +1,8 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import type { FastifyInstance } from 'fastify';
 import { requireScope, USER_CAN_SIGN_IN } from '../auth.js';
-import { pool } from '../db.js';
+import { databaseLost, pool } from '../db.js';
+import { whenDatabaseIsBack } from '../db-patience.js';
 import { ApiError, badRequest, forbidden } from '../errors.js';
 import { getRegistry } from '../registry.js';
 import { analyzeQuery, runQuery, type Queries } from '../views.js';
@@ -55,6 +56,9 @@ export interface RunRow {
   input: unknown;
   state: RunState;
   created_at: Date;
+  // tells this turn of the run from a later one (locked_until)
+  lease: string | null;
+  database_lost: number;
 }
 
 interface RunState {
@@ -66,7 +70,9 @@ interface RunState {
 export type RunOutcome =
   | { status: 'succeeded'; output: unknown }
   | { status: 'waiting'; until: Date }
-  | { status: 'failed'; error: string; retryable: boolean }
+  // lost: only because the database went away, with nothing done that going on
+  // from the last finished step would do twice
+  | { status: 'failed'; error: string; retryable: boolean; lost?: boolean }
   | { status: 'canceled'; reason: string };
 
 const MAX_DETAIL = 256_000;
@@ -93,13 +99,24 @@ function capped(v: unknown): unknown {
 export async function loadRun(id: string): Promise<RunRow> {
   const { rows } = await pool.query(
     `select id::text as id, automation_id, version_id::text as version_id, draft, dry_run, trigger, trigger_detail, object_type_id, record_id,
-       acts_as, person_scopes, child_history_scopes, started_by, status, attempt, chain_depth, parent_run_id::text as parent_run_id, enrollment_id::text as enrollment_id, input, state, created_at
+       acts_as, person_scopes, child_history_scopes, started_by, status, attempt, chain_depth, parent_run_id::text as parent_run_id, enrollment_id::text as enrollment_id, input, state, created_at,
+       extract(epoch from locked_until)::text as lease, database_lost
      from auth.automation_runs where id = $1`,
     [id]
   );
   if (!rows[0]) throw new ApiError(404, `no run ${id}`, 'not_found');
   return rows[0];
 }
+
+// ---- a database that goes away during a run ----------------------------------------------
+// What a run saves about itself waits for it to come back, so a step that is
+// done stays done. A read or a write that failed ends the run, which then goes
+// on later from its last finished step (engine.ts), unless a step that is not
+// finished did something that has no retry id.
+
+// less than a finished run waits for its last calls (SETTLE_MS in sandbox.ts)
+const SAVE_WAIT_MS = 20_000;
+const isLost = (err: unknown) => databaseLost(err) || (err as ApiError)?.code === 'database_unavailable';
 
 // ---- one run ----------------------------------------------------------------------------
 
@@ -128,6 +145,13 @@ class Exec {
   resumed = false;
   pastSends: Promise<PastSends> | null = null;
   stepStarts = new Map<string, { seq: number; t0: number }>();
+  // the errors of calls that failed because the database went away
+  lost = new Set<string>();
+  // a save had to wait for the database
+  waited = false;
+  // what steps did, or may have done, that doing the step again does twice:
+  // the steps going on at the time, less those saved since
+  acts: { what: string; steps: Set<number> }[] = [];
   token: string;
   constructor(
     public run: RunRow,
@@ -149,6 +173,9 @@ class Exec {
   need(s: Scope, why: string) {
     if (!this.has(s)) throw forbidden(`${why} needs the scope "${scopeText(s)}" in the automation's settings`);
     this.scopesUsed.add(scopeText(s));
+  }
+  acted(what: string) {
+    this.acts.push({ what, steps: new Set(this.open) });
   }
   // outside: a call to another service (fetch), which a read-only run may make
   inStep(what: string, outside = false) {
@@ -184,10 +211,10 @@ async function saveState(e: Exec, part: keyof RunState, key: string, value: unkn
   const size = (e.stateSize ??= JSON.stringify(e.state).length) + json.length + key.length + 20;
   if (size > MAX_STATE) throw badRequest(`the results of this run's steps are over ${MAX_STATE / 1e6} MB together: return only what later steps need`);
   if (store) {
-    await pool.query(
+    await whenDatabaseIsBack(() => pool.query(
       `update auth.automation_runs set state = jsonb_set(state, array[$2::text], coalesce(state -> $2::text, '{}') || jsonb_build_object($3::text, $4::jsonb)) where id = $1`,
       [e.run.id, part, key, json]
-    );
+    ), SAVE_WAIT_MS, signal, () => { e.waited = true; });
   }
   ((e.state[part] ??= {}) as Record<string, unknown>)[key] = value;
   e.stateSize = size;
@@ -195,13 +222,13 @@ async function saveState(e: Exec, part: keyof RunState, key: string, value: unkn
 
 async function writeStep(e: Exec, row: { seq?: number; name: string; kind: string; status: string; ms?: number | null; summary?: Record<string, unknown>; detail?: unknown; kept?: unknown; error?: string | null }) {
   const seq = row.seq ?? ++e.seq;
-  await pool.query(
+  await whenDatabaseIsBack(() => pool.query(
     `insert into auth.automation_steps (run_id, seq, name, kind, status, ms, summary, detail, kept, error)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      on conflict (run_id, seq) do update set status = excluded.status, ms = excluded.ms, summary = excluded.summary, detail = excluded.detail, kept = excluded.kept, error = excluded.error`,
     [e.run.id, seq, row.name.slice(0, 300), row.kind, row.status, row.ms ?? null, JSON.stringify(row.summary ?? {}),
       row.detail === undefined ? null : JSON.stringify(capped(row.detail)), row.kept === undefined || row.kept === null ? null : JSON.stringify(capped(row.kept)), row.error?.slice(0, 4000) ?? null]
-  );
+  ), SAVE_WAIT_MS, undefined, () => { e.waited = true; });
   return seq;
 }
 
@@ -215,6 +242,7 @@ async function call(e: Exec, kind: string, name: string, fn: () => Promise<{ val
     return r.value;
   } catch (err) {
     const ex = err as ApiError & { code?: string };
+    if (isLost(err)) e.lost.add(ex.message);
     if ((ex.status ?? 0) >= 500 || ex.status === 429 || ex.code === 'ETIMEDOUT' || ex.code === 'ECONNRESET') e.transient = true;
     await writeStep(e, { name, kind, status: 'failed', ms: Date.now() - t0, summary: { ...(parent ? { step: parent } : {}), status: ex.status ?? null }, error: ex.message });
     throw err;
@@ -268,6 +296,15 @@ function dispatch(e: Exec, op: string, args: unknown, signal: AbortSignal): Prom
 }
 
 async function handle(e: Exec, op: string, a: Record<string, any>, signal: AbortSignal): Promise<unknown> {
+  try {
+    return await answer(e, op, a, signal);
+  } catch (err) {
+    if (isLost(err)) e.lost.add((err as Error).message);
+    throw err;
+  }
+}
+
+async function answer(e: Exec, op: string, a: Record<string, any>, signal: AbortSignal): Promise<unknown> {
   // a step that was already going when another part of the run reached a delay still ends
   if (e.suspendedUntil && op !== 'log' && op !== 'step_end') throw badRequest('the run is waiting (after a delay); nothing more runs until it wakes');
   switch (op) {
@@ -283,7 +320,10 @@ async function handle(e: Exec, op: string, a: Record<string, any>, signal: Abort
       const s = e.stepStarts.get(a.key);
       if (!s) return null;
       // first the save: when it fails, the step ends again as failed
-      if (a.ok) await saveState(e, 'steps', a.key, a.value ?? null, signal);
+      if (a.ok) {
+        await saveState(e, 'steps', a.key, a.value ?? null, signal);
+        for (const act of e.acts) act.steps.delete(s.seq);
+      }
       e.stepStarts.delete(a.key);
       e.open = e.open.filter((x) => x !== s.seq);
       await writeStep(e, {
@@ -327,7 +367,7 @@ async function handle(e: Exec, op: string, a: Record<string, any>, signal: Abort
           const obj = reg.byKey.get(code);
           if (obj) e.scopesUsed.add(`${obj.api_name}:read`);
         }
-        const res = await runQuery(e.id.principal, name, spec, a.params ?? {});
+        const res = await runQuery(e.id.principal, name, spec, a.params ?? {}, undefined, undefined, Infinity);
         return { value: res.rows, summary: { rows: res.rows.length, truncated: res.truncated }, detail: { params: a.params ?? {}, rows: res.rows } };
       });
     }
@@ -370,6 +410,8 @@ async function handle(e: Exec, op: string, a: Record<string, any>, signal: Abort
           } catch {
             // not JSON
           }
+          // the save may have gone through just before the connection ended
+          if (writes && (parsed as { error?: string })?.error === 'database_unavailable') e.acted(name);
           if (res.statusCode >= 400) {
             let msg = (parsed as { message?: string })?.message ?? `HTTP ${res.statusCode}`;
             if (res.statusCode === 403 && target && !e.has({ kind: 'object', object: target.object, action: target.action as 'read' })) {
@@ -446,6 +488,7 @@ async function handle(e: Exec, op: string, a: Record<string, any>, signal: Abort
         const sendUrl = new URL(url.toString());
         if (conn) withCredentials(conn, sendUrl, headers);
         let res: Awaited<ReturnType<typeof fetchPublic>>;
+        if (writes) e.acted(name);
         try {
           res = await fetchPublic(sendUrl.toString(), { method, headers, body: body ?? null, maxBytes: 5 * 1024 * 1024, timeoutMs: 30_000, maxRedirects: conn ? 0 : 3,
             // a redirect needs the scope for its host too, like the first address
@@ -571,6 +614,7 @@ async function handle(e: Exec, op: string, a: Record<string, any>, signal: Abort
       e.inStep(`runAutomation('${key}')`);
       const { startChildRun } = await import('./engine.js');
       return call(e, 'run_automation', `Run ${key}`, async () => {
+        e.acted(`runAutomation('${key}')`);
         const r = await startChildRun(e.run, e.id, key, a.input ?? null, a.wait !== false, e.historyParents);
         return { value: r, summary: { run_id: r.run_id, status: r.status } };
       });
@@ -581,6 +625,7 @@ async function handle(e: Exec, op: string, a: Record<string, any>, signal: Abort
       if (e.run.dry_run) return call(e, 'schedule_run', 'Schedule a run', async () => ({ value: { dry_run: true, at }, status: 'dry_run', summary: { at } }));
       const { enqueueRun } = await import('./engine.js');
       return call(e, 'schedule_run', 'Schedule a run', async () => {
+        e.acted('scheduleRun()');
         const id = await enqueueRun({
           automationId: e.run.automation_id, trigger: 'scheduled_run', actsAs: e.run.acts_as, personScopes: e.run.person_scopes, startedBy: e.run.started_by, runAt: at,
           input: a.payload ?? null, parentRunId: e.run.id, objectTypeId: e.run.object_type_id, recordId: e.run.record_id
@@ -609,6 +654,7 @@ async function contextFor(e: Exec): Promise<Record<string, unknown>> {
     const obj = (await getRegistry()).byKey.get(e.run.object_type_id);
     if (obj) {
       const res = await app.inject({ method: 'GET', url: `/v1/objects/${obj.api_name}/${e.run.record_id}`, headers: { [AUTOMATION_HEADER]: e.token } });
+      if (res.statusCode === 503) throw new ApiError(503, 'the record could not be read: the CRM lost its connection to the database for a moment', 'database_unavailable');
       record = res.statusCode === 200 ? JSON.parse(res.body) : { id: e.run.record_id, object: obj.api_name, unreadable: true };
     }
   }
@@ -635,6 +681,15 @@ async function identityFor(run: RunRow, a: AutomationRow, scopes: string[]): Pro
   }
   id.principal.automation = { id: a.id, runId: run.id, name: a.name ?? a.key };
   return id;
+}
+
+function lostOutcome(e: Exec, error: string): RunOutcome {
+  const act = e.acts.find((x) => x.steps.size);
+  if (!act) return { status: 'failed', error, retryable: true, lost: true };
+  return {
+    status: 'failed', retryable: false,
+    error: `the CRM lost its connection to the database in the middle of a step that had already called ${act.what}. That may have been done, so the step is not repeated by itself: check it, then run the automation again. (${error})`
+  };
 }
 
 // Runs (or resumes) a run already marked running. The caller (engine.ts)
@@ -670,6 +725,7 @@ export async function executeRun(run: RunRow, historyParents: readonly string[] 
   try {
     id = await identityFor(run, a, version.config.scopes);
   } catch (err) {
+    if (databaseLost(err)) throw err;
     return { outcome: { status: 'failed', error: (err as Error).message, retryable: false }, exec: null };
   }
   const { rows } = await pool.query<{ seq: number }>('select coalesce(max(seq), 0) as seq from auth.automation_steps where run_id = $1', [run.id]);
@@ -692,8 +748,11 @@ export async function executeRun(run: RunRow, historyParents: readonly string[] 
       return { outcome: { status: 'succeeded', output }, exec: e };
     }
     if (res.suspended && e.suspendedUntil) return { outcome: { status: 'waiting', until: e.suspendedUntil }, exec: e };
+    // the code may have put its own words around the error
+    if ([...e.lost].some((m) => res.error.includes(m)) || (res.timedOut && e.waited)) return { outcome: lostOutcome(e, res.error), exec: e };
     return { outcome: { status: 'failed', error: res.error, retryable: !!(res.crashed || res.timedOut || e.transient) }, exec: e };
   } catch (err) {
+    if (isLost(err)) return { outcome: lostOutcome(e, (err as Error).message), exec: e };
     return { outcome: { status: 'failed', error: (err as Error).message, retryable: true }, exec: e };
   } finally {
     revokeRunToken(e.token);

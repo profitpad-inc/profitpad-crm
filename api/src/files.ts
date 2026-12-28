@@ -5,6 +5,7 @@ import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type pg from 'pg';
 import { pool, quoteIdent, withTx, type Db } from './db.js';
 import { ApiError, badRequest, notFound } from './errors.js';
 import { apiBaseUrl, isSuperAdmin, publicApiUrl, phiFilesFilter, propertyAccess, recordFilter, requireObjectPermission, requireRecentSignIn, requireScope, type AccessMode, type Principal } from './auth.js';
@@ -128,22 +129,32 @@ export async function makeFilePublic(p: Principal, id: string): Promise<string> 
   return token;
 }
 
-// Whether the caller may open (read) or change (edit) a file: through the
-// files object itself (own/team records and sharing rules, like any record),
-// or through any record they can see whose file property holds it.
-export async function canAccessFile(db: Db, p: Principal, fileId: string, mode: Exclude<AccessMode, 'delete'>): Promise<boolean> {
+// Which of these files the caller may open (read) or change (edit): through
+// the files object itself (own/team records and sharing rules, like any
+// record), or through any record they can see whose file property holds it.
+// One query per rule for all of them together, not per file.
+export async function accessibleFiles(db: Db, p: Principal, ids: string[], mode: Exclude<AccessMode, 'delete'>): Promise<Set<string>> {
+  const ok = new Set<string>();
+  if (!ids.length) return ok;
   const files = await getObject('files');
   // PHI files: only their own rule (auth.ts phiFilesFilter), never the paths below
-  const phiParams: unknown[] = [fileId];
+  const phiParams: unknown[] = [ids];
   const phiRule = phiFilesFilter(p, phiParams, 't');
-  const { rows: phi } = await db.query(`select coalesce(t.contains_phi, '{}') @> '{true}' as flagged, ${phiRule} as ok from crm.pc_0050 t where t.pc_0050_id = $1`, phiParams);
-  if (phi[0]?.flagged) return phi[0].ok === true;
-  if (!p.permissions) return true;
-  if (p.permissions.objects.get(files.object_type_id)?.[mode]) {
-    const params: unknown[] = [fileId];
+  const { rows: phi } = await db.query(
+    `select t.pc_0050_id as id, ${phiRule} as ok from crm.pc_0050 t where t.pc_0050_id = any ($1) and coalesce(t.contains_phi, '{}') @> '{true}'`, phiParams);
+  for (const f of phi) if (f.ok === true) ok.add(f.id);
+  const flagged = new Set(phi.map((f) => f.id as string));
+  const rest = ids.filter((id) => !flagged.has(id));
+  const left = () => rest.filter((id) => !ok.has(id));
+  if (!p.permissions) {
+    for (const id of rest) ok.add(id);
+    return ok;
+  }
+  if (rest.length && p.permissions.objects.get(files.object_type_id)?.[mode]) {
+    const params: unknown[] = [rest];
     const access = recordFilter(p, files, params, 't', mode);
-    const { rows } = await db.query(`select 1 from crm.pc_0050 t where t.pc_0050_id = $1 and ${access}`, params);
-    if (rows.length > 0) return true;
+    const { rows } = await db.query(`select t.pc_0050_id as id from crm.pc_0050 t where t.pc_0050_id = any ($1) and ${access}`, params);
+    for (const f of rows) ok.add(f.id);
   }
   const registry = await getRegistry();
   for (const obj of registry.objects) {
@@ -152,23 +163,39 @@ export async function canAccessFile(db: Db, p: Principal, fileId: string, mode: 
       if (prop.type !== 'file' || prop.record_status !== 'active') continue;
       const access = propertyAccess(p, prop);
       if (access === 'hidden' || (mode === 'edit' && access === 'read_only')) continue;
-      const params: unknown[] = [[fileId]];
+      const asked = left();
+      if (!asked.length) return ok;
+      const params: unknown[] = [asked];
       const filter = recordFilter(p, obj, params, 't', mode);
+      const column = `t.${quoteIdent(prop.api_name)}`;
       const { rows } = await db.query(
-        `select 1 from crm.${quoteIdent(obj.object_type_id)} t
-         where t.${quoteIdent(prop.api_name)} @> $1::text[] and t.record_status in ('active', 'archived') and ${filter} limit 1`,
+        asked.length === 1
+          ? `select ($1::text[])[1] as id from crm.${quoteIdent(obj.object_type_id)} t
+             where ${column} @> $1::text[] and t.record_status in ('active', 'archived') and ${filter} limit 1`
+          : `select distinct f.id from crm.${quoteIdent(obj.object_type_id)} t cross join lateral unnest(${column}) f(id)
+             where ${column} && $1::text[] and f.id = any ($1::text[]) and t.record_status in ('active', 'archived') and ${filter}`,
         params
       );
-      if (rows.length > 0) return true;
+      for (const f of rows) ok.add(f.id);
     }
   }
-  return false;
+  return ok;
+}
+
+// The files of these that the caller uploaded (unless they hold PHI) or may
+// open, by id. The others are left out, as files that do not exist are.
+export async function openFiles(db: Db, p: Principal, ids: string[], mode: Exclude<AccessMode, 'delete'> = 'read'): Promise<Map<string, FileRow>> {
+  const { rows } = await db.query(`select ${FILE_COLUMNS} from crm.pc_0050 where pc_0050_id = any ($1) and record_status in ('active', 'archived')`, [ids]);
+  const found = rows as FileRow[];
+  const own = (f: FileRow) => !isPhi(f) && f.created_by === p.actor;
+  const ok = await accessibleFiles(db, p, found.filter((f) => !own(f)).map((f) => f.id), mode);
+  return new Map(found.filter((f) => own(f) || ok.has(f.id)).map((f) => [f.id, f]));
 }
 
 // Files the caller may not open look the same as files that do not exist.
 async function fileFor(db: Db, p: Principal, id: string, mode: Exclude<AccessMode, 'delete'> = 'read'): Promise<FileRow> {
-  const f = await loadFile(db, id);
-  if (!f || !((!isPhi(f) && f.created_by === p.actor) || (await canAccessFile(db, p, id, mode)))) throw notFound(`file ${id} not found`);
+  const f = HEX_ID.test(id) ? (await openFiles(db, p, [id], mode)).get(id) : undefined;
+  if (!f) throw notFound(`file ${id} not found`);
   return f;
 }
 
@@ -270,14 +297,10 @@ export async function sentMedia(p: Principal, id: string, maxBytes: number): Pro
 // Name, type, size and status of the files the caller can open, in the order
 // asked; others are left out (render_view answers a view's getFiles with it).
 export async function fileSummaries(db: Db, p: Principal, ids: string[]) {
-  const out = [];
-  for (const id of [...new Set(ids)].filter((s) => HEX_ID.test(s)).slice(0, 100)) {
-    const f = await loadFile(db, id);
-    if (f && ((!isPhi(f) && f.created_by === p.actor) || (await canAccessFile(db, p, id, 'read')))) {
-      out.push({ id: f.id, name: f.name, mime_type: f.mime_type, size_bytes: f.size_bytes === null ? null : Number(f.size_bytes), status: f.status?.[0] ?? null });
-    }
-  }
-  return out;
+  const asked = [...new Set(ids)].filter((s) => HEX_ID.test(s)).slice(0, 100);
+  const open = await openFiles(db, p, asked);
+  return asked.flatMap((id) => open.get(id) ?? []).map((f) => (
+    { id: f.id, name: f.name, mime_type: f.mime_type, size_bytes: f.size_bytes === null ? null : Number(f.size_bytes), status: f.status?.[0] ?? null }));
 }
 
 // What GET /v1/files/:id/content sends at most: it hands bytes to custom
@@ -285,10 +308,10 @@ export async function fileSummaries(db: Db, p: Principal, ids: string[]) {
 export const CONTENT_MAX_BYTES = 25 * 1024 ** 2;
 
 onFilePropertyWrite(async (db, p, ids, property) => {
+  const open = await openFiles(db, p, ids.filter((id) => HEX_ID.test(id)));
   for (const id of ids) {
-    const f = await loadFile(db, id);
-    const ok = f && isReady(f) && f.record_status === 'active' && ((!isPhi(f) && f.created_by === p.actor) || (await canAccessFile(db, p, id, 'read')));
-    if (!ok) throw badRequest(`"${property}": file ${id} not found or not fully uploaded`, { property });
+    const f = open.get(id);
+    if (!f || !isReady(f) || f.record_status !== 'active') throw badRequest(`"${property}": file ${id} not found or not fully uploaded`, { property });
   }
 });
 
@@ -435,6 +458,22 @@ export async function saveFileBytes(p: Principal, name: string, contentType: str
   return id;
 }
 
+// The same inside the caller's transaction, as its actor: nothing is kept when
+// that fails. For a file that must only exist together with what it is for.
+export async function saveFileBytesIn(c: pg.PoolClient, name: string, contentType: string, bytes: Buffer): Promise<string> {
+  const { rows } = await c.query(
+    `insert into crm.pc_0050 (name, mime_type, size_bytes, status, contains_phi) values ($1, $2, $3, '{uploading}', $4) returning pc_0050_id as id`,
+    [name, contentType, bytes.length, [STRICT_MODE ? 'true' : 'false']]
+  );
+  const id = rows[0].id as string;
+  const key = blobKey(id);
+  await mkdir(path.dirname(diskPath(key)), { recursive: true });
+  await pipeline(Readable.from([bytes]), createWriteStream(diskPath(key)));
+  await c.query(`update crm.pc_0050 set status = '{ready}', checksum = $2, storage_key = $3 where pc_0050_id = $1`,
+    [id, `sha256:${createHash('sha256').update(bytes).digest('hex')}`, key]);
+  return id;
+}
+
 interface UploadBody {
   name?: unknown;
   size?: unknown;
@@ -447,6 +486,10 @@ interface UploadBody {
   contains_phi?: unknown;
   associate_with?: unknown;
 }
+
+// If-None-Match: a list, each maybe marked weak (W/) by something in between
+export const sameEtag = (asked: string | undefined, etag: string): boolean =>
+  (asked ?? '').split(',').some((t) => t.trim().replace(/^W\//, '') === etag);
 
 export async function fileRoutes(app: FastifyInstance) {
   signingKey(app.log);
@@ -583,12 +626,8 @@ export async function fileRoutes(app: FastifyInstance) {
     requireScope(p, 'read');
     const ids = [...new Set((req.query.ids ?? '').split(',').map((s) => s.trim()).filter((s) => HEX_ID.test(s)))];
     if (ids.length === 0 || ids.length > 100) throw badRequest('ids must list 1 to 100 file ids');
-    const results = [];
-    for (const id of ids) {
-      const f = await loadFile(pool, id);
-      if (f && ((!isPhi(f) && f.created_by === p.actor) || (await canAccessFile(pool, p, id, 'read')))) results.push(fileOut(f, req));
-    }
-    return { results };
+    const open = await openFiles(pool, p, ids);
+    return { results: ids.flatMap((id) => open.get(id) ?? []).map((f) => fileOut(f, req)) };
   });
 
   // A signed link to open (or, with ?download=1, download) the file. Valid
@@ -620,6 +659,14 @@ export async function fileRoutes(app: FastifyInstance) {
     reply.header('content-disposition', disposition(false, f.name));
     reply.header('content-security-policy', DOWNLOAD_CSP);
     reply.header('cache-control', isPhi(f) ? 'no-store' : 'private, no-cache');
+    // A file's bytes never change. The browser keeps its copy but asks every
+    // time, so access is checked (above) before it hears that the copy is
+    // still good. PHI files are never kept.
+    if (!isPhi(f) && f.checksum) {
+      const etag = `"${f.checksum.replace(/^sha256:/, '')}"`;
+      reply.header('etag', etag);
+      if (sameEtag(req.headers['if-none-match'], etag)) return reply.code(304).send();
+    }
     reply.header('content-length', String((await stat(diskPath(f.storage_key))).size));
     return reply.send(createReadStream(diskPath(f.storage_key)));
   });

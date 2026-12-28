@@ -1,6 +1,7 @@
-import { Suspense, lazy, useEffect, useState, type ComponentType } from 'react';
+import { useEffect, useState, type ComponentType } from 'react';
 import { createPortal } from 'react-dom';
 import { Download, ExternalLink, File as FileIcon, FileArchive, FileAudio, FileCode, FileImage, FileSpreadsheet, FileText, FileVideo, Presentation, X } from 'lucide-react';
+import { lazyPart } from '../lib/lazy-part';
 import { fileInfo, fileLink, formatBytes, openFile, type FileInfo } from '../lib/files';
 import { Loading } from './Loading';
 import { VideoPlayer } from './VideoPlayer';
@@ -11,7 +12,7 @@ import { useLockPageScroll } from '../lib/pin-editor';
 import { CodeBlock } from './CodeBlock';
 import { langFor } from '../lib/code-folds';
 
-const PdfPages = lazy(() => import('./PdfPages'));
+const PdfPages = lazyPart(() => import('./PdfPages').then((m) => m.default), { fallback: <Loading label="Loading PDF" /> });
 
 // The types the API serves inline (INLINE_TYPES in api/src/files.ts); anything
 // else only downloads, so it gets the icon tile instead of a preview.
@@ -122,9 +123,7 @@ export function FileViewer({ fileId, onClose }: { fileId: string; onClose?: () =
           </div>
         )}
         {ready && url && kind === 'pdf' && (
-          <Suspense fallback={<Loading label="Loading PDF" />}>
-            <PdfPages url={url} onError={() => setFailed('This PDF could not be shown.')} />
-          </Suspense>
+          <PdfPages url={url} onError={() => setFailed('This PDF could not be shown.')} />
         )}
         {ready && url && kind === 'text' && <TextPreview url={url} name={name} size={file.size_bytes} onError={() => setFailed('This text could not be shown.')} />}
 

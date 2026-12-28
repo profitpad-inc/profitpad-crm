@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { ArrowDown, ArrowUp, MoreHorizontal, Plus, SlidersHorizontal, Trash2 } from 'lucide-react';
+import { changedOrder } from '../lib/choice-order';
 import { ApiError, api, can, clearSchemaCache, getSchema, type DropdownOption, type OptionList, type Property, type SearchResult } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { confirmDialog } from '../components/confirm';
@@ -404,6 +405,96 @@ const choiceDetails = (c: Choice) => ({
 type Outcome = 'open' | 'won' | 'lost';
 const outcomeOf = (c: Choice): Outcome => (c.is_won ? 'won' : c.is_closed ? 'lost' : 'open');
 
+// One choice. Drawn again only when it changes itself: a list can have a
+// thousand, and typing anywhere in the form used to draw them all.
+interface ChoiceActs {
+  updateChoice: (i: number, patch: Partial<Choice>) => void;
+  addChoice: () => void;
+  moveChoice: (i: number, d: number) => void;
+  setFocusChoice: (i: number) => void;
+  removeChoice: (i: number) => void;
+}
+const ChoiceRow = memo(function ChoiceRow({ c, i, last, colored, details, parentLabel, parentChoices, acts }: {
+  c: Choice; i: number; last: boolean; colored: boolean; details: boolean;
+  parentLabel: string | null; parentChoices: DropdownOption[]; acts: RefObject<ChoiceActs>;
+}) {
+  return (
+    <div className={`choice-row${c.record_status === 'archived' ? ' archived' : ''}`}>
+      {colored && <ColorPicker value={c.color} onChange={(color) => acts.current.updateChoice(i, { color })} label={`Color for ${c.label || 'this choice'}`} />}
+      <input
+        value={c.label} maxLength={63} placeholder="Label" aria-label="Choice label" data-choice={i}
+        onChange={(e) => acts.current.updateChoice(i, { label: e.target.value })}
+        onKeyDown={(e) => {
+          // Enter moves to the next choice, adding one after the last
+          if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
+          e.preventDefault();
+          if (last) { if (c.label.trim()) acts.current.addChoice(); } else acts.current.setFocusChoice(i + 1);
+        }}
+      />
+      <input
+        className="mono"
+        value={c.api_value}
+        maxLength={63}
+        placeholder="internal_value"
+        disabled={!!c.existing}
+        onChange={(e) => acts.current.updateChoice(i, { api_value: e.target.value })}
+        aria-label="Choice internal value"
+      />
+      <button className="icon-btn" onClick={() => acts.current.moveChoice(i, -1)} disabled={i === 0} aria-label="Move up"><ArrowUp size={14} /></button>
+      <button className="icon-btn" onClick={() => acts.current.moveChoice(i, 1)} disabled={last} aria-label="Move down"><ArrowDown size={14} /></button>
+      {c.existing ? (
+        <button className="btn small" onClick={() => acts.current.updateChoice(i, { record_status: c.record_status === 'archived' ? 'active' : 'archived' })}>
+          {c.record_status === 'archived' ? 'Unarchive' : 'Archive'}
+        </button>
+      ) : <span className="choice-new muted small">New</span>}
+      <button className="icon-btn" onClick={() => acts.current.removeChoice(i)} aria-label="Remove choice"><Trash2 size={14} /></button>
+      {details && (
+        <div className="choice-details small">
+          <Select
+            value={outcomeOf(c)}
+            aria-label="Stage outcome"
+            onChange={(v) => {
+              const o = v as Outcome;
+              acts.current.updateChoice(i, { is_closed: o !== 'open', is_won: o === 'won', percent: o === 'won' ? '100' : o === 'lost' ? '0' : '' });
+            }}
+          >
+            <option value="open">Open</option>
+            <option value="won">Closed won</option>
+            <option value="lost">Closed lost</option>
+          </Select>
+          <label>
+            Chance of winning
+            <input
+              type="number" min={0} max={100} step={1} placeholder="--" aria-label="Chance of winning in percent"
+              value={c.is_won ? '100' : c.is_closed ? '0' : c.percent}
+              disabled={c.is_closed}
+              title={c.is_closed ? 'Closed won is always 100%, closed lost always 0%' : undefined}
+              onChange={(e) => acts.current.updateChoice(i, { percent: e.target.value })}
+            />%
+          </label>
+          {parentLabel && parentChoices.length > 0 && (
+            <span className="choice-parents">
+              <span className="muted">In {parentLabel.toLowerCase()}:</span>
+              {parentChoices.map((pc) => (
+                <label key={pc.api_value}>
+                  <input
+                    type="checkbox"
+                    checked={c.parent_values.includes(pc.api_value)}
+                    onChange={(e) => acts.current.updateChoice(i, {
+                      parent_values: e.target.checked ? [...c.parent_values, pc.api_value] : c.parent_values.filter((v) => v !== pc.api_value)
+                    })}
+                  /> {pc.label}
+                </label>
+              ))}
+              {c.parent_values.length === 0 && <span className="muted">(none ticked: all)</span>}
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  );
+});
+
 const hasDetails = (o: DropdownOption) => !!(o.parent_values?.length || o.is_closed || o.is_won || (o.probability ?? null) !== null);
 
 function sameDetails(c: Choice, o: DropdownOption): boolean {
@@ -461,7 +552,9 @@ function PropertyEditor({ object, property, siblings, onClose, onSaved }: {
   // dropdowns this one can depend on: other active single-choice dropdowns
   const parents = siblings.filter((s) => s.type === 'dropdown' && s.record_status === 'active' && s.options.single_value && s.api_name !== property?.api_name);
   const parent = parents.find((s) => s.api_name === options.parent_property);
-  const parentChoices = (parent?.dropdown_options ?? []).filter((o) => o.record_status === 'active').sort((a, b) => a.display_order - b.display_order);
+  const parentChoices = useMemo(
+    () => (parent?.dropdown_options ?? []).filter((o) => o.record_status === 'active').sort((a, b) => a.display_order - b.display_order), [parent]
+  );
   // shared option list (Settings, Option lists): '' = only this dropdown
   const [listId, setListId] = useState(property?.option_list?.id ?? '');
   const [lists, setLists] = useState<OptionList[] | null>(null);
@@ -553,6 +646,10 @@ function PropertyEditor({ object, property, siblings, onClose, onSaved }: {
       return next;
     });
   }
+
+  // the same object for every row, so a row is not drawn again for a new function
+  const acts = useRef<ChoiceActs>(null!);
+  acts.current = { updateChoice, addChoice, moveChoice, setFocusChoice, removeChoice: (i) => setChoices((cs) => cs.filter((_, j) => j !== i)) };
 
   // the options the chosen type accepts, so switching types never sends stale keys
   function optionsFor(t: PropType): Options {
@@ -660,22 +757,24 @@ function PropertyEditor({ object, property, siblings, onClose, onSaved }: {
         for (const o of property.dropdown_options ?? []) {
           if (!kept.has(o.api_value)) await api('DELETE', `${url}/options/${encodeURIComponent(o.api_value)}`);
         }
-        for (const [i, c] of choices.entries()) {
+        for (const c of choices) {
           if (!c.existing) {
             await api('POST', `${url}/options`, {
-              api_value: c.api_value.trim(), label: c.label.trim(), display_order: i, ...(stages ? choiceDetails(c) : {}), ...(c.color ? { color: c.color } : {})
+              api_value: c.api_value.trim(), label: c.label.trim(), ...(stages ? choiceDetails(c) : {}), ...(c.color ? { color: c.color } : {})
             });
             continue;
           }
           const o = c.existing;
           const change: Record<string, unknown> = {};
           if (c.label.trim() !== o.label) change.label = c.label.trim();
-          if (o.display_order !== i) change.display_order = i;
           if (c.record_status !== o.record_status) change.record_status = c.record_status;
           if (detailsChanged(c)) Object.assign(change, detailsFor(c));
           if (c.color !== (o.color ?? null)) change.color = c.color;
           if (Object.keys(change).length) await api('PATCH', `${url}/options/${encodeURIComponent(o.api_value)}`, change);
         }
+        // the order in one call, only when it is not the one they have by now
+        const order = changedOrder(property.dropdown_options ?? [], choices.map((c) => c.existing?.api_value ?? c.api_value.trim()));
+        if (order) await api('PUT', `${url}/options-order`, { values: order });
         // link after: the choices merge with the list's
         if (listId && listId !== listBefore) await api('POST', `/v1/option-lists/${listId}/dropdowns`, { object, property: property.api_name });
       }
@@ -969,79 +1068,8 @@ function PropertyEditor({ object, property, siblings, onClose, onSaved }: {
               <div className="choice-list" ref={choiceList}>
                 {choices.length === 0 && <div className="muted small">No choices yet.</div>}
                 {choices.map((c, i) => (
-                  <div key={c.existing?.api_value ?? `new-${i}`} className={`choice-row${c.record_status === 'archived' ? ' archived' : ''}`}>
-                    {colored && <ColorPicker value={c.color} onChange={(color) => updateChoice(i, { color })} label={`Color for ${c.label || 'this choice'}`} />}
-                    <input
-                      value={c.label} maxLength={63} placeholder="Label" aria-label="Choice label" data-choice={i}
-                      onChange={(e) => updateChoice(i, { label: e.target.value })}
-                      onKeyDown={(e) => {
-                        // Enter moves to the next choice, adding one after the last
-                        if (e.key !== 'Enter' || e.nativeEvent.isComposing) return;
-                        e.preventDefault();
-                        if (i === choices.length - 1) { if (c.label.trim()) addChoice(); } else setFocusChoice(i + 1);
-                      }}
-                    />
-                    <input
-                      className="mono"
-                      value={c.api_value}
-                      maxLength={63}
-                      placeholder="internal_value"
-                      disabled={!!c.existing}
-                      onChange={(e) => updateChoice(i, { api_value: e.target.value })}
-                      aria-label="Choice internal value"
-                    />
-                    <button className="icon-btn" onClick={() => moveChoice(i, -1)} disabled={i === 0} aria-label="Move up"><ArrowUp size={14} /></button>
-                    <button className="icon-btn" onClick={() => moveChoice(i, 1)} disabled={i === choices.length - 1} aria-label="Move down"><ArrowDown size={14} /></button>
-                    {c.existing ? (
-                      <button className="btn small" onClick={() => updateChoice(i, { record_status: c.record_status === 'archived' ? 'active' : 'archived' })}>
-                        {c.record_status === 'archived' ? 'Unarchive' : 'Archive'}
-                      </button>
-                    ) : <span className="choice-new muted small">New</span>}
-                    <button className="icon-btn" onClick={() => setChoices((cs) => cs.filter((_, j) => j !== i))} aria-label="Remove choice"><Trash2 size={14} /></button>
-                    {stages && bool('single_value') && (
-                      <div className="choice-details small">
-                        <Select
-                          value={outcomeOf(c)}
-                          aria-label="Stage outcome"
-                          onChange={(v) => {
-                            const o = v as Outcome;
-                            updateChoice(i, { is_closed: o !== 'open', is_won: o === 'won', percent: o === 'won' ? '100' : o === 'lost' ? '0' : '' });
-                          }}
-                        >
-                          <option value="open">Open</option>
-                          <option value="won">Closed won</option>
-                          <option value="lost">Closed lost</option>
-                        </Select>
-                        <label>
-                          Chance of winning
-                          <input
-                            type="number" min={0} max={100} step={1} placeholder="--" aria-label="Chance of winning in percent"
-                            value={c.is_won ? '100' : c.is_closed ? '0' : c.percent}
-                            disabled={c.is_closed}
-                            title={c.is_closed ? 'Closed won is always 100%, closed lost always 0%' : undefined}
-                            onChange={(e) => updateChoice(i, { percent: e.target.value })}
-                          />%
-                        </label>
-                        {parent && parentChoices.length > 0 && (
-                          <span className="choice-parents">
-                            <span className="muted">In {parent.label.toLowerCase()}:</span>
-                            {parentChoices.map((pc) => (
-                              <label key={pc.api_value}>
-                                <input
-                                  type="checkbox"
-                                  checked={c.parent_values.includes(pc.api_value)}
-                                  onChange={(e) => updateChoice(i, {
-                                    parent_values: e.target.checked ? [...c.parent_values, pc.api_value] : c.parent_values.filter((v) => v !== pc.api_value)
-                                  })}
-                                /> {pc.label}
-                              </label>
-                            ))}
-                            {c.parent_values.length === 0 && <span className="muted">(none ticked: all)</span>}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </div>
+                  <ChoiceRow key={c.existing?.api_value ?? `new-${i}`} c={c} i={i} last={i === choices.length - 1} colored={colored}
+                    details={stages && bool('single_value')} parentLabel={parent?.label ?? null} parentChoices={parentChoices} acts={acts} />
                 ))}
               </div>
               <div>

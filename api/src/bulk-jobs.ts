@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
-import { pool, quoteIdent, withTx } from './db.js';
+import { databaseLost, pool, quoteIdent, withTx } from './db.js';
+import { withTxAndLookups } from './lookups.js';
 import { ApiError, badRequest, forbidden, notFound } from './errors.js';
 import { requireObjectPermission, requireScope, requireUserSignInChange, USER_CAN_SIGN_IN, userPrincipal, type Principal, type Scope } from './auth.js';
 import { getObject, getProperty, type ObjectDef } from './registry.js';
@@ -39,8 +40,8 @@ export function requireBulkAction(p: Principal, obj: ObjectDef, action: BulkActi
 export async function applyBulk(obj: ObjectDef, p: Principal, action: BulkAction, ids: string[], changes: BulkChanges): Promise<number> {
   requireBulkAction(p, obj, action, changes);
   if (action === 'update') {
-    await withTx({ principal: p }, (c) => bulkUpdateRecords(c, obj, p, ids, changes.properties ?? {}, changes.modes ?? {}));
-    await drainCalcQueue(5);
+    await withTxAndLookups({ principal: p }, (c) => bulkUpdateRecords(c, obj, p, ids, changes.properties ?? {}, changes.modes ?? {}));
+    await drainCalcQueue([{ object_type_id: obj.object_type_id, ids }]);
     return ids.length;
   }
   if (action === 'permanently_delete') {
@@ -60,7 +61,7 @@ export async function applyBulk(obj: ObjectDef, p: Principal, action: BulkAction
     const { rows } = await c.query('select meta.set_record_status($1, $2, $3) as n', [obj.object_type_id, ids, action === 'archive' ? 'archived' : 'active']);
     return rows[0].n as number;
   });
-  await drainCalcQueue(5);
+  await drainCalcQueue([{ object_type_id: obj.object_type_id, ids }]);
   return n;
 }
 
@@ -252,6 +253,8 @@ async function tick(log: { error: (o: unknown, m: string) => void }): Promise<vo
     try {
       await runJob(job);
     } catch (err) {
+      // the database went away, not the job: the next round goes on where it stopped
+      if (databaseLost(err)) throw err;
       log.error({ err: (err as Error).message, job: job.id }, 'bulk job failed');
       await finish(job.id, 'failed', (err as Error).message).catch(() => undefined);
     }

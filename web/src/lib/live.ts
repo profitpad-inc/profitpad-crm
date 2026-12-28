@@ -1,5 +1,7 @@
 import { createContext, useContext, useEffect, useRef } from 'react';
 import { API_BASE } from './api';
+import { openLiveStream, type LiveStream } from './live-stream';
+import type { LiveChange, LiveEvents, LiveStamps } from './live-stamps';
 
 // Live updates on record pages (api/src/live.ts, migration 0086).
 //
@@ -9,15 +11,7 @@ import { API_BASE } from './api';
 // 'all' means "read everything again": after the stream was cut (the tab was
 // hidden, the network dropped, the server ended it) or after a big import.
 
-export interface LiveChange {
-  object: string;
-  id: string;
-  by: { actor: string; name: string | null } | null;
-  // made by the signed-in user (this tab or another)
-  self: boolean;
-}
-
-export type LiveEvents = LiveChange[] | 'all';
+export * from './live-stamps';
 
 const BATCH_MS = 300;
 // the watch list settles (associations load) before the stream opens
@@ -30,7 +24,7 @@ export function useLiveRecords(watch: string[], onEvents: (events: LiveEvents) =
 
   useEffect(() => {
     if (!key || typeof EventSource === 'undefined') return;
-    let es: EventSource | null = null;
+    let es: LiveStream | null = null;
     let pending: LiveChange[] = [];
     let all = false;
     let batch: number | null = null;
@@ -54,24 +48,20 @@ export function useLiveRecords(watch: string[], onEvents: (events: LiveEvents) =
     const open = () => {
       opening = null;
       if (es || document.visibilityState === 'hidden') return;
-      const source = new EventSource(`${API_BASE}/v1/live/records?watch=${encodeURIComponent(key)}`, { withCredentials: true });
-      es = source;
-      source.addEventListener('ready', () => {
-        if (missed) queue('all');
-        missed = false;
-      });
-      source.addEventListener('change', (e) => {
-        try {
-          queue(JSON.parse((e as MessageEvent<string>).data) as LiveChange);
-        } catch {
-          queue('all');
-        }
-      });
-      source.addEventListener('bulk', () => queue('all'));
-      // the browser reconnects by itself (unless the API refused the stream)
-      source.onerror = () => {
-        missed = true;
-      };
+      es = openLiveStream(`${API_BASE}/v1/live/records?watch=${encodeURIComponent(key)}`, (source) => {
+        source.addEventListener('ready', () => {
+          if (missed) queue('all');
+          missed = false;
+        });
+        source.addEventListener('change', (e) => {
+          try {
+            queue(JSON.parse((e as MessageEvent<string>).data) as LiveChange);
+          } catch {
+            queue('all');
+          }
+        });
+        source.addEventListener('bulk', () => queue('all'));
+      }, () => { missed = true; });
     };
     const close = () => {
       if (opening !== null) window.clearTimeout(opening);
@@ -101,20 +91,18 @@ export function useLiveRecords(watch: string[], onEvents: (events: LiveEvents) =
 // How many times each watched record has changed while the page was open, so
 // parts that load their own data (comments, an opened activity, history) can
 // load again: add useLiveVersion(object, id) to the effect's dependencies.
-export interface LiveState {
+export interface LiveState extends LiveStamps {
   versions: ReadonlyMap<string, number>;
-  // bumped on every change the page hears about
-  stamp: number;
 }
 
-export const LiveContext = createContext<LiveState>({ versions: new Map(), stamp: 0 });
+export const LiveContext = createContext<LiveState>({ versions: new Map(), stamp: 0, record: 0, activities: 0 });
 
 export function useLiveVersion(object: string, id: string): number {
   return useContext(LiveContext).versions.get(`${object}:${id}`) ?? 0;
 }
 
-export function useLiveStamp(): number {
-  return useContext(LiveContext).stamp;
+export function useLiveStamp(of: keyof LiveStamps = 'stamp'): number {
+  return useContext(LiveContext)[of];
 }
 
 // The versions after a batch of events ('all' bumps every watched record).

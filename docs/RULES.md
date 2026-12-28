@@ -18,7 +18,7 @@ These rules are enforced by the database (`meta.*` functions, constraints, grant
 | Make `name` a calculation, or text again | `meta.set_name_calculation(object, calc_sql)` (null = text; records keep their last calculated names) |
 | Hide / unhide a property | `meta.archive_property` / `meta.unarchive_property` |
 | Drop an archived property (destroys data) | `meta.delete_property(object, api_name, confirm => api_name)` |
-| Dropdown options | `meta.add_option`, `meta.update_option`, `meta.delete_option` |
+| Dropdown options | `meta.add_option`, `meta.update_option`, `meta.delete_option`, `meta.set_option_order` (object, property, values in the wanted order) |
 | Association label | `meta.create_association_label(from, to, label, inverse_label, is_symmetric, max_to_per_from, max_from_per_to)` |
 | Integration table | `meta.create_integration_table(name, columns, primary_key)` |
 
@@ -63,7 +63,7 @@ Every call is logged in `meta.schema_changes` with the actor (`crm.actor`) and t
   ```
 - Output type is `text`, `number`, `date` or `datetime`. The expression must return exactly one value per record (use `limit 1` or an aggregate inside a subquery).
 - Rejected automatically: semicolons, comments, `$`, `E''` strings, unbalanced quotes or parentheses; reading anything outside `crm`, `reporting`, `integrations`; dangerous functions (`pg_sleep`, `set_config`, `query_to_xml`, `ts_stat`, `nextval`, advisory locks, file and large-object functions, ...); circular references; taking more than 1 second on any of 10 sampled records; failing on any sampled record.
-- Values are stored in a real column and refreshed by `meta.calc_queue`: the record itself and records one association away are queued when something they read changes. The API worker drains the queue every 2 seconds, and right after each write or import (that drain takes priority 1 only). Records two and three associations away (and up to three hops from either end of an association that was added or removed) are noted in `meta.calc_chain_notes` and queued by the worker every ~30 s (`meta.expand_calc_chains`, migration 0168), not inside the write. Anything deeper is caught by the API queuing every calculation once a night (`meta.nightly_enqueue_calcs`, at the hour and time zone set in Settings > Calculations, default 8:00 UTC). Queue rows have a priority: 1 for the changed record and hop 1, 2 for hops 2 and 3 and the nightly run; `meta.process_calc_queue` works only on the lowest priority waiting, and a direct change raises a waiting 2 to 1. Circular calculations are refused when saved (`meta._calc_has_cycle`, across objects too).
+- Values are stored in a real column and refreshed by `meta.calc_queue`: the record itself and records one association away are queued when something they read changes. Right after a write the API works out the records that write touched and the ones one association away that wait because of it (`drainCalcQueue` with the saved records, `meta.process_saved_calcs`, migration 0251), so its answer has their new values. Everything else waiting, other people's changes included, is worked out by the background worker (`api/src/calc-worker.ts`, `meta.work_calc_queue`). Records two and three associations away (and up to three hops from either end of an association that was added or removed) are noted in `meta.calc_chain_notes` and queued by the worker every ~30 s (`meta.expand_calc_chains`, migration 0168), not inside the write. Anything deeper is caught by the API queuing every calculation once a night (`meta.nightly_enqueue_calcs`, at the hour and time zone set in Settings > Calculations, default 8:00 UTC). Queue rows have a priority: 1 for the changed record and hop 1, 2 for hops 2 and 3 and the nightly run; `meta.process_calc_queue` works only on the lowest priority waiting, and a direct change raises a waiting 2 to 1. Circular calculations are refused when saved (`meta._calc_has_cycle`, across objects too).
 - To try an expression before saving it, `POST /v1/schema/{object}/calculations/test` with `calc_sql`, `calc_output_type` and `record_id` (or `meta.test_calculation(object, calc_sql, output_type, record_id)`). It runs the same checks as saving, returns the value for that record, and saves nothing.
 - `name` is the one base property that can be a calculation (text output only): `meta.set_name_calculation`. Contacts start with `coalesce(nullif(r.preferred_name, ''), nullif(concat_ws(' ', nullif(r.first_name, ''), nullif(r.last_name, '')), ''), nullif(r.email, ''), nullif(r.phone, ''))` (migrations 0056 and 0057). While it is one, nothing can write `name` and its inputs cannot be archived; admins can switch it back to text and then remove first, last and preferred name.
 - A calculation that later fails at runtime keeps its last value; the error is in `meta.pc_0002.calc_last_error` (also on `GET /v1/schema/{object}/properties/{property}`).
@@ -87,6 +87,14 @@ Every call is logged in `meta.schema_changes` with the actor (`crm.actor`) and t
 - Take a backup: `pg_dump -U pc_migrator -d profitpad_crm_db -Fc -f backups/profitpad_crm_db_$(date +%Y%m%d_%H%M%S).dump`
 - Ask a human first. Destructive means: `delete_property`, `delete_option`, `delete_record`, dropping integration tables, anything that removes data.
 
-## 8. Testing
+## 8. Migrations
+
+- Applied in order by `db/migrate.sh`, never edited once released.
+- `-- pcrm:online` on a line of its own in the comment at the top lets a migration run while the CRM is in use. Only when the version before works with the result, and with no table rewrite and no long lock: adding a table, a nullable column, a function, a view.
+- `-- pcrm:online concurrently` is for index builds only, every statement repeatable (`create index concurrently if not exists`).
+- Without a mark the CRM is stopped for it, and so for everything after it. Never mark a released one.
+- Run `db/check-migrations.sh` (looks for risky statements) and `db/test-updates.sh` (updates from older releases) before a release. `-- pcrm:accepted <words>: reason` accepts a finding.
+
+## 9. Testing
 
 - `./db/test-local.sh` runs the SQL suite on a throwaway local cluster. Never run `db/tests/*.sql` against a real tenant: tests consume record IDs.

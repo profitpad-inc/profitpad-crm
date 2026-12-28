@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { Script } from 'node:vm';
 import { transform } from 'sucrase';
 import type pg from 'pg';
-import { pool, withTx, type Db } from './db.js';
+import { databaseLost, pool, withTx, type Db } from './db.js';
 import { ApiError, badRequest, forbidden, notFound } from './errors.js';
 import { hasPermission, propertyAccess, requireObjectPermission, type Principal } from './auth.js';
 import { getRegistry } from './registry.js';
@@ -10,6 +10,8 @@ import { createRecord, onWrite, SLUG_RE } from './records.js';
 import { findIcons, ICON_NAMES } from './icons.js';
 import { isUrlImport, MAX_URL_IMPORTS, urlImportProblem, viewScriptDomains } from './view-outside-code.js';
 import { cspSources, ownOrigins } from './strict-mode.js';
+import { createQueue, QueueTimeout } from './view-queue.js';
+import { noteRun } from './view-speed.js';
 
 // Custom views (migration 0031): React (TSX) source plus named read-only SQL
 // queries over view_data, run as pc_view_reader so row-level security
@@ -23,6 +25,9 @@ export const MAX_SOURCE = 200_000;
 export const MAX_QUERIES = 30;
 export const ROW_CAP = 5000;
 const QUERY_TIMEOUT = '10s';
+const QUERY_TIMEOUT_MS = 10_000;
+// how long someone waits for a query to start when many run at once
+const QUERY_WAIT_MS = 30_000;
 // the most text one result may hold: rows are capped, but a single value is not
 export const RESULT_MAX_BYTES = 20 * 1024 ** 2;
 const NAME_RE = /^[a-z][a-z0-9_]{0,62}$/;
@@ -45,6 +50,10 @@ export interface QueryResult {
   columns: { name: string; type: string }[];
   rows: Record<string, unknown>[];
   truncated: boolean;
+  // how long the database took, without waiting for a turn (view-speed.ts)
+  ms?: number;
+  // an earlier result given again (cache_minutes); ms is that run's
+  from_cache?: boolean;
 }
 
 // ---- params ----------------------------------------------------------------------
@@ -234,6 +243,7 @@ export async function analyzeQuery(name: string, spec: QuerySpec): Promise<Query
     const { rows } = await pool.query('select meta.analyze_view_query($1) as info', [probe]);
     info = rows[0].info;
   } catch (err) {
+    if (databaseLost(err)) throw err;
     throw badRequest(`query "${name}": ${(err as Error).message}`, { query: name });
   }
   if (analyses.size > 2000) analyses.clear();
@@ -266,6 +276,7 @@ export async function checkQueriesOn(c: pg.PoolClient, label: string, queries: Q
       await c.query('select meta.analyze_view_query($1)', [probe]);
       await c.query('release savepoint view_check');
     } catch (err) {
+      if (databaseLost(err)) throw err;
       await c.query('rollback to savepoint view_check');
       throw badRequest(`${label}, query "${name}": ${(err as Error).message}`);
     }
@@ -353,21 +364,59 @@ export const cappedSql = (sql: string, limit: number, maxBytes = RESULT_MAX_BYTE
      from (select * from (${sql}) q limit ${limit + 1}) pcrm_row
    ) pcrm_sized where case when pcrm_bytes <= ${maxBytes} then true else (pcrm_bytes || ' ${TOO_LARGE}')::boolean end`;
 
+// Viewers who do not see every record have a second associations view,
+// view_own (migration 0250): much faster over many associations, but it takes
+// some milliseconds more to plan. Postgres' own estimate of the plain view's
+// cost decides: a lookup of a record or two is under 100, a query over a
+// table many thousands. Viewers with sharing rules always get it: the plain
+// view works out what the rules share again for every record it checks.
+// Both views show the same rows.
+const OWN_VIEW_COST = 5000;
+export const readsAssociations = (sql: string): boolean => /\bassociations\b/i.test(sql);
+
+async function useOwnAssociations(client: pg.PoolClient, sql: string, values: unknown[], hasRules: boolean): Promise<void> {
+  if (!hasRules) {
+    const { rows } = await client.query({ text: `explain (format json) ${sql}`, values });
+    if (rows[0]['QUERY PLAN'][0].Plan['Total Cost'] < OWN_VIEW_COST) return;
+  }
+  await client.query("select set_config('search_path', 'view_own, view_data, pg_catalog, public', true)");
+}
+
 // Results of queries with cache_minutes, so many people opening the same slow
 // report run it once. A result is reused only for the same SQL, values and
 // access settings; every caller still passes checkQueryAccess first. Callers
 // with sharing rules are left out: what a rule shares can change under the
 // same id. Errors are not kept, nor are results over CACHE_ROWS rows.
+// A result whose time is up is still given once more while one run in the
+// background replaces it, until it is twice as old as cache_minutes: then
+// people wait for the new one. The key holds the registry version, so nothing
+// from before a change to objects or properties is reused.
 const CACHE_ROWS = 200;
 const CACHE_ENTRIES = 500;
-const cached = new Map<string, { until: number; result: Promise<QueryResult> }>();
+interface CachedResult { until: number; staleUntil: number; refreshing?: boolean; result: Promise<QueryResult> }
+const cached = new Map<string, CachedResult>();
 
 export function reuseResult(key: string, minutes: number, run: () => Promise<QueryResult>, now = Date.now()): Promise<QueryResult> {
   const hit = cached.get(key);
-  if (hit && hit.until > now) return hit.result.then((r) => structuredClone(r));
+  if (hit && hit.staleUntil > now) {
+    if (hit.until <= now && !hit.refreshing) {
+      hit.refreshing = true;
+      const fresh: CachedResult = { until: now + minutes * 60_000, staleUntil: now + 2 * minutes * 60_000, result: run() };
+      fresh.result.then(
+        (r) => {
+          if (cached.get(key) !== hit) return;
+          if (r.rows.length > CACHE_ROWS) cached.delete(key);
+          else cached.set(key, fresh);
+        },
+        // the old result stays until its own time is up; the next request tries again
+        () => { hit.refreshing = false; }
+      );
+    }
+    return hit.result.then((r) => ({ ...structuredClone(r), from_cache: true }));
+  }
   cached.delete(key);
-  for (const [k, v] of cached) if (v.until <= now || cached.size >= CACHE_ENTRIES) cached.delete(k);
-  const entry = { until: now + minutes * 60_000, result: run() };
+  for (const [k, v] of cached) if (v.staleUntil <= now || cached.size >= CACHE_ENTRIES) cached.delete(k);
+  const entry: CachedResult = { until: now + minutes * 60_000, staleUntil: now + 2 * minutes * 60_000, result: run() };
   cached.set(key, entry);
   const drop = () => { if (cached.get(key) === entry) cached.delete(key); };
   return entry.result.then(
@@ -376,10 +425,43 @@ export function reuseResult(key: string, minutes: number, run: () => Promise<Que
   );
 }
 
-// Runs one query read-only as pc_view_reader with the viewer's
-// row-level security settings, a 10s timeout, a row cap and a size cap.
+// How many view queries run at once in this process (view-queue.ts); the rest
+// of the pool stays free for record pages. Fewer than 12 of the 20 did not make
+// those any quicker, and more reports ran out of time waiting for their turn.
+// PCRM_VIEW_QUERIES sets another number.
+export const viewQueryLimit = (poolMax: number, setting?: string): number => {
+  const n = Number(setting);
+  return Math.max(1, Math.min(Number.isInteger(n) && n > 0 ? n : 12, poolMax - 1));
+};
+const queue = createQueue(viewQueryLimit(pool.options.max ?? 20, process.env.PCRM_VIEW_QUERIES));
+
+const tookTooLong = (name: string) => new ApiError(504, `query "${name}" took longer than ${QUERY_TIMEOUT}`, 'timeout', { query: name });
+
+// not the query's fault: it never started
+const tooBusy = (name: string, waited: number) => new ApiError(503, `too many reports are running at once: query "${name}" waited ${Math.round(waited / 1000)} seconds for its turn and did not start. Try again in a moment`, 'busy', { query: name });
+
+// A connection from the pool, or QueueTimeout when none came free in time.
+async function connectBy(deadline: number): Promise<pg.PoolClient> {
+  const asked = pool.connect();
+  if (!Number.isFinite(deadline)) return asked;
+  let timer: NodeJS.Timeout | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      // one that still comes goes straight back
+      asked.then((c) => c.release(), () => undefined);
+      reject(new QueueTimeout());
+    }, Math.max(0, deadline - Date.now()));
+  });
+  return Promise.race([asked, late]).finally(() => clearTimeout(timer));
+}
+
+// Runs one query read-only as pc_view_reader with the viewer's row-level
+// security settings, a 10s limit once it starts, a row cap and a size cap.
+// signal: the caller is gone, so a query that still waits is dropped. waitMs:
+// how long it may wait to start; Infinity for work nobody sits waiting for
+// (automations, documents), which should finish late rather than fail.
 export async function runQuery(
-  p: Principal, name: string, spec: QuerySpec, input: Record<string, unknown> = {}, limit = ROW_CAP
+  p: Principal, name: string, spec: QuerySpec, input: Record<string, unknown> = {}, limit = ROW_CAP, signal?: AbortSignal, waitMs = QUERY_WAIT_MS
 ): Promise<QueryResult> {
   if (input === null || typeof input !== 'object' || Array.isArray(input)) throw badRequest('params must be an object');
   for (const k of Object.keys(input)) {
@@ -398,31 +480,53 @@ export async function runQuery(
   });
   const [access, owners, rules, allObjects] = rlsSettings(p);
   const hidden = textArray(await hiddenForHistory(p));
-  const run = () => execute(name, sql, values, info, { access, owners, rules, allObjects, hidden }, limit);
-  if (!spec.cache_minutes || rules.length) return run();
-  return reuseResult(JSON.stringify([sql, values, access, owners, allObjects, hidden, limit]), spec.cache_minutes, run);
+  const key = JSON.stringify([(await getRegistry()).version, sql, values, access, owners, rules, allObjects, hidden, limit]);
+  const until = Date.now() + waitMs;
+  const run = (gone?: AbortSignal) => queue.add({
+    key, who: p.userId ?? p.actor, waitMs: until - Date.now(), signal: gone,
+    run: (deadline) => execute(name, sql, values, info, { access, owners, rules, allObjects, hidden }, limit, deadline).then(
+      (r) => { noteRun(spec.sql, r.ms ?? 0); return r; },
+      (err) => { if (err instanceof ApiError && err.code === 'timeout') noteRun(spec.sql, QUERY_TIMEOUT_MS); throw err; }
+    )
+  });
+  const busy = (err: unknown) => { throw err instanceof QueueTimeout ? tooBusy(name, waitMs) : err; };
+  if (!spec.cache_minutes || rules.length) return run(signal).catch(busy);
+  // kept for others too, so it goes on without this caller
+  return reuseResult(key, spec.cache_minutes, () => run()).catch((err) => {
+    // whoever asked first waited as long as they may; this caller still has time
+    if (err instanceof QueueTimeout && until - Date.now() > 1000) return run(signal);
+    throw err;
+  }).catch(busy);
 }
 
 async function execute(
   name: string, sql: string, values: unknown[], info: QueryAnalysis,
-  { access, owners, rules, allObjects, hidden }: { access: string; owners: string[]; rules: number[]; allObjects: string[]; hidden: string }, limit: number
+  { access, owners, rules, allObjects, hidden }: { access: string; owners: string[]; rules: number[]; allObjects: string[]; hidden: string }, limit: number, deadline: number
 ): Promise<QueryResult> {
-  const client = await pool.connect();
+  const client = await connectBy(deadline);
   try {
     await client.query('begin read only');
     await client.query('set local role pc_view_reader');
     await client.query(
       `select set_config('pcrm.access', $1, true), set_config('pcrm.owner_ids', $2, true), set_config('pcrm.rule_ids', $3, true),
               set_config('statement_timeout', $4, true), set_config('search_path', 'view_data, pg_catalog, public', true),
-              set_config('pcrm.hidden_properties', $5, true), set_config('pcrm.all_objects', $6, true)`,
-      [access, `{${owners.join(',')}}`, `{${rules.join(',')}}`, QUERY_TIMEOUT, hidden, textArray(allObjects)]
+              set_config('pcrm.hidden_properties', $5, true), set_config('pcrm.all_objects', $6, true),
+              -- compiling a plan (jit) cost these queries more time than it saved
+              set_config('jit', 'off', true)`,
+      [access, `{${owners.join(',')}}`, `{${rules.join(',')}}`, `${QUERY_TIMEOUT_MS}ms`, hidden, textArray(allObjects)]
     );
     let res: pg.QueryResult;
+    let ms: number;
     try {
-      res = await client.query({ text: cappedSql(sql, limit), values });
+      const text = cappedSql(sql, limit);
+      if (access === 'restricted' && readsAssociations(sql)) await useOwnAssociations(client, text, values, rules.length > 0);
+      const started = performance.now();
+      res = await client.query({ text, values });
+      ms = Math.round(performance.now() - started);
     } catch (err) {
       const e = err as { code?: string; message: string };
-      if (e.code === '57014') throw new ApiError(504, `query "${name}" took longer than ${QUERY_TIMEOUT}`, 'timeout', { query: name });
+      if (e.code === '57014') throw tookTooLong(name);
+      if (databaseLost(err)) throw err;
       if (e.message.includes(TOO_LARGE)) {
         throw new ApiError(413, `query "${name}" returned more than ${RESULT_MAX_BYTES / 1024 ** 2} MB: select fewer rows, or leave out long text columns`, 'too_large', { query: name });
       }
@@ -436,7 +540,7 @@ async function execute(
       }
       return r;
     });
-    return { columns: info.output, rows, truncated: res.rows.length > limit };
+    return { columns: info.output, rows, truncated: res.rows.length > limit, ms };
   } finally {
     await client.query('rollback').catch(() => undefined);
     client.release();
@@ -590,12 +694,21 @@ export async function setViewSetting(p: Principal, slug: string, key: string, va
   return { key, saved: true };
 }
 
-export async function runViewQuery(p: Principal, slug: string, name: string, params: Record<string, unknown>, draft: boolean): Promise<QueryResult> {
+// fresh: without a kept result (cache_minutes), to see how long it really takes.
+export async function runViewQuery(p: Principal, slug: string, name: string, params: Record<string, unknown>, draft: boolean, signal?: AbortSignal, fresh = false): Promise<QueryResult> {
   const v = await loadView(pool, slug);
   if (!canOpen(p, v, draft)) throw forbidden('you cannot open this view');
   const spec = viewParts(v, draft).queries[name];
   if (!spec) throw notFound(`view "${v.slug}" has no query "${name}"`);
-  return runQuery(p, name, spec, params ?? {});
+  return runQuery(p, name, fresh ? { ...spec, cache_minutes: undefined } : spec, params ?? {}, ROW_CAP, signal);
+}
+
+// SQL that is not saved anywhere, for building views. Run with the row cap of a
+// saved query: a lower one can make a query look faster than it is on the page.
+export async function tryQuery(p: Principal, input: { sql: string; params?: unknown; values?: Record<string, unknown> }): Promise<QueryResult> {
+  requireViewEdit(p);
+  const spec = parseQueries({ try: { sql: input.sql, params: input.params ?? {} } }).try;
+  return runQuery(p, 'try', spec, input.values ?? {});
 }
 
 // Checks a draft: the code compiles and every query passes the analysis.

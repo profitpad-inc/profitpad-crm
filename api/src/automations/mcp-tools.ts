@@ -17,6 +17,7 @@ import { createSource, listSources } from './webhook-sources.js';
 import { auditEvent } from './audit.js';
 import { describeTrigger } from './model.js';
 import { PASTE_WARNING } from './compile.js';
+import { toolInput } from '../mcp-schemas.js';
 
 // Automation tools for the MCP server (mcp.ts): for anyone whose role can view
 // automations; changing them also needs edit (checked in store.ts).
@@ -47,14 +48,14 @@ export function registerAutomationTools(server: McpServer, p: Principal) {
   server.registerTool('automations_guide', {
     title: 'Automations guide',
     description: `How to build automations: JavaScript the CRM runs on record changes, criteria, schedules, inbound webhooks or on request, instead of n8n. Read "overview" first (the workflow, including checking for an existing automation), then "code" and "settings". Topics: ${AUTOMATION_GUIDE_TOPICS.join(', ')}.`,
-    inputSchema: z.object({ topic: z.enum(AUTOMATION_GUIDE_TOPICS).optional() }),
+    inputSchema: toolInput('automations_guide', () => z.object({ topic: z.enum(AUTOMATION_GUIDE_TOPICS).optional() })),
     annotations: { readOnlyHint: true }
   }, async ({ topic }) => ({ content: [{ type: 'text', text: automationGuide(topic ?? 'overview') }] }));
 
   server.registerTool('list_automations', {
     title: 'List automations',
     description: 'Accessible automations with their triggers (in words), scopes, state (off, on, paused) and folder. Call it before making a new one, to find one that already does it or has the same trigger.',
-    inputSchema: z.object({ folder: z.string().optional(), state: z.enum(['off', 'on', 'paused']).optional() }),
+    inputSchema: toolInput('list_automations', () => z.object({ folder: z.string().optional(), state: z.enum(['off', 'on', 'paused']).optional() })),
     annotations: { readOnlyHint: true }
   }, async ({ folder, state }) => run(async () => {
     return (await listAutomationRows(p, { folder, state })).map(automationSummary);
@@ -63,12 +64,12 @@ export function registerAutomationTools(server: McpServer, p: Principal) {
   server.registerTool('get_automation', {
     title: 'Get automation',
     description: 'One automation: its handoff (read it first), settings, triggers, scopes, queries and code (draft and published), and its flowchart. lines or search return an excerpt of the draft code with line numbers instead of the whole code.',
-    inputSchema: z.object({
+    inputSchema: toolInput('get_automation', () => z.object({
       automation: automationArg,
       lines: z.tuple([z.number().int().min(1), z.number().int().min(1)]).optional(),
       search: z.string().optional(),
       context: z.number().int().min(0).max(20).optional()
-    }),
+    })),
     annotations: { readOnlyHint: true }
   }, async ({ automation, lines, search, context }) => run(async () => {
     const a = await loadAccessibleAutomation(p, automation);
@@ -85,7 +86,7 @@ export function registerAutomationTools(server: McpServer, p: Principal) {
   server.registerTool('create_automation', {
     title: 'Create automation',
     description: 'Creates an automation as a draft (off; nothing runs). Check list_automations first. Give name, description, folder, config, queries, source (the module) and handoff (HANDOFF.md with the six sections in automations_guide overview: Why, Triggers, What it does, Reads and writes, Edge cases, Change log; publishing refuses without them). Never put API keys in it: see automations_guide topic credentials.',
-    inputSchema: z.object({
+    inputSchema: toolInput('create_automation', () => z.object({
       name: z.string(),
       key: z.string().optional().describe('How views and other automations call it; made from the name when left out'),
       description: z.string().optional(),
@@ -95,7 +96,7 @@ export function registerAutomationTools(server: McpServer, p: Principal) {
       source: z.string().optional().describe('The whole module: export default async function run(ctx) {...}'),
       handoff: z.string().optional(),
       client_request_id: clientRequestIdArg
-    })
+    }))
   }, async ({ client_request_id, ...input }) => run(() => once(p, 'create_automation', client_request_id, async () => {
     const r = await createAutomation(p, input);
     return { ...automationOut(r.automation, false), flowchart: flowchart(r.automation.draft_source, r.automation.draft_config), warnings: r.warnings, next_step: NEXT_TEST };
@@ -104,7 +105,7 @@ export function registerAutomationTools(server: McpServer, p: Principal) {
   server.registerTool('save_automation_draft', {
     title: 'Save automation draft',
     description: 'Changes the draft: source (whole module) or edits (find and replace), queries, config, handoff or handoff_edits. Update the handoff with every change. The published version keeps running until publish_automation.',
-    inputSchema: z.object({
+    inputSchema: toolInput('save_automation_draft', () => z.object({
       automation: automationArg,
       source: z.string().optional(),
       edits: editsArg.optional(),
@@ -112,7 +113,7 @@ export function registerAutomationTools(server: McpServer, p: Principal) {
       config: configArg.optional(),
       handoff: z.string().optional(),
       handoff_edits: editsArg.optional()
-    })
+    }))
   }, async ({ automation, ...input }) => run(async () => {
     const r = await saveDraft(p, automation, input);
     return { ...automationOut(r.automation, false), flowchart: flowchart(r.automation.draft_source, r.automation.draft_config), warnings: r.warnings, next_step: NEXT_TEST };
@@ -121,19 +122,19 @@ export function registerAutomationTools(server: McpServer, p: Principal) {
   server.registerTool('update_automation', {
     title: 'Update automation',
     description: 'Name, key, description or folder (not the code: save_automation_draft).',
-    inputSchema: z.object({ automation: automationArg, name: z.string().optional(), key: z.string().optional(), description: z.string().optional(), folder: z.string().optional() })
+    inputSchema: toolInput('update_automation', () => z.object({ automation: automationArg, name: z.string().optional(), key: z.string().optional(), description: z.string().optional(), folder: z.string().optional() }))
   }, async ({ automation, ...input }) => run(async () => automationOut(await updateAutomationSettings(p, automation, input), false)));
 
   server.registerTool('test_automation', {
     title: 'Test automation',
     description: 'Runs the DRAFT now and returns the run (run_id, status, output, error). dry_run (default true): reads, queries and AI calls happen; writes, emails, texts, notifications and outside calls that change things are only reported. as "me" (default) runs as you within the scopes; "automation" runs exactly as a trigger would. Then get_automation_run for each step.',
-    inputSchema: z.object({
+    inputSchema: toolInput('test_automation', () => z.object({
       automation: automationArg,
       record: recordArg,
       input: z.unknown().optional().describe('ctx.input (a webhook body, a view\'s input...)'),
       dry_run: z.boolean().optional(),
       as: z.enum(['me', 'automation']).optional()
-    })
+    }))
   }, async ({ automation, ...b }) => run(async () => {
     const r = await testAutomation(p, automation, b);
     return { ...r, next_step: 'get_automation_run shows every step and call.' };
@@ -142,7 +143,7 @@ export function registerAutomationTools(server: McpServer, p: Principal) {
   server.registerTool('show_automation', {
     title: 'Show automation',
     description: 'How an automation works, as a flowchart (Mermaid) with its triggers, steps, delays and branches. Use it when the user asks how an automation works, and before asking to publish. Show the mermaid block to the user as a diagram.',
-    inputSchema: z.object({ automation: automationArg, version: z.enum(['draft', 'published']).optional() }),
+    inputSchema: toolInput('show_automation', () => z.object({ automation: automationArg, version: z.enum(['draft', 'published']).optional() })),
     annotations: { readOnlyHint: true }
   }, async ({ automation, version }) => run(async () => {
     const a = await loadAccessibleAutomation(p, automation);
@@ -158,7 +159,7 @@ export function registerAutomationTools(server: McpServer, p: Principal) {
   server.registerTool('publish_automation', {
     title: 'Publish automation',
     description: 'Makes the draft the running version. Only when the user asked. Needs access covering every scope; the answer lists scopes this version adds (tell the user). It does not turn it on: set_automation_enabled.',
-    inputSchema: z.object({ automation: automationArg })
+    inputSchema: toolInput('publish_automation', () => z.object({ automation: automationArg }))
   }, async ({ automation }) => run(async () => {
     const r = await publishAutomation(p, automation);
     await auditEvent(p, 'automation.published', { type: 'automation', id: r.automation.id }, { key: r.automation.key, scopes: r.automation.published_config?.scopes, scopes_added: r.scopes_added });
@@ -168,7 +169,7 @@ export function registerAutomationTools(server: McpServer, p: Principal) {
   server.registerTool('set_automation_enabled', {
     title: 'Turn an automation on or off',
     description: 'On: its triggers start runs. Off: they do not (runs already waiting stay until it is on again). Only when the user asked.',
-    inputSchema: z.object({ automation: automationArg, enabled: z.boolean() })
+    inputSchema: toolInput('set_automation_enabled', () => z.object({ automation: automationArg, enabled: z.boolean() }))
   }, async ({ automation, enabled }) => run(async () => {
     const a = await setAutomationState(p, automation, enabled);
     await auditEvent(p, 'automation.state_changed', { type: 'automation', id: a.id }, { key: a.key, state: a.state });
@@ -178,7 +179,7 @@ export function registerAutomationTools(server: McpServer, p: Principal) {
   server.registerTool('archive_automation', {
     title: 'Archive automation',
     description: 'Archives an automation, which is how one is deleted: it is turned off first, its triggers stop, and it leaves list_automations. Runs that were waiting on a delay are kept but never wake while it is archived (the answer says how many). It can be undone in the CRM: the Automations list with "Archived only" on, open it, Restore; it comes back off. Ask the user first, naming the automation.',
-    inputSchema: z.object({ automation: automationArg }),
+    inputSchema: toolInput('archive_automation', () => z.object({ automation: automationArg })),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true }
   }, async ({ automation }) => run(async () => {
     const r = await archiveAutomation(p, automation);
@@ -195,33 +196,33 @@ export function registerAutomationTools(server: McpServer, p: Principal) {
   server.registerTool('run_automation', {
     title: 'Run automation now',
     description: 'Runs the PUBLISHED version once, now, as the user (not a dry run: it really writes). Only when the user asked.',
-    inputSchema: z.object({ automation: automationArg, record: recordArg, input: z.unknown().optional() })
+    inputSchema: toolInput('run_automation', () => z.object({ automation: automationArg, record: recordArg, input: z.unknown().optional() }))
   }, async ({ automation, ...b }) => run(() => runAutomationNow(p, automation, b, 'mcp')));
 
   server.registerTool('revert_automation_draft', {
     title: 'Revert automation draft',
     description: 'Throws the draft away: it becomes the published version again.',
-    inputSchema: z.object({ automation: automationArg })
+    inputSchema: toolInput('revert_automation_draft', () => z.object({ automation: automationArg }))
   }, async ({ automation }) => run(async () => automationOut(await revertDraft(p, automation), false)));
 
   server.registerTool('list_automation_versions', {
     title: 'List automation versions',
     description: 'Every saved draft and publish, newest first, with how many runs used each.',
-    inputSchema: z.object({ automation: automationArg }),
+    inputSchema: toolInput('list_automation_versions', () => z.object({ automation: automationArg })),
     annotations: { readOnlyHint: true }
   }, async ({ automation }) => run(() => listVersions(p, automation)));
 
   server.registerTool('get_automation_version', {
     title: 'Get automation version',
     description: 'One earlier version: code, queries, settings and handoff.',
-    inputSchema: z.object({ automation: automationArg, version: z.string() }),
+    inputSchema: toolInput('get_automation_version', () => z.object({ automation: automationArg, version: z.string() })),
     annotations: { readOnlyHint: true }
   }, async ({ automation, version }) => run(() => getVersion(p, automation, version)));
 
   server.registerTool('restore_automation_version', {
     title: 'Restore automation version',
     description: 'Copies an earlier version into the draft. The running version does not change until published.',
-    inputSchema: z.object({ automation: automationArg, version: z.string() })
+    inputSchema: toolInput('restore_automation_version', () => z.object({ automation: automationArg, version: z.string() }))
   }, async ({ automation, version }) => run(async () => {
     const r = await restoreVersion(p, automation, version);
     return { ...automationOut(r.automation, false), warnings: r.warnings };
@@ -230,40 +231,40 @@ export function registerAutomationTools(server: McpServer, p: Principal) {
   server.registerTool('list_automation_runs', {
     title: 'List automation runs',
     description: 'Execution history, newest first: status, trigger, record, timings, errors, AI cost. Filter by automation, status, or a record (object and record_id). before: a run id, for the next page.',
-    inputSchema: z.object({
+    inputSchema: toolInput('list_automation_runs', () => z.object({
       automation: automationArg.optional(),
       status: z.enum(['queued', 'running', 'waiting', 'succeeded', 'failed', 'canceled']).optional(),
       object: z.string().optional(),
       record_id: z.string().optional(),
       limit: z.number().int().min(1).max(200).optional(),
       before: z.string().optional()
-    }),
+    })),
     annotations: { readOnlyHint: true }
   }, async (q) => run(() => listRuns(p, q)));
 
   server.registerTool('get_automation_run', {
     title: 'Get automation run',
     description: 'One run with every step and call (queries, API calls, fetches, AI calls): status, timings, errors, and the full detail while it is kept (then what keep() picked, then the summary).',
-    inputSchema: z.object({ run: z.string() }),
+    inputSchema: toolInput('get_automation_run', () => z.object({ run: z.string() })),
     annotations: { readOnlyHint: true }
   }, async ({ run: id }) => run(() => getRun(p, id)));
 
   server.registerTool('replay_automation_run', {
     title: 'Replay automation run',
     description: 'Runs a past run\'s input (record and payload) again, as you: on the draft (draft true, to check a fix) or the published version. dry_run defaults to true.',
-    inputSchema: z.object({ run: z.string(), draft: z.boolean().optional(), dry_run: z.boolean().optional() })
+    inputSchema: toolInput('replay_automation_run', () => z.object({ run: z.string(), draft: z.boolean().optional(), dry_run: z.boolean().optional() }))
   }, async ({ run: id, ...b }) => run(() => replayRun(p, id, b)));
 
   server.registerTool('cancel_automation_run', {
     title: 'Cancel automation run',
     description: 'Cancels a queued or waiting run (the record leaves the automation).',
-    inputSchema: z.object({ run: z.string() })
+    inputSchema: toolInput('cancel_automation_run', () => z.object({ run: z.string() }))
   }, async ({ run: id }) => run(() => cancelRun(p, id)));
 
   server.registerTool('get_record_automations', {
     title: 'Automations of a record',
     description: 'Which automations changed this record, and which it is enrolled in (current step, next wake time).',
-    inputSchema: z.object({ object: z.string(), id: z.string() }),
+    inputSchema: toolInput('get_record_automations', () => z.object({ object: z.string(), id: z.string() })),
     annotations: { readOnlyHint: true }
   }, async ({ object, id }) => run(() => recordAutomations(p, object, id)));
 
@@ -282,19 +283,19 @@ export function registerAutomationTools(server: McpServer, p: Principal) {
   server.registerTool('request_connection', {
     title: 'Request a connection',
     description: `Creates a connection WITHOUT its key, for an outside API an automation needs, and returns set_secret_url. ${PASTE_WARNING} Tell the user exactly that, with the link; never ask for the key in the chat. Types: ${Object.entries(CONNECTION_TYPES).map(([k, v]) => `${k}: ${v}`).join('; ')}. allowed_hosts: the hosts the key may be sent to (required, except for webhook_url, where the host of the pasted URL is used). For Slack, Teams, Discord, Zapier or Make, use webhook_url: the user copies the webhook URL from that tool and pastes it at set_secret_url; a webhook URL is a secret like a key, so never ask for it in the chat or put it in code.`,
-    inputSchema: z.object({
+    inputSchema: toolInput('request_connection', () => z.object({
       name: z.string(),
       type: z.enum(Object.keys(CONNECTION_TYPES) as [keyof typeof CONNECTION_TYPES, ...(keyof typeof CONNECTION_TYPES)[]]),
       description: z.string().optional(),
       allowed_hosts: z.array(z.string()).optional(),
       settings: z.record(z.string(), z.string()).optional()
-    })
+    }))
   }, async (input) => run(() => createConnection(p, input)));
 
   server.registerTool('delete_connection', {
     title: 'Delete a connection',
     description: 'Deletes a connection you made by mistake: only one that has no key yet, or that no automation or setting uses (an AI key counts as used while any published automation has the ai scope). A connection with a key that is in use is deleted by a person in Settings > Connections. It cannot be undone (the key, if any, is gone). Ask the user first, naming the connection.',
-    inputSchema: z.object({ name: z.string() }),
+    inputSchema: toolInput('delete_connection', () => z.object({ name: z.string() })),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true }
   }, async ({ name }) => run(() => deleteSpareConnection(p, name)));
 
@@ -307,7 +308,7 @@ export function registerAutomationTools(server: McpServer, p: Principal) {
   server.registerTool('request_inbound_webhook_source', {
     title: 'Request an inbound webhook source',
     description: 'Adds an inbound webhook source, OFF and without its secret. A person sets the secret (or generates one to copy into the other service) and turns it on in the CRM at settings_url. verification header: the service sends the secret in header_name; hmac: it signs the body (header_name, algorithm, signature_prefix such as "sha256=").',
-    inputSchema: z.object({
+    inputSchema: toolInput('request_inbound_webhook_source', () => z.object({
       key: z.string(),
       name: z.string(),
       verification: z.enum(['header', 'hmac']).optional(),
@@ -315,6 +316,6 @@ export function registerAutomationTools(server: McpServer, p: Principal) {
       algorithm: z.enum(['sha256', 'sha1']).optional(),
       signature_prefix: z.string().optional(),
       rate_per_minute: z.number().int().optional()
-    })
+    }))
   }, async (input) => run(() => createSource(p, input)));
 }

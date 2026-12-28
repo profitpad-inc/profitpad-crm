@@ -5,6 +5,7 @@ import type { Principal } from './auth.js';
 import { clientRequestIdArg, once } from './request-ids.js';
 import { recordUrl } from './record-url.js';
 import { endRequest, listFlows, loadFlow, prepareSend, requestDetail, saveFlow, sendRequest } from './signing.js';
+import { toolInput } from './mcp-schemas.js';
 
 // Document signing tools for the MCP server (mcp.ts). Flows are the recipes
 // (Super Admins change them); requests are one document sent for signature.
@@ -43,20 +44,20 @@ export function registerSigningTools(server: McpServer, p: Principal) {
   server.registerTool('list_signing_flows', {
     title: 'List signing flows',
     description: 'Signing flows: the recipes for sending a document made from a template for signature, with an optional form first, staff review, several signers in order and where the signed PDF is saved. Each has its settings (config).',
-    inputSchema: z.object({ only_on: z.boolean().optional().describe('Only flows turned on (the ones staff can send)') }),
+    inputSchema: toolInput('list_signing_flows', () => z.object({ only_on: z.boolean().optional().describe('Only flows turned on (the ones staff can send)') })),
     annotations: { readOnlyHint: true }
   }, async ({ only_on }) => run(async () => (await listFlows(p, !!only_on)).map(flowOut)));
 
   server.registerTool('create_signing_flow', {
     title: 'Create signing flow',
     description: `Creates a signing flow. Super Admins only. Confirm the signers, the form, the template and where the PDF is saved with the user first. ${CONFIG_HELP}`,
-    inputSchema: z.object({
+    inputSchema: toolInput('create_signing_flow', () => z.object({
       client_request_id: clientRequestIdArg,
       name: z.string(),
       description: z.string().optional(),
       state: z.enum(['on', 'off']).optional().describe('Default on'),
       config: z.record(z.string(), z.unknown())
-    }),
+    })),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     scopeChallenge: writeChallenge
   }, async ({ client_request_id, ...input }) => run(() => once(p, 'create_signing_flow', client_request_id, async () => flowOut(await saveFlow(p, null, input)))));
@@ -64,13 +65,13 @@ export function registerSigningTools(server: McpServer, p: Principal) {
   server.registerTool('update_signing_flow', {
     title: 'Update signing flow',
     description: 'Changes a signing flow (only what you pass; config is replaced whole, so send all of it). Super Admins only. Requests already sent keep the settings they were sent with.',
-    inputSchema: z.object({
+    inputSchema: toolInput('update_signing_flow', () => z.object({
       flow: z.string().describe('The flow\'s id (from list_signing_flows)'),
       name: z.string().optional(),
       description: z.string().optional(),
       state: z.enum(['on', 'off']).optional(),
       config: z.record(z.string(), z.unknown()).optional()
-    }),
+    })),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true },
     scopeChallenge: writeChallenge
   }, async ({ flow, ...input }) => run(async () => flowOut(await saveFlow(p, flow, input))));
@@ -78,18 +79,18 @@ export function registerSigningTools(server: McpServer, p: Principal) {
   server.registerTool('prepare_signing_request', {
     title: 'Prepare signing request',
     description: 'What send_signing_request needs, from the contact, company or deal it is sent from: the deal, companies and contacts associated with it (contacts with their email), the staff prefill fields and the values read from the mapped properties.',
-    inputSchema: z.object({
+    inputSchema: toolInput('prepare_signing_request', () => z.object({
       flow: z.string(),
       object: z.enum(['contacts', 'companies', 'deals']),
       record_id: z.string()
-    }),
+    })),
     annotations: { readOnlyHint: true }
   }, async ({ flow, object, record_id }) => run(() => prepareSend(p, flow, object, record_id)));
 
   server.registerTool('send_signing_request', {
     title: 'Send signing request',
     description: 'Creates a signing request from a flow and returns each outside signer\'s personal link. It does not email anyone: give the links to the user, who sends them from their mailbox in the CRM (the request page has Email link buttons). Call prepare_signing_request first. Confirm the signers and any prefilled answers with the user before calling.',
-    inputSchema: z.object({
+    inputSchema: toolInput('send_signing_request', () => z.object({
       client_request_id: clientRequestIdArg,
       flow_id: z.string(),
       name: z.string().describe('What the request is called, e.g. "Credit application: Acme"'),
@@ -102,7 +103,7 @@ export function registerSigningTools(server: McpServer, p: Principal) {
         values: z.record(z.string(), z.unknown()).describe('Staff answers by form field name (only the flow\'s prefill fields)'),
         locked: z.array(z.string()).optional().describe('Fields the customer sees but cannot change')
       }).optional()
-    }),
+    })),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     scopeChallenge: writeChallenge
   }, async ({ client_request_id, ...input }) => run(() => once(p, 'send_signing_request', client_request_id, async () => {
@@ -113,7 +114,7 @@ export function registerSigningTools(server: McpServer, p: Principal) {
   server.registerTool('get_signing_request', {
     title: 'Get signing request',
     description: 'A signing request: its status (awaiting_form, awaiting_review, changes_requested, awaiting_signatures, completed, declined, voided, expired), the answers, each signer with their status, evidence and link, and the signed PDF\'s file id once everyone has signed.',
-    inputSchema: z.object({ request: z.string().describe('The signing request\'s id') }),
+    inputSchema: toolInput('get_signing_request', () => z.object({ request: z.string().describe('The signing request\'s id') })),
     annotations: { readOnlyHint: true }
   }, async ({ request }) => run(async () => {
     const d = await requestDetail(p, request);
@@ -124,7 +125,7 @@ export function registerSigningTools(server: McpServer, p: Principal) {
   server.registerTool('void_signing_request', {
     title: 'Void signing request',
     description: 'Withdraws a signing request that is not finished: every link stops working and nobody can sign it. It cannot be undone. Ask the user first, naming the request.',
-    inputSchema: z.object({ request: z.string(), reason: z.string().optional() }),
+    inputSchema: toolInput('void_signing_request', () => z.object({ request: z.string(), reason: z.string().optional() })),
     annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false },
     scopeChallenge: writeChallenge
   }, async ({ request, reason }) => run(async () => {

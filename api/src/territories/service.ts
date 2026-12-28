@@ -23,6 +23,7 @@ import { ApiError, badRequest, forbidden, fromPg, notFound } from '../errors.js'
 import { propertyAccess, requireScope, type Principal } from '../auth.js';
 import { getObject, getProperty, type ObjectDef } from '../registry.js';
 import { afterWrite, updateRecord } from '../records.js';
+import { isLookupNeeded } from '../lookups.js';
 import { DEFAULT_GROUPS, geocodeAddress, geocodeZip, loadSettings, type AddressGroup } from '../address.js';
 import { pointInGeometry, readGeometry } from './compile.js';
 import { pickMember } from '../rotations/pick.js';
@@ -106,14 +107,14 @@ export interface County { name: string; state: string }
 // Which county an address, or failing that a zip, is in, as Google says. A
 // zip's county is remembered (auth.zip_reference), so each zip is asked for
 // once. note: why there is no county, for the log.
-export async function countyOf(db: Db, address: string | null, zip: string | null): Promise<{ county: County | null; lat: number | null; lng: number | null; note: string | null }> {
+export async function countyOf(db: Db, address: string | null, zip: string | null, ask = true): Promise<{ county: County | null; lat: number | null; lng: number | null; note: string | null }> {
   const named = (name: string | null | undefined, state: string | null | undefined): County | null => {
     const st = stateKey(state);
     return name && countyKey(name) && st ? { name, state: st } : null;
   };
   if (!address && !zip) return { county: null, lat: null, lng: null, note: 'No address or zip on the record.' };
   try {
-    if (address) {
+    if (address && ask) {
       const p = await geocodeAddress(address);
       const county = named(p?.county, p?.state);
       if (p && county) return { county, lat: p.lat, lng: p.lng, note: null };
@@ -122,7 +123,7 @@ export async function countyOf(db: Db, address: string | null, zip: string | nul
       const { rows } = await db.query('select county, state, lat, lng from auth.zip_reference where zip = $1', [zip]);
       const known = named(rows[0]?.county, rows[0]?.state);
       if (known) return { county: known, lat: rows[0].lat ?? null, lng: rows[0].lng ?? null, note: null };
-      const place = await geocodeZip(zip);
+      const place = ask ? await geocodeZip(zip) : null;
       if (place) {
         await db.query(
           `insert into auth.zip_reference (zip, place_id, lat, lng, city, county, state, source) values ($1, $2, $3, $4, $5, $6, $7, 'geocoding')
@@ -135,8 +136,9 @@ export async function countyOf(db: Db, address: string | null, zip: string | nul
         if (county) return { county, lat: place.lat, lng: place.lng, note: null };
       }
     }
-    return { county: null, lat: null, lng: null, note: 'Google could not tell which county this is in.' };
+    return { county: null, lat: null, lng: null, note: ask ? 'Google could not tell which county this is in.' : 'Google was not asked.' };
   } catch (err) {
+    if (isLookupNeeded(err)) throw err;
     return { county: null, lat: null, lng: null, note: `The county could not be looked up${err instanceof ApiError ? ` (${err.message})` : ''}.` };
   }
 }
@@ -230,6 +232,18 @@ export interface RouteResult {
 // Clients (transactions) in which the listener below stays out of the way: a
 // form routes its own contact, with the form's track.
 const quiet = new WeakSet<pg.PoolClient>();
+// Clients in which nothing is asked of Google: an import's dry run, which is
+// undone. Records are routed by zip and by what is already known about it.
+const offline = new WeakSet<pg.PoolClient>();
+
+export async function withoutGeocoding<T>(client: pg.PoolClient, fn: () => Promise<T>): Promise<T> {
+  offline.add(client);
+  try {
+    return await fn();
+  } finally {
+    offline.delete(client);
+  }
+}
 
 export async function withoutAutoRouting<T>(client: pg.PoolClient, fn: () => Promise<T>): Promise<T> {
   quiet.add(client);
@@ -300,11 +314,11 @@ export async function routeRecord(
   let countyNote: string | null = null;
   if (map.unit === 'county') {
     address = group ? addressLine(group, row) : null;
-    const placed = await countyOf(client, address, normalizeZip(zipRaw));
+    const placed = await countyOf(client, address, normalizeZip(zipRaw), !offline.has(client));
     county = placed.county;
     countyNote = placed.note;
     if (placed.lat !== null && placed.lng !== null) point = { lat: placed.lat, lng: placed.lng };
-  } else if (map.useAddress) {
+  } else if (map.useAddress && !offline.has(client)) {
     address = group ? addressLine(group, row) : null;
     const { rows: any } = address ? await client.query(
       'select 1 from auth.territory_shapes s join auth.territories t on t.id = s.territory_id where t.map_id = $1 limit 1', [map.id]) : { rows: [] };
@@ -314,6 +328,7 @@ export async function routeRecord(
         if (p?.precise) point = { lat: p.lat, lng: p.lng };
         else pointNote = p ? 'Google could only place the address roughly, so the zip was used.' : 'Google did not find the address, so the zip was used.';
       } catch (err) {
+        if (isLookupNeeded(err)) throw err;
         pointNote = `The address could not be looked up, so the zip was used${err instanceof ApiError ? ` (${err.message})` : ''}.`;
       }
     }
@@ -516,5 +531,11 @@ afterWrite(async (client, obj, principal, id, written, existing) => {
     : plainValue(now[w]) === plainValue(existing![w]));
   if (existing && watched.every(same)) return;
   // the routing edit below does not write the zip, so it does not come back here
-  await routeRecord(client, principal, map.id, id, 'record');
+  try {
+    await routeRecord(client, principal, map.id, id, 'record');
+  } catch (err) {
+    // the transaction will start again with the answer (lookups.ts); the other
+    // records in it first say what they need too
+    if (!isLookupNeeded(err)) throw err;
+  }
 });

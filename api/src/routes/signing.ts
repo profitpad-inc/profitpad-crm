@@ -9,6 +9,7 @@ import {
   flowOverview, requestChanges, requestDetail, requestsFor, retryComplete, saveFlow, sendRequest, staffDocument, submitAnswers,
   type FlowInput, type SendInput, type SignInput
 } from '../signing.js';
+import { withoutFonts } from '../templates.js';
 import { remindersOf, remindSigner } from '../signing-reminders.js';
 
 // Document signing (signing.ts). Customers use /v1/public/sign/:key from the
@@ -20,10 +21,13 @@ const SIGN_BODY = 320 * 1024; // a drawn signature is at most 200 KB
 
 export async function signingRoutes(app: FastifyInstance) {
   // ---- public ----
-  app.get<{ Params: { key: string } }>('/v1/public/sign/:key', async (req, reply) => {
+  // fonts=link: the page has the document's fonts itself (templates.ts withoutFonts)
+  app.get<{ Params: { key: string }; Querystring: { fonts?: string } }>('/v1/public/sign/:key', async (req, reply) => {
     rateLimit(req, 'sign-read', 60);
     reply.header('cache-control', 'no-store');
-    return { signing: await publicView(req.params.key), theme: await theme() };
+    const signing = await publicView(req.params.key);
+    if (req.query.fonts === 'link') signing.document_html = withoutFonts(signing.document_html);
+    return { signing, theme: await theme() };
   });
 
   app.post<{ Params: { key: string }; Body: { values?: unknown } }>('/v1/public/sign/:key/answers', { bodyLimit: 256 * 1024 }, async (req) => {

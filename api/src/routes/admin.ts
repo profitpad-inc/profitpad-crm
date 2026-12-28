@@ -3,6 +3,7 @@ import { parse as parseCsv } from 'csv-parse/sync';
 import { stringify as toCsv } from 'csv-stringify/sync';
 import type pg from 'pg';
 import { pool, quoteIdent, withTx, type Db } from '../db.js';
+import { withTxAndLookups } from '../lookups.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
 import {
   canAssignRoles, generateKey, hashKey, hasPermission, isSuperAdmin, noneHidden, propertyAccess, requireObjectPermission, requirePermission, requirePropertyChange, requireRecentSignIn, requireScope,
@@ -10,12 +11,13 @@ import {
 } from '../auth.js';
 import { forbidden } from '../errors.js';
 import { logEvent } from '../audit.js';
-import { createRecord, drainCalcQueue, findIdByUnique, objectForWrite, searchRecords, updateRecord, upsertProperties, visibleProperties } from '../records.js';
+import { drainCalcQueue, importRecords, objectForWrite, searchPages, visibleProperties } from '../records.js';
 import { getObject, getProperty, getRegistry, type ObjectDef, type PropertyDef } from '../registry.js';
 import { importValueProblem, matchDropdownInput } from '../values.js';
 import { escapeFormula, unescapeFormula } from '../csv-text.js';
 import { multiText } from '../multi-values.js';
 import { compileFilterGroups, type FilterGroup, type SearchRequest } from '../search.js';
+import { withoutGeocoding } from '../territories/service.js';
 import { isAdmin } from './ui.js';
 
 // what one export may hold; the cap on properties is for a list of names, not for "every property"
@@ -852,38 +854,11 @@ export async function adminRoutes(app: FastifyInstance) {
       );
       jobId = jobRows[0].id;
     }
-    const counts = { created: 0, updated: 0, errors: skipped.map((x) => ({ row: x.row, error: x.error.slice(0, 1000) })) };
+    const skippedRows = skipped.map((x) => ({ row: x.row, error: x.error.slice(0, 1000) }));
+    const counts = { created: 0, updated: 0, errors: skippedRows };
+    let savedIds: string[] = [];
     const DRY_RUN_DONE = new Error('dry run');
-    await withTx({ principal: p, source: 'import' }, async (c) => {
-      for (const a of additions) {
-        await c.query('select meta.add_option($1, $2, $3, $4)', [obj.object_type_id, a.prop.api_name, a.api_value, a.label]);
-      }
-      for (const [i, row] of rows.entries()) {
-        await c.query('savepoint import_row');
-        try {
-          const key = mode === 'upsert' ? row[b.id_property!] : undefined;
-          const blankKey = key === undefined || key === null || (typeof key === 'string' && key.trim() === '');
-          const id = mode === 'upsert' && !blankKey ? await findIdByUnique(c, obj, b.id_property!, key, p) : null;
-          if (id) {
-            await updateRecord(c, obj, p, id, await upsertProperties(c, obj, b.id_property!, id, row));
-            counts.updated++;
-          } else {
-            await createRecord(c, obj, p, row);
-            counts.created++;
-          }
-          await c.query('release savepoint import_row');
-        } catch (err) {
-          await c.query('rollback to savepoint import_row');
-          counts.errors.push({ row: rowNo(i), error: (err as Error).message });
-        }
-      }
-      if (dryRun) throw DRY_RUN_DONE;
-      await c.query(
-        `update meta.import_jobs set status = 'completed', created_rows = $2, updated_rows = $3, error_rows = $4,
-           errors = $5, finished_at = now() where id = $1`,
-        [jobId, counts.created, counts.updated, counts.errors.length, JSON.stringify(counts.errors.slice(0, 1000))]
-      );
-    }).catch(async (err) => {
+    const failed = async (err: unknown) => {
       if (err === DRY_RUN_DONE) return;
       if (jobId) {
         await pool.query("update meta.import_jobs set status = 'failed', errors = $2, finished_at = now() where id = $1", [
@@ -891,14 +866,44 @@ export async function adminRoutes(app: FastifyInstance) {
         ]);
       }
       throw err;
-    });
+    };
+    // New choices go in on their own: adding one locks the object's table until
+    // its transaction ends, which must not be the end of the whole import. If
+    // the import then fails they stay. A dry run undoes them right here, and
+    // writes the rows it checks without them.
+    const notStored = new Map<string, Set<string>>();
+    if (additions.length > 0) {
+      await withTx({ principal: p, source: 'import' }, async (c) => {
+        for (const a of additions) {
+          await c.query('select meta.add_option($1, $2, $3, $4)', [obj.object_type_id, a.prop.api_name, a.api_value, a.label]);
+        }
+        if (dryRun) throw DRY_RUN_DONE;
+      }).catch(failed);
+      if (dryRun) for (const a of additions) notStored.set(a.prop.api_name, (notStored.get(a.prop.api_name) ?? new Set()).add(a.api_value));
+    }
+    await withTxAndLookups({ principal: p, source: 'import' }, async (c) => {
+      // it can run again, with the addresses Google was asked about meanwhile
+      const work = () => importRecords(c, obj, p, rows.map((r) => ({ ...r })), { idProperty: mode === 'upsert' ? b.id_property! : null, notStored, release: dryRun });
+      // a dry run asks Google nothing: which territory a record lands in is not part of its answer
+      const r = dryRun ? await withoutGeocoding(c, work) : await work();
+      counts.created = r.created;
+      counts.updated = r.updated;
+      savedIds = r.savedIds;
+      counts.errors = [...skippedRows, ...r.errors.map((x) => ({ row: rowNo(x.index), error: x.error }))];
+      if (dryRun) throw DRY_RUN_DONE;
+      await c.query(
+        `update meta.import_jobs set status = 'completed', created_rows = $2, updated_rows = $3, error_rows = $4,
+           errors = $5, finished_at = now() where id = $1`,
+        [jobId, counts.created, counts.updated, counts.errors.length, JSON.stringify(counts.errors.slice(0, 1000))]
+      );
+    }).catch(failed);
     if (dryRun) {
       return {
         dry_run: true, total_rows: rows.length + skipped.length, created_rows: counts.created, updated_rows: counts.updated,
         error_rows: counts.errors.length, errors: counts.errors.slice(0, 1000)
       };
     }
-    await drainCalcQueue(20);
+    await drainCalcQueue([{ object_type_id: obj.object_type_id, ids: savedIds }], { maxMs: 20_000 });
     reply.code(201);
     const { rows: job } = await pool.query('select * from meta.import_jobs where id = $1', [jobId]);
     return job[0];
@@ -1079,7 +1084,7 @@ export async function adminRoutes(app: FastifyInstance) {
       // An empty projection falls back to all properties in searchRecords.
       const idProp = getProperty(obj, 'id');
       const properties = !names.length && idProp && visible.has(idProp) ? [obj.id_column] : names;
-      const body: SearchRequest = { ...search, properties, associations: undefined, limit: 200 };
+      const body: SearchRequest = { ...search, properties };
       const cell = (prop: PropertyDef, v: unknown): unknown => {
         if (v === null || v === undefined) return null;
         const list = Array.isArray(v) ? v : null;
@@ -1112,10 +1117,8 @@ export async function adminRoutes(app: FastifyInstance) {
       if (xlsx) append(`{"columns":${JSON.stringify(columns)},"rows":[`);
       else append(toCsv([columns.map((c) => escapeFormula(c.label))]));
       let rowCount = 0;
-      let after: string | undefined;
-      do {
-        const page = await searchRecords(obj, p, { ...body, after });
-        for (const r of page.results) {
+      for await (const page of searchPages(obj, p, body, 10000)) {
+        for (const r of page) {
           const row: unknown[] = [r.id];
           let textLength = r.id.length;
           for (const prop of props) {
@@ -1130,8 +1133,7 @@ export async function adminRoutes(app: FastifyInstance) {
           else append(toCsv([row.map((v, i) => (typeof v === 'string' && props[i - 1]?.type !== 'phone' ? escapeFormula(v) : v))]));
           rowCount++;
         }
-        after = page.next ?? undefined;
-      } while (after && rowCount < 10000);
+      }
       if (xlsx) chunks.push(']}');
       const audit = { ...search, properties: requested?.length ? names : requested, headings, format };
       await logEvent(req, 'export', { target: { type: 'object', id: obj.api_name }, details: { rows: rowCount, filters: audit } });

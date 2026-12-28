@@ -5,14 +5,14 @@
 .video-big {
   position: absolute; top: 50%; left: 50%; display: grid; place-items: center; width: 64px; height: 64px; margin: -32px 0 0 -32px; padding: 0;
   border: 0; border-radius: 50%; background: rgb(240 238 232 / 78%); color: rgb(40 40 44 / 90%); cursor: pointer;
-  backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); box-shadow: 0 4px 20px rgb(0 0 0 / 22%); transition: transform 0.15s ease-out, background 0.15s;
+  backdrop-filter: blur(12px); box-shadow: 0 4px 20px rgb(0 0 0 / 22%); transition: transform 0.15s ease-out, background 0.15s;
 }
 .video-big svg { margin-left: 4px; }
 @media (hover: hover) { .video-big:hover { transform: scale(1.06); background: rgb(250 249 246 / 92%); } }
 .video-bar {
   position: absolute; left: 12px; right: 12px; bottom: 12px; display: flex; align-items: center; gap: 8px; height: 40px; max-width: 560px; margin: 0 auto; padding: 0 6px;
   border-radius: 20px; background: rgb(28 28 32 / 62%); color: #fff; cursor: default;
-  backdrop-filter: blur(18px) saturate(1.4); -webkit-backdrop-filter: blur(18px) saturate(1.4); transition: opacity 0.25s, transform 0.25s;
+  backdrop-filter: blur(18px) saturate(1.4); transition: opacity 0.25s, transform 0.25s;
 }
 .video-player.idle.playing .video-bar:not(:focus-within:has(:focus-visible)) { opacity: 0; transform: translateY(6px); pointer-events: none; }
 .video-bar button { flex: none; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 50%; background: none; color: inherit; cursor: pointer; }

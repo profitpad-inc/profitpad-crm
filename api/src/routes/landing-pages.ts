@@ -179,7 +179,7 @@ export async function landingPageRoutes(app: FastifyInstance) {
 // The page shell at a path address, /p/page/<slug> (the web front door sends
 // these here, web/Caddyfile): the built shell with the published page's
 // title, description, canonical address and preview image in its <head>, for
-// search engines and link previews. The shell then loads the page as usual.
+// search engines and link previews, and the page's own frame in its body.
 // A draft (?draft=1) or preview link (?preview=<token>) gets the plain shell,
 // which asks for the draft itself.
 export async function landingPageShellRoutes(app: FastifyInstance) {
@@ -207,6 +207,6 @@ export async function landingPageShellRoutes(app: FastifyInstance) {
       reply.code(404);
       return shell;
     }
-    return shellWithHead(shell, pg);
+    return shellWithHead(shell, pg, new URL(req.url, 'http://shell.invalid').searchParams);
   });
 }

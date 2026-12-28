@@ -2,6 +2,7 @@ import { chromium, type Browser, type BrowserContext, type BrowserContextOptions
 import { pool } from './db.js';
 import { ApiError, badRequest } from './errors.js';
 import { requireScope, type Principal } from './auth.js';
+import { addRun, ranQueries, withSpeedAdvice, type RanQuery } from './view-speed.js';
 import { getViewSettings, loadView, openView, runViewQuery } from './views.js';
 import { checkPhone, DEFAULT_REGION, phoneRegions } from './phone.js';
 import { CONTENT_MAX_BYTES, fileSummaries, readFileBytes } from './files.js';
@@ -60,19 +61,28 @@ function forgetBrowser(which: Promise<Browser>): void {
   if (browser === which) browser = null;
 }
 
-// at most MAX_RENDERS at once; others wait their turn
-let running = 0;
-const waiting: (() => void)[] = [];
-export async function slot<T>(fn: () => Promise<T>): Promise<T> {
-  if (running >= MAX_RENDERS) await new Promise<void>((resolve) => waiting.push(resolve));
-  running++;
-  try {
-    return await fn();
-  } finally {
-    running--;
-    waiting.shift()?.();
-  }
+// at most max at once; others wait their turn
+type Slots = <T>(fn: () => Promise<T>) => Promise<T>;
+function slots(max: number): Slots {
+  let running = 0;
+  const waiting: (() => void)[] = [];
+  return async (fn) => {
+    if (running >= max) await new Promise<void>((resolve) => waiting.push(resolve));
+    else running++;
+    try {
+      return await fn();
+    } finally {
+      const next = waiting.shift();
+      if (next) next(); // takes over this place
+      else running--;
+    }
+  };
 }
+// Views, landing pages and templates that someone (mostly the AI) is checking,
+// which may take minutes, and apart from them the PDFs customers wait for:
+// quotes and signed documents.
+const checkSlots = slots(MAX_RENDERS);
+export const documentSlots = slots(MAX_RENDERS);
 
 // How long closing a stuck page may take before its browser is given up.
 const CLOSE_WAIT_MS = 5_000;
@@ -84,7 +94,7 @@ const CLOSE_WAIT_MS = 5_000;
 // to the next one. A browser that cannot close the context is dropped, and the
 // next drawing starts a new one.
 export function withContext<T>(
-  options: BrowserContextOptions, limitMs: number, run: (context: BrowserContext) => Promise<T>, closeWaitMs = CLOSE_WAIT_MS
+  options: BrowserContextOptions, limitMs: number, run: (context: BrowserContext) => Promise<T>, closeWaitMs = CLOSE_WAIT_MS, slot = checkSlots
 ): Promise<T> {
   return slot(async () => {
     const using = getBrowser();
@@ -442,6 +452,7 @@ export async function renderView(p: Principal, slug: string, o: RenderOptions = 
       logs.push({ kind, message: m });
     };
     const failedQueries: { query: string; message: string }[] = [];
+    const ran: RanQuery[] = [];
     const refused: string[] = [];
     const navigations: string[] = [];
     const renderSettings: Record<string, unknown> = {};
@@ -477,9 +488,12 @@ export async function renderView(p: Principal, slug: string, o: RenderOptions = 
           case 'query': {
             const name = String(args[0] ?? '');
             try {
-              return { ok: true, value: await runViewQuery(p, v.slug, name, (args[1] ?? {}) as Record<string, unknown>, draft) };
+              const result = await runViewQuery(p, v.slug, name, (args[1] ?? {}) as Record<string, unknown>, draft);
+              addRun(ran, name, result);
+              // as the CRM page gets it: dates as text, or tables sort them by weekday here
+              return { ok: true, value: JSON.parse(JSON.stringify(result)) };
             } catch (err) {
-              failedQueries.push({ query: name, message: (err as Error).message });
+              failedQueries.push({ query: name, message: (withSpeedAdvice(err) as Error).message });
               throw err;
             }
           }
@@ -643,6 +657,7 @@ export async function renderView(p: Principal, slug: string, o: RenderOptions = 
         ...(settled ? {} : { warning: `the view was still loading after ${LOAD_TIMEOUT / 1000} seconds; this is what it showed then` }),
         console: logs,
         failed_queries: failedQueries,
+        ...ranQueries(ran),
         ...(refused.length ? { not_run: [...new Set(refused)] } : {}),
         ...(automationCalls.length ? { automation_calls: automationCalls } : {}),
         ...(navigations.length ? { navigations } : {}),

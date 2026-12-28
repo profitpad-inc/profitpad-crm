@@ -18,9 +18,6 @@ import '../record-panel.css';
 
 export interface PanelRecord { object: string; id: string }
 
-// their page is an editor or a preview; a list of properties says little
-export const PAGE_ONLY = new Set(['views', 'landing_pages', 'forms', 'booking_pages', 'document_templates', 'email_templates', 'lists']);
-
 // Give it a key of the object and the record.
 export function ViewRecordPanel({ object, id, onClose, onChanged }: PanelRecord & { onClose: () => void; onChanged: () => void }) {
   const { objectByName } = useApp();

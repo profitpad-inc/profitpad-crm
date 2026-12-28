@@ -9,13 +9,16 @@
 PCRM_MIX=full adds the rest of the CRM to concurrent and ramp: opening the app, the home page, tasks, lists, deal pages, timelines,
 texts, activity tables, logging calls, the CRM's own report pages, the custom views of views.py, and landing page visits beside the users
 (needs load_emails, load_sms, load_calls, load_tasks, load_page, load_traffic and views.py). The default mix is the November 2026 one, for comparing.
+PCRM_MIX=sales is the same pages weighted like a sales rep's day: half the actions open a dashboard, about a tenth a plain table.
+PCRM_CALLS=ssh_alias transcribes recorded calls on that server during the test (calls_load.mjs; make the call with make_call.py and give it
+in PCRM_CALL_AUDIO). PCRM_CALLS_PER_50=60 is how many an hour for every 50 users: 20 sales reps at 2.5 and 10 customer service reps at 1.
 PCRM_SKIP=name,name leaves scenarios out of the mix, such as pages that cannot load at all (say so in the results).
 PCRM_OLD_COUNT=1 asks for rows and total in one request, for servers up to v0.4.1. Without it a table's time is until its rows show; the total is still counted.
 PCRM_PAGE_VISITS=9 sets the page visits a minute sent beside the users (web/Caddyfile allows one address 30 public requests a minute, and a visit makes 3).
 
 Needs PCRM_API_KEY (or a key file path in PCRM_API_KEY_FILE) and PCRM_API_URL (default https://crm.profitpad.com).
 """
-import json, os, random, statistics, sys, threading, time, urllib.request, urllib.error, uuid
+import json, os, random, shlex, statistics, subprocess, sys, threading, time, urllib.request, urllib.error, uuid
 
 from views import VIEWS, params_of
 
@@ -23,7 +26,8 @@ BASE = os.environ.get('PCRM_API_URL', 'https://crm.profitpad.com')
 KEY = os.environ.get('PCRM_API_KEY') or open(os.environ['PCRM_API_KEY_FILE']).read().strip()
 TIMEOUT = 60
 OWNERS = [f'000000000{i}' for i in range(3, 9)]  # the placeholder salespeople (load_owners.sql)
-FULL = os.environ.get('PCRM_MIX') == 'full'
+SALES = os.environ.get('PCRM_MIX') == 'sales'
+FULL = SALES or os.environ.get('PCRM_MIX') == 'full'
 NAME = ['name']
 OLD_COUNT = os.environ.get('PCRM_OLD_COUNT') == '1'  # rows and total in one request, as the web app did up to v0.4.1
 PAGE = 'stress-test-page'
@@ -362,6 +366,15 @@ if FULL:
             ('builtin_reporting', 4), ('builtin_prospecting', 4), ('builtin_deals_board', 4)]
     # salespeople keep their own pages open all day; reports are looked at now and then
     MIX += [('view_' + v['slug'][len('stress-'):].replace('-', '_'), 6 if v['kind'] == 'sales' else 2) for v in VIEWS]
+if SALES:
+    # reps work from their dashboards and open records from there; plain tables are the exception
+    _sales = {'contacts_table_newest': 6, 'contacts_table_default_view': 3, 'contacts_search_smith': 6, 'deals_table_default_view': 4,
+              'companies_table_default_view': 2, 'contacts_filter_company_industry': 2, 'contacts_filter_first_name_cs': 2,
+              'emails_table_newest': 1, 'calls_table_newest': 1, 'meetings_by_owner': 1, 'tasks_table': 2, 'list_page': 1,
+              'builtin_prospecting': 12, 'builtin_deals_board': 10, 'builtin_reporting': 4,
+              'log_call': 2}  # about 1.2 calls an hour each, at 240 actions an hour
+    _sales.update({'view_' + v['slug'][len('stress-'):].replace('-', '_'): 18 if v['kind'] == 'sales' else 3 for v in VIEWS})
+    MIX = [(n, _sales.get(n, w)) for n, w in MIX]
 
 SKIP = set(filter(None, os.environ.get('PCRM_SKIP', '').split(',')))
 if SKIP - {n for n, _ in MIX}:
@@ -386,6 +399,47 @@ def single(runs=5, only=None):
         bad = [s for s in statuses if s != 200]
         print(f'{name:32} median {statistics.median(times):8.0f} ms  min {min(times):7.0f}  max {max(times):7.0f}' +
               (f'  ERRORS {bad} {body[:200]!r}' if bad else ''), flush=True)
+
+
+class Calls:
+    """Recorded calls being transcribed on the server, by the CRM's own speech code (calls_load.mjs)."""
+    def __init__(self, host):
+        here = os.path.dirname(os.path.abspath(__file__))
+        self.per_50 = float(os.environ.get('PCRM_CALLS_PER_50', '60'))
+        audio = f'/tmp/stress-call-{uuid.uuid4()}.mp3'
+        with open(os.environ['PCRM_CALL_AUDIO'], 'rb') as f:
+            subprocess.run(self.remote(host, ['sh', '-c', f'cat > {audio}']), stdin=f, check=True)
+        code = open(os.path.join(here, 'calls_load.mjs')).read()
+        self.p = subprocess.Popen(self.remote(host, ['node', '--import', 'tsx', '--input-type=module', '-e', code], env=f'STRESS_AUDIO={audio}'),
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+        first = json.loads(self.p.stdout.readline() or '{"error": "calls_load.mjs did not start"}')
+        if 'error' in first:
+            raise SystemExit(f'PCRM_CALLS: {first["error"]}')
+        print(f'transcribing calls of 2 to 20 minutes, around 8, {self.per_50:g} an hour for every 50 users', flush=True)
+
+    @staticmethod
+    def remote(host, args, env=None):
+        return ['ssh', '-o', 'BatchMode=yes', host, 'docker exec -i ' + (f'-e {shlex.quote(env)} ' if env else '') + 'pc-api ' + shlex.join(args)]
+
+    def rate(self, users):
+        self.hourly = users * self.per_50 / 50
+        print(f'rate {self.hourly}', file=self.p.stdin, flush=True)
+
+    def report(self):
+        print('report', file=self.p.stdin, flush=True)
+        r = json.loads(self.p.stdout.readline())
+        pace = r['pace']  # seconds of work for a second of call, over the whole run
+        print(f"  call transcripts: {r['arrived']} came in, {r['finished']} finished, {r['failed']} failed, {r['waiting']} ({r['waiting_minutes']} minutes of calls) not finished at the end"
+              + (f"; an 8 minute call takes {pace * 480:.0f} s, so {self.hourly:g} calls an hour need {pace * 480 * self.hourly / 36:.0f}% of the time there is" if pace else '')
+              + (f", waited {r['short']} times for memory" if r['short'] else ''))
+        print('    ' + ', '.join(f"{c['minutes']} min in {c['took']} s ({c['words']} words)" for c in r['calls']), flush=True)
+
+    def close(self):
+        self.p.stdin.close()
+        self.p.wait(60)
+
+
+CALLS = None
 
 
 def concurrent(users, seconds, think=(0.5, 2.0), warmup=0):
@@ -437,6 +491,8 @@ def concurrent(users, seconds, think=(0.5, 2.0), warmup=0):
     ths = [threading.Thread(target=user, daemon=True) for _ in range(users)]
     if per_minute:
         ths.append(threading.Thread(target=visitors, args=(per_minute,), daemon=True))
+    if CALLS:
+        CALLS.rate(users)
     [t.start() for t in ths]
     [t.join() for t in ths]
     [t.join() for t in open_visits]
@@ -458,6 +514,8 @@ def concurrent(users, seconds, think=(0.5, 2.0), warmup=0):
         bad = [s for s, _ in visits if s != 200]
         print(f'  {"landing page visits (public)":32} n={len(visits):4} p50={pct(good, 50) if good else 0:7.0f} p95={pct(good, 95) if good else 0:7.0f}'
               + (f' errors={sorted(set(bad))}x{len(bad)}' if bad else ''))
+    if CALLS:
+        CALLS.report()
     sys.stdout.flush()
     return (pct(all_ms, 95) if all_ms else float('inf')), (len(errs) / len(results) if results else 1.0)
 
@@ -477,7 +535,14 @@ if __name__ == '__main__':
     mode = sys.argv[1] if len(sys.argv) > 1 else 'single'
     if mode == 'single':
         single(only=sys.argv[2:] or None)
-    elif mode == 'ramp':
-        ramp([int(x) for x in sys.argv[2].split(',')], int(sys.argv[3]))
-    else:
-        concurrent(int(sys.argv[2]), int(sys.argv[3]))
+        sys.exit()
+    if os.environ.get('PCRM_CALLS'):
+        CALLS = Calls(os.environ['PCRM_CALLS'])
+    try:
+        if mode == 'ramp':
+            ramp([int(x) for x in sys.argv[2].split(',')], int(sys.argv[3]))
+        else:
+            concurrent(int(sys.argv[2]), int(sys.argv[3]))
+    finally:
+        if CALLS:
+            CALLS.close()

@@ -1,34 +1,23 @@
-import { useCrumbLabel, useTrailBack } from '../lib/trail';
+import { BACK_TRAIL, useCrumbLabel, useTrailBack } from '../lib/trail';
 import { friendlyDate } from '../lib/date-format';
-import { Fragment, Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Archive, ArrowDownLeft, ArrowRight, ArrowUpRight, AtSign, BellOff, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Ellipsis, EllipsisVertical, ExternalLink, File as FileIcon, History, Inbox, KeyRound, Link2, Lock, MapPin, MessageSquare, Mails, Paperclip, Pencil, Phone, Plus, Forward, Reply, ReplyAll, Table2, Tag, Unlink, X } from 'lucide-react';
 import { fileInfo, formatBytes, uploadFile } from '../lib/files';
-import { api, ApiError, can, getAssociationLabels, getSchema, type AssociationLabel, type CrmRecord, type ObjectDef, type Property, type SearchResult } from '../lib/api';
+import { api, ApiError, can, getAssociationLabels, getSchema, startEarly, type AssociationLabel, type CrmRecord, type ObjectDef, type Property, type SearchResult } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { displayName, displayPhone, displayValue, formatValue, initials, isButton, mailtoHref, nameProperties, objectIcon, PhiValue, plainDisplayValue, recordName, isUrlDisplay, shortDate, telHref } from '../lib/display';
 import { Menu, Modal, PropertyInput, fromInput, inputProblem, isEditable, toInput } from '../components/ui';
 import { GROUP_ORDER, addressText, groupLabel, groupMembers, useAddressGroups, withAddressesTogether, type AddressGroup } from '../components/AddressInput';
 import { AddressEditor, AddressView, groupProperties } from '../components/AddressField';
 import { PublicLinkCard } from '../components/PublicLinkCard';
-import { QuoteTemplateCard } from '../components/QuoteTemplateCard';
-import { QuoteSigningCard } from '../components/QuoteSigningCard';
-import { PaymentConfirmCard } from '../components/PaymentConfirmCard';
-import { FormBuilder } from '../components/FormBuilder';
 import { SurveyResultsCard, useSurveyResultsShown } from '../components/SurveyResultsCard';
-import { BookingPageEditor } from '../components/BookingPageEditor';
 import { useUserPhotos } from '../components/UserAvatar';
 import { FileCard } from '../components/FileCard';
 import { PageViewsCard, VisitItem, groupVisits, type PageViews, type Visit } from '../components/PageViewsCard';
 import { FilePreviewModal, FileViewer } from '../components/FileViewer';
-import { ViewCode } from '../components/ViewCode';
-import { LandingPageCard } from '../components/LandingPageCard';
 import { AutomationCard } from '../components/AutomationCard';
 import { RecordAutomations, RecordAutomationCount } from '../components/RecordAutomations';
-import { QuotePreview } from '../components/QuotePreview';
-import { DocumentTemplateEditor } from '../components/DocumentTemplateEditor';
-import { EmailTemplateCard } from '../components/EmailTemplateCard';
-import { EmailCampaignEditor } from '../components/EmailCampaignEditor';
 import { EmailTracking } from '../components/EmailTracking';
 import { ViewIconAvatar } from '../components/IconPicker';
 import { FileField } from '../components/FileField';
@@ -37,14 +26,11 @@ import { confirmPrimaryChange } from '../components/confirm-primary';
 import { entriesOf, isMultiType, labelText, primaryValue } from '../lib/multi-values';
 import { HtmlEditorModal, HtmlValue } from '../components/HtmlEditor';
 import { AMOUNT_PARENTS, DISCOUNT_PARENTS, money, offerAmountUpdates, parentTotals, parentsOfLines, setParentAmount, type ParentTotals } from '../lib/lines';
-import { LineItemsEditor, type LineTarget } from '../components/LineItemsEditor';
-import { CreateRecordPanel } from '../components/CreateRecordPanel';
-import { MergeRecordsModal } from '../components/MergeRecordsModal';
+import type { LineTarget } from '../components/LineItemsEditor';
 import { COMMENT_TARGETS, Comments } from '../components/Comments';
 import { ActivityComposer, COMPOSE_OBJECTS, COMPOSE_VERB, type ComposeObject } from '../components/ActivityComposer';
 import type { Attachable, ComposeStart, Recipient } from '../components/EmailComposer';
 import { SendSignatureModal, SigningRequestPanel, SigningStatusPill, type EmailStarter } from '../components/SigningCards';
-import { SigningFlowCard } from '../components/SigningFlowCard';
 import { SmsConversation } from '../components/SmsConversation';
 import { CallIcon, isNumberText, MaybePhone } from '../components/CallIcon';
 import { CallRecording } from '../components/CallRecording';
@@ -55,8 +41,9 @@ import { DropdownDates } from '../components/DropdownDates';
 
 export type Compose = { object: ComposeObject; key: number; mode?: 'send'; to?: string[]; start?: ComposeStart };
 // the rich text editor is big: loaded when someone writes an email
-const EmailComposer = lazy(() => import('../components/EmailComposer').then((m) => ({ default: m.EmailComposer })));
 import { loadCanSend, loadSenders, type SendStatus } from '../lib/mailbox';
+import { lazyPart } from '../lib/lazy-part';
+import { ACTIVITY_PAGE, firstActivities } from '../lib/start-list';
 import { SnippetRecordProvider, TextArea } from '../lib/snippets';
 import { filterParam } from '../lib/filters';
 import { MentionText } from '../components/MentionText';
@@ -67,7 +54,7 @@ import { Select } from '../components/Select';
 import { ShowMore } from '../components/ShowMore';
 import '../record.css';
 import { chooseDialog, confirmDialog, alertDialog } from '../components/confirm';
-import { LiveContext, bumpVersions, useLiveRecords, useLiveStamp, useLiveVersion, type LiveEvents } from '../lib/live';
+import { ACTIVITY_OBJECTS, LiveContext, NO_STAMPS, bumpStamps, bumpVersions, isActivityObject, touchesRecord, useLiveRecords, useLiveStamp, useLiveVersion, type LiveEvents } from '../lib/live';
 import { useUrlSearch } from '../lib/use-url-search';
 import { useIsMobile, useMediaQuery } from '../lib/use-mobile';
 import { useHoldTapsOutside, usePinWhileEditing } from '../lib/pin-editor';
@@ -78,6 +65,24 @@ import { RecordAccessLog } from '../components/RecordAccessLog';
 import { PhiRevealButton } from '../components/PhiRevealButton';
 import { PHI_HOVER } from '../lib/phi-reveal';
 import { EraseContactModal, downloadPersonalData } from '../components/PersonalData';
+
+// what only some objects' pages show, and what opens on a click: each loads with the first record that needs it
+const BookingPageEditor = lazyPart(() => import('../components/BookingPageEditor').then((m) => m.BookingPageEditor));
+const DocumentTemplateEditor = lazyPart(() => import('../components/DocumentTemplateEditor').then((m) => m.DocumentTemplateEditor));
+const EmailCampaignEditor = lazyPart(() => import('../components/EmailCampaignEditor').then((m) => m.EmailCampaignEditor));
+const EmailTemplateCard = lazyPart(() => import('../components/EmailTemplateCard').then((m) => m.EmailTemplateCard));
+const FormBuilder = lazyPart(() => import('../components/FormBuilder').then((m) => m.FormBuilder));
+const LandingPageCard = lazyPart(() => import('../components/LandingPageCard').then((m) => m.LandingPageCard));
+const PaymentConfirmCard = lazyPart(() => import('../components/PaymentConfirmCard').then((m) => m.PaymentConfirmCard));
+const QuotePreview = lazyPart(() => import('../components/QuotePreview').then((m) => m.QuotePreview));
+const QuoteSigningCard = lazyPart(() => import('../components/QuoteSigningCard').then((m) => m.QuoteSigningCard));
+const QuoteTemplateCard = lazyPart(() => import('../components/QuoteTemplateCard').then((m) => m.QuoteTemplateCard));
+const SigningFlowCard = lazyPart(() => import('../components/SigningFlowCard').then((m) => m.SigningFlowCard));
+const ViewCode = lazyPart(() => import('../components/ViewCode').then((m) => m.ViewCode));
+const CreateRecordPanel = lazyPart(() => import('../components/CreateRecordPanel').then((m) => m.CreateRecordPanel), { dialog: (p) => p.onClose(), fallback: null, idle: true });
+const LineItemsEditor = lazyPart(() => import('../components/LineItemsEditor').then((m) => m.LineItemsEditor), { dialog: (p) => p.onClose() });
+const MergeRecordsModal = lazyPart(() => import('../components/MergeRecordsModal').then((m) => m.MergeRecordsModal), { dialog: (p) => p.onClose() });
+const EmailComposer = lazyPart(() => import('../components/EmailComposer').then((m) => m.EmailComposer), { fallback: (p) => <div className="composer email-composer" hidden={p.hidden}><Loading /></div> });
 
 // a contact's additional emails, as stored ("a@x.com; b@y.com")
 
@@ -92,12 +97,10 @@ export interface Associated {
   next?: string | null;
 }
 
-// signing requests sit after tasks: their tab is where documents are sent for signature
-const ACTIVITY_OBJECTS = ['calls', 'emails', 'sms_messages', 'notes', 'tasks', 'signing_requests', 'form_submissions'] as const;
 // short tab names for activity objects whose plural label is too long for a record page tab
 const ACTIVITY_TAB_LABELS: Record<string, string> = { sms_messages: 'SMS', signing_requests: 'Signing', form_submissions: 'Forms' };
 // the activity stream's page (GET /v1/objects/:object/:id/activities, api/src/activities.ts)
-const STREAM_PAGE = 25;
+const STREAM_PAGE = ACTIVITY_PAGE;
 // what the server adds to an email in the stream (api/src/email-reads.ts): not opened yet by
 // this user, the CRM user who sent it, and its attachments' names
 interface EmailExtras { unread?: boolean; from_user_id?: string; attachments?: string[] }
@@ -416,7 +419,7 @@ export function RecordPage() {
   // properties that just changed (they flash), who changed each, and whether
   // the record went away while it was open (who changed it shows as a toast)
   const [versions, setVersions] = useState<Map<string, number>>(new Map());
-  const [stamp, setStamp] = useState(0);
+  const [stamps, setStamps] = useState(NO_STAMPS);
   const [flash, setFlash] = useState<Set<string> | null>(null);
   const [changedBy, setChangedBy] = useState<Record<string, string | null>>({});
   const [merging, setMerging] = useState(false);
@@ -482,6 +485,9 @@ export function RecordPage() {
     setFlash(null);
     setChangedBy({});
     setGone(false);
+    // the activity stream is drawn once the record is here, but its first page can come along with it
+    const activities = firstActivities(object, id, window.location.search);
+    if (activities) startEarly(activities);
     Promise.all([getSchema(object), api<CrmRecord>('GET', `/v1/objects/${object}/${id}`)])
       .then(([s, r]) => {
         if (cancelled) return;
@@ -654,10 +660,14 @@ export function RecordPage() {
   }, [object, recordId_, associated, openedActivity, smsKeys, streamKeys]);
   const onLive = useCallback(async (events: LiveEvents) => {
     setVersions((prev) => bumpVersions(prev, events, watch));
-    setStamp((n) => n + 1);
-    if (object !== 'users') loadAssociations().catch(() => undefined);
+    setStamps((prev) => bumpStamps(prev, events, object, id));
+    const own = touchesRecord(events, object, id);
+    // the cards hold no activities (loadAssociations leaves them to the stream), so an activity's
+    // own change (an email opened, a call's status) leaves them as they are
+    const cards = own || (events !== 'all' && events.some((e) => !isActivityObject(e.object) || activityCards(object).includes(e.object)));
+    if (object !== 'users' && cards) loadAssociations().catch(() => undefined);
+    if (!own) return;
     const mine = events === 'all' ? [] : events.filter((e) => e.object === object && e.id === id);
-    if (events !== 'all' && mine.length === 0) return;
     let r: CrmRecord;
     try {
       r = await api<CrmRecord>('GET', `/v1/objects/${object}/${id}`);
@@ -694,13 +704,17 @@ export function RecordPage() {
     const t = window.setTimeout(() => setFlash(null), 2400);
     return () => window.clearTimeout(t);
   }, [flash]);
-  const live = useMemo(() => ({ versions, stamp }), [versions, stamp]);
+  const live = useMemo(() => ({ versions, ...stamps }), [versions, stamps]);
 
   // whether the user on a user record is a Super Admin (from their roles), for "Sign in as"
   const [userSuperAdmin, setUserSuperAdmin] = useState<{ id: string; admin: boolean } | null>(null);
   const mobile = useIsMobile();
   // tablets: where the right column would otherwise drop below both columns (styles.css)
   const narrow = useMediaQuery('(max-width: 1100px)');
+
+  // a CSAT or NPS form's Results tab, once it is published or has an answer
+  // (above the returns below: a hook after them crashed the page on a record that is not here)
+  const surveyShown = useSurveyResultsShown(object === 'forms' ? record : null);
 
   if (mentioned) return <MentionedOnly object={object} id={id} items={mentioned} back={back} />;
   if (error) {
@@ -719,8 +733,6 @@ export function RecordPage() {
     }
     return <div className="page"><div className="error">{error}</div></div>;
   }
-  // a CSAT or NPS form's Results tab, once it is published or has an answer
-  const surveyShown = useSurveyResultsShown(object === 'forms' ? record : null);
   if (!schema || !record) return <RecordSkeleton />;
   const name = pageTitle(object, record, associated);
   const subtitle = ['email', 'domain', 'job_title'].map((k) => (k === 'email' ? primaryValue(record.properties[k]) : record.properties[k])).find((v) => typeof v === 'string' && v) as string | undefined;
@@ -967,7 +979,7 @@ export function RecordPage() {
                 there the bar is only the actions menu, which sits in the tile's
                 top right corner beside the name instead of taking a row of its own */}
             {mobile ? (
-              <Link to={back?.to ?? `/objects/${object}`} className="back">
+              <Link to={back?.to ?? `/objects/${object}`} state={BACK_TRAIL} className="back">
                 <ChevronLeft size={16} /> {back?.label ?? schema.label_plural}
               </Link>
             ) : <span aria-hidden />}
@@ -1986,6 +1998,8 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
   const location = useLocation();
   const [params] = useSearchParams();
   const liveStamp = useLiveStamp();
+  const recordStamp = useLiveStamp('record');
+  const activitiesStamp = useLiveStamp('activities');
   const embedded = !!only;
   const associatesWith = objectByName.get(object)?.associates_with ?? [];
   // file records lead with a Preview tab holding the file itself, landing pages
@@ -2034,7 +2048,9 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
   // (below) so the back button returns to the tab you came from
   const go = (search: string) => navigate({ search }, { replace: true });
   const textKeys = useRef(new Map<string, string>());
-  const [search, setSearch] = useUrlSearch();
+  // the box (StreamSearch) hands its text over once typing pauses, so nothing here waits again
+  const [search, setSearch] = useUrlSearch('s', 0);
+  const [searchBox, setSearchBox] = useState(0);
   const [kind, setKind] = useState('');
   const [days, setDays] = useState('');
   // the Calls tab's switcher: '' all, 'call' or 'meeting'
@@ -2067,7 +2083,7 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
       .then((r) => { if (live) { setVisits(groupVisits(r.results)); setPageViewTotal(r.total); } })
       .catch(() => undefined);
     return () => { live = false; };
-  }, [object, id, liveStamp, embedded]);
+  }, [object, id, recordStamp, embedded]);
   const visitById = new Map(visits.map((v) => [v.id, v]));
   const visitEvents = tab !== 'activity' ? [] : visits.map((v) => ({
     object: 'page_views',
@@ -2112,17 +2128,11 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
   const isStreamTab = !smsTab && (tab === 'activity' || (ACTIVITY_OBJECTS as readonly string[]).includes(tab));
   // the type filter is for the Activity tab; the other tabs are one type already
   const kindFilter = tab === 'activity' ? kind : '';
-  // a search waits for typing to pause before asking the server
-  const [typed, setTyped] = useState(search);
-  useEffect(() => {
-    const t = window.setTimeout(() => setTyped(search), 300);
-    return () => window.clearTimeout(t);
-  }, [search]);
   // the server's types: this tab's, or the type filter's; none when the filter
   // is quote responses or visits (the counts still come back); off the stream
   // tabs every type, for the tab counts
   const serverTypes = !isStreamTab ? '' : tab !== 'activity' ? tab : kindFilter === 'quotes' || kindFilter === 'page_views' ? 'none' : kindFilter;
-  const serverQ = isStreamTab ? typed.trim() : '';
+  const serverQ = isStreamTab ? search.trim() : '';
   const serverDays = isStreamTab ? days : '';
   const serverCallType = tab === 'calls' && hasCallType ? callType : '';
   const feedKey = `${object}/${id}|${serverTypes}|${serverCallType}|${serverQ}|${serverDays}`;
@@ -2173,7 +2183,7 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
     return () => { live = false; };
     // fetchActivities reads what feedKey is made of
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [feedKey, liveStamp, reloadKey]);
+  }, [feedKey, activitiesStamp, reloadKey]);
   async function loadMore() {
     const { key, next } = feed;
     if (!next || loadingMore || key !== feedKey) return;
@@ -2234,7 +2244,7 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
     ...(quoteEvents.length ? ['quotes'] : []),
     ...(visitEvents.length ? ['page_views'] : [])
   ];
-  const clearFilters = () => { setSearch(''); setKind(''); setDays(''); };
+  const clearFilters = () => { setSearch(''); setSearchBox((n) => n + 1); setKind(''); setDays(''); };
 
   // An activity opened from a link that is not on the loaded pages: read on
   // its own and pinned above the stream (kept out of the list while pinned).
@@ -2405,7 +2415,7 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
       .then(() => { if (!cancelled) setCommentCounts(next); })
       .catch(() => undefined);
     return () => { cancelled = true; };
-  }, [activityIds, liveStamp]);
+  }, [activityIds, activitiesStamp]);
 
   // a link to an activity scrolls to it once it has loaded
   const scrolledTo = useRef<string | null>(null);
@@ -2739,11 +2749,9 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
       </div>}
       {/* kept (hidden) on the other tabs, so a draft survives a look around */}
       {compose && record.record_status !== 'archived' && (compose.mode === 'send' ? (
-        <Suspense fallback={<div className="composer email-composer muted small" hidden={!composing}>Opening the email…</div>}>
-          <EmailComposer key={compose.start ? `send-${compose.key}` : 'send'} hidden={!composing} page={composeOn ?? { object, id }} pageLabel={(composeOn && objectByName.get(composeOn.object)?.label_singular) || schema.label_singular} focusKey={compose.key} onDirty={onComposeDirty}
-            recipients={recipients} prefill={compose.to ?? (pageContact ? [pageContact.email] : [])} start={compose.start} attachable={attachable}
-            onSent={async () => { onCompose(null); await changed(); }} onCancel={() => onCompose(null)} />
-        </Suspense>
+        <EmailComposer key={compose.start ? `send-${compose.key}` : 'send'} hidden={!composing} page={composeOn ?? { object, id }} pageLabel={(composeOn && objectByName.get(composeOn.object)?.label_singular) || schema.label_singular} focusKey={compose.key} onDirty={onComposeDirty}
+          recipients={recipients} prefill={compose.to ?? (pageContact ? [pageContact.email] : [])} start={compose.start} attachable={attachable}
+          onSent={async () => { onCompose(null); await changed(); }} onCancel={() => onCompose(null)} />
       ) : (
         <ActivityComposer key={compose.object} hidden={!composing} object={compose.object} page={{ object, id }} pageLabel={schema.label_singular} focusKey={compose.key} onDirty={onComposeDirty}
           onSaved={async () => { onCompose(null); await changed(); }} onCancel={() => onCompose(null)} />
@@ -2774,7 +2782,7 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
       ) : emailScreen ? (
         openedEmail ? (
           <EmailScreen key={threadOf(openedEmail.record)} threadId={threadOf(openedEmail.record)} opened={openedEmail} loaded={feedItems.filter((x) => x.object === 'emails' && threadOf(x.record) === threadOf(openedEmail.record))}
-            refresh={`${liveStamp}-${reloadKey}`} onBack={closeEmail} onRead={markRead} cards={threadCards} highlightComment={params.get('comment')}
+            refresh={`${activitiesStamp}-${reloadKey}`} onBack={closeEmail} onRead={markRead} cards={threadCards} highlightComment={params.get('comment')}
             onComments={(ids, n) => setCommentCounts((m) => ({ ...m, ...Object.fromEntries(ids.map((x, i) => [`emails-${x}`, i === 0 ? n : 0])) }))} onReply={composing ? null : onReply} />
         ) : (
           <div className="email-screen">
@@ -2794,7 +2802,7 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
                   ))}
                 </div>
               )}
-              <input type="search" className="activity-search" placeholder="Search…" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search activity" />
+              <StreamSearch key={searchBox} value={search} onSearch={setSearch} />
               {tab === 'activity' && kinds.length > 1 && (
                 <Select value={kind} onChange={(v) => setKind(v)} aria-label="Type">
                   <option value="">Every type</option>
@@ -2869,6 +2877,32 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
         <SendSignatureModal object={signingFrom} record={record} onEmail={onEmailSigning} onClose={() => setSendingSignature(false)} onSent={() => void changed()} />
       )}
     </div>
+  );
+}
+
+// The stream's search box. It keeps what is being typed to itself and hands it
+// over when typing pauses (or the box is left), so a key does not redraw the stream.
+function StreamSearch({ value, onSearch }: { value: string; onSearch: (text: string) => void }) {
+  const [text, setText] = useState(value);
+  const handed = useRef(value);
+  const hand = useCallback((next: string) => {
+    if (next === handed.current) return;
+    handed.current = next;
+    onSearch(next);
+  }, [onSearch]);
+  useEffect(() => {
+    const t = window.setTimeout(() => hand(text), 300);
+    return () => window.clearTimeout(t);
+  }, [text, hand]);
+  // changed from outside (the back button)
+  useEffect(() => {
+    if (value === handed.current) return;
+    handed.current = value;
+    setText(value);
+  }, [value]);
+  return (
+    <input type="search" className="activity-search" placeholder="Search…" value={text} aria-label="Search activity"
+      onChange={(e) => setText(e.target.value)} onBlur={() => hand(text)} />
   );
 }
 
@@ -3398,18 +3432,18 @@ function MentionedOnly({ object, id, items, back }: { object: string; id: string
   const lower = label.toLowerCase();
   // live updates for the tagged activities and their comments
   const [versions, setVersions] = useState<Map<string, number>>(new Map());
-  const [stamp, setStamp] = useState(0);
+  const [stamps, setStamps] = useState(NO_STAMPS);
   const watch = useMemo(() => items.map((it) => `${it.object}:${it.id}`), [items]);
   useLiveRecords(watch, (events) => {
     setVersions((prev) => bumpVersions(prev, events, watch));
-    setStamp((n) => n + 1);
+    setStamps((prev) => bumpStamps(prev, events, object, id));
   });
-  const live = useMemo(() => ({ versions, stamp }), [versions, stamp]);
+  const live = useMemo(() => ({ versions, ...stamps }), [versions, stamps]);
   return (
     <LiveContext.Provider value={live}>
     <div className="record-mentioned">
       {back
-        ? <Link to={back.to} className="back"><ChevronLeft size={16} /> {back.label}</Link>
+        ? <Link to={back.to} state={BACK_TRAIL} className="back"><ChevronLeft size={16} /> {back.label}</Link>
         : <button className="back link-btn" onClick={() => navigate(-1)}><ChevronLeft size={16} /> Back</button>}
       <div className="record-mentioned-head">
         <span className="record-avatar" aria-hidden><Lock size={18} strokeWidth={1.75} /></span>

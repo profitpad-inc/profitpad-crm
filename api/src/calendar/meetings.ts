@@ -21,7 +21,9 @@ import { USER_MAILBOXES_SQL } from '../mailbox/addresses.js';
 //     connection that is due (the "check every" minutes): from 24 hours ago
 //     to LOOKAHEAD_DAYS ahead, only what changed since the last read, plus a
 //     full read once a day and right after contacts are added (the look
-//     back, auth.calendar_lookback);
+//     back, auth.calendar_lookback). Only events that are in the CRM or have
+//     a contact on them are marked, and after contacts were added only those
+//     that changed or have one of the new addresses (worthMarking);
 //  3. marks finished calendar meetings completed;
 //  4. fetches recordings and transcripts that are due (media.ts).
 //
@@ -271,9 +273,42 @@ export async function markEvent(ctx: MarkContext, ev: CalendarEvent): Promise<Ma
 export interface SyncRow extends Connection {
   synced_until: Date | null;
   full_scan_at: Date | null;
+  // when every event was last compared with the CRM, changed or not
+  every_event_at?: Date | null;
 }
 
-export async function syncCalendar(conn: SyncRow, full: boolean): Promise<{ logged: number; error: string | null }> {
+// The events markEvent could do something with, found with a few queries for
+// the whole calendar instead of a transaction for each event.
+// unchangedSince: a read of the whole window because contacts were added. An
+// event that has not changed since that time, and was in the window then, only
+// matters when one of the new addresses is on it.
+export async function worthMarking(ctx: MarkContext, events: CalendarEvent[], unchangedSince: Date | null = null): Promise<CalendarEvent[]> {
+  let left = events;
+  const people = new Map(events.map((ev) => [ev, outsidePeople(ctx, ev).map((a) => a.trim().toLowerCase())]));
+  if (unchangedSince) {
+    const { rows } = await pool.query<{ e: string }>('select distinct lower(btrim(email)) as e from auth.calendar_lookback');
+    const added = new Set(rows.map((r) => r.e));
+    const end = unchangedSince.getTime() + LOOKAHEAD_DAYS * 86400_000;
+    left = left.filter((ev) => ev.updated >= unchangedSince || !ev.start || ev.start.getTime() >= end || people.get(ev)!.some((a) => added.has(a)));
+  }
+  if (!left.length) return left;
+  const { rows: contacts } = await pool.query<{ email: string }>(
+    `select distinct e.email from crm.contact_emails e join crm.pc_0010 t on t.pc_0010_id = e.contact_id where e.email = any ($1) and t.record_status = 'active'`,
+    [[...new Set(left.flatMap((ev) => people.get(ev)!))]]
+  );
+  const { rows: calls } = await pool.query<{ key: string | null; id: string | null }>(
+    `select calendar_event_key as key, null as id from crm.pc_0030 where record_status in ('active', 'archived') and calendar_event_key = any ($1)
+     union all
+     select null, calendar_event_id from crm.pc_0030 where record_status in ('active', 'archived') and calendar_event_id = any ($2) and calendar_provider = $3`,
+    [left.map((ev) => ev.key), left.map((ev) => ev.id), ctx.conn.provider]
+  );
+  const known = new Set(contacts.map((r) => r.email));
+  const keys = new Set(calls.map((r) => r.key)), ids = new Set(calls.map((r) => r.id));
+  return left.filter((ev) => keys.has(ev.key) || ids.has(ev.id) || (!ev.cancelled && !ev.selfDeclined && people.get(ev)!.some((a) => known.has(a))));
+}
+
+// every: a full read compares every event, not only what may have changed.
+export async function syncCalendar(conn: SyncRow, full: boolean, every = true): Promise<{ logged: number; error: string | null }> {
   const now = new Date();
   let logged = 0;
   try {
@@ -284,15 +319,17 @@ export async function syncCalendar(conn: SyncRow, full: boolean): Promise<{ logg
     const since = doFull ? null : new Date(conn.synced_until!.getTime() - 120_000);
     const events = await listEvents(conn, from, to, since);
     const ctx: MarkContext = { conn, internal: [...(await loadProviders()).values()].flatMap((p) => p.domains), now };
-    for (const ev of events) {
+    const all = doFull && (every || !conn.synced_until);
+    for (const ev of await worthMarking(ctx, events, doFull && !all ? new Date(conn.synced_until!.getTime() - 120_000) : null)) {
       if ((await markEvent(ctx, ev)) === 'logged') logged++;
     }
     await pool.query(
       `update auth.calendar_connections set synced_until = $2, full_scan_at = case when $3 then $2 else full_scan_at end,
+         every_event_at = case when $5 then $2 else every_event_at end,
          sync_started_at = coalesce(sync_started_at, $2), sync_ok_at = now(), sync_error = null, sync_needs_permission = false,
          meetings_logged = meetings_logged + $4
        where id = $1`,
-      [conn.id, now.toISOString(), doFull, logged]
+      [conn.id, now.toISOString(), doFull, logged, all]
     );
     return { logged, error: null };
   } catch (err) {
@@ -329,7 +366,7 @@ export async function runCalendarTick(log: { error: (o: unknown, m: string) => v
     const lookbackAt = lb[0]?.at ?? null;
     await inLanes(CALENDARS_AT_ONCE, async () => {
       if (isStopped()) return false;
-      const { rows } = await pool.query<SyncRow & { full: boolean }>(
+      const { rows } = await pool.query<SyncRow & { full: boolean; every: boolean }>(
         `update auth.calendar_connections c set sync_run_at = now()
          where c.id in (
            select c2.id from auth.calendar_connections c2
@@ -338,13 +375,14 @@ export async function runCalendarTick(log: { error: (o: unknown, m: string) => v
              and (c2.sync_run_at is null or c2.sync_run_at < $1::timestamptz)
            order by c2.sync_run_at nulls first limit 1 for update of c2 skip locked)
          returning ${CONNECTION_COLUMNS.replace(/(^|, )(\w+)/g, '$1c.$2')}, c.synced_until, c.full_scan_at,
-           (c.full_scan_at is null or c.full_scan_at < now() - make_interval(secs => $3)
+           coalesce(c.every_event_at < now() - make_interval(secs => $3), true) as every,
+           (c.full_scan_at is null or coalesce(c.every_event_at < now() - make_interval(secs => $3), true)
              or ($2::timestamptz is not null and c.full_scan_at < $2::timestamptz)) as full`,
         [lb[0].started, lookbackAt, FULL_EVERY_MS / 1000]
       );
       if (!rows[0]) return false;
-      const { full, ...conn } = rows[0];
-      await syncCalendar(conn, full).catch((err) => log.error(err, `calendar sync: ${conn.email} failed`));
+      const { full, every, ...conn } = rows[0];
+      await syncCalendar(conn, full, every).catch((err) => log.error(err, `calendar sync: ${conn.email} failed`));
       return true;
     });
     // the look back is done once every working calendar read its whole window after it

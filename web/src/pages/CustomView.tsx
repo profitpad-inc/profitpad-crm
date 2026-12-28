@@ -15,12 +15,19 @@ import { previewDocument } from '../view-runtime/preview-policy';
 import { fieldsFromSchema } from '../lib/filters';
 import { confirmDialog } from '../components/confirm';
 import { loadSnippets, renderSnippet } from '../lib/snippets';
-import { LineItemsEditor } from '../components/LineItemsEditor';
-import { BulkDeleteModal, BulkEditModal } from './ObjectTable';
-import { ViewEmailComposer, type ViewEmailRequest } from '../components/ViewEmailComposer';
-import { keepRecordTabs, recordTabsKey, ViewRecordTabs } from '../components/ViewRecordTabs';
-import { PAGE_ONLY, ViewRecordPanel, type PanelRecord } from '../components/ViewRecordPanel';
+import type { ViewEmailRequest } from '../components/ViewEmailComposer';
+import { keepRecordTabs, PAGE_ONLY, recordTabsKey } from '../lib/view-records';
+import { lazyPart } from '../lib/lazy-part';
+import type { PanelRecord } from '../components/ViewRecordPanel';
 import { printDocument, saveBlob } from '../lib/print-document';
+
+// what a view opens over itself, or draws with the CRM's own parts: only some views do
+const LineItemsEditor = lazyPart(() => import('../components/LineItemsEditor').then((m) => m.LineItemsEditor), { dialog: (p) => p.onClose() });
+const BulkDeleteModal = lazyPart(() => import('./ObjectTable').then((m) => m.BulkDeleteModal), { dialog: (p) => p.onClose() });
+const BulkEditModal = lazyPart(() => import('./ObjectTable').then((m) => m.BulkEditModal), { dialog: (p) => p.onClose() });
+const ViewEmailComposer = lazyPart(() => import('../components/ViewEmailComposer').then((m) => m.ViewEmailComposer), { dialog: (p) => p.onDone(false) });
+const ViewRecordTabs = lazyPart(() => import('../components/ViewRecordTabs').then((m) => m.ViewRecordTabs));
+const ViewRecordPanel = lazyPart(() => import('../components/ViewRecordPanel').then((m) => m.ViewRecordPanel), { dialog: (p) => p.onClose(), fallback: null, idle: true });
 
 // A custom view (/view/#<slug>?param=value). The view's code runs in a
 // sandboxed iframe (public/view-frame, opaque origin, no network); this page
@@ -288,6 +295,8 @@ export function CustomView() {
   const pendingAsk = useRef<Promise<boolean> | null>(null);
   // the frame loads once; a second load means the view navigated it away
   const frameLoads = useRef(0);
+  // ends the open view's running queries once the viewer has left it
+  const queriesOf = useRef(new AbortController());
   const frameRef = useRef<HTMLIFrameElement>(null);
   const [previews, setPreviews] = useState<Record<string, Preview>>({});
   // the latest values for the message handler, which is set up once per frame
@@ -365,6 +374,9 @@ export function CustomView() {
     setSettled(false);
     // the new frame reports its own height; do not keep the last view's
     setHeight(400);
+    const queries = new AbortController();
+    queriesOf.current = queries;
+    return () => queries.abort();
   }, [frameKey]);
 
   // The view cannot see the CRM page scroll, so tell it where it is: how much
@@ -578,7 +590,7 @@ export function CustomView() {
         return res.blob();
       }
       case 'query':
-        return api('POST', `/v1/views/${str(s, 'slug')}/queries/${str(args[0], 'query name')}${d ? '?draft=1' : ''}`, { params: args[1] ?? {} });
+        return api('POST', `/v1/views/${str(s, 'slug')}/queries/${str(args[0], 'query name')}${d ? '?draft=1' : ''}`, { params: args[1] ?? {} }, queriesOf.current.signal);
       case 'getSettings':
         return (await api<{ settings: Record<string, unknown> }>('GET', `/v1/views/${str(s, 'slug')}/settings${d ? '?draft=1' : ''}`)).settings;
       case 'setSetting':
@@ -918,7 +930,8 @@ export function CustomView() {
           })
           .catch((err: Error) => {
             reply({ type: 'pcrm:reply', id: msg.id, ok: false, error: { message: err.message, status: err instanceof ApiError ? err.status : undefined } });
-            if (msg.method === 'query') reportErrors([{ kind: 'query', message: err.message, detail: `query ${String(msg.args?.[0] ?? '')} with params ${JSON.stringify(msg.args?.[1] ?? {}).slice(0, 1000)}` }], { slug: askedSlug, draft: askedDraft });
+            // (a query ended because the viewer left is no error)
+            if (msg.method === 'query' && err.name !== 'AbortError') reportErrors([{ kind: 'query', message: err.message, detail: `query ${String(msg.args?.[0] ?? '')} with params ${JSON.stringify(msg.args?.[1] ?? {}).slice(0, 1000)}` }], { slug: askedSlug, draft: askedDraft });
           });
       }
     };

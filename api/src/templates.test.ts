@@ -24,9 +24,10 @@ test('published documents query and render only readable associated objects', as
     if (/from (meta\.(pc_0003|option_list_members)|crm\.pc_0000|ui\.settings)\b/.test(sql)) return { rows: [] };
     if (sql.includes('from crm.pc_0022')) return { rows: [{ pc_0022_id: quoteId, created_by: `user:${userId}` }] };
     // the quote owner's role: quotes only, no lines or contacts
-    if (sql.includes("other_object_type_id = 'pc_0006'")) return { rows: [] };
-    if (sql.includes('from auth.roles r')) return { rows: [{ id: '1', is_admin: false, record_access: 'own', knowledge_access: 'none', permissions: [] }] };
-    if (sql.includes('from auth.role_object_permissions')) return { rows: [{ object_type_id: 'pc_0022', can_read: true, can_read_all: true }] };
+    if (sql.includes('from auth.roles r')) return { rows: [{
+      roles: [{ id: '1', is_admin: false, record_access: 'own', knowledge_access: 'none', permissions: [] }],
+      rest: { objects: [{ object_type_id: 'pc_0022', can_read: true, can_read_all: true }], defaults: [], properties: [], team_users: null, rules: [] }
+    }] };
     if (sql.includes('from auth.')) return { rows: [] };
     if (sql.includes('from crm.associations_both')) return { rows: [{ code: 'pc_0010', ids: [contactId] }, { code: 'pc_0020', ids: [lineId] }] };
     if (sql.includes('from crm.pc_0020')) {

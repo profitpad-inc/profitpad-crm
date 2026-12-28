@@ -7,8 +7,9 @@ import { api, getSchema, type CrmRecord, type ObjectDef } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { DialogsOnBody } from '../lib/dialogs-on-body';
 import { displayName } from '../lib/display';
-import { LiveContext, bumpVersions, useLiveRecords, type LiveEvents } from '../lib/live';
+import { LiveContext, NO_STAMPS, bumpStamps, bumpVersions, touchesRecord, useLiveRecords, type LiveEvents } from '../lib/live';
 import { SnippetRecordProvider } from '../lib/snippets';
+import { historyState, recordTabsKey, type HistoryState, type Place } from '../lib/view-records';
 import { ActivityStream, loadAssociatedPage, NO_CALL_OR_EMAIL, useCompose, type ActivityTab, type Associated } from '../pages/RecordPage';
 import type { RecordTab, RecordTabsContent } from '../view-runtime/protocol';
 import { COMPOSE_OBJECTS } from './ActivityComposer';
@@ -29,17 +30,6 @@ const TAB_OF: Record<RecordTab, ActivityTab> = { emails: 'emails', sms: 'sms_mes
 // contact live in the address. A view's address is the view's own, so here
 // they live in the history entry's state instead: the browser's Back still
 // closes an opened email, and a reload keeps it open.
-interface Place { search: string; state: unknown; key: string }
-interface HistoryState { recordTabs?: Record<string, Place>; recordPanel?: { object: string; id: string } }
-// (BrowserRouter keeps a navigation's state in usr)
-const historyState = () => ((window.history.state as { usr?: HistoryState } | null)?.usr ?? null);
-// what the view's own navigations carry along, so they close neither an email
-// nor the record panel (ViewRecordPanel.tsx)
-export const keepRecordTabs = (): HistoryState | undefined => {
-  const { recordTabs, recordPanel } = historyState() ?? {};
-  return recordTabs || recordPanel ? { ...(recordTabs && { recordTabs }), ...(recordPanel && { recordPanel }) } : undefined;
-};
-
 function TabsRouter({ id, onPush, children }: { id: string; onPush: () => void; children: ReactNode }) {
   const outer = useLocation();
   const outerNavigate = useNavigate();
@@ -100,8 +90,6 @@ export function ViewRecordTabs({ object, id, tabs, onPush, onCounts }: RecordTab
     </DialogsOnBody.Provider>
   );
 }
-export const recordTabsKey = ({ object, id, tabs }: RecordTabsContent) => `${object}-${id}-${tabs.join('-')}`;
-
 function Tabs({ object, id, tabs, onCounts }: RecordTabsContent & { onCounts: (counts: Counts) => void }) {
   const { objectByName } = useApp();
   const [schema, setSchema] = useState<ObjectDef | null>(null);
@@ -133,7 +121,7 @@ function Tabs({ object, id, tabs, onCounts }: RecordTabsContent & { onCounts: (c
 
   // live updates, as on the record page: the record, the contacts whose texts show and the loaded emails
   const [versions, setVersions] = useState<Map<string, number>>(new Map());
-  const [stamp, setStamp] = useState(0);
+  const [stamps, setStamps] = useState(NO_STAMPS);
   const [streamKeys, setStreamKeys] = useState('');
   const [smsKeys, setSmsKeys] = useState('');
   const onLoaded = useCallback((keys: string[]) => setStreamKeys(keys.slice(0, 100).join(',')), []);
@@ -142,12 +130,12 @@ function Tabs({ object, id, tabs, onCounts }: RecordTabsContent & { onCounts: (c
   const watch = useMemo(() => [...new Set([`${object}:${id}`, ...smsKeys.split(','), ...streamKeys.split(',')].filter(Boolean))].slice(0, 200), [object, id, smsKeys, streamKeys]);
   useLiveRecords(watch, (events: LiveEvents) => {
     setVersions((prev) => bumpVersions(prev, events, watch));
-    setStamp((n) => n + 1);
-    if (events !== 'all' && !events.some((e) => e.object === object && e.id === id)) return;
+    setStamps((prev) => bumpStamps(prev, events, object, id));
+    if (!touchesRecord(events, object, id)) return;
     loadAssociations().catch(() => undefined);
     loadRecord().then(setRecord).catch(() => undefined);
   });
-  const live = useMemo(() => ({ versions, stamp }), [versions, stamp]);
+  const live = useMemo(() => ({ versions, ...stamps }), [versions, stamps]);
 
   const { compose, canSend, onComposeDirty, startCompose, closeCompose } = useCompose();
   const told = useCallback((c: Record<string, number>) => onCounts({ emails: c.emails ?? 0, sms: c.sms_messages ?? 0 }), [onCounts]);

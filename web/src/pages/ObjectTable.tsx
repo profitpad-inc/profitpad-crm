@@ -1,27 +1,23 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useNavigationType, useParams, useSearchParams } from 'react-router-dom';
 import { McpNotice, type McpKind } from '../components/McpNotice';
 import { Archive, ArrowDown, Download, ArrowUp, ArrowUpDown, Check, CheckCheck, Columns3, EllipsisVertical, GripVertical, IdCard, ListFilter, ListPlus, Pencil, Plus, RotateCcw, Search, Trash2, Upload, X } from 'lucide-react';
 import {
-  api, can, getSchema, type AssociatedRecord, type AssociationLabel, type Column, type CrmRecord, type FilterGroup, type ObjectDef,
+  api, ApiError, can, getSchema, totalText, type AssociatedRecord, type AssociationLabel, type Column, type CrmRecord, type FilterGroup, type ObjectDef,
   type Property, type SearchResult, type Sort, type View
 } from '../lib/api';
-import { AdvancedFilters } from '../components/AdvancedFilters';
-import { AddToListModal, SaveAsListModal } from '../components/ListDialogs';
-import { AUTOMATION_MEMBERSHIP, CAMPAIGN_ACTIVITY, automationMembershipField, campaignActivityFields, completeGroups, countFilters, fieldsFromSchema, filterParam, listMembershipField, parseDefinitionText, parseFilterParam, toSearchGroups, type Filter, type FilterField } from '../lib/filters';
-import { useAutomationChoicesLoading, useCampaignChoicesLoading, useListChoices } from '../lib/lists';
+import { AUTOMATION_MEMBERSHIP, CAMPAIGN_ACTIVITY, LIST_MEMBERSHIP, automationMembershipField, campaignActivityFields, completeGroups, countFilters, fieldsFromSchema, filterParam, listMembershipField, parseDefinitionText, parseFilterParam, toSearchGroups, type Filter, type FilterField } from '../lib/filters';
+import { useAutomationChoicesLoading, useCampaignChoicesLoading, useListChoicesLoading } from '../lib/lists';
 import { useApp } from '../lib/app-context';
+import { isGoingBack, keepTablePlace, mergeReread, rereadSizes, tablePlace, type KeptTable } from '../lib/table-place';
+import { lazyPart } from '../lib/lazy-part';
 import { norm } from '../lib/use-dirty';
 import { SaveHint } from '../components/SaveHint';
 import { CallIcon, isNumberText, MaybePhone } from '../components/CallIcon';
 import { primaryValue } from '../lib/multi-values';
 import { defaultSortDirection, displayName, displayValue, formatValue, nameProperties, objectIcon, recordName, valueType } from '../lib/display';
 import { CreateUserModal, preloadCreateUser } from '../components/CreateUserModal';
-import { CreateRecordPanel } from '../components/CreateRecordPanel';
-import { ImportModal } from '../components/ImportModal';
-import { ExportModal } from '../components/ExportModal';
-import { AddLineModal } from '../components/AddLineModal';
 import { AMOUNT_FIELDS, offerAmountUpdates, parentsOfLines } from '../lib/lines';
 import { FileUploadButton } from '../components/FileUploadButton';
 import { ColumnPicker, associationColumnLabel, moveTo } from '../components/ColumnPicker';
@@ -39,6 +35,15 @@ import { confirmPrimaryChange } from '../components/confirm-primary';
 import { HIDDEN_PROPS } from '../lib/hidden-props';
 import { PhiRevealButton } from '../components/PhiRevealButton';
 import { PHI_HOVER } from '../lib/phi-reveal';
+
+// what opens on a click; the two people open most load when the browser is idle
+const AdvancedFilters = lazyPart(() => import('../components/AdvancedFilters').then((m) => m.AdvancedFilters), { idle: true });
+const CreateRecordPanel = lazyPart(() => import('../components/CreateRecordPanel').then((m) => m.CreateRecordPanel), { dialog: (p) => p.onClose(), fallback: null, idle: true });
+const AddLineModal = lazyPart(() => import('../components/AddLineModal').then((m) => m.AddLineModal), { dialog: (p) => p.onClose() });
+const ExportModal = lazyPart(() => import('../components/ExportModal').then((m) => m.ExportModal), { dialog: (p) => p.onClose() });
+const ImportModal = lazyPart(() => import('../components/ImportModal').then((m) => m.ImportModal), { dialog: (p) => p.onClose() });
+const AddToListModal = lazyPart(() => import('../components/ListDialogs').then((m) => m.AddToListModal), { dialog: (p) => p.onClose() });
+const SaveAsListModal = lazyPart(() => import('../components/ListDialogs').then((m) => m.SaveAsListModal), { dialog: (p) => p.onClose() });
 
 const PAGE = 100;
 const BULK_CHUNK = 500; // the API's limit per bulk call
@@ -81,6 +86,34 @@ const QUICK_TEXT_VALUES: Record<string, Record<string, () => Promise<string[]>>>
   }
 };
 
+// each table's views and association labels as last seen in this tab, by user and object
+interface TableSetup { views: View[]; labels: AssociationLabel[] }
+const tableSetups = new Map<string, TableSetup>();
+
+// What a table looked like when it was left (lib/table-place.ts), for going back to it
+type TableData = Omit<SearchResult, 'total'> & { total: number | null };
+interface LeftTable extends KeptTable {
+  rows: CrmRecord[];
+  data: TableData;
+  schema: ObjectDef;
+  otherSchemas: Record<string, ObjectDef>;
+  // the view it showed, and its columns, sorts and filters as they were
+  view: View;
+  columns: Column[];
+  sorts: Sort[];
+  filterGroups: FilterGroup[];
+  dirty: boolean;
+  counted: string;
+}
+
+// A row (or a phone's card) that is drawn again only when one of deps changes,
+// not on every key typed in the search box or cell clicked. deps must hold
+// everything the row shows. A row left alone keeps the handlers of its last
+// draw, so those may only use state setters and refs.
+const MemoRow = memo(function MemoRow({ draw }: { deps: readonly unknown[]; draw: () => ReactNode }) {
+  return draw();
+}, (a, b) => a.deps.length === b.deps.length && a.deps.every((d, i) => Object.is(d, b.deps[i])));
+
 // Keyed by object so switching tables starts fresh instead of sending one
 // search with the previous object's schema, columns and sorts.
 export function ObjectTable() {
@@ -93,28 +126,47 @@ function ObjectTableFor({ object }: { object: string }) {
   const navigate = useNavigate();
   const { objectByName, toast, me } = useApp();
 
-  const [schema, setSchema] = useState<ObjectDef | null>(null);
-  const [views, setViews] = useState<View[]>([]);
-  const [labels, setLabels] = useState<AssociationLabel[]>([]);
-  const [otherSchemas, setOtherSchemas] = useState<Record<string, ObjectDef>>({});
-  // lists, for the "List membership" filter (this object's and associated objects')
-  const listChoices = useListChoices(objectByName.has('lists'));
-  // published automations, for the "Automation membership" filter; null while loading
-  const automationsEnabled = object !== 'automations' && objectByName.has('automations');
-  const automationChoices = useAutomationChoicesLoading(automationsEnabled);
-  // sent email campaigns, for the "Email campaign: received" filters on contacts
-  // (a campaign's record page links here with one); null while loading
-  const campaignChoices = useCampaignChoicesLoading(object === 'contacts' && objectByName.has('email_campaigns'));
-  const [columns, setColumns] = useState<Column[]>([]);
+  // Going back to this table: it starts as it was left, and is read again behind.
+  // Not when its view has been changed since.
+  const location = useLocation();
+  const navigationType = useNavigationType();
+  const setupKey = `${me.actor}:${object}`;
+  const [left] = useState(() => {
+    if (!isGoingBack(navigationType, location.state)) return null;
+    const t = tablePlace<LeftTable>(me.actor, object, location.search);
+    const setup = tableSetups.get(setupKey);
+    const view = t && setup?.views.find((v) => v.id === t.view.id);
+    return t && setup && view && JSON.stringify(view) === JSON.stringify(t.view) ? { ...t, setup, setupKey } : null;
+  });
+
+  const [schema, setSchema] = useState<ObjectDef | null>(left?.schema ?? null);
+  const [views, setViews] = useState<View[]>(left?.setup.views ?? []);
+  const [labels, setLabels] = useState<AssociationLabel[]>(left?.setup.labels ?? []);
+  const [otherSchemas, setOtherSchemas] = useState<Record<string, ObjectDef>>(left?.otherSchemas ?? {});
+  const [columns, setColumns] = useState<Column[]>(left?.columns ?? []);
   // address columns: the group each one shows (Settings > Google Maps)
   const addressGroups = useAddressGroups(object);
   const groupOfColumn = (c: Column) => (c.type === 'address' ? addressGroups.find((g) => g.street_1 === c.street) : undefined);
-  const [sorts, setSorts] = useState<Sort[]>([]);
+  const [sorts, setSorts] = useState<Sort[]>(left?.sorts ?? []);
   // the view's filters, half-made conditions included (the panel's working copy)
-  const [filterGroups, setFilterGroups] = useState<FilterGroup[]>([]);
+  const [filterGroups, setFilterGroups] = useState<FilterGroup[]>(left?.filterGroups ?? []);
   const [showFilters, setShowFilters] = useState(false);
-  const [appliedViewId, setAppliedViewId] = useState<number | null>(null);
-  const [dirty, setDirty] = useState(false);
+  // Choices for the "List membership", "Automation membership" and "Email campaign: received"
+  // filters, on this object and associated ones: read once the filters open, or straight away
+  // when a filter in use names one. null while loading (or not asked for).
+  const filtersOn = (property: string) => filterGroups.some((g) => g.filters.some((f) => f.property === property));
+  const listsEnabled = objectByName.has('lists');
+  const listChoices = useListChoicesLoading(listsEnabled && (showFilters || filtersOn(LIST_MEMBERSHIP)));
+  // published automations
+  const automationsEnabled = object !== 'automations' && objectByName.has('automations');
+  const automationChoices = useAutomationChoicesLoading(automationsEnabled && (showFilters || filtersOn(AUTOMATION_MEMBERSHIP)));
+  // sent email campaigns, on contacts (a campaign's record page links here with one)
+  const campaignsEnabled = object === 'contacts' && objectByName.has('email_campaigns');
+  const filtersOnCampaign = filterGroups.some((g) => g.filters.some((f) => !f.association && f.property.startsWith(CAMPAIGN_ACTIVITY)));
+  const campaignChoices = useCampaignChoicesLoading(campaignsEnabled && (showFilters || filtersOnCampaign));
+  const choicesLoading = (listsEnabled && listChoices === null) || (automationsEnabled && automationChoices === null) || (campaignsEnabled && campaignChoices === null);
+  const [appliedViewId, setAppliedViewId] = useState<number | null>(left?.view.id ?? null);
+  const [dirty, setDirty] = useState(left?.dirty ?? false);
   // ?status=archived shows the archived records instead of the active records
   const archived = searchParams.get('status') === 'archived';
   // the search lives in ?s= so a refresh or shared link keeps it
@@ -148,9 +200,13 @@ function ObjectTableFor({ object }: { object: string }) {
       return next;
     }, { replace: true });
   }
-  const countedSearch = useRef('');
+  const countedSearch = useRef(left?.counted ?? '');
   // total is null while it is counted, which can take longer than the rows
-  const [data, setData] = useState<(Omit<SearchResult, 'total'> & { total: number | null }) | null>(null);
+  const [data, setData] = useState<TableData | null>(() => left && { ...left.data, results: left.rows, total: left.total });
+  // the request the rows shown answered, and, after going back, how many rows
+  // to read again so that the pages loaded stay loaded
+  const dataFor = useRef(left?.request ?? '');
+  const reread = useRef(left ? { request: left.request, rows: left.rows.length } : null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // a new search or filter is loading while the old results are still shown
@@ -200,6 +256,10 @@ function ObjectTableFor({ object }: { object: string }) {
   const [picked, setPicked] = useState<Set<string>>(() => new Set());
   // "Select all": every record the search matches, not just the rows loaded
   const [allMatching, setAllMatching] = useState(false);
+  // "Select all" on a total that stopped at 10,000+ counts them all first
+  const [countingAll, setCountingAll] = useState(false);
+  const keepExact = useRef(false);
+  keepExact.current = allMatching || countingAll;
   const lastPicked = useRef<number | null>(null);
   const [bulk, setBulk] = useState<null | 'edit' | 'delete' | 'remove'>(null);
   // lists: the filters saved as a list, or the ticked rows added to one
@@ -221,33 +281,64 @@ function ObjectTableFor({ object }: { object: string }) {
     if (object === 'users' && canAddUsers) preloadCreateUser();
   }, [object, canAddUsers]);
 
-  // schema, views and labels for this object
+  // Schema, views and labels for this object. A table opened before shows with the setup it
+  // had, while the current one is read; the page's own changes since then win over that.
+  const setupFor = useRef<string | null>(left ? setupKey : null);
+  const viewsNow = useRef(views);
+  viewsNow.current = views;
+  // columns, sorts or filters changed by hand since the views were shown
+  const changedByHand = useRef(left?.dirty ?? false);
+  // bumped when the views read behind a kept setup turn out different
+  const [setupStamp, setSetupStamp] = useState(0);
   useEffect(() => {
     let cancelled = false;
-    setSchema(null);
-    setViews([]);
-    setData(null);
-    setError(null);
+    if (left?.setupKey !== setupKey) {
+      setupFor.current = null;
+      changedByHand.current = false;
+      setSchema(null);
+      setViews([]);
+      setData(null);
+      setError(null);
+    }
+    const kept = tableSetups.get(setupKey);
+    const schemaRead = getSchema(object);
+    const show = (s: ObjectDef, setup: TableSetup) => {
+      setupFor.current = setupKey;
+      setSchema(s);
+      setViews(setup.views);
+      setLabels(setup.labels);
+    };
+    // (not for a view made since, which it does not have)
+    if (kept && (!viewId || kept.views.some((v) => String(v.id) === viewId))) schemaRead.then((s) => { if (!cancelled && !setupFor.current) show(s, kept); }).catch(() => undefined);
     Promise.all([
-      getSchema(object),
+      schemaRead,
       api<{ results: View[] }>('GET', `/v1/ui/views?object=${object}`),
       api<{ results: AssociationLabel[] }>('GET', `/v1/association-labels?object=${object}`)
     ])
       .then(([s, v, l]) => {
         if (cancelled) return;
-        setSchema(s);
-        setViews(v.results);
+        if (!setupFor.current) return show(s, { views: v.results, labels: l.results });
         setLabels(l.results);
+        if (viewsNow.current !== kept?.views || changedByHand.current || JSON.stringify(v.results) === JSON.stringify(kept.views)) return;
+        setViews(v.results);
+        setSetupStamp((n) => n + 1);
       })
-      .catch((err) => !cancelled && setError((err as Error).message));
+      .catch((err) => !cancelled && !setupFor.current && setError((err as Error).message));
     return () => {
       cancelled = true;
     };
-  }, [object]);
+  }, [object, setupKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (setupFor.current === setupKey) tableSetups.set(setupKey, { views, labels });
+  }, [setupKey, views, labels]);
 
   // the active view's columns and sorts become the working copy
+  const asLeft = useRef(!!left);
   useEffect(() => {
     if (!activeView) return;
+    // back on this table: its columns, sorts and filters are already as they were
+    if (asLeft.current && activeView.id === left?.view.id && setupStamp === 0) return;
+    asLeft.current = false;
     setSorts(activeView.sorts);
     // a link's ?filters= wins over the view's own (applied, not saved), and
     // its new conditions on this object's properties show as columns too
@@ -256,7 +347,7 @@ function ObjectTableFor({ object }: { object: string }) {
     setFilterGroups(fromUrl ?? activeView.filter_groups ?? []);
     setAppliedViewId(activeView.id);
     setDirty(false);
-  }, [activeView?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [activeView?.id, setupStamp]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // switching views keeps the search and the active/archived choice
   function showView(id: number | undefined) {
@@ -323,11 +414,11 @@ function ObjectTableFor({ object }: { object: string }) {
   const filterFields = useMemo(() => {
     if (!schema) return [];
     const own = fieldsFromSchema(schema.properties);
-    const ownList = object === 'lists' ? null : listMembershipField(object, listChoices);
+    const ownList = object === 'lists' ? null : listMembershipField(object, listChoices ?? []);
     const ownAutomation = automationMembershipField(automationChoices ?? []);
     const associatedFields = (associatedKey ? associatedKey.split(',') : []).flatMap((o) => {
       const a = { object: o, group: otherSchemas[o].label_singular, plural: otherSchemas[o].label_plural };
-      const listField = listMembershipField(object, listChoices, a);
+      const listField = listMembershipField(object, listChoices ?? [], a);
       const automationField = automationMembershipField(automationChoices ?? [], a);
       return [...fieldsFromSchema(otherSchemas[o].properties, a), ...(listField ? [listField] : []), ...(automationField ? [automationField] : [])];
     });
@@ -368,12 +459,22 @@ function ObjectTableFor({ object }: { object: string }) {
   }, [associatedNames]); // eslint-disable-line react-hooks/exhaustive-deps
   // the search waits for the objects its filters use, so it never runs without them
   const filtersWaiting = (filterObjectsKey ? filterObjectsKey.split(',') : []).some((o) => !otherSchemas[o] && !unreadable.has(o))
-    || (object === 'contacts' && campaignChoices === null && objectByName.has('email_campaigns')
-      && filterGroups.some((g) => g.filters.some((f) => !f.association && f.property.startsWith(CAMPAIGN_ACTIVITY))))
-    || (automationsEnabled && automationChoices === null && filterGroups.some((g) => g.filters.some((f) => f.property === AUTOMATION_MEMBERSHIP)));
+    || (campaignsEnabled && campaignChoices === null && filtersOnCampaign)
+    || (automationsEnabled && automationChoices === null && filtersOn(AUTOMATION_MEMBERSHIP))
+    || (listsEnabled && listChoices === null && filtersOn(LIST_MEMBERSHIP));
   const searchKey = JSON.stringify(toSearchGroups(filterGroups, filterFields));
   const searchGroups = useMemo(() => JSON.parse(searchKey) as FilterGroup[], [searchKey]);
   const filterCount = countFilters(searchGroups);
+
+  const what = useMemo(() => ({
+    query: debounced || undefined,
+    status: archived ? 'archived' : undefined,
+    // quick filters apply on top of every filter group
+    filter_groups: searchGroups.length
+      ? searchGroups.map((g) => ({ filters: [...quickFilters, ...g.filters] }))
+      : quickFilters.length ? [{ filters: quickFilters }] : undefined
+  }), [debounced, archived, searchGroups, quickFilters]);
+  const request = JSON.stringify([object, activeViewId, what, sorts, columnProperties, assocObjects]);
 
   const fetchPage = useCallback(
     async (after?: string) => {
@@ -383,17 +484,12 @@ function ObjectTableFor({ object }: { object: string }) {
       if (filtersWaiting) return;
       setLoading(true);
       setError(null);
+      // other rows than the ones this page was left with
+      if (!after && reread.current?.request !== request) reread.current = null;
       // a new first page supersedes any still loading: only the latest one is shown
       const id = after ? lastSearch.current : ++lastSearch.current;
-      if (!after) setReloading(true);
-      const what = {
-        query: debounced || undefined,
-        status: archived ? 'archived' : undefined,
-        // quick filters apply on top of every filter group
-        filter_groups: searchGroups.length
-          ? searchGroups.map((g) => ({ filters: [...quickFilters, ...g.filters] }))
-          : quickFilters.length ? [{ filters: quickFilters }] : undefined
-      };
+      // (rows read again after going back are not dimmed: they are the ones asked for)
+      if (!after) setReloading(!reread.current);
       // searched or filtered: the rows show as soon as they are found, the
       // exact total follows. The whole table's total is quick (a running count).
       const apart = !after && !!(what.query || what.filter_groups);
@@ -402,25 +498,47 @@ function ObjectTableFor({ object }: { object: string }) {
       const same = countedSearch.current === key;
       if (!after) countedSearch.current = key;
       const counted = apart
-        ? api<{ total: number }>('QUERY', `/v1/objects/${object}/search`, { ...what, count: 'only', properties: ['name'] }).then((r) => r.total, () => null)
+        ? api<Pick<SearchResult, 'total' | 'total_capped'>>('QUERY', `/v1/objects/${object}/search`, { ...what, count: 'only', properties: ['name'] }).catch(() => null)
         : null;
+      const read = (from: string | undefined, limit: number) => api<TableData>('QUERY', `/v1/objects/${object}/search`, {
+        ...what,
+        count: apart || from ? 'none' : undefined,
+        sorts,
+        limit,
+        after: from,
+        properties: [...new Set([...nameProperties(schema.properties), ...columnProperties])],
+        associations: assocObjects.map((o) => ({ object: o, properties: nameProperties(otherSchemas[o].properties) }))
+      });
+      // back on this table: every row that was loaded, not only the first page
+      const [size, ...more] = !after && reread.current ? rereadSizes(reread.current.rows, PAGE) : [PAGE];
       try {
-        const res = await api<Omit<SearchResult, 'total'> & { total: number | null }>('QUERY', `/v1/objects/${object}/search`, {
-          ...what,
-          count: apart || after ? 'none' : undefined,
-          sorts,
-          limit: PAGE,
-          after,
-          properties: [...new Set([...nameProperties(schema.properties), ...columnProperties])],
-          associations: assocObjects.map((o) => ({ object: o, properties: nameProperties(otherSchemas[o].properties) }))
-        });
+        let res = await read(after, size!);
         if (id !== lastSearch.current) return;
-        setData((prev) => (after && prev ? { ...res, total: prev.total, results: [...prev.results, ...res.results] } : { ...res, total: res.total ?? (same && prev ? prev.total : null) }));
-        counted?.then((n) => {
-          if (n !== null && id === lastSearch.current) setData((prev) => prev && { ...prev, total: n });
+        for (const limit of more) {
+          if (!res.next) break;
+          const so = res;
+          setData((prev) => prev && { ...prev, results: mergeReread(so.results, prev.results, false) });
+          const page = await read(so.next!, limit);
+          if (id !== lastSearch.current) return;
+          res = { ...page, total: so.total, total_capped: so.total_capped, results: [...so.results, ...page.results] };
+        }
+        dataFor.current = request;
+        if (after && reread.current) reread.current.rows += PAGE;
+        setData((prev) => {
+          if (after && prev) return { ...res, total: prev.total, total_capped: prev.total_capped, results: [...prev.results, ...res.results] };
+          return res.total === null && same && prev ? { ...res, total: prev.total, total_capped: prev.total_capped } : res;
+        });
+        counted?.then((c) => {
+          // everything is selected: its full count stays, not "10,000+"
+          if (!c || id !== lastSearch.current || (c.total_capped && keepExact.current)) return;
+          setData((prev) => prev && { ...prev, total: c.total, total_capped: c.total_capped });
         });
       } catch (err) {
-        if (id === lastSearch.current) setError((err as Error).message);
+        if (id === lastSearch.current) {
+          setError((err as Error).message);
+          // refused now: the rows from before are not shown either
+          if (reread.current && err instanceof ApiError && err.status < 500) setData(null);
+        }
       } finally {
         if (id === lastSearch.current) {
           setLoading(false);
@@ -428,12 +546,33 @@ function ObjectTableFor({ object }: { object: string }) {
         }
       }
     },
-    [schema, activeViewId, appliedViewId, object, debounced, archived, quickFilters, searchGroups, sorts, columnProperties, assocObjects, otherSchemas, filtersWaiting]
+    [schema, activeViewId, appliedViewId, object, what, request, sorts, columnProperties, assocObjects, otherSchemas, filtersWaiting]
   );
 
   useEffect(() => {
     fetchPage();
   }, [fetchPage]);
+
+  // Left for another page: what it showed and where, for going back to it
+  const frame = useRef<HTMLDivElement>(null);
+  const leaving = useRef<() => void>(() => undefined);
+  leaving.current = () => {
+    const el = frame.current;
+    // only rows that answer what is asked for now
+    if (!el || !schema || !data || !activeView || appliedViewId !== activeView.id || dataFor.current !== request) return;
+    const place: LeftTable = {
+      actor: me.actor, object, search: location.search, request, rows: data.results, total: data.total, data,
+      scroll: { phone: isMobile, top: el.scrollTop, left: el.scrollLeft },
+      schema, otherSchemas, view: activeView, columns, sorts, filterGroups, dirty, counted: countedSearch.current
+    };
+    keepTablePlace(place);
+  };
+  useLayoutEffect(() => {
+    const el = frame.current;
+    // (a phone's cards and a computer's rows are not the same height)
+    if (left && el && left.scroll.phone === isMobile) el.scrollTo({ top: left.scroll.top, left: left.scroll.left });
+    return () => leaving.current();
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   // a new search, sort, view or the archived view shows different records, so start over
   useEffect(() => {
@@ -448,6 +587,7 @@ function ObjectTableFor({ object }: { object: string }) {
   const allPicked = shown.length > 0 && pickedCount === shown.length;
   const picking = isMobile && (selectMode || picked.size > 0);
   const total = data?.total ?? 0;
+  const capped = !!data?.total_capped;
   // how many records an action would change
   const pickedTotal = allMatching ? total : picked.size;
 
@@ -475,6 +615,28 @@ function ObjectTableFor({ object }: { object: string }) {
       ? searchGroups.map((g) => ({ filters: [...quickFilters, ...g.filters] }))
       : quickFilters.length ? [{ filters: quickFilters }] : undefined
   };
+
+  // Selects every match. Actions say how many records they change, so a total
+  // that stopped at 10,000+ is counted in full first; picking other rows or
+  // searching again meanwhile drops the request.
+  const selectAllAsk = useRef(0);
+  useEffect(() => { selectAllAsk.current++; }, [picked]);
+  async function selectAllMatching() {
+    if (!capped) return setAllMatching(true);
+    const ask = ++selectAllAsk.current;
+    const key = countedSearch.current;
+    setCountingAll(true);
+    try {
+      const r = await api<{ total: number }>('QUERY', `/v1/objects/${object}/search`, { ...tableSearch, count: 'exact', properties: ['name'] });
+      if (ask !== selectAllAsk.current || key !== countedSearch.current) return;
+      setData((prev) => prev && { ...prev, total: r.total, total_capped: undefined });
+      setAllMatching(true);
+    } catch (err) {
+      toast((err as Error).message);
+    } finally {
+      setCountingAll(false);
+    }
+  }
 
   // bulk jobs running on the server for this object (started here, or still
   // going from before), checked every 2 s until they finish
@@ -595,6 +757,10 @@ function ObjectTableFor({ object }: { object: string }) {
     lastPicked.current = row;
   }
 
+  // for rows not drawn again since (MemoRow): the rows as they are now
+  const pickRowNow = useRef(pickRow);
+  pickRowNow.current = pickRow;
+
   const [restoring, setRestoring] = useState(false);
   async function restorePicked() {
     setRestoring(true);
@@ -623,6 +789,7 @@ function ObjectTableFor({ object }: { object: string }) {
   // changes waiting for the timer, merged so a quick second change doesn't drop the first
   const pendingSave = useRef<{ columns?: Column[]; sorts?: Sort[]; filter_groups?: FilterGroup[] }>({});
   function changeView(next: { columns?: Column[]; sorts?: Sort[]; filter_groups?: FilterGroup[] }) {
+    changedByHand.current = true;
     if (next.columns) setColumns(next.columns);
     if (next.sorts) setSorts(next.sorts);
     if (!activeView) return;
@@ -671,6 +838,7 @@ function ObjectTableFor({ object }: { object: string }) {
 
   // the panel's edits apply at once; finished conditions are saved with the view
   function changeFilters(next: FilterGroup[]) {
+    changedByHand.current = true;
     setFilterGroups(next);
     const done = completeGroups(next, filterFields);
     const before = completeGroups(filterGroups, filterFields);
@@ -724,6 +892,7 @@ function ObjectTableFor({ object }: { object: string }) {
     th.parentElement?.querySelectorAll<HTMLElement>('th[data-col]').forEach((el) => measured.set(Number(el.dataset.col), Math.round(el.getBoundingClientRect().width)));
     const pinned = columns.map((c, j) => (measured.has(j) ? { ...c, width: measured.get(j)! } : c));
     let latest = columns;
+    changedByHand.current = true;
     const onMove = (ev: MouseEvent) => {
       const width = Math.round(Math.min(MAX_WIDTH, Math.max(MIN_WIDTH, startWidth + ev.clientX - startX)));
       latest = pinned.map((c, j) => (j === i ? { ...c, width } : c));
@@ -960,9 +1129,7 @@ function ObjectTableFor({ object }: { object: string }) {
 
   function editButton(r: CrmRecord, prop: Property) {
     return (
-      <button className="dg-edit" onClick={(e) => startEdit(e, r, prop)} aria-label={`Edit ${prop.label.toLowerCase()}`} title={`Edit ${prop.label.toLowerCase()}`}>
-        <Pencil size={13} />
-      </button>
+      <button className="dg-edit" onClick={(e) => startEdit(e, r, prop)} aria-label={`Edit ${prop.label.toLowerCase()}`} title={`Edit ${prop.label.toLowerCase()}`} />
     );
   }
 
@@ -1192,7 +1359,7 @@ function ObjectTableFor({ object }: { object: string }) {
         <div className="table-title">
           <Icon size={20} strokeWidth={1.75} aria-hidden />
           <h1>{schema.label_plural}</h1>
-          {data && data.total !== null && <span className="table-count">{data.total.toLocaleString()} {data.total === 1 ? 'record' : 'records'}</span>}
+          {data && data.total !== null && <span className="table-count">{totalText(data.total, data.total_capped)} {data.total === 1 ? 'record' : 'records'}</span>}
           {data && reloading && <Loading inline label="Updating results…" className="table-count-loading" />}
         </div>
         <div className="table-head-actions">
@@ -1291,8 +1458,8 @@ function ObjectTableFor({ object }: { object: string }) {
         <div className="table-toolbar selection-bar" role="region" aria-label="Selected records">
           <span className="selection-count" role="status">{allMatching ? `All ${total.toLocaleString()}` : picked.size.toLocaleString()} selected</span>
           {!allMatching && allPicked && total > picked.size && (
-            <button className="btn small ghost" onClick={() => setAllMatching(true)}>
-              <CheckCheck size={14} /> Select all {total.toLocaleString()}
+            <button className="btn small ghost" onClick={() => void selectAllMatching()} disabled={countingAll}>
+              <CheckCheck size={14} /> {countingAll ? 'Counting…' : `Select all ${totalText(total, capped)}`}
             </button>
           )}
           {archived && schema?.permissions.delete && (
@@ -1442,10 +1609,10 @@ function ObjectTableFor({ object }: { object: string }) {
 
       {error && <div className="error">{error}</div>}
 
-      <div className={`table-frame${isMobile ? ' cards' : ''}`}>
+      <div ref={frame} className={`table-frame${isMobile ? ' cards' : ''}`}>
         {isMobile ? (
           <ul className="record-cards">
-            {shown.map((r) => {
+            {shown.map((r) => <MemoRow key={r.id} deps={[r, object, schema, columns, labels, addressGroups, objectByName, picking, picked.has(r.id)]} draw={() => {
               const title = recordName(r);
               const on = picked.has(r.id);
               const fields = cardColumns
@@ -1473,7 +1640,7 @@ function ObjectTableFor({ object }: { object: string }) {
                 onContextMenu: (e: React.MouseEvent) => e.preventDefault()
               };
               return (
-                <li key={r.id}>
+                <li>
                   {picking ? (
                     <button
                       type="button"
@@ -1503,7 +1670,7 @@ function ObjectTableFor({ object }: { object: string }) {
                   )}
                 </li>
               );
-            })}
+            }} />)}
           </ul>
         ) : (
           <table className={`data-grid${data && reloading ? ' reloading' : ''}`}>
@@ -1577,10 +1744,15 @@ function ObjectTableFor({ object }: { object: string }) {
               </tr>
             </thead>
             <tbody>
-              {data?.results.map((r, ri) => (
-                <tr key={r.id} className={picked.has(r.id) ? 'picked' : undefined}>
+              {data?.results.map((r, ri) => {
+                const selected = !!bounds && ri >= bounds.r0 && ri <= bounds.r1;
+                return <MemoRow key={r.id} deps={[
+                  r, ri, object, schema, columns, addressGroups, objectByName, archived, movingCol, picked.has(r.id),
+                  selected && bounds.c0, selected && bounds.c1, sel?.anchor.row === ri && sel.anchor.col, editing?.record.id === r.id && editing
+                ]} draw={() => (
+                <tr className={picked.has(r.id) ? 'picked' : undefined}>
                   <td className="pick-cell">
-                    <input type="checkbox" aria-label={`Select ${recordName(r)}`} checked={picked.has(r.id)} onChange={() => undefined} onClick={(e) => pickRow(e, ri)} />
+                    <input type="checkbox" aria-label={`Select ${recordName(r)}`} checked={picked.has(r.id)} onChange={() => undefined} onClick={(e) => pickRowNow.current(e, ri)} />
                   </td>
                   {columns.map((c, i) => {
                     if (c.type === 'address') {
@@ -1593,9 +1765,7 @@ function ObjectTableFor({ object }: { object: string }) {
                         <td key={i} {...cellProps(ri, i, c, extra)}>
                           {cellText(r, c, i, false) || <EmptyValue />}
                           {canChange && (
-                            <button className="dg-edit" onClick={(e) => startEdit(e, r, street, g)} aria-label={`Edit ${groupLabel(g).toLowerCase()}`} title={`Edit ${groupLabel(g).toLowerCase()}`}>
-                              <Pencil size={13} />
-                            </button>
+                            <button className="dg-edit" onClick={(e) => startEdit(e, r, street, g)} aria-label={`Edit ${groupLabel(g).toLowerCase()}`} title={`Edit ${groupLabel(g).toLowerCase()}`} />
                           )}
                         </td>
                       );
@@ -1632,7 +1802,8 @@ function ObjectTableFor({ object }: { object: string }) {
                   })}
                   <td className="dg-fill" aria-hidden="true" />
                 </tr>
-              ))}
+                )} />;
+              })}
             </tbody>
           </table>
         )}
@@ -1677,7 +1848,7 @@ function ObjectTableFor({ object }: { object: string }) {
         )}
         {data && data.results.length > 0 && (loading || data.next) && (
           <div className="table-foot">
-            <span>{data.results.length.toLocaleString()}{data.total !== null && ` of ${data.total.toLocaleString()}`} shown</span>
+            <span>{data.results.length.toLocaleString()}{data.total !== null && ` of ${totalText(data.total, data.total_capped)}`} shown</span>
             {loading ? (
               <Loading inline className="table-foot-loading" />
             ) : (
@@ -1790,12 +1961,15 @@ function ObjectTableFor({ object }: { object: string }) {
           view={{
             query: debounced || undefined,
             status: archived ? 'archived' : undefined,
+            filter_groups: tableSearch.filter_groups,
             sorts,
             // property columns in the order shown
             properties: [...new Set(columns.flatMap((c) => c.type === 'property' ? [c.property] : c.type === 'address' ? groupMembers(groupOfColumn(c) ?? { object, street_1: c.street }) : [])
               .filter((n) => schema.properties.some((p) => p.api_name === n)))],
             total: data?.total ?? null,
-            picked: shown.filter((r) => picked.has(r.id)).map((r) => r.id)
+            totalCapped: capped,
+            // after "Select all" the view's records are what was picked
+            picked: allMatching ? [] : shown.filter((r) => picked.has(r.id)).map((r) => r.id)
           }}
         />
       )}
@@ -1814,7 +1988,7 @@ function ObjectTableFor({ object }: { object: string }) {
         >
           <AdvancedFilters fields={filterFields} groups={filterGroups} onChange={changeFilters}
             searchPlaceholder={`Search ${schema.label_singular.toLowerCase()} properties`}
-            objectLabel={schema.label_singular} onPickerOpen={() => setWantAllAssociated(true)} fieldsLoading={associatedLoading} objectIcon={objectIcon}
+            objectLabel={schema.label_singular} onPickerOpen={() => setWantAllAssociated(true)} fieldsLoading={associatedLoading || choicesLoading} objectIcon={objectIcon}
             pinnedObjects={PINNED_FILTER_OBJECTS[object] ?? PINNED_FILTER_OBJECTS.default}
             associationLabels={filterLabelOptions} recordName={filterRecordName} />
         </FiltersPanel>

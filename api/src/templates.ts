@@ -15,7 +15,7 @@ import { applyEdits, parseQueries, runQuery, analyzeQuery, type Queries, type So
 import { guardedLookup } from './url-guard.js';
 import { isBlockedAddress } from './oauth.js';
 import { formatProperty } from './format.js';
-import { getBrowser, slot } from './render.js';
+import { documentSlots, withContext } from './render.js';
 import { primaryValue } from './multi-values.js';
 import { hostAllowed, strictImageSources, STRICT_MODE } from './strict-mode.js';
 
@@ -36,6 +36,8 @@ export const TEMPLATE_OBJECTS = ['quotes', 'signing_requests'] as const;
 const MAX_SOURCE = 300_000;
 const MAX_HTML = 12 * 1024 * 1024;
 const RENDER_TIMEOUT = 15_000;
+// one page drawn, everything included; its place then goes to the next one
+const DRAW_LIMIT_MS = 60_000;
 
 // the principal a template runs as when no one is behind it: no viewer, no
 // row-level security (only for a record with no owner and no user who made it)
@@ -470,7 +472,7 @@ export async function templateData(t: TemplateRow, recordId: string, draft: bool
   for (const [name, spec] of Object.entries(sources.queries)) {
     try {
       const params = spec.params.record_id ? { record_id: recordId } : {};
-      queries[name] = (await runQuery(reader, name, spec, params, 2000)).rows.map((r) => {
+      queries[name] = (await runQuery(reader, name, spec, params, 2000, undefined, Infinity)).rows.map((r) => {
         for (const [k, v] of Object.entries(r)) if (v instanceof Date) r[k] = v.toISOString();
         return r;
       });
@@ -634,7 +636,7 @@ const BARCODE_RE = /^https:\/\/barcode\.invalid\/([a-z0-9]+)\?(.*)$/;
 // and the same files' jsDelivr addresses, which older templates (the Standard
 // quote from migration 0080, the defense quote) still use, are served from here
 // rather than fetched.
-const LOCAL_FONTS = new Set([
+export const LOCAL_FONTS = new Set([
   'inter-latin-400-normal.woff2', 'inter-latin-500-normal.woff2', 'inter-latin-600-normal.woff2',
   'inter-latin-700-normal.woff2', 'montserrat-latin-700-normal.woff2'
 ]);
@@ -650,6 +652,17 @@ export function localFont(url: string): string | null {
     fontCache.set(m[1], data);
   }
   return data;
+}
+
+// The same page with its bundled fonts as addresses again (100 KB less or
+// more): the quote and signing pages have these files already, and put their
+// own addresses there (web/src/public/doc-fonts.ts). Not in Strict mode, where
+// the page's own policy only takes fonts written into it.
+export function withoutFonts(html: string | null): string | null {
+  if (!html || STRICT_MODE) return html;
+  let out = html;
+  for (const [file, data] of fontCache) out = out.replaceAll(data, `https://fonts.invalid/${file}`);
+  return out;
 }
 
 // A data URL for an address in a template, or null when it can't be had.
@@ -784,45 +797,34 @@ function margins(raw: string | null): { top: string; right: string; bottom: stri
 
 // The page printed by Chromium with scripts off and no network (images are
 // already in the page). A CSS @page rule in the template wins over the
-// template's page size and margins.
-export async function renderPdf(t: TemplateRow, html: string): Promise<Buffer> {
-  return slot(async () => {
-    const b = await getBrowser();
-    const context = await b.newContext({ javaScriptEnabled: false, serviceWorkers: 'block', acceptDownloads: false });
-    try {
-      await context.route('**/*', (route) => route.abort('blockedbyclient'));
-      const page = await context.newPage();
-      await page.setContent(html, { waitUntil: 'load', timeout: RENDER_TIMEOUT });
-      const pdf = await page.pdf({
-        format: t.page_size === 'a4' ? 'A4' : t.page_size === 'legal' ? 'Legal' : 'Letter',
-        landscape: t.orientation === 'landscape',
-        margin: margins(t.page_margin),
-        printBackground: true,
-        preferCSSPageSize: true
-      });
-      return Buffer.from(pdf);
-    } finally {
-      await context.close().catch(() => undefined);
-    }
-  });
+// template's page size and margins. check: someone is trying a template, so
+// customers' documents go first (render.ts).
+export async function renderPdf(t: TemplateRow, html: string, check = false): Promise<Buffer> {
+  return withContext({ javaScriptEnabled: false, serviceWorkers: 'block', acceptDownloads: false }, DRAW_LIMIT_MS, async (context) => {
+    await context.route('**/*', (route) => route.abort('blockedbyclient'));
+    const page = await context.newPage();
+    await page.setContent(html, { waitUntil: 'load', timeout: RENDER_TIMEOUT });
+    const pdf = await page.pdf({
+      format: t.page_size === 'a4' ? 'A4' : t.page_size === 'legal' ? 'Legal' : 'Letter',
+      landscape: t.orientation === 'landscape',
+      margin: margins(t.page_margin),
+      printBackground: true,
+      preferCSSPageSize: true
+    });
+    return Buffer.from(pdf);
+  }, undefined, check ? undefined : documentSlots);
 }
 
 // A picture of the page at the paper's width, for the AI building a template.
 export async function renderScreenshot(t: TemplateRow, html: string, fullPage: boolean): Promise<{ image: string; height: number }> {
   const width = t.orientation === 'landscape' ? (t.page_size === 'a4' ? 1123 : t.page_size === 'legal' ? 1344 : 1056) : t.page_size === 'a4' ? 794 : 816;
-  return slot(async () => {
-    const b = await getBrowser();
-    const context = await b.newContext({ javaScriptEnabled: false, viewport: { width, height: 1056 }, serviceWorkers: 'block' });
-    try {
-      await context.route('**/*', (route) => route.abort('blockedbyclient'));
-      const page = await context.newPage();
-      await page.setContent(html, { waitUntil: 'load', timeout: RENDER_TIMEOUT });
-      const height = await page.evaluate('document.documentElement.scrollHeight') as number;
-      const shot = await page.screenshot({ type: 'png', fullPage, clip: fullPage ? { x: 0, y: 0, width, height: Math.min(height, 8000) } : undefined });
-      return { image: shot.toString('base64'), height };
-    } finally {
-      await context.close().catch(() => undefined);
-    }
+  return withContext({ javaScriptEnabled: false, viewport: { width, height: 1056 }, serviceWorkers: 'block' }, DRAW_LIMIT_MS, async (context) => {
+    await context.route('**/*', (route) => route.abort('blockedbyclient'));
+    const page = await context.newPage();
+    await page.setContent(html, { waitUntil: 'load', timeout: RENDER_TIMEOUT });
+    const height = await page.evaluate('document.documentElement.scrollHeight') as number;
+    const shot = await page.screenshot({ type: 'png', fullPage, clip: fullPage ? { x: 0, y: 0, width, height: Math.min(height, 8000) } : undefined });
+    return { image: shot.toString('base64'), height };
   });
 }
 

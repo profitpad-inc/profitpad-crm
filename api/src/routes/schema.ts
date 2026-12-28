@@ -390,6 +390,17 @@ export async function schemaRoutes(app: FastifyInstance) {
     return propertyOut((await findProperty(obj.object_type_id, prop.api_name))[1]);
   });
 
+  // the order of all choices at once; ones left out come after, in the order they had
+  app.put<{ Params: { object: string; property: string }; Body: { values?: string[] } }>('/v1/schema/:object/properties/:property/options-order', async (req) => {
+    const p = req.principal!;
+    const [obj, prop] = await findProperty(req.params.object, req.params.property);
+    const values = req.body?.values;
+    if (!Array.isArray(values) || !values.every((v) => typeof v === 'string')) throw badRequest('values must be the list of internal values, in order');
+    requirePropertyChange(p);
+    await withTx({ principal: p }, (c) => c.query('select meta.set_option_order($1, $2, $3)', [obj.object_type_id, prop.api_name, values]));
+    return propertyOut((await findProperty(obj.object_type_id, prop.api_name))[1]);
+  });
+
   app.post<{ Params: { object: string }; Body: { calc_sql: string; calc_output_type: string; record_id: string } }>(
     '/v1/schema/:object/calculations/test',
     async (req) => testCalculation(req.principal!, req.params.object, req.body ?? ({} as never))

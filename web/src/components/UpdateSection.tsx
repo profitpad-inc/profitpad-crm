@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { api } from '../lib/api';
+import { api, apiOnce } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { friendlyDateTime } from '../lib/date-format';
 import { confirmDialog } from './confirm';
@@ -45,7 +45,7 @@ export function UpdateSection() {
 
   const check = useCallback(async () => {
     try {
-      const s = await api<UpdateStatus>('GET', '/v1/system/update');
+      const s = await apiOnce<UpdateStatus>('GET', '/v1/system/update');
       setStatus(s);
       setAway(false);
       if (busyState(s)) setWatched(true);

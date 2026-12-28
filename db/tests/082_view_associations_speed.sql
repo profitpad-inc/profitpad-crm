@@ -41,6 +41,14 @@ begin
   end if;
 
   -- by object name and record: both halves search an index by object and record
+  -- (on a nearly empty table reading a whole index costs the same, and which one
+  -- is picked then depends on when autovacuum last looked: so rows and statistics)
+  set constraints all immediate;
+  alter table crm.pc_0005 disable trigger user;
+  insert into crm.pc_0005 (label_id, from_object_type, from_id, to_object_type, to_id)
+    select v_label, 'pc_0010', 'eeeee' || lpad(i::text, 5, '0'), 'pc_0011', 'eeeee' || lpad((i % 700)::text, 5, '0')
+    from generate_series(1, 3000) i;
+  analyze crm.pc_0005;
   perform set_config('enable_seqscan', 'off', true), set_config('enable_bitmapscan', 'off', true);
   for v_line in execute format(
     'explain (costs off) select other_record_id from view_data.associations where object = %L and other_object = %L and record_id = %L',

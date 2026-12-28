@@ -7,6 +7,9 @@
 {
 	admin off
 	order rate_limit before basicauth
+	# a new version replaces this one: finish what is being sent for this long,
+	# not until every live update stream has ended by itself
+	grace_period 3s
 	servers {
 		# behind another proxy, take the visitor's address and scheme from
 		# X-Forwarded-For / X-Forwarded-Proto (rate limits key on it, the API
@@ -24,6 +27,14 @@
 (api) {
 	reverse_proxy api:3100 {
 		flush_interval -1
+		# The API restarts in some seconds when a new version takes over. A
+		# request that comes in meanwhile waits for it here. Only ones the API
+		# never got are sent again, so nothing is done twice. A save can still
+		# get a 502 in that moment (its body is gone after the first try) and is
+		# then not done. Never add request_buffers to change that: in Caddy
+		# 2.10.2 the second try can then send the body of someone else's request.
+		lb_try_duration 15s
+		lb_try_interval 250ms
 		@accel header X-Accel-Redirect *
 		handle_response @accel {
 			root * /srv/files
@@ -38,6 +49,33 @@
 			}
 			file_server
 		}
+	}
+}
+
+# The UI's files. The build puts a brotli copy (.br) beside each script, style
+# sheet and page (web/precompress.mjs), a good deal smaller than what can be
+# compressed while someone waits; browsers that take brotli get that one. Not
+# with file_server's own "precompressed": Caddy 2.10.2 answers those with 206
+# Partial Content when nobody asked for a part.
+(ui-files) {
+	route {
+		@br {
+			path *.js *.mjs *.css *.html
+			header_regexp Accept-Encoding (^|[\s,])br([\s,;]|$)
+			file {path}.br
+		}
+		handle @br {
+			@js path *.js *.mjs
+			@css path *.css
+			@html path *.html
+			header Content-Encoding br
+			header @js Content-Type "text/javascript; charset=utf-8"
+			header @css Content-Type "text/css; charset=utf-8"
+			header @html Content-Type "text/html; charset=utf-8"
+			rewrite {path}.br
+			file_server
+		}
+		file_server
 	}
 }
 
@@ -154,6 +192,60 @@ http://web {
 		import api
 	}
 
+	# The custom view frame: 1.2 MB of code with no user data, a third of that
+	# compressed.
+	handle /v1/view-frame {
+		encode zstd gzip
+		import api
+	}
+
+	# Records, schema, views and what the app reads at its start: JSON that
+	# compresses 5 to 10 times. Named one by one, so that a new route stays
+	# uncompressed until it is added here: compressing an answer that holds a
+	# secret (a new API key, a call token, a signed link) next to text someone
+	# else picked could give the secret away by its size. Never here: sign-in,
+	# OAuth, MCP, live events (they must not wait) and files (parts of a file,
+	# range requests, only work uncompressed).
+	@json {
+		path /v1/objects/* /v1/schema /v1/schema/* /v1/views /v1/views/* /v1/ui/* /v1/me /v1/me/* /v1/association-labels /v1/comments/* /v1/mentions/* /v1/snippets
+		not path /v1/objects/forms/*/survey-link
+	}
+	handle @json {
+		request_body {
+			max_size 25MB
+		}
+		encode zstd gzip {
+			minimum_length 1024
+			match {
+				header Content-Type application/json*
+			}
+		}
+		import api
+	}
+
+	# What a visitor's browser loads for a published landing page, form or
+	# booking page: the same for everyone who has the address, with nothing
+	# secret in it. Never here: quotes, invoices and signing (the same rule as
+	# above), drafts, surveys sent to one person (?t=) and a visitor's own
+	# booking (manage).
+	@visitor {
+		method GET
+		path /v1/public/pages/*/html /v1/public/forms/* /v1/public/booking/* /v1/public/phone/regions
+		not path /v1/public/booking/manage/*
+		not query draft=*
+		not query t=*
+	}
+	handle @visitor {
+		encode zstd gzip {
+			minimum_length 1024
+			match {
+				header Content-Type application/json*
+				header Content-Type text/html*
+			}
+		}
+		import api
+	}
+
 	handle @api {
 		request_body {
 			max_size 25MB
@@ -182,7 +274,7 @@ http://web {
 		header X-Content-Type-Options nosniff
 		@exists file
 		header @exists Cache-Control "public, max-age=31536000, immutable"
-		file_server
+		import ui-files
 	}
 
 	handle {
@@ -191,6 +283,31 @@ http://web {
 		header X-Content-Type-Options nosniff
 		header Cache-Control "no-cache"
 		try_files {path} {path}/index.html /index.html
-		file_server
+		import ui-files
+	}
+
+	# The API is away for longer than that (a release that changes a lot in the
+	# database). Someone who opens a page the API makes (a landing page, a
+	# sign-in, a file) gets one that says so and tries again. Everything else gets
+	# the bare status: the app shows its own notice (web/src/lib/retry.ts), and
+	# what sent a form must know that it did not arrive.
+	handle_errors 502 503 504 {
+		@open {
+			method GET
+			header Accept *text/html*
+		}
+		handle @open {
+			root * /srv/www
+			rewrite * /back-in-a-minute.html
+			header Cache-Control "no-store"
+			header Retry-After "30"
+			header X-Robots-Tag "noindex"
+			file_server {
+				status 503
+			}
+		}
+		handle {
+			respond {err.status_code}
+		}
 	}
 }

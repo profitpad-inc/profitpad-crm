@@ -37,7 +37,7 @@ test('a redirect only goes to a host the automation has a fetch scope for', asyn
     id: '1', automation_id: 'automation', version_id: '1', draft: false, dry_run: false,
     trigger: 'manual', trigger_detail: {}, object_type_id: null, record_id: null, acts_as: 'automation',
     person_scopes: null, child_history_scopes: [], started_by: null, status: 'running', attempt: 1, chain_depth: 0, parent_run_id: null,
-    enrollment_id: null, input: null, state: {}, created_at: new Date()
+    enrollment_id: null, input: null, state: {}, created_at: new Date(), lease: null, database_lost: 0
   };
   const refused = (await executeRun(run)).outcome;
   assert.equal(refused.status, 'failed');

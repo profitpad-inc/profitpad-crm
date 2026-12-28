@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom';
 import { Sparkles } from 'lucide-react';
 import { Modal } from './ui';
 import { CopyField } from './settings';
-import { MCP_URL } from '../pages/ConnectedApps';
+import { MCP_URL } from '../lib/mcp-url';
 
 // The one-line "build this with AI" note on things made through the MCP
 // rather than a UI builder (landing pages, views, email and document

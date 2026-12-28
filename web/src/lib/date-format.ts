@@ -61,12 +61,23 @@ export function relativeTime(value: string | number | Date | null | undefined, n
   return relFmt.format(Math.round(secs / 86400), 'day');
 }
 
+// n.toLocaleString(undefined, options), with the formatter kept: making one for
+// each value was most of the time a board or table of amounts took to draw.
+// An unknown currency code throws, as toLocaleString does.
+const numberFormats = new Map<string, Intl.NumberFormat>();
+export function localeNumber(n: number, options: Intl.NumberFormatOptions): string {
+  const key = JSON.stringify(options);
+  let f = numberFormats.get(key);
+  if (!f) numberFormats.set(key, f = new Intl.NumberFormat(undefined, options));
+  return f.format(n);
+}
+
 // A number with the viewer's grouping: up to 2 decimals, or exactly `decimals`.
 export function formatNumber(value: unknown, decimals?: number): string {
   if (value === null || value === undefined || value === '') return '';
   const n = Number(value);
   if (!Number.isFinite(n)) return '';
-  return n.toLocaleString(undefined, decimals === undefined ? { maximumFractionDigits: 2 } : { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+  return localeNumber(n, decimals === undefined ? { maximumFractionDigits: 2 } : { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
 }
 
 const compactFmt = new Intl.NumberFormat(undefined, { notation: 'compact', maximumSignificantDigits: 3 });

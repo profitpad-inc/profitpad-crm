@@ -35,11 +35,16 @@ export interface PostmarkResult {
   Message: string;
 }
 
+// status 0: no answer. maybeSent: it may have arrived all the same (a timeout,
+// a connection lost on the way).
 export class PostmarkError extends Error {
-  constructor(public status: number, public errorCode: number, message: string) {
+  constructor(public status: number, public errorCode: number, message: string, public maybeSent = false) {
     super(message);
   }
 }
+
+// no connection was made, so nothing arrived
+const NOT_CONNECTED = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'EHOSTUNREACH', 'ENETUNREACH', 'UND_ERR_CONNECT_TIMEOUT']);
 
 async function call<T>(token: string, method: 'GET' | 'POST', path: string, body?: unknown, timeoutMs = TIMEOUT_MS): Promise<T> {
   await requireVendor('postmark');
@@ -52,9 +57,15 @@ async function call<T>(token: string, method: 'GET' | 'POST', path: string, body
       signal: AbortSignal.timeout(timeoutMs)
     });
   } catch (err) {
-    throw new PostmarkError(0, -1, `Postmark could not be reached: ${(err as Error).message}`);
+    const code = (err as { cause?: { code?: string } }).cause?.code ?? '';
+    throw new PostmarkError(0, -1, `Postmark could not be reached: ${(err as Error).message}`, !NOT_CONNECTED.has(code));
   }
-  const text = await res.text();
+  let text: string;
+  try {
+    text = await res.text();
+  } catch (err) {
+    throw new PostmarkError(0, -1, `Postmark's answer was cut off: ${(err as Error).message}`, true);
+  }
   let json: unknown = null;
   try {
     json = text ? JSON.parse(text) : null;

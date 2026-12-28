@@ -1,6 +1,8 @@
 import { fileURLToPath } from 'node:url';
 import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import { iconGroups } from './vite.icons.ts';
+import { startScript } from './vite.start.ts';
 
 // The API runs on :3000 (api/) unless API_URL says otherwise; the dev
 // server proxies /v1 to it.
@@ -22,7 +24,9 @@ const page = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 // tiles and fonts. 'wasm-unsafe-eval' lets its label worker compile WebAssembly (without it the
 // map draws with no place names); it does not allow eval(). The public pages never load it; their address suggestions
 // go through the API.
-function csp(apiUrl: string): Plugin {
+// One script is written into the app's page itself (vite.start.ts), allowed by
+// its hash alone: 'unsafe-inline' stays out.
+function csp(apiUrl: string, mode: string): Plugin {
   const api = apiUrl ? new URL(apiUrl).origin : '';
   const policy = [
     "default-src 'self'",
@@ -60,16 +64,27 @@ function csp(apiUrl: string): Plugin {
   return {
     name: 'pcrm-csp',
     apply: 'build',
-    transformIndexHtml: (_html, ctx) => [{
-      tag: 'meta',
-      attrs: { 'http-equiv': 'Content-Security-Policy', content: policyFor(ctx.path) },
-      injectTo: 'head-prepend'
-    }]
+    transformIndexHtml: {
+      // post: the pages' files have their names
+      order: 'post',
+      handler: async (html, ctx) => {
+        let content = policyFor(ctx.path);
+        if (content === appPolicy) {
+          const start = await startScript(ctx.bundle!, html, mode);
+          content = content.replace("script-src 'self'", `script-src 'self' ${start.source}`);
+          // before the app's files, which it does not wait for
+          const at = html.indexOf('<script type="module"');
+          if (at < 0) throw new Error('index.html names no app file, so the start script has no place');
+          html = `${html.slice(0, at)}<script>${start.code}</script>\n    ${html.slice(at)}`;
+        }
+        return { html, tags: [{ tag: 'meta', attrs: { 'http-equiv': 'Content-Security-Policy', content }, injectTo: 'head-prepend' }] };
+      }
+    }
   };
 }
 
 export default defineConfig(({ mode }) => ({
-  plugins: [react(), csp(loadEnv(mode, process.cwd(), 'VITE_').VITE_API_URL ?? '')],
+  plugins: [react(), iconGroups(), csp(loadEnv(mode, process.cwd(), 'VITE_').VITE_API_URL ?? '', mode)],
   server: {
     port: 5173,
     // keep the browser's Host so the API builds sign-in callbacks on this

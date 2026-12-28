@@ -13,7 +13,7 @@ import { MAX_BODY } from './html.js';
 import { isTrackingPixel } from './tracking.js';
 import { USER_MAILBOXES_SQL } from './addresses.js';
 import {
-  domainOf, gmailBase, graphBase, loadProviders, MailAuthError, MailReadDenied, providerFor, providerReady, readCall,
+  domainOf, gmailBase, graphBase, loadProviders, MailAuthError, MailLimited, MailReadDenied, MailSendError, providerFor, providerReady, readCall,
   type MailProvider, type ProviderRow
 } from './providers.js';
 
@@ -43,7 +43,14 @@ import {
 
 const SOURCE = 'mailbox_sync';
 export type AutologMode = 'all' | 'replies' | 'off';
+// messages per read (Microsoft: per folder); what is left comes in the next read
 const MAX_PER_RUN = 500;
+// Gmail messages fetched side by side
+const FETCH_AT_ONCE = 5;
+// polls that fail on the same message before it is left out
+const MESSAGE_TRIES = 5;
+// the longest place auth.mailbox_sync keeps (migration 0255)
+const MAX_PLACE = 8000;
 
 // ---- messages as read from a provider -----------------------------------------
 
@@ -155,56 +162,108 @@ export interface SyncState {
   gmail_history_id: string | null;
   ms_inbox_delta: string | null;
   ms_sent_delta: string | null;
+  // how far a read got that did not finish; the three above are where it started
+  gmail_place?: string | null;
+  ms_inbox_place?: string | null;
+  ms_sent_place?: string | null;
   started_at: Date;
 }
+
+const PLACES = ['gmail_history_id', 'ms_inbox_delta', 'ms_sent_delta', 'gmail_place', 'ms_inbox_place', 'ms_sent_place'] as const;
+type Place = Partial<Record<(typeof PLACES)[number], string | null>>;
 
 interface Cursor {
   gmail_history_id?: string | null;
   ms_inbox_delta?: string | null;
   ms_sent_delta?: string | null;
   warning?: string;
+  // there is more to read; the places say from where
+  more?: boolean;
+}
+
+// Told how far a read got: everything before it was handled.
+type Reached = (place: Place) => Promise<void>;
+
+// The results of get for each id, in order, with the next few already on
+// their way. A failure comes out at its own turn, after the ones before it.
+function inOrder<T>(ids: string[], atOnce: number, get: (id: string) => Promise<T>): () => Promise<T> {
+  const ahead: Promise<{ v: T } | { err: unknown }>[] = [];
+  let i = 0;
+  let failed = false;
+  return async () => {
+    while (i < ids.length && ahead.length < Math.max(1, atOnce) && !(failed && ahead.length)) {
+      ahead.push(get(ids[i++]).then((v) => ({ v }), (err: unknown) => { failed = true; return { err }; }));
+    }
+    const r = await ahead.shift()!;
+    if ('err' in r) throw r.err;
+    return r.v;
+  };
 }
 
 // New messages since the saved history id, and the history id to save. The
 // first run only takes the current history id. An expired history id (Gmail
 // keeps about a week) starts again from now, with a warning.
-export async function readGmail(cfg: ProviderRow, s: SyncState, handle: (m: MailMessage) => Promise<void>): Promise<Cursor> {
+export async function readGmail(cfg: ProviderRow, s: SyncState, handle: (m: MailMessage) => Promise<void>, reached: Reached = async () => undefined, atOnce = 1): Promise<Cursor> {
   const user = `${gmailBase()}/gmail/v1/users/${encodeURIComponent(s.mailbox)}`;
   const profile = async () => ((await (await readCall(cfg, s.mailbox, `${user}/profile`)).json()) as { historyId: string }).historyId;
   if (!s.gmail_history_id) return { gmail_history_id: await profile() };
+  const get = async (id: string): Promise<GmailMessage | null> => {
+    const r = await readCall(cfg, s.mailbox, `${user}/messages/${encodeURIComponent(id)}?format=full`);
+    return r.status === 404 ? null : (await r.json()) as GmailMessage; // null: deleted since
+  };
   const seen = new Set<string>();
+  let start = s.gmail_place ?? s.gmail_history_id;
+  let place: string | null = null;
   let pageToken: string | undefined;
-  let latest = s.gmail_history_id;
+  let latest: string | null = null;
   let count = 0;
   for (;;) {
-    const q = new URLSearchParams({ startHistoryId: s.gmail_history_id, historyTypes: 'messageAdded', maxResults: '100' });
+    const q = new URLSearchParams({ startHistoryId: start, historyTypes: 'messageAdded', maxResults: '100' });
     if (pageToken) q.set('pageToken', pageToken);
     const res = await readCall(cfg, s.mailbox, `${user}/history?${q}`);
     if (res.status === 404) {
+      if (start !== s.gmail_history_id) {
+        // the place is not taken: again from where this read began (what is logged already is found by its Message-ID)
+        start = s.gmail_history_id;
+        pageToken = undefined;
+        latest = null;
+        continue;
+      }
       return { gmail_history_id: await profile(), warning: 'Gmail no longer had the history since the last check; email from that gap was not logged' };
     }
-    const data = (await res.json()) as { history?: { messagesAdded?: { message: { id: string; labelIds?: string[] } }[] }[]; nextPageToken?: string; historyId?: string };
-    if (data.historyId) latest = data.historyId;
-    for (const h of data.history ?? []) {
-      for (const a of h.messagesAdded ?? []) {
-        const id = a.message.id;
-        if (seen.has(id) || (a.message.labelIds ?? []).some((l) => SKIP_LABELS.includes(l))) continue;
-        seen.add(id);
-        if (++count > MAX_PER_RUN) continue;
-        const r = await readCall(cfg, s.mailbox, `${user}/messages/${encodeURIComponent(id)}?format=full`);
-        if (r.status === 404) continue; // deleted since
-        const m = (await r.json()) as GmailMessage;
-        if ((m.labelIds ?? []).some((l) => SKIP_LABELS.includes(l))) continue;
+    const data = (await res.json()) as { history?: { id?: string; messagesAdded?: { message: { id: string; labelIds?: string[] } }[] }[]; nextPageToken?: string; historyId?: string };
+    // as of the first page: mail that comes in while the pages are read is found next time
+    latest ??= data.historyId ?? null;
+    const records = (data.history ?? []).map((h) => ({
+      id: h.id,
+      messages: (h.messagesAdded ?? []).filter(({ message: m }) => {
+        if (seen.has(m.id) || (m.labelIds ?? []).some((l) => SKIP_LABELS.includes(l))) return false;
+        seen.add(m.id);
+        return true;
+      }).map(({ message: m }) => m.id)
+    }));
+    const next = inOrder(records.flatMap((r) => r.messages), atOnce, get);
+    for (const r of records) {
+      if (r.messages.length && count >= MAX_PER_RUN && place) {
+        await reached({ gmail_place: place });
+        return { more: true };
+      }
+      for (let i = 0; i < r.messages.length; i++) {
+        count++;
+        const m = await next();
+        if (!m || (m.labelIds ?? []).some((l) => SKIP_LABELS.includes(l))) continue;
         await handle(gmailMessage(m));
+      }
+      if (r.id) {
+        place = r.id;
+        await reached({ gmail_place: place });
       }
     }
     if (!data.nextPageToken) break;
     pageToken = data.nextPageToken;
   }
-  return {
-    gmail_history_id: latest,
-    ...(count > MAX_PER_RUN ? { warning: `more than ${MAX_PER_RUN} new emails at once; only the first ${MAX_PER_RUN} were looked at` } : {})
-  };
+  const done = [latest, place, start].filter((v): v is string => !!v && /^\d+$/.test(v)).reduce((a, b) => (BigInt(b) > BigInt(a) ? b : a), '0');
+  return { gmail_history_id: done === '0' ? s.gmail_history_id : done };
 }
 
 // ---- Microsoft Graph -------------------------------------------------------------------
@@ -270,15 +329,34 @@ export function graphMessage(cfg: ProviderRow, mailbox: string, m: GraphMessage,
 
 // New messages in Inbox and Sent Items since the saved delta links. The first
 // request of each folder asks only for mail received since logging started.
-export async function readGraph(cfg: ProviderRow, s: SyncState, handle: (m: MailMessage) => Promise<void>): Promise<Cursor> {
+// Microsoft's place is a page link: a read that stops inside a page starts
+// again at that page. A page link that is no longer taken falls back to the
+// delta link the read began with. Either way, what is logged already is found
+// by its Message-ID.
+export async function readGraph(cfg: ProviderRow, s: SyncState, handle: (m: MailMessage) => Promise<void>, reached: Reached = async () => undefined): Promise<Cursor> {
   const out: Cursor = {};
-  let count = 0;
-  for (const [folder, key] of [['inbox', 'ms_inbox_delta'], ['sentitems', 'ms_sent_delta']] as const) {
+  for (const [folder, key, placeKey] of [['inbox', 'ms_inbox_delta', 'ms_inbox_place'], ['sentitems', 'ms_sent_delta', 'ms_sent_place']] as const) {
     const since = s.started_at.toISOString().replace(/\.\d{3}Z$/, 'Z');
-    let url = s[key] ?? `${graphBase()}/users/${encodeURIComponent(s.mailbox)}/mailFolders/${folder}/messages/delta?$select=${GRAPH_SELECT}&$filter=${encodeURIComponent(`receivedDateTime ge ${since}`)}`;
+    const start = s[key] ?? `${graphBase()}/users/${encodeURIComponent(s.mailbox)}/mailFolders/${folder}/messages/delta?$select=${GRAPH_SELECT}&$filter=${encodeURIComponent(`receivedDateTime ge ${since}`)}`;
+    let url = s[placeKey] ?? start;
+    let resumed = url !== start;
+    let count = 0;
     for (;;) {
-      const res = await readCall(cfg, s.mailbox, url, { prefer: 'odata.maxpagesize=50, outlook.body-content-type="html"' });
-      if (res.status === 404 || res.status === 410) {
+      if (count >= MAX_PER_RUN) {
+        out.more = true;
+        break;
+      }
+      const res = await readCall(cfg, s.mailbox, url, { prefer: 'odata.maxpagesize=50, outlook.body-content-type="html"' }).catch((err) => {
+        if (resumed && err instanceof MailSendError && !err.retryable) return null;
+        throw err;
+      });
+      if (!res || res.status === 404 || res.status === 410) {
+        if (resumed) {
+          resumed = false;
+          url = start;
+          await reached({ [placeKey]: null });
+          continue;
+        }
         // the delta link expired: start this folder again from now
         out[key] = null;
         out.warning = 'Microsoft no longer had the changes since the last check; email from that gap was not logged';
@@ -287,18 +365,22 @@ export async function readGraph(cfg: ProviderRow, s: SyncState, handle: (m: Mail
       const data = (await res.json()) as { value?: GraphMessage[]; '@odata.nextLink'?: string; '@odata.deltaLink'?: string };
       for (const m of data.value ?? []) {
         if (m['@removed'] || m.isDraft) continue;
-        if (++count > MAX_PER_RUN) continue;
+        count++;
         await handle(graphMessage(cfg, s.mailbox, m, folder === 'sentitems'));
       }
+      resumed = false;
       if (data['@odata.nextLink']) {
         url = data['@odata.nextLink'];
+        if (url.length <= MAX_PLACE) await reached({ [placeKey]: url });
+        else count = 0; // cannot be kept: go on to the end now
         continue;
       }
       out[key] = data['@odata.deltaLink'] ?? null;
+      // kept at once: trouble with the next folder does not read this one again
+      await reached({ [key]: out[key], [placeKey]: null });
       break;
     }
   }
-  if (count > MAX_PER_RUN) out.warning = `more than ${MAX_PER_RUN} new emails at once; only the first ${MAX_PER_RUN} were looked at`;
   return out;
 }
 
@@ -704,12 +786,52 @@ export async function pruneSyncLog(): Promise<number> {
   return rowCount ?? 0;
 }
 
+// Writes the places of a read. Only the ones named change.
+async function savePlace(s: SyncState, place: Place): Promise<void> {
+  const keys = PLACES.filter((k) => k in place);
+  if (!keys.length) return;
+  await pool.query(
+    `update auth.mailbox_sync set ${keys.map((k, i) => `${k} = $${i + 3}`).join(', ')} where provider = $1 and mailbox = $2`,
+    [s.provider, s.mailbox, ...keys.map((k) => place[k] ?? null)]
+  );
+}
+
+// Gmail fetches side by side per mailbox: halved when Gmail asks to wait, one
+// more after each read that went well.
+const atOnce = new Map<string, number>();
+// the wait when the provider does not say how long
+const LIMITED_WAIT_MS = 5 * 60_000;
+// messages the CRM could not log, and in how many polls
+const failing = new Map<string, number>();
+// the database refused this message (its text, a rule), not the connection
+const aboutMessage = (err: unknown) => {
+  const code = (err as { code?: unknown }).code;
+  return typeof code === 'string' && /^[0-9A-Z]{5}$/.test(code) && !/^(08|40|53|55|57)/.test(code);
+};
+
 export async function syncMailbox(s: SyncState, mode: AutologMode): Promise<{ logged: number; error: string | null }> {
   const startedAt = new Date();
   const providers = await loadProviders();
   const cfg = providers.get(s.provider);
   const counts: Counts = { seen: 0, logged: 0, associated: 0, adopted: 0, skipped: 0 };
   let logged = 0;
+  const left: string[] = [];
+  // Gmail's place moves with every message: kept every 25 or 5 seconds
+  let place: Place = {};
+  let sinceSaved = 0;
+  let savedAt = Date.now();
+  const flush = async () => {
+    const p = place;
+    place = {};
+    sinceSaved = 0;
+    savedAt = Date.now();
+    await savePlace(s, p);
+  };
+  const reached: Reached = async (p) => {
+    place = { ...place, ...p };
+    if (!('gmail_place' in p) || ++sinceSaved >= 25 || Date.now() - savedAt > 5000) await flush();
+  };
+  const lanes = atOnce.get(s.mailbox) ?? FETCH_AT_ONCE;
   try {
     if (!providerReady(cfg)) throw new MailAuthError('the provider is not set up');
     const ctx: LogContext = {
@@ -722,16 +844,34 @@ export async function syncMailbox(s: SyncState, mode: AutologMode): Promise<{ lo
     };
     const handle = async (m: MailMessage) => {
       counts.seen++;
-      const outcome = await logMessage(ctx, m);
+      const key = `${s.mailbox}:${m.providerId}`;
+      const outcome = await logMessage(ctx, m).catch((err): LogOutcome => {
+        // one message the CRM cannot take does not stop the mail after it for good
+        const tries = (failing.get(key) ?? 0) + 1;
+        if (!aboutMessage(err)) throw err;
+        failing.set(key, tries);
+        if (tries < MESSAGE_TRIES) throw err;
+        console.error(`mailbox sync: ${s.mailbox} message ${m.providerId} was left out after ${tries} tries`, err);
+        left.push((err as Error).message);
+        return 'skipped';
+      });
+      failing.delete(key);
       counts[outcome]++;
       if (outcome === 'logged') logged++;
     };
-    const cursor = cfg.provider === 'google' ? await readGmail(cfg, s, handle) : await readGraph(cfg, s, handle);
+    const cursor = cfg.provider === 'google' ? await readGmail(cfg, s, handle, reached, lanes) : await readGraph(cfg, s, handle, reached);
+    await flush();
+    if (left.length) cursor.warning ??= `${left.length} email${left.length === 1 ? '' : 's'} could not be logged and ${left.length === 1 ? 'was' : 'were'} left out: ${left[0]}`.slice(0, 1000);
+    atOnce.set(s.mailbox, Math.min(FETCH_AT_ONCE, lanes + 1));
     await pool.query(
       `update auth.mailbox_sync set
          gmail_history_id = case when $3 then $4 else gmail_history_id end,
          ms_inbox_delta = case when $5 then $6 else ms_inbox_delta end,
          ms_sent_delta = case when $7 then $8 else ms_sent_delta end,
+         gmail_place = case when $3 then null else gmail_place end,
+         ms_inbox_place = case when $5 then null else ms_inbox_place end,
+         ms_sent_place = case when $7 then null else ms_sent_place end,
+         next_read_at = case when $12 then now() end,
          started_at = case when $9 then now() else started_at end,
          last_ok_at = now(), last_error = $10, needs_reconsent = false, logged_count = logged_count + $11
        where provider = $1 and mailbox = $2`,
@@ -741,15 +881,23 @@ export async function syncMailbox(s: SyncState, mode: AutologMode): Promise<{ lo
         'ms_sent_delta' in cursor, cursor.ms_sent_delta ?? null,
         // a Microsoft folder starting again asks for mail since now
         (('ms_inbox_delta' in cursor && cursor.ms_inbox_delta === null) || ('ms_sent_delta' in cursor && cursor.ms_sent_delta === null)) && !!cursor.warning,
-        cursor.warning ?? null, logged]
+        cursor.warning ?? null, logged, !!cursor.more]
     );
     await writeSyncLog(s, startedAt, counts, true, cursor.warning?.slice(0, 1000) ?? null, false);
     return { logged, error: null };
   } catch (err) {
     const message = ((err as Error).message || 'reading the mailbox failed').slice(0, 1000);
+    // the next read goes on from what was handled
+    await flush().catch(() => undefined);
+    let wait: number | null = null;
+    if (err instanceof MailLimited) {
+      wait = Math.max(err.waitMs ?? LIMITED_WAIT_MS, 1000);
+      atOnce.set(s.mailbox, Math.max(1, Math.floor(lanes / 2)));
+    }
     await pool.query(
-      `update auth.mailbox_sync set last_error = $3, needs_reconsent = $4, logged_count = logged_count + $5 where provider = $1 and mailbox = $2`,
-      [s.provider, s.mailbox, message, err instanceof MailReadDenied, logged]
+      `update auth.mailbox_sync set last_error = $3, needs_reconsent = $4, logged_count = logged_count + $5,
+         next_read_at = now() + make_interval(secs => $6::float8 / 1000) where provider = $1 and mailbox = $2`,
+      [s.provider, s.mailbox, message, err instanceof MailReadDenied, logged, wait]
     );
     await writeSyncLog(s, startedAt, counts, false, message, err instanceof MailReadDenied);
     return { logged, error: message };
@@ -781,9 +929,11 @@ export function startMailSyncWorker(log: { error: (o: unknown, m: string) => voi
           `update auth.mailbox_sync s set last_run_at = now()
            where (s.provider, s.mailbox) in (
              select s2.provider, s2.mailbox from auth.mailbox_sync s2 join auth.mailbox_providers p on p.provider = s2.provider
-             where s2.last_run_at is null or s2.last_run_at <= now() - make_interval(mins => p.autolog_interval_min) + interval '10 seconds'
+             -- a time of its own: there is more to read, or the provider asked to wait
+             where case when s2.next_read_at is not null then s2.next_read_at <= now()
+                   else s2.last_run_at is null or s2.last_run_at <= now() - make_interval(mins => p.autolog_interval_min) + interval '10 seconds' end
              order by s2.last_run_at nulls first limit ${SYNC_AT_ONCE} for update of s2 skip locked)
-           returning s.provider, s.mailbox, s.user_id, s.gmail_history_id, s.ms_inbox_delta, s.ms_sent_delta, s.started_at`
+           returning s.provider, s.mailbox, s.user_id, s.gmail_history_id, s.ms_inbox_delta, s.ms_sent_delta, s.gmail_place, s.ms_inbox_place, s.ms_sent_place, s.started_at`
         );
         if (!rows.length || stopped) break;
         await Promise.all(rows.map(async (r) => {

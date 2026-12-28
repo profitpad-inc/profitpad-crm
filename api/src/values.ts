@@ -111,6 +111,11 @@ export function toDb(prop: PropertyDef, input: unknown, existing?: unknown): Coe
   throw fail('this property cannot be written');
 }
 
+// A dropdown's choices by internal value and label: an import looks up every
+// cell, and a list can have a thousand choices.
+interface ChoiceIndex { size: number; exact: Map<string, string>; value: Map<string, string>; label: Map<string, string> }
+const choiceIndexes = new WeakMap<object, ChoiceIndex>();
+
 // Imports: finds the choice a typed value means. The internal value wins
 // (exactly, then ignoring case), then the label (ignoring case and spaces at
 // the ends). Archived choices count, as they do for API writes. null: none.
@@ -118,12 +123,20 @@ export function matchOption(prop: PropertyDef, input: string): string | null {
   const v = input.trim();
   if (v === '') return null;
   const opts = prop.dropdown_options;
+  let index = choiceIndexes.get(opts);
+  if (!index || index.size !== opts.length) {
+    index = { size: opts.length, exact: new Map(), value: new Map(), label: new Map() };
+    // the first choice wins, as in the list's order
+    const add = (m: Map<string, string>, k: string, value: string) => { if (!m.has(k)) m.set(k, value); };
+    for (const o of opts) {
+      add(index.exact, o.api_value, o.api_value);
+      add(index.value, o.api_value.toLowerCase(), o.api_value);
+      add(index.label, o.label.trim().toLowerCase(), o.api_value);
+    }
+    choiceIndexes.set(opts, index);
+  }
   const lower = v.toLowerCase();
-  return (
-    opts.find((o) => o.api_value === v) ??
-    opts.find((o) => o.api_value.toLowerCase() === lower) ??
-    opts.find((o) => o.label.trim().toLowerCase() === lower)
-  )?.api_value ?? null;
+  return index.exact.get(v) ?? index.value.get(lower) ?? index.label.get(lower) ?? null;
 }
 
 // Imports: a dropdown cell with its choices matched (matchOption). Multi-value

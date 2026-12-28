@@ -1,5 +1,6 @@
 import type { FastifyInstance } from 'fastify';
 import { pool, quoteIdent, withTx } from '../db.js';
+import { withTxAndLookups } from '../lookups.js';
 import { badRequest, notFound } from '../errors.js';
 import { propertyAccess, recordFilter, requireObjectPermission, requireScope, requireTeamChange, requireUserSignInChange, type Principal } from '../auth.js';
 import {
@@ -140,7 +141,7 @@ export async function recordRoutes(app: FastifyInstance) {
       // a comment is always on a record: made through that record's comments route
       if (obj.object_type_id === 'pc_0034') throw badRequest('add comments with POST /v1/objects/<object>/<record id>/comments');
       const id = await createRecordWithUserAssociations(obj, p, req.body?.properties ?? {}, req.body?.associations ?? []);
-      await drainCalcQueue();
+      await drainCalcQueue([{ object_type_id: obj.object_type_id, ids: [id] }]);
       reply.code(201);
       return getRecord(pool, obj, p, id);
     }
@@ -150,8 +151,8 @@ export async function recordRoutes(app: FastifyInstance) {
     const p = req.principal!;
     requireScope(p, 'write');
     const obj = await objectForWrite(req.params.object);
-    await withTx({ principal: p }, (c) => updateRecord(c, obj, p, req.params.id, req.body?.properties ?? {}));
-    await drainCalcQueue();
+    await withTxAndLookups({ principal: p }, (c) => updateRecord(c, obj, p, req.params.id, req.body?.properties ?? {}));
+    await drainCalcQueue([{ object_type_id: obj.object_type_id, ids: [req.params.id] }]);
     return getRecord(pool, obj, p, req.params.id);
   });
 
@@ -204,7 +205,7 @@ export async function recordRoutes(app: FastifyInstance) {
     if (!winner_id || !loser_id) throw badRequest('winner_id and loser_id are required');
     if (properties !== undefined && (typeof properties !== 'object' || properties === null || Array.isArray(properties))) throw badRequest('properties must be an object');
     await assertAccessible(pool, obj, p, [winner_id, loser_id], 'delete');
-    await withTx({ principal: p, source: 'merge' }, async (c) => {
+    await withTxAndLookups({ principal: p, source: 'merge' }, async (c) => {
       // The SQL merge transfers email addresses and changes the loser's
       // sign-in eligibility even when no properties are supplied.
       if (obj.object_type_id === 'pc_0000') await requireUserSignInChange(c, p, winner_id, loser_id);
@@ -215,7 +216,7 @@ export async function recordRoutes(app: FastifyInstance) {
       // the loser is merged by now, so its unique values (email, ...) are free for the winner
       if (properties && Object.keys(properties).length > 0) await updateRecord(c, obj, p, winner_id, properties);
     });
-    await drainCalcQueue();
+    await drainCalcQueue([{ object_type_id: obj.object_type_id, ids: [winner_id, loser_id] }]);
     return getRecord(pool, obj, p, winner_id);
   });
 
@@ -274,13 +275,13 @@ export async function recordRoutes(app: FastifyInstance) {
       );
       for (const r of rows) if (byType.get(r.object_type_id)?.ids.has(r.record_id)) toAssociate.push({ object: r.object_type_id, id: r.record_id, label_id: r.label_id });
     }
-    const id = await withTx({ principal: p, source: 'clone' }, async (c) => {
+    const id = await withTxAndLookups({ principal: p, source: 'clone' }, async (c) => {
       const newId = await createRecord(c, obj, p, properties, toAssociate);
       // code (views, automations, landing pages...) is not an editable property: copied on its own
       await copyCloneContent(c, obj.api_name, source.id, newId, p);
       return newId;
     });
-    await drainCalcQueue();
+    await drainCalcQueue([{ object_type_id: obj.object_type_id, ids: [id] }]);
     reply.code(201);
     return getRecord(pool, obj, p, id);
   });
@@ -299,7 +300,7 @@ export async function recordRoutes(app: FastifyInstance) {
     if (!['create', 'update', 'upsert'].includes(mode)) throw badRequest('mode must be create, update or upsert');
     if (!Array.isArray(inputs) || inputs.length === 0 || inputs.length > 100) throw badRequest('inputs must have 1 to 100 items');
     if (mode === 'upsert' && !id_property) throw badRequest('upsert needs id_property');
-    const results = await withTx({ principal: p }, async (c) => {
+    const results = await withTxAndLookups({ principal: p }, async (c) => {
       const out: { id: string; action: 'created' | 'updated' }[] = [];
       for (const [i, input] of inputs.entries()) {
         try {
@@ -320,7 +321,7 @@ export async function recordRoutes(app: FastifyInstance) {
       }
       return out;
     });
-    await drainCalcQueue(5);
+    await drainCalcQueue([{ object_type_id: obj.object_type_id, ids: results.map((r) => r.id) }]);
     return { results };
   });
 
@@ -388,7 +389,7 @@ export async function recordRoutes(app: FastifyInstance) {
       const { rows } = await c.query('select meta.copy_lines($1, $2, $3, $4, $5) as ids', [from.object_type_id, from_id, obj.object_type_id, req.params.id, source]);
       return rows[0].ids as string[];
     });
-    await drainCalcQueue(5);
+    await drainCalcQueue([{ object_type_id: lines.object_type_id, ids }, { object_type_id: obj.object_type_id, ids: [req.params.id] }]);
     return { copied: ids.length, ids };
   });
 
@@ -553,7 +554,7 @@ export async function recordRoutes(app: FastifyInstance) {
         ]);
         return rows[0].id as string;
       });
-      await drainCalcQueue();
+      await drainCalcQueue([{ object_type_id: obj.object_type_id, ids: [req.params.id] }, { object_type_id: to.object_type_id, ids: [req.params.toId] }]);
       return { association_id: id };
     }
   );
@@ -577,7 +578,7 @@ export async function recordRoutes(app: FastifyInstance) {
         ]);
         return rows[0].n as number;
       });
-      await drainCalcQueue();
+      await drainCalcQueue([{ object_type_id: obj.object_type_id, ids: [req.params.id] }, { object_type_id: to.object_type_id, ids: [req.params.toId] }]);
       return { removed };
     }
   );

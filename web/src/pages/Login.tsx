@@ -1,8 +1,9 @@
-import { useEffect, useState } from 'react';
-import { API_BASE, api, type Me } from '../lib/api';
+import { useCallback, useEffect, useState } from 'react';
+import { API_BASE, apiOnce, type Me } from '../lib/api';
 import { BrandMark, setFavicon } from '../components/Logo';
 import { openSignInPopup, watchSignIn } from '../lib/reauth';
 import { Loading } from '../components/Loading';
+import { Unreachable } from '../components/Unreachable';
 
 // Set by the API's callback as ?auth_error=...
 const AUTH_ERRORS: Record<string, string> = {
@@ -77,15 +78,23 @@ export function Login({ onSignedIn, reauth, onCancel }: { onSignedIn: (me?: Me) 
     });
   }, [reauth, onSignedIn]);
 
-  useEffect(() => {
-    api<{ google?: boolean; microsoft?: boolean; logo?: string | null; sandbox?: unknown }>('GET', '/v1/auth/config', undefined, null)
-      .then((c) => {
-        setConfig({ google: Boolean(c.google), microsoft: Boolean(c.microsoft), logo: c.logo ?? null, sandbox: Boolean(c.sandbox) });
-        setFavicon(c.logo);
-      })
-      .catch(() => setConfig({ google: false, microsoft: false }))
-      .finally(() => setChecking(false));
+  // which sign-in buttons to show could not be read: not the same as none set up
+  const [unreachable, setUnreachable] = useState(false);
+  const loadConfig = useCallback(async () => {
+    try {
+      const c = await apiOnce<{ google?: boolean; microsoft?: boolean; logo?: string | null; sandbox?: unknown }>('GET', '/v1/auth/config');
+      setConfig({ google: Boolean(c.google), microsoft: Boolean(c.microsoft), logo: c.logo ?? null, sandbox: Boolean(c.sandbox) });
+      setFavicon(c.logo);
+      setUnreachable(false);
+      return true;
+    } catch {
+      setUnreachable(true);
+      return false;
+    } finally {
+      setChecking(false);
+    }
   }, []);
+  useEffect(() => { void loadConfig(); }, [loadConfig]);
 
   const returnTo = window.location.pathname + window.location.search;
   const href = (provider: 'google' | 'microsoft', to: string) => `${API_BASE}/v1/auth/${provider}/start?return_to=${encodeURIComponent(to)}`;
@@ -103,6 +112,7 @@ export function Login({ onSignedIn, reauth, onCancel }: { onSignedIn: (me?: Me) 
   };
 
   if (checking) return <div className="splash"><Loading /></div>;
+  if (unreachable && !reauth) return <Unreachable onTry={loadConfig} />;
 
   const hasAny = config.google || config.microsoft;
 
@@ -135,6 +145,8 @@ export function Login({ onSignedIn, reauth, onCancel }: { onSignedIn: (me?: Me) 
               </a>
             )}
           </div>
+        ) : unreachable ? (
+          <Unreachable onTry={loadConfig} inline />
         ) : (
           <p className="muted">Sign-in is not configured. Contact an administrator.</p>
         )}

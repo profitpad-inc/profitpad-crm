@@ -185,6 +185,8 @@ The general AI action still to be built (HANDOFF "What's next", the defense pack
 - A durable queue in Postgres (`for update skip locked`, like the webhook outbox and the email worker).
 - Retries with backoff per step; idempotency keys on CRM writes (`client_request_id`), made from the run id and step name, so a retried step does not create twice.
 - Concurrency limits per automation and globally.
+- Changes that cannot be handled are kept in `auth.automation_retries` (5 tries, then set aside for 30 days). `automation_runs.database_lost` counts returns to the queue after a lost database (at most 5). Run counts are written every 5 seconds and on stop.
+- What can still happen twice: an outside call (a `fetch` that is not GET) in a step that was not finished when the API process itself was killed. The run is taken up again when its 20 minute lease ends.
 - Loops: writes are tagged with `source = automation:<id>`; a chain of automations triggering each other stops at a set depth; runs per record per automation per minute are limited. The runs one run leads to through `runAutomation` and `scheduleRun` are at most 2,000 in 24 hours (`auth.admit_child_run`, migration 0233; it also sets `chain_depth`). A scheduled run keeps the depth of the run that scheduled it, so an automation can keep scheduling itself.
 - After N failures in a row an automation pauses and its owner gets a notification.
 - A global switch that stops all automations, and one per automation.

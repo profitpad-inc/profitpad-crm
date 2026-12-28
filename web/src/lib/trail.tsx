@@ -23,6 +23,8 @@ export interface Crumb {
 
 // navigation state for links that start a new trail (the menu, search)
 export const FRESH_TRAIL = { trail: 'reset' } as const;
+// and for links back to a page already on it: a table shows the rows and place it was left at (lib/table-place.ts)
+export const BACK_TRAIL = { trail: 'back' } as const;
 
 const BASE_TITLE = 'ProfitPad CRM';
 const MAX_CRUMBS = 6;

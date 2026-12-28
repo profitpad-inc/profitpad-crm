@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import { Plug } from 'lucide-react';
-import { api, API_BASE } from '../lib/api';
+import { api } from '../lib/api';
+import { MCP_URL } from '../lib/mcp-url';
 import { useApp } from '../lib/app-context';
 import { CopyField, EmptyState, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
 import { confirmDialog } from '../components/confirm';
@@ -56,7 +57,6 @@ function publisher(kind: OAuthApp['kind'], clientId: string): string {
   }
 }
 
-export const MCP_URL = `${API_BASE || window.location.origin}/mcp`;
 
 export function ConnectedApps() {
   const { me, toast } = useApp();

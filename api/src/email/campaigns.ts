@@ -9,7 +9,7 @@ import { currentMembersSql, listFor, loadList, type ListRow } from '../lists/mem
 import { fromHeader, loadEmailSettings, marketingSender, missing, readySettings, replyDomain, replyToFor, type EmailSettings } from './settings.js';
 import { newReplyToken, oneClickUrl, unsubscribePageUrl, unsubscribeToken } from './links.js';
 import { BATCH_MAX, PostmarkError, sendBatch, type PostmarkMessage } from './postmark.js';
-import { campaignTemplate, contactData, loadCampaign, renderCampaignEmail, type CampaignRow, type TemplateParts, campaignText } from './render.js';
+import { campaignTemplate, contactData, loadCampaign, renderCampaignEmail, type CampaignRow, type ContactData, type RenderedEmail, type TemplateParts, campaignText } from './render.js';
 import { EMAIL_ACTOR, insertEmailRecord, markFailed, markSent } from './send.js';
 import { dirtyCampaigns, optOut } from './events.js';
 import { contentProblems, followUpSql, LIVE_STEP, loadSteps, pickDueWinners, startStep, stepProblems, variantCampaign, variantTemplate, type StepRow, type VariantRow } from './steps.js';
@@ -443,14 +443,45 @@ interface OutboxRow {
   email_id: string | null;
 }
 
-// Sends one batch of a campaign. Returns how many rows it took.
-async function sendCampaignBatch(campaignId: string, log: Logger): Promise<number> {
+// Emails given to Postmark without a clear answer (a timeout, or the server
+// stopped before the answer was saved). They may have gone out, so they are
+// not sent again: they end as failed, and a delivery, open or click that comes
+// in for one shows that it did go out (events.ts).
+const UNCLEAR = 'no clear answer from Postmark: it may have been sent, so it was not sent again';
+async function endUnclear(where: string, params: unknown[]): Promise<number> {
+  return withTx(EMAIL_ACTOR, async (c) => {
+    const { rows } = await c.query(
+      `update auth.email_outbox set status = 'failed', error = $1, lease_until = null where status = 'queued' and handed_at is not null and ${where} returning email_id`, [UNCLEAR, ...params]);
+    const ids = rows.map((r) => r.email_id).filter(Boolean);
+    if (ids.length) await c.query(`update crm.pc_0031 set status = '{failed}', error = $2 where pc_0031_id = any($1) and status <@ '{queued}'`, [ids, UNCLEAR]);
+    return rows.length;
+  });
+}
+
+// Postmark could not be reached or asked for fewer calls: nothing is sent
+// until this time, waiting longer each time it happens again.
+const PAUSE_MS = 15_000;
+const MAX_PAUSE_MS = 5 * 60_000;
+let pauseUntil = 0;
+let pauses = 0;
+const pause = () => {
+  pauseUntil = Date.now() + Math.min(PAUSE_MS * 2 ** pauses++, MAX_PAUSE_MS);
+};
+
+// Sends one batch of a campaign. Returns how many rows it took, or null when
+// Postmark could not be reached, so nothing else should be tried now.
+export async function sendCampaignBatch(campaignId: string, log: Logger): Promise<number | null> {
+  const lost = await endUnclear('campaign_id = $2 and lease_until < now()', [campaignId]);
+  if (lost) {
+    log.error({ campaign: campaignId, emails: lost }, 'email campaign: emails with no clear answer from Postmark were not sent again');
+    dirtyCampaigns.add(campaignId);
+  }
   const rows = await withTx(EMAIL_ACTOR, async (c) => {
     const { rows } = await c.query(
       `update auth.email_outbox set lease_until = now() + interval '${LEASE_MINUTES} minutes', attempts = attempts + 1
        where id in (
          select id from auth.email_outbox
-         where campaign_id = $1 and status = 'queued' and (lease_until is null or lease_until < now()) and attempts < $2
+         where campaign_id = $1 and status = 'queued' and handed_at is null and (lease_until is null or lease_until < now()) and attempts < $2
          order by id limit $3 for update skip locked)
        returning id, step_id::text, variant_id::text, contact_id, email, email_id`,
       [campaignId, MAX_ATTEMPTS, BATCH_MAX]
@@ -500,22 +531,27 @@ async function sendCampaignBatch(campaignId: string, log: Logger): Promise<numbe
   const surveyColor = await themePrimary();
   const sent: { row: OutboxRow; emailId: string }[] = [];
   const skipped: { id: number; why: string }[] = [];
+  // drawn before the transaction: it takes a while, and looks things up itself
+  const ready: { row: OutboxRow; who: ContactData; campaign: CampaignRow; unsub: string | null; rendered: RenderedEmail }[] = [];
+  for (const row of rows) {
+    const who = people.get(row.contact_id);
+    if (!who || !who.email) { skipped.push({ id: row.id, why: 'the contact or its email is gone' }); continue; }
+    if (first(who.contact.email_opt_out) === 'true') { skipped.push({ id: row.id, why: 'opted out' }); continue; }
+    if (leftTopic.has(row.contact_id)) { skipped.push({ id: row.id, why: 'unsubscribed from this subscription type' }); continue; }
+    const d = await drawnFor(row.variant_id);
+    if (!d.template) { skipped.push({ id: row.id, why: d.problem ?? 'no email template' }); continue; }
+    const unsub = unsubscribeToken(row.contact_id, campaignId);
+    let rendered: RenderedEmail;
+    try {
+      rendered = await renderCampaignEmail(d.campaign, d.template, who, s, unsub ? unsubscribePageUrl(unsub) : null, { contactId: row.contact_id, color: surveyColor, cache: surveyForms });
+    } catch (err) {
+      skipped.push({ id: row.id, why: `the template failed: ${(err as Error).message}` });
+      continue;
+    }
+    ready.push({ row, who, campaign: d.campaign, unsub, rendered });
+  }
   await withTx(EMAIL_ACTOR, async (c) => {
-    for (const row of rows) {
-      const who = people.get(row.contact_id);
-      if (!who || !who.email) { skipped.push({ id: row.id, why: 'the contact or its email is gone' }); continue; }
-      if (first(who.contact.email_opt_out) === 'true') { skipped.push({ id: row.id, why: 'opted out' }); continue; }
-      if (leftTopic.has(row.contact_id)) { skipped.push({ id: row.id, why: 'unsubscribed from this subscription type' }); continue; }
-      const d = await drawnFor(row.variant_id);
-      if (!d.template) { skipped.push({ id: row.id, why: d.problem ?? 'no email template' }); continue; }
-      const unsub = unsubscribeToken(row.contact_id, campaignId);
-      let rendered;
-      try {
-        rendered = await renderCampaignEmail(d.campaign, d.template, who, s, unsub ? unsubscribePageUrl(unsub) : null, { contactId: row.contact_id, color: surveyColor, cache: surveyForms });
-      } catch (err) {
-        skipped.push({ id: row.id, why: `the template failed: ${(err as Error).message}` });
-        continue;
-      }
+    for (const { row, who, campaign: drawnCampaign, unsub, rendered } of ready) {
       let emailId = row.email_id;
       let replyToken: string | null = null;
       if (emailId) {
@@ -526,12 +562,12 @@ async function sendCampaignBatch(campaignId: string, log: Logger): Promise<numbe
         // the rendered HTML is kept on the record, like one-to-one email, so the
         // timeline shows what this contact got
         emailId = await insertEmailRecord(c, {
-          subject: rendered.subject, body: rendered.html, from: marketingSender(s, d.campaign).address, to: who.email,
+          subject: rendered.subject, body: rendered.html, from: marketingSender(s, drawnCampaign).address, to: who.email!,
           stream: 'broadcast', replyToken, ownerUserId: null
         }, [{ object: 'pc_0010', id: row.contact_id }, { object: 'pc_0058', id: campaignId }]);
         await c.query('update auth.email_outbox set email_id = $2 where id = $1', [row.id, emailId]);
       }
-      msgs.push(messageFor(s, d.campaign, who.email, rendered.subject, rendered.html, replyToken, unsub, emailId, row, track));
+      msgs.push(messageFor(s, drawnCampaign, who.email!, rendered.subject, rendered.html, replyToken, unsub, emailId, row, track));
       sent.push({ row, emailId });
     }
     if (skipped.length) {
@@ -542,16 +578,36 @@ async function sendCampaignBatch(campaignId: string, log: Logger): Promise<numbe
   });
 
   if (msgs.length) {
-    let results;
+    const ids = sent.map((x) => x.row.id);
+    // written down first: after a stop from here on, nobody can say whether they went out
+    await pool.query('update auth.email_outbox set handed_at = now() where id = any($1)', [ids]);
+    let results: Awaited<ReturnType<typeof sendBatch>>;
     try {
       results = await sendBatch(s.token, msgs);
+      if (!Array.isArray(results)) throw new PostmarkError(0, -1, 'Postmark gave an answer that could not be read', true);
     } catch (err) {
-      // the whole call failed (network, Postmark down): the rows stay queued and are tried again when the lease ends
+      dirtyCampaigns.add(campaignId);
       log.error({ err: (err as Error).message, campaign: campaignId }, 'email campaign batch failed');
+      if (err instanceof PostmarkError && err.maybeSent) {
+        await endUnclear('id = any($2)', [ids]);
+        pause();
+        return null;
+      }
+      // never reached, or told to slow down: as if it was not tried
+      const untried = err instanceof PostmarkError && (err.status === 0 || err.status === 429);
+      await pool.query(
+        `update auth.email_outbox set handed_at = null, attempts = attempts - $2, lease_until = case when $2 = 1 then null else lease_until end where id = any($1)`,
+        [ids, untried ? 1 : 0]
+      );
+      // the rest failed at Postmark: the rows stay queued and are tried again when the lease ends
       if (err instanceof PostmarkError && err.status === 401) throw err;
-      return rows.length;
+      if (!untried && !(err instanceof PostmarkError && err.status >= 500)) return rows.length;
+      pause();
+      return null;
     }
-    await withTx(EMAIL_ACTOR, async (c) => {
+    pauses = 0;
+    const save = () => withTx(EMAIL_ACTOR, async (c) => {
+      await c.query('update auth.email_outbox set handed_at = null where id = any($1)', [ids]);
       for (let i = 0; i < sent.length; i++) {
         const r = results[i];
         const { row, emailId } = sent[i];
@@ -571,6 +627,16 @@ async function sendCampaignBatch(campaignId: string, log: Logger): Promise<numbe
         }
       }
     });
+    // what Postmark answered is only here: worth another try before it counts as unclear
+    for (let tries = 1; ; tries++) {
+      try {
+        await save();
+        break;
+      } catch (err) {
+        if (tries === 3) throw err;
+        await new Promise((r) => setTimeout(r, tries * 1000));
+      }
+    }
   }
   dirtyCampaigns.add(campaignId);
   return rows.length;
@@ -683,7 +749,7 @@ async function startDueSteps(log: Logger): Promise<void> {
   }
 }
 
-async function tick(log: Logger): Promise<void> {
+export async function tick(log: Logger): Promise<void> {
   const s = await loadEmailSettings();
   if (missing(s).length === 0) {
     // scheduled campaigns that are due
@@ -717,9 +783,13 @@ async function tick(log: Logger): Promise<void> {
       `select pc_0058_id as id from crm.pc_0058 where status <@ '{sending}' and record_status = 'active' order by pc_0058_id`
     );
     for (const k of sending) {
+      if (Date.now() < pauseUntil) break;
       // a few batches per campaign per tick, so one large campaign does not hold up the rest
-      for (let i = 0; i < 4; i++) if ((await sendCampaignBatch(k.id, log)) < BATCH_MAX) break;
+      let took: number | null = BATCH_MAX;
+      for (let i = 0; i < 4 && took === BATCH_MAX; i++) took = await sendCampaignBatch(k.id, log);
       await settleCampaign(k.id, log);
+      // Postmark cannot be reached: the other campaigns could not send either
+      if (took === null) break;
     }
   }
   if (dirtyCampaigns.size) {

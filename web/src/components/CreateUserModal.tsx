@@ -39,10 +39,12 @@ interface Prefetched { schema: ObjectDef; roles: RoleOption[] }
 let cached: Prefetched | null = null;
 let pending: Promise<Prefetched> | null = null;
 
+const roleOptions = (list: RoleOption[]) => list.map((x) => ({ id: String(x.id), name: x.name, is_admin: x.is_admin }));
+
 function loadCreateUser(): Promise<Prefetched> {
   if (!pending) {
     pending = Promise.all([getSchema('users'), api<{ results: RoleOption[] }>('GET', '/v1/roles')])
-      .then(([schema, r]) => (cached = { schema, roles: r.results.map((x) => ({ id: String(x.id), name: x.name, is_admin: x.is_admin })) }))
+      .then(([schema, r]) => (cached = { schema, roles: roleOptions(r.results) }))
       .finally(() => { pending = null; });
   }
   return pending;
@@ -54,8 +56,11 @@ const INVITE_NOTE: Record<InviteMode, string> = {
   unknown: 'They get an invite email at this address only if "Invite new users" is on in Settings > Notification emails. Otherwise no email is sent, so tell them to sign in with Google or Microsoft using this address.'
 };
 
-export function preloadCreateUser(): void {
-  if (!cached) loadCreateUser().catch(() => {});
+// known: the roles, on a page that has them already
+export function preloadCreateUser(known?: RoleOption[]): void {
+  if (cached) return;
+  if (!known?.length) loadCreateUser().catch(() => {});
+  else getSchema('users').then((schema) => { cached ??= { schema, roles: roleOptions(known) }; }).catch(() => {});
 }
 
 export function CreateUserModal({ onClose, onCreated }: { onClose: () => void; onCreated: (record: CrmRecord) => void }) {

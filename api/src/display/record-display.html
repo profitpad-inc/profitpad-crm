@@ -452,7 +452,7 @@
     var plural = d.object.label_plural.toLowerCase();
     var one = d.object.label.toLowerCase();
     var shown = d.rows.length;
-    var count = shown < d.total ? shown + ' of ' + d.total.toLocaleString() : d.total.toLocaleString() + ' ' + (d.total === 1 ? one : plural);
+    var count = shown < d.total ? shown + ' of ' + d.total.toLocaleString() + (d.total_capped ? '+' : '') : d.total.toLocaleString() + ' ' + (d.total === 1 ? one : plural);
     var kids = [bar(d.object.icon, d.title, h('span', { class: 'count', text: count }), d.list_url, 'Open in CRM')];
     if (!shown) {
       kids.push(h('div', { class: 'none', text: 'No ' + plural + ' match.' }));
@@ -508,7 +508,7 @@
       ]);
     })));
     if (d.sorted_here_only) {
-      kids.push(h('div', { class: 'foot', text: 'Sorted the ' + shown + ' shown here. Open in CRM to sort all ' + d.total.toLocaleString() + '.' }));
+      kids.push(h('div', { class: 'foot', text: 'Sorted the ' + shown + ' shown here. Open in CRM to sort all ' + d.total.toLocaleString() + (d.total_capped ? '+' : '') + '.' }));
     }
     return h('article', { class: 'card' + (sortBusy ? ' busy' : ''), 'aria-label': d.title, 'aria-busy': sortBusy ? 'true' : null }, kids);
   }

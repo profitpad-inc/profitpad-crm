@@ -104,8 +104,8 @@ test('personal draft runs check stored connection access at submission and on re
     }
     if (sql.includes('select 1 from crm.pc_0000 u')) return { rows: [{}] }; // can still sign in
     if (sql.includes('from meta.schema_changes')) return { rows: [{ v: '1' }] };
-    if (/from (meta\.(pc_000[123]|option_list_members)|crm\.(associations_both|pc_0000)|auth\.(role_|property_access_defaults))/.test(sql)) return { rows: [] };
-    if (sql.includes('from auth.roles')) return { rows: [{ id: '1', permissions: [] }] };
+    if (sql.includes('from auth.roles')) return { rows: [{ roles: [{ id: '1', permissions: [] }], rest: { objects: [], defaults: [], properties: [], team_users: null, rules: [] } }] };
+    if (/from (meta\.(pc_000[123]|option_list_members)|crm\.pc_0000)/.test(sql)) return { rows: [] };
     assert.fail(`Unexpected query: ${sql}`);
   });
 

@@ -34,10 +34,15 @@ RUN apk add --no-cache ffmpeg \
   && ffmpeg -hide_banner -decoders | grep -q ' h263 ' && ffmpeg -hide_banner -decoders | grep -q ' hevc ' && ffmpeg -hide_banner -encoders | grep -q ' libx264 '
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund
-COPY tsconfig.json ./
+COPY tsconfig.json compile.mjs ./
 COPY src ./src
 # niche packages (src/packages.ts)
 COPY packages ./packages
+# to JavaScript here, not at every start; then started once without a database,
+# which stops the build if a file it reads is missing (src/start-check.ts). What
+# Node compiles then is kept for the next start; one it cannot use it ignores.
+ENV NODE_COMPILE_CACHE=/app/.compile-cache
+RUN node compile.mjs && LOG_LEVEL=silent node src/server.js --check
 # the speech program, checked by starting it
 COPY --from=stt /opt/stt /opt/stt
 RUN /opt/stt/ld.so --library-path /opt/stt/lib /opt/stt/transcribe --help 2>&1 | grep -q silero-vad-model
@@ -51,4 +56,4 @@ ARG PCRM_VERSION=dev
 ENV NODE_ENV=production HOST=0.0.0.0 PORT=3100 PCRM_VERSION=$PCRM_VERSION PCRM_RELEASE=$PCRM_VERSION
 EXPOSE 3100
 USER node
-CMD ["node", "--import", "tsx", "src/server.ts"]
+CMD ["node", "src/server.js"]

@@ -6,6 +6,7 @@
 import type { FastifyInstance } from 'fastify';
 import { pool, withTx, type Db } from '../db.js';
 import { badRequest, notFound } from '../errors.js';
+import { withTxAndLookups } from '../lookups.js';
 import { countyAt, geocodeAddress, geocodeZip, zipsAround } from '../address.js';
 import { requireScope, type Principal } from '../auth.js';
 import { getObject, type ObjectDef } from '../registry.js';
@@ -1076,6 +1077,6 @@ export async function territoryRoutes(app: FastifyInstance) {
     const record = req.body?.record_id;
     if (typeof record !== 'string') throw badRequest('record_id must be a record id', { field: 'record_id' });
     const track = typeof req.body?.track === 'string' && req.body.track ? req.body.track : null;
-    return withTx({ principal: p }, (c) => routeRecord(c, p, id, record, sourceOf(p), { track, force: req.body?.force === true }));
+    return withTxAndLookups({ principal: p }, (c) => routeRecord(c, p, id, record, sourceOf(p), { track, force: req.body?.force === true }));
   });
 }

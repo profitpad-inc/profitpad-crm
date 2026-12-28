@@ -69,6 +69,9 @@ services:
     # parallel queries on large tables fail with "could not resize shared
     # memory segment ... No space left on device"
     shm_size: 1g
+    # time to write out what it holds in memory before Docker ends it (10 s
+    # otherwise), so the next start does not have to repair anything first
+    stop_grace_period: 2m
     # Memory settings are worked out each time the container starts (README,
     # "Server size"): the server's memory (or the container's limit), split
     # evenly between the ProfitPad installs on the server. Each install's
@@ -109,10 +112,22 @@ services:
         wm=$${PCRM_PG_WORK_MEM:-$${wm}MB}
         mwm=$${PCRM_PG_MAINTENANCE_WORK_MEM:-$$(size $$mwm)}
         rpc=$${PCRM_PG_RANDOM_PAGE_COST:-1.1}
+        # how much is written between two checkpoints during an import: more
+        # room means fewer of them, and up to this much disk
+        wal=1GB; [ "$$m" -lt 4096 ] || wal=2GB; [ "$$m" -lt 8192 ] || wal=4GB
+        # which queries take the most time, for the server's admin only
+        # (db/entrypoint.sh); never the text of ALTER ROLE and the like, which
+        # can hold a password. A Postgres image without it starts all the same.
+        stats=""
+        for f in /usr/lib/postgresql/*/lib /usr/local/lib/postgresql; do
+          [ ! -f "$$f/pg_stat_statements.so" ] || stats="-c shared_preload_libraries=pg_stat_statements -c pg_stat_statements.track_utility=off"
+        done
         echo "postgres memory: $${mb} MB server, $$n install(s), planning on $$m MB:" \
-          "shared_buffers=$$sb effective_cache_size=$$ecs work_mem=$$wm maintenance_work_mem=$$mwm"
+          "shared_buffers=$$sb effective_cache_size=$$ecs work_mem=$$wm maintenance_work_mem=$$mwm max_wal_size=$$wal"
+        # jit off: compiling a query's plan took longer than it saved here
         exec docker-entrypoint.sh postgres -c shared_buffers=$$sb -c effective_cache_size=$$ecs \
-          -c work_mem=$$wm -c maintenance_work_mem=$$mwm -c random_page_cost=$$rpc
+          -c work_mem=$$wm -c maintenance_work_mem=$$mwm -c random_page_cost=$$rpc \
+          -c max_wal_size=$$wal -c jit=off $$stats
     environment:
       POSTGRES_USER: postgres
       POSTGRES_DB: profitpad_crm_db
@@ -154,6 +169,9 @@ services:
     image: ${PCRM_REGISTRY:-ghcr.io/profitpad-inc}/profitpad-crm-api:${PCRM_IMAGE_TAG:-${PCRM_VERSION:-latest}}
     container_name: pc${PCRM_INSTANCE:+-${PCRM_INSTANCE}}-api
     restart: unless-stopped
+    # it finishes the automations in progress first, for up to 8 seconds, and
+    # goes on answering meanwhile (10 s in all otherwise)
+    stop_grace_period: 20s
     env_file: .env
     environment:
       PGHOST: db

@@ -29,11 +29,17 @@ export async function loadListChoices(): Promise<ListChoice[]> {
 }
 
 export function useListChoices(enabled = true): ListChoice[] {
-  const [lists, setLists] = useState<ListChoice[]>([]);
+  return useListChoicesLoading(enabled) ?? NO_LISTS;
+}
+const NO_LISTS: ListChoice[] = [];
+
+// (null until loaded, or until asked for)
+export function useListChoicesLoading(enabled = true): ListChoice[] | null {
+  const [lists, setLists] = useState<ListChoice[] | null>(null);
   useEffect(() => {
     if (!enabled) return;
     let live = true;
-    loadListChoices().then((l) => live && setLists(l)).catch(() => undefined);
+    loadListChoices().then((l) => live && setLists(l)).catch(() => live && setLists([]));
     return () => { live = false; };
   }, [enabled]);
   return lists;

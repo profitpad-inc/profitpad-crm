@@ -7,6 +7,7 @@ import { getObject, getProperty, type ObjectDef } from './registry.js';
 import { open, seal, secretBoxReady } from './secret-box.js';
 import { logEvent } from './audit.js';
 import { requireVendor } from './strict-mode.js';
+import { lookUp } from './lookups.js';
 
 // Address autocomplete (migration 0069, Settings → Address autocomplete,
 // web/src/components/AddressInput.tsx). Once an admin adds a Google Maps API
@@ -312,10 +313,15 @@ export async function geocodeZip(zip: string, country = 'US'): Promise<ZipPlace 
   const s = await loadSettings();
   if (!s.key) throw new ApiError(503, 'Add a Google Maps API key in Settings > Google Maps first.', 'google_maps_off');
   await requireVendor('google_maps');
+  const mapsKey = s.key;
+  return lookUp(`zip:${country}:${zip}`, () => askForZip(zip, country, mapsKey));
+}
+
+async function askForZip(zip: string, country: string, mapsKey: string): Promise<ZipPlace | null> {
   sandboxUse('maps');
   const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
   url.searchParams.set('components', `postal_code:${zip}|country:${country}`);
-  url.searchParams.set('key', s.key);
+  url.searchParams.set('key', mapsKey);
   let json: any;
   try {
     const res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });
@@ -450,10 +456,15 @@ export async function geocodeAddress(address: string): Promise<AddressPoint | nu
   const s = await loadSettings();
   if (!s.key) throw new ApiError(503, 'Add a Google Maps API key in Settings > Google Maps first.', 'google_maps_off');
   await requireVendor('google_maps');
+  const mapsKey = s.key;
+  return lookUp(`address:${key}`, () => askForAddress(address, key, mapsKey));
+}
+
+async function askForAddress(address: string, key: string, mapsKey: string): Promise<AddressPoint | null> {
   sandboxUse('maps');
   const url = new URL('https://maps.googleapis.com/maps/api/geocode/json');
   url.searchParams.set('address', address.slice(0, 500));
-  url.searchParams.set('key', s.key);
+  url.searchParams.set('key', mapsKey);
   let json: any;
   try {
     const res = await fetch(url, { signal: AbortSignal.timeout(TIMEOUT_MS) });

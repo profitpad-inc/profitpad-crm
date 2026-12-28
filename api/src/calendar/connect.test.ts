@@ -34,8 +34,8 @@ test('calendar connection requires the initiating write session and consumes the
     if (sql.includes('from auth.oauth_tokens t')) {
       return { rows: [{ user_id: userId, scopes: ['read'], last_used_at: now, expires_at: new Date(+now + 3600_000) }] };
     }
-    if (sql.includes('update auth.api_keys')) return { rows: [{ id: 1, user_id: userId, scopes: ['read'] }] };
-    if (sql.includes('from auth.roles r')) return { rows: admin ? [{ is_admin: true }] : [] };
+    if (sql.includes('from auth.api_keys k')) return { rows: [{ id: 1, user_id: userId, scopes: ['read'] }] };
+    if (sql.includes('from auth.roles r')) return { rows: [admin ? { roles: [{ is_admin: true }], rest: null } : { roles: [], rest: { objects: [], defaults: [], properties: [], team_users: null, rules: [] } }] };
     if (sql.includes('pc_0000_id as id')) return { rows: targetActive ? [{ id: targetId }] : [] };
     if (sql.includes('insert into auth.calendar_connections')) {
       writes.push(params);

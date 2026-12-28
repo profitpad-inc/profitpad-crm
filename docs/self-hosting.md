@@ -22,7 +22,7 @@ Everything runs in Docker, from `docker-compose.yml`:
 | `backup`, `backup-bucket`, `restore` | nightly encrypted backups to your bucket (or Google Drive or OneDrive), and restoring them ([Backups](#backups)); never started by `up`, the backup timer runs them |
 | `export` | one archive of everything (CSV per object, associations, the stored files, a `pg_dump`, a README) for a client who leaves ([offboarding.md](offboarding.md)); never started by `up` |
 
-Images come from `ghcr.io/profitpad-inc/profitpad-crm-*`. Data lives in Docker volumes: `pcrm_db_data` (the database), `pcrm_files` (uploads), `pcrm_models` (the speech model for call transcripts, about 700 MB, downloaded by itself in a quiet moment after the install unless transcripts are off in Settings > Calling), `pcrm_caddy_data` (certificates), `pcrm_backup` (backups on their way to or from your bucket), `pcrm_backup_status` (the last backup's result), and `pcrm_update` and `pcrm_update_status` (updates asked for from inside the CRM).
+Images come from `ghcr.io/profitpad-inc/profitpad-crm-*`. Data lives in Docker volumes: `pcrm_db_data` (the database), `pcrm_files` (uploads), `pcrm_models` (the speech model for call transcripts, about 700 MB, downloaded by itself from our GitHub releases in a quiet moment after the install unless transcripts are off in Settings > Calling), `pcrm_caddy_data` (certificates), `pcrm_backup` (backups on their way to or from your bucket), `pcrm_backup_status` (the last backup's result), and `pcrm_update` and `pcrm_update_status` (updates asked for from inside the CRM).
 
 There is no password sign-in. People sign in with Google or Microsoft, and only people who already have a user record with that email get in. The installer creates the first one; after that, admins add users in the app.
 
@@ -101,7 +101,10 @@ Optional:
 | `MCP_SERVER_NAME`, `MCP_SERVER_ABOUT` | what the MCP server calls itself (default ProfitPad CRM) and one sentence on what it holds, for AI clients connected to more than one CRM |
 | `FILES_MAX_BYTES` | largest upload (default 5 GB) |
 | `PCRM_FILES_DIR` | a host folder for uploads instead of the `pcrm_files` volume (owned by uid 1000) |
-| `PGPOOL_MAX` | database connections the API keeps (default 20) |
+| `PGPOOL_MAX` | database connections the API keeps (default 20). It keeps 4 more for short lookups during a save |
+| `PGPOOL_WAIT_MS` | how long a request waits for a database connection before it gives up (default 120000, 2 minutes) |
+| `PGPOOL_IDLE_MS` | how long an unused database connection stays open (default 120000, or 30000 on servers with less than 3.5 GB of memory) |
+| `PCRM_VIEW_QUERIES` | how many custom view queries run at once (default 12); the others wait their turn |
 | `LOG_LEVEL` | API log level (default `info`) |
 | `PCRM_PG_SHARED_BUFFERS`, `PCRM_PG_EFFECTIVE_CACHE_SIZE`, `PCRM_PG_WORK_MEM`, `PCRM_PG_MAINTENANCE_WORK_MEM`, `PCRM_PG_RANDOM_PAGE_COST` | Postgres memory and planner settings, each set outright. Leave them out and the database works them out at every start from the server's memory, split evenly between the ProfitPad installs on it ([the table](../README.md#server-size) lists them per memory size); `PCRM_PG_RANDOM_PAGE_COST` defaults to `1.1` |
 | `PCRM_PG_MEMORY_MB` | memory (MB) Postgres plans on instead of its share of the server's, e.g. when other apps run on the server |
@@ -116,13 +119,15 @@ cd /opt/profitpad-crm
 sudo bash install.sh
 ```
 
-That fetches the release's `docker-compose.yml` (which can change between releases), pulls the new images and restarts. Migrations run before the new API starts. If the compose file has not changed, this is the same:
+That fetches the release's `docker-compose.yml` (which can change between releases), pulls the new images and tries whether the new version can start. The database changes that are safe while people work are made next, and only then does the new version take over, which takes a few seconds. A release with other changes (every one up to v0.4.4) stops the CRM while those run: pages then show "Back in a minute". If anything fails before the switch, the version from before keeps running, and you can run it again.
+
+If the compose file has not changed, this also updates, but always with the CRM stopped for all of it:
 
 ```bash
 sudo docker compose pull && sudo docker compose up -d
 ```
 
-Always update through compose (or the installer), never by restarting single containers: that is what runs the migrations first. To update automatically, run the line above from cron, e.g. nightly.
+Always update through compose (or the installer), never by restarting single containers: that is what runs the migrations first. To update automatically, run `sudo bash install.sh` from cron, e.g. nightly.
 
 **From inside the CRM.** A Super Admin can install the newest release in Settings > ProfitPad, or by asking a connected AI assistant (`restart_and_update_crm`, then `get_update_status`). Nobody else can: not other admins, API keys or automations. The first install or update with v0.3.57 or later, run on the server as above, sets this up (it needs systemd and root). How it works:
 
@@ -144,7 +149,7 @@ A night that never gets quiet moves it to the next one. Super Admins get an emai
 
 **Pinning a release.** `PCRM_VERSION=1` follows every 1.x release but never jumps to 2.0; `PCRM_VERSION=1.4.0` stays put. `sudo PCRM_VERSION=1.4.0 bash install.sh` sets it and updates.
 
-**Rolling back.** Migrations only go forward. Going back to an older release is safe only if the newer one added no migrations (the release notes say). Otherwise restore the backup taken before the update.
+**Rolling back.** The installer keeps the images of the version before the last update, named `before-pc` (`before-pc-<name>` for a named install), and removes older ones. Migrations only go forward. Going back to an older release is safe only if the newer one added no migrations (the release notes say). Otherwise restore the backup taken before the update.
 
 ## Backups
 
@@ -152,7 +157,7 @@ The database and the stored files are backed up together, every night, encrypted
 
 ### How it works
 
-`install.sh` installs a systemd timer, `profitpad-crm-backup.timer` (`profitpad-crm-<name>-backup.timer` for a [named install](#several-installs-on-one-server)), while `PCRM_BACKUP_TARGET` is set in `.env`. Every night at `PCRM_BACKUP_TIME` (UTC, within 10 minutes after it), and on the next boot if the server was off then, it runs two services from `docker-compose.yml`:
+`install.sh` installs a systemd timer, `profitpad-crm-backup.timer` (`profitpad-crm-<name>-backup.timer` for a [named install](#several-installs-on-one-server)), while `PCRM_BACKUP_TARGET` is set in `.env`. Every night at 00:15 in the CRM's time zone, or at `PCRM_BACKUP_TIME` (UTC) when that is set (within 10 minutes after it), and on the next boot if the server was off then, it runs two services from `docker-compose.yml`:
 
 1. `backup`: `pg_dump -Fc` of the database (Postgres 15's own `pg_dump`) and a tar of the `pcrm_files` volume, each encrypted with gpg (AES-256, the passphrase in `.env`), staged on the `pcrm_backup` volume. Nothing unencrypted is written there.
 2. `backup-bucket`: uploads both with rclone, deletes backups in the bucket older than `PCRM_BACKUP_RETENTION_DAYS`, and empties the staging folder.
@@ -170,7 +175,7 @@ The installer asks where backups go on first setup. Later, set these in `.env` a
 | `PCRM_BACKUP_TARGET` | `s3://bucket/folder` (AWS S3 or S3-compatible storage), `gs://bucket/folder` (Google Cloud Storage), `drive://folder` (Google Drive) or `onedrive://folder` (OneDrive or SharePoint). Empty turns backups off and removes the timer |
 | `PCRM_BACKUP_PASSPHRASE` | encrypts the backups; the installer makes one. Keep a copy in a password manager, away from the server. Changing it does not re-encrypt older backups: keep the old one for as long as they are kept |
 | `PCRM_BACKUP_RETENTION_DAYS` | days to keep backups there (default 30; `0` keeps everything) |
-| `PCRM_BACKUP_TIME` | when the backup runs, UTC (default `02:30`) |
+| `PCRM_BACKUP_TIME` | when the backup runs: empty is 00:15 in the CRM's time zone (02:30 UTC while that is not known), or a time in UTC such as `02:30` |
 | `PCRM_BACKUP_S3_ENDPOINT` | S3-compatible storage only: its endpoint, e.g. `https://s3.example.com`. Empty is AWS |
 | `PCRM_BACKUP_S3_REGION` | the bucket's region, e.g. `us-east-1` |
 | `PCRM_BACKUP_S3_ACCESS_KEY_ID`, `PCRM_BACKUP_S3_SECRET_ACCESS_KEY` | keys for the bucket. Empty uses the server's own role (an EC2 instance profile) |
@@ -250,7 +255,7 @@ sudo docker compose run --rm restore latest                # asks you to type th
 sudo docker compose up -d
 ```
 
-`restore` loads the backup into a new database in one transaction, and only if that works swaps it in; the current database is kept, renamed `profitpad_crm_db_before_restore_<time>`. Then it unpacks the stored files over the files volume (files added after the backup stay). `up -d` then applies any migrations newer than the backup. Once the CRM looks right, drop the old database (the restore prints the exact line):
+`restore` loads the backup into a new database, with several jobs at once, and only if all of that works swaps it in; the current database is kept, renamed `profitpad_crm_db_before_restore_<time>`. Then it unpacks the stored files over the files volume (files added after the backup stay). `up -d` then applies any migrations newer than the backup. Once the CRM looks right, drop the old database (the restore prints the exact line):
 
 ```bash
 sudo docker compose run --rm migrate psql -d postgres -c 'drop database "profitpad_crm_db_before_restore_20261130091500"'

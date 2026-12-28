@@ -6,6 +6,7 @@ import './public.css';
 import './doc-pages.css';
 import { applyTheme } from '../lib/theme';
 import { el, keyFromHash, publicApi, type PublicSigning } from './public-api';
+import { withFonts } from './doc-fonts';
 import { attachSignaturePad } from './signature-pad';
 import { injectFormCss, renderForm } from './form-renderer';
 import { GMAIL_TYPO_MESSAGE, isGmailTypo } from '../lib/email-typo';
@@ -89,7 +90,7 @@ function renderFormStep(s: PublicSigning): void {
 // The document in a sandboxed iframe (no scripts, forms or popups), as on the
 // quote page; allow-same-origin only lets this page size the frame.
 function documentFrame(html: string, title: string): HTMLElement {
-  const frame = el('iframe', { class: 'pp-document', title, sandbox: 'allow-same-origin', srcdoc: html }) as HTMLIFrameElement;
+  const frame = el('iframe', { class: 'pp-document', title, sandbox: 'allow-same-origin', srcdoc: withFonts(html) }) as HTMLIFrameElement;
   const fit = () => {
     const doc = frame.contentDocument;
     if (doc?.documentElement) frame.style.height = `${Math.max(400, doc.documentElement.scrollHeight)}px`;

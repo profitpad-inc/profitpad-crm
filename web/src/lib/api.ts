@@ -1,4 +1,6 @@
 import { requestReauth } from './reauth';
+import { isProxyDown, isRead, waitToRetry } from './retry';
+import { noteRecordWrite } from './table-place';
 import { alertDialog, promptDialog } from '../components/confirm';
 
 // A write that opts a contact back in to marketing email without a legal
@@ -26,6 +28,14 @@ export class ApiError extends Error {
   }
 }
 
+// The CRM gave no answer at all: no connection, or it is down. (Browsers only
+// say "Failed to fetch" or "Load failed".) A change may still have arrived.
+export class UnreachableError extends Error {
+  constructor() {
+    super('The CRM could not be reached, so this may not be saved. Check your connection, then try again.');
+  }
+}
+
 // What to say about a refused request. A reply that never came from the API (the
 // proxy's 502 while the CRM restarts, its rate limit) has no message, and
 // res.statusText is always empty over HTTP/2, so never show that: the error box
@@ -44,26 +54,157 @@ export function failureMessage(status: number, message?: unknown): string {
 // host apart from the API.
 export const API_BASE = (import.meta.env.VITE_API_URL ?? '').replace(/\/$/, '');
 
-export async function api<T = unknown>(method: string, path: string, body?: unknown, _unused?: unknown): Promise<T> {
-  return send<T>(method, path, body, false);
+// signal: stops waiting for the answer (rejects with an AbortError). For reads
+// only: a write that is cut off may or may not have been saved.
+export async function api<T = unknown>(method: string, path: string, body?: unknown, signal?: AbortSignal | null): Promise<T> {
+  return send<T>(method, path, body, false, signal);
+}
+// The same for a read, without waiting for the connection to come back (below)
+export async function apiOnce<T = unknown>(method: 'GET' | 'QUERY', path: string, body?: unknown): Promise<T> {
+  return send<T>(method, path, body, false, null, false);
 }
 
-async function send<T>(method: string, path: string, body: unknown, retried: boolean): Promise<T> {
-  const res = await fetch(API_BASE + path, {
+// Requests sent before the code that needs them has loaded (lib/start.ts, the
+// record page's activities). api() takes the waiting answer instead of asking
+// again: once, and only while fresh. A write in between drops them all, so
+// nothing from before it is ever shown.
+const EARLY_MS = 15_000;
+const early = new Map<string, { at: number; answer: Promise<Response | null> }>();
+// sent: asked already, by the script in index.html
+export function startEarly(path: string, sent?: Promise<Response | null>): void {
+  const waiting = early.get(path);
+  if (waiting && Date.now() - waiting.at < EARLY_MS) return;
+  early.set(path, { at: Date.now(), answer: sent ?? fetch(API_BASE + path, { credentials: 'include' }).catch(() => null) });
+}
+export const forgetEarly = () => {
+  early.clear();
+  once.clear();
+};
+function takeEarly(method: string, path: string): Promise<Response | null> | null {
+  if (method !== 'GET') {
+    if (method !== 'QUERY') forgetEarly();
+    return null;
+  }
+  const waiting = early.get(path);
+  early.delete(path);
+  return waiting && Date.now() - waiting.at < EARLY_MS ? waiting.answer : null;
+}
+
+// A read that two parts of one page both make as it opens (the menu and Home):
+// asked once, and both get the answer. Only for a moment, and a write in
+// between drops it, so each later read asks again.
+export { GET_STARTED, UNREAD_MENTIONS } from './start-list';
+const ONCE_MS = 3_000;
+const once = new Map<string, { at: number; answer: Promise<unknown> }>();
+export function getOnce<T>(path: string): Promise<T> {
+  const asked = once.get(path);
+  if (asked && Date.now() - asked.at < ONCE_MS) return asked.answer as Promise<T>;
+  const answer = api<T>('GET', path);
+  once.set(path, { at: Date.now(), answer });
+  // a failed one is not kept
+  answer.catch(() => { if (once.get(path)?.answer === answer) once.delete(path); });
+  return answer;
+}
+
+interface Answer { status: number; ok: boolean; type: string | null; text: string }
+async function ask(method: string, path: string, body: string | undefined, signal?: AbortSignal | null): Promise<Answer> {
+  // (null: it never got an answer, so ask again)
+  const res = (await takeEarly(method, path)) ?? await fetch(API_BASE + path, {
     method,
     credentials: 'include',
     headers: {
       ...(body !== undefined ? { 'content-type': 'application/json' } : {})
     },
-    body: body === undefined ? undefined : JSON.stringify(body)
+    body,
+    signal
   });
-  if (res.status === 204) return undefined as T;
-  const text = await res.text();
-  const data = text && res.headers.get('content-type')?.includes('json') ? JSON.parse(text) : text;
+  return { status: res.status, ok: res.ok, type: res.headers.get('content-type'), text: res.status === 204 ? '' : await res.text() };
+}
+// null: the CRM was not reached
+async function tryAsk(method: string, path: string, body: string | undefined, signal?: AbortSignal | null): Promise<Answer | null> {
+  try {
+    const a = await ask(method, path, body, signal);
+    return isProxyDown(a.status, a.type) ? null : a;
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    return null;
+  }
+}
+
+// Reads that did not reach the CRM (no connection, or it restarts during an
+// update) wait and are asked again until it answers, so a page opened meanwhile
+// fills in by itself. Never a write: it may have been saved the first time.
+// The same read asked for twice waits once, which keeps a timer that asks every
+// few seconds from piling them up. The app says so while any wait (ConnectionNotice).
+const waitingReads = new Map<string, { answer: Promise<Answer>; readers: number; stop: AbortController }>();
+const waitingListeners = new Set<() => void>();
+export const isWaitingForCrm = () => waitingReads.size > 0;
+export function onWaitingForCrm(listener: () => void): () => void {
+  waitingListeners.add(listener);
+  return () => { waitingListeners.delete(listener); };
+}
+async function askUntilReached(method: string, path: string, body: string | undefined, signal?: AbortSignal | null): Promise<Answer> {
+  const key = `${method} ${path} ${body ?? ''}`;
+  let w = waitingReads.get(key);
+  if (!w) {
+    const stop = new AbortController();
+    const done = () => {
+      if (waitingReads.get(key)?.stop !== stop) return;
+      waitingReads.delete(key);
+      waitingListeners.forEach((l) => l());
+    };
+    // stopped: whoever asks for it next starts a new wait
+    stop.signal.addEventListener('abort', done);
+    const answer = (async () => {
+      for (let tries = 0; ; tries++) {
+        await waitToRetry(tries, stop.signal);
+        const a = await tryAsk(method, path, body, stop.signal);
+        if (a) return a;
+      }
+    })().finally(done);
+    answer.catch(() => undefined); // (stopped: nobody waits for it)
+    w = { answer, readers: 0, stop };
+    waitingReads.set(key, w);
+    waitingListeners.forEach((l) => l());
+  }
+  const mine = w;
+  mine.readers++;
+  if (!signal) return mine.answer;
+  // a reader that gives up; the last one ends the wait
+  return new Promise<Answer>((resolve, reject) => {
+    const onAbort = () => {
+      if (--mine.readers === 0) mine.stop.abort();
+      reject(signal.reason);
+    };
+    if (signal.aborted) return onAbort();
+    signal.addEventListener('abort', onAbort, { once: true });
+    mine.answer.then(resolve, reject).finally(() => signal.removeEventListener('abort', onAbort));
+  });
+}
+
+async function send<T>(method: string, path: string, body: unknown, retried: boolean, signal?: AbortSignal | null, wait = true): Promise<T> {
+  const text = body === undefined ? undefined : JSON.stringify(body);
+  let res: Answer;
+  if (isRead(method, path)) {
+    const first = await tryAsk(method, path, text, signal);
+    if (!first && !wait) throw new UnreachableError();
+    res = first ?? await askUntilReached(method, path, text, signal);
+  } else {
+    try {
+      res = await ask(method, path, text, signal);
+    } catch (err) {
+      throw signal?.aborted ? err : new UnreachableError();
+    }
+  }
+  if (res.status === 204) {
+    noteRecordWrite(method, path, undefined);
+    return undefined as T;
+  }
+  const data = res.text && res.type?.includes('json') ? JSON.parse(res.text) : res.text;
   if (!res.ok) {
     // admin changes need a recent sign-in: the app asks for one over the page
     // (the check runs before anything is written), then sends this again
-    if (data?.error === 'reauth_required' && !retried && (await requestReauth())) return send<T>(method, path, body, true);
+    if (data?.error === 'reauth_required' && !retried && (await requestReauth())) return send<T>(method, path, body, true, signal);
     if (data?.error === 'opt_in_reason_required' && !retried) {
       const again = await withOptInReason(body);
       if (again) return send<T>(method, path, again, true);
@@ -76,6 +217,7 @@ async function send<T>(method: string, path: string, body: unknown, retried: boo
     }
     throw new ApiError(res.status, failureMessage(res.status, data?.message), data?.error, data?.details);
   }
+  noteRecordWrite(method, path, data);
   return data as T;
 }
 
@@ -202,9 +344,15 @@ import type { FilterGroup } from './filters';
 
 export interface SearchResult {
   total: number;
+  // there are more than total: a search for one or two letters stops counting
+  // at 10,000 (count: 'exact' gives the full number). Show it with totalText.
+  total_capped?: boolean;
   results: CrmRecord[];
   next: string | null;
 }
+
+// "1,204", or "10,000+" when there are more
+export const totalText = (total: number, capped?: boolean) => `${total.toLocaleString()}${capped ? '+' : ''}`;
 
 export interface AssociationLabel {
   id: string;

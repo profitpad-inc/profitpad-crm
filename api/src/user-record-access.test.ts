@@ -35,12 +35,11 @@ function fixture(targetIsTeamAdmin = false) {
   const writes: unknown[][] = [];
   const db = { async query(sql: string, params: unknown[]) {
     if (sql.includes('for update')) return { rows: [{ email: [{ value: 'user@example.com', label: 'Work' }], status: ['active'] }] };
-    if (sql.includes('from crm.associations_both')) return { rows: [{ team_id: 'team' }] };
-    if (sql.includes('join auth.role_assignments')) {
-      assert.deepEqual(params, [id, ['team']]);
-      return { rows: targetIsTeamAdmin ? [{ is_admin: true }] : [] };
+    if (sql.includes('from auth.roles r')) {
+      assert.deepEqual(params, [id]);
+      assert.match(sql, /a\.team_id in \(select id from teams\)/); // roles through a team count too
+      return { rows: [targetIsTeamAdmin ? { roles: [{ is_admin: true }], rest: null } : { roles: [], rest: { objects: [], defaults: [], properties: [], team_users: null, rules: [] } }] };
     }
-    if (sql.includes('where role_id = any') || sql.includes('from auth.property_access_defaults')) return { rows: [] };
     if (sql.startsWith('update crm."pc_0000"')) {
       writes.push(params);
       return { rows: [] };

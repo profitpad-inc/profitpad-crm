@@ -54,7 +54,8 @@ const words = (s: string) => s.toLowerCase().replace(/[/_]+/g, ' ').replace(/\s+
 // face: what the closed dropdown shows instead of the picked option's text
 // openOnTab: the list opens when the keyboard moves focus onto the face (Tab
 // from the box before it), not on a click or when focus comes back from the list
-export function enhanceSelect(select: HTMLSelectElement, opts: { face?: (select: HTMLSelectElement) => string; openOnTab?: boolean } = {}): Dropdown {
+// fill: adds the rest of a long list's options, called as the list opens
+export function enhanceSelect(select: HTMLSelectElement, opts: { face?: (select: HTMLSelectElement) => string; openOnTab?: boolean; fill?: () => void } = {}): Dropdown {
   const listId = `pcrm-dd-${++counter}`;
   const label = select.getAttribute('aria-label') ?? select.labels?.[0]?.textContent?.replace(/\*$/, '').trim() ?? '';
   const text = el('span');
@@ -118,6 +119,7 @@ export function enhanceSelect(select: HTMLSelectElement, opts: { face?: (select:
 
   const open = () => {
     if (select.disabled || isOpen()) return;
+    opts.fill?.();
     search.value = '';
     if (searchable()) list.prepend(search);
     else search.remove();

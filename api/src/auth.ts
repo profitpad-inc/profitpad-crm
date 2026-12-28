@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { FastifyRequest } from 'fastify';
-import { pool, quoteIdent, type Db } from './db.js';
+import { pool, prepareOnce, quoteIdent, type Db } from './db.js';
 import { ApiError, forbidden } from './errors.js';
 import { cachedObject, getRegistry, type ObjectDef, type PropertyDef } from './registry.js';
 import { compileFilterGroups, type FilterGroup } from './search.js';
@@ -171,6 +171,14 @@ export const apiBaseUrl = (req: FastifyRequest) => publicApiUrl || `${req.protoc
 
 const OAUTH_ACCESS_TOKEN = /^Bearer\s+(pcrm_at_[A-Za-z0-9_-]{43})$/;
 
+const API_KEY_SQL = `select k.id, k.name, k.key_prefix, k.scopes, k.user_id, k.last_used_at from auth.api_keys k
+     where k.key_hash = $1 and k.revoked_at is null and (k.expires_at is null or k.expires_at > now())
+       and (k.user_id is null or exists (select 1 from crm.pc_0000 u where u.pc_0000_id = k.user_id and ${USER_CAN_SIGN_IN('u')}))`;
+const SESSION_SQL = `select s.id, s.user_id, s.acting_as_user_id, s.created_at, s.last_seen_at, s.expires_at from auth.sessions s join crm.pc_0000 u on u.pc_0000_id = s.user_id
+     where s.token_hash = $1 and s.revoked_at is null and s.expires_at > now() and ${USER_CAN_SIGN_IN('u')}`;
+prepareOnce('api_key', API_KEY_SQL);
+prepareOnce('session', SESSION_SQL);
+
 // Callers send an API key or an OAuth access token (Authorization: Bearer) or,
 // from the UI, the HttpOnly session cookie set after Google sign-in.
 export async function authenticate(req: FastifyRequest): Promise<Principal> {
@@ -194,19 +202,17 @@ export async function authenticate(req: FastifyRequest): Promise<Principal> {
   }
   const match = /^Bearer\s+(pcrm_[0-9a-f]{8}_[A-Za-z0-9_-]{43})$/.exec(header ?? '');
   if (!match) throw new ApiError(401, 'missing or malformed API key (Authorization: Bearer pcrm_...)', 'unauthorized');
-  const { rows } = await pool.query(
-    `update auth.api_keys k set last_used_at = now(), last_used_ip = $2
-     where key_hash = $1 and revoked_at is null and (expires_at is null or expires_at > now())
-       and (user_id is null or exists (select 1 from crm.pc_0000 u where u.pc_0000_id = k.user_id and ${USER_CAN_SIGN_IN('u')}))
-     returning id, name, key_prefix, scopes, user_id`,
-    [hashKey(match[1]), req.ip || null]
-  );
+  const { rows } = await pool.query(API_KEY_SQL, [hashKey(match[1])]);
   if (rows.length === 0) {
     // logged at most once a minute per address (rate-limit.ts)
     if (shouldLogFailure(req.ip)) await logEvent(req, 'api_key.failed', { actor: 'public', details: { key_prefix: match[1].slice(0, 13) } }).catch(() => undefined);
     throw new ApiError(401, 'invalid, revoked or expired API key, or its user is deactivated', 'unauthorized');
   }
   const row = rows[0];
+  // at most one write a minute per key; the key itself is checked every time
+  if (!row.last_used_at || Date.now() - row.last_used_at.getTime() > 60_000) {
+    await pool.query('update auth.api_keys set last_used_at = now(), last_used_ip = $2 where id = $1', [row.id, req.ip || null]);
+  }
   const scopes = new Set<Scope>(row.scopes);
   const permissions = row.user_id ? await loadPermissions(pool, row.user_id) : null;
   // a key never does more than its user: the admin scope of a user who no
@@ -240,11 +246,7 @@ export function requireCrmOrigin(req: FastifyRequest): void {
 // everyone else read and write, limited by their roles.
 async function authenticateSession(req: FastifyRequest, token: string): Promise<Principal> {
   if (UNSAFE_METHODS.has(req.method)) requireCrmOrigin(req);
-  const { rows } = await pool.query(
-    `select s.id, s.user_id, s.acting_as_user_id, s.created_at, s.last_seen_at, s.expires_at from auth.sessions s join crm.pc_0000 u on u.pc_0000_id = s.user_id
-     where s.token_hash = $1 and s.revoked_at is null and s.expires_at > now() and ${USER_CAN_SIGN_IN('u')}`,
-    [hashKey(token)]
-  );
+  const { rows } = await pool.query(SESSION_SQL, [hashKey(token)]);
   if (rows.length === 0) throw new ApiError(401, 'session expired, signed out, or user deactivated', 'unauthorized');
   const s = rows[0];
   const signedInUser: string = s.user_id;
@@ -391,27 +393,59 @@ export async function userPrincipal(userId: string): Promise<Principal> {
 const NO_OBJECT_ACCESS: ObjectPermission = { read: false, create: false, edit: false, delete: false, readAll: false, editAll: false, deleteAll: false };
 export const FULL_OBJECT_ACCESS: ObjectPermission = { read: true, create: true, edit: true, delete: true, readAll: true, editAll: true, deleteAll: true };
 
-async function loadPermissions(db: Db, userId: string): Promise<Permissions | null> {
-  const { rows: teams } = await db.query(
-    `select other_record_id as team_id from crm.associations_both
-     where object_type_id = 'pc_0000' and record_id = $1 and other_object_type_id = 'pc_0006'`,
-    [userId]
-  );
-  const teamIds: string[] = teams.map((t) => t.team_id);
-  const { rows: roles } = await db.query(
-    `select distinct r.id, r.is_admin, r.record_access, r.knowledge_access, r.permissions from auth.roles r
-     join auth.role_assignments a on a.role_id = r.id
-     where a.user_id = $1 or a.team_id = any ($2)`,
-    [userId, teamIds]
-  );
+// Everything a user's permissions are made of, in one query, so it is all read
+// at the same moment. Nothing is kept between requests: a change to roles,
+// teams or sharing rules counts from the next request on. rest is null for
+// admins, whose roles are not looked at any further.
+const PERMISSIONS_SQL = `with teams as materialized (
+    select other_record_id as id from crm.associations_both
+    where object_type_id = 'pc_0000' and record_id = $1 and other_object_type_id = 'pc_0006'
+  ), mine as materialized (
+    select r.id, r.is_admin, r.record_access, r.knowledge_access, r.permissions from auth.roles r
+    where r.id in (select a.role_id from auth.role_assignments a where a.user_id = $1 or a.team_id in (select id from teams))
+  )
+  select
+    (select coalesce(json_agg(json_build_object('id', m.id::text, 'is_admin', m.is_admin, 'record_access', m.record_access,
+       'knowledge_access', m.knowledge_access, 'permissions', m.permissions)), '[]') from mine m) as roles,
+    case when not exists (select 1 from mine where is_admin) then json_build_object(
+      'objects', (select coalesce(json_agg(json_build_object('object_type_id', p.object_type_id, 'can_read', p.can_read, 'can_create', p.can_create,
+         'can_edit', p.can_edit, 'can_delete', p.can_delete, 'can_read_all', p.can_read_all, 'can_edit_all', p.can_edit_all, 'can_delete_all', p.can_delete_all)), '[]')
+         from auth.role_object_permissions p where p.role_id in (select id from mine)),
+      'defaults', (select coalesce(json_agg(json_build_object('property_id', d.property_id, 'access', d.access)), '[]') from auth.property_access_defaults d),
+      'properties', (select coalesce(json_agg(json_build_object('role_id', p.role_id::text, 'property_id', p.property_id, 'access', p.access)), '[]')
+         from auth.role_property_permissions p where p.role_id in (select id from mine)),
+      'team_users', case when exists (select 1 from mine where record_access = 'team') then (
+         select coalesce(json_agg(distinct b.other_record_id), '[]') from crm.associations_both b
+         where b.object_type_id = 'pc_0006' and b.record_id = any (array(select id from teams)) and b.other_object_type_id = 'pc_0000') end,
+      'rules', (select coalesce(json_agg(json_build_object('id', r.id, 'name', r.name, 'object_type_id', r.object_type_id, 'filter_groups', r.filter_groups, 'access', r.access,
+         'associations', (select coalesce(json_agg(json_build_object('object_type_id', x.object_type_id, 'label_id', x.label_id, 'access', x.access) order by x.id), '[]')
+            from auth.role_sharing_rule_associations x where x.rule_id = r.id)) order by r.id), '[]')
+         from auth.role_sharing_rules r where r.role_id in (select id from mine))
+    ) end as rest`;
+prepareOnce('user_permissions', PERMISSIONS_SQL);
+
+interface PermissionRows {
+  roles: { id: string; is_admin: boolean; record_access: string; knowledge_access: string; permissions: string[] | null }[];
+  rest: {
+    objects: { object_type_id: string; can_read: boolean; can_create: boolean; can_edit: boolean; can_delete: boolean; can_read_all: boolean; can_edit_all: boolean; can_delete_all: boolean }[];
+    defaults: { property_id: string; access: PropertyAccessLevel }[];
+    properties: { role_id: string; property_id: string; access: PropertyAccessLevel }[];
+    team_users: string[] | null;
+    rules: { id: number; name: string; object_type_id: string; filter_groups: FilterGroup[]; access: SharingRule['access']; associations: SharingRule['associations'] }[];
+  } | null;
+}
+
+export async function loadPermissions(db: Db, userId: string): Promise<Permissions | null> {
+  const { rows } = await db.query<PermissionRows>(PERMISSIONS_SQL, [userId]);
+  const { roles, rest } = rows[0]!;
   if (roles.some((r) => r.is_admin)) return null;
+  if (!rest) throw new Error('permissions are missing');
   const roleIds = roles.map((r) => r.id);
   const ownScope: Permissions['ownScope'] = roles.some((r) => r.record_access === 'team') ? 'team' : 'own';
   const granted = new Set<RolePermission>(roles.flatMap((r) => (r.permissions ?? []) as RolePermission[]).filter((x) => ROLE_PERMISSIONS.includes(x)));
 
   const objects = new Map<string, ObjectPermission>();
-  const { rows: objPerms } = await db.query('select * from auth.role_object_permissions where role_id = any ($1)', [roleIds]);
-  for (const p of objPerms) {
+  for (const p of rest.objects) {
     const cur = objects.get(p.object_type_id) ?? NO_OBJECT_ACCESS;
     objects.set(p.object_type_id, {
       read: cur.read || p.can_read,
@@ -431,18 +465,15 @@ async function loadPermissions(db: Db, userId: string): Promise<Permissions | nu
     ? { read: true, create: true, edit: true, delete: true, readAll: true, editAll: true, deleteAll: true }
     : NO_OBJECT_ACCESS);
 
-  const propertyAccess = await loadPropertyAccess(db, roleIds);
-
-  let teamUserIds: string[] = [userId];
-  if (ownScope === 'team' && teamIds.length > 0) {
-    const { rows } = await db.query(
-      `select distinct other_record_id as user_id from crm.associations_both
-       where object_type_id = 'pc_0006' and record_id = any ($1) and other_object_type_id = 'pc_0000'`,
-      [teamIds]
-    );
-    teamUserIds = [userId, ...rows.map((r) => r.user_id)];
+  const defaults = new Map<string, PropertyAccessLevel>(rest.defaults.map((d) => [d.property_id, d.access]));
+  const overrides = new Map<string, Map<string, PropertyAccessLevel>>();
+  for (const p of rest.properties) {
+    if (!overrides.has(p.property_id)) overrides.set(p.property_id, new Map());
+    overrides.get(p.property_id)!.set(p.role_id, p.access);
   }
-  const sharingRules = await loadSharingRules(db, roleIds);
+  const propertyAccess = combinePropertyAccess(roleIds, defaults, overrides);
+  const teamUserIds = [userId, ...(rest.team_users ?? [])];
+  const sharingRules = await sharingRulesOf(rest.rules);
   const knowledgeAccess = strongestKnowledgeAccess(roles.map((r) => r.knowledge_access));
   return { objects, propertyAccess, ownScope, teamUserIds, granted, sharingRules, knowledgeAccess };
 }
@@ -469,30 +500,7 @@ export function combinePropertyAccess(
   return out;
 }
 
-async function loadPropertyAccess(db: Db, roleIds: unknown[]): Promise<Map<string, 'hidden' | 'read_only'>> {
-  const [{ rows: defs }, { rows: perms }] = await Promise.all([
-    db.query('select property_id, access from auth.property_access_defaults'),
-    db.query('select role_id::text as role_id, property_id, access from auth.role_property_permissions where role_id = any ($1)', [roleIds])
-  ]);
-  const defaults = new Map<string, PropertyAccessLevel>(defs.map((d) => [d.property_id, d.access]));
-  const overrides = new Map<string, Map<string, PropertyAccessLevel>>();
-  for (const p of perms) {
-    if (!overrides.has(p.property_id)) overrides.set(p.property_id, new Map());
-    overrides.get(p.property_id)!.set(p.role_id, p.access);
-  }
-  return combinePropertyAccess(roleIds.map(String), defaults, overrides);
-}
-
-async function loadSharingRules(db: Db, roleIds: unknown[]): Promise<SharingRule[]> {
-  if (roleIds.length === 0) return [];
-  const { rows } = await db.query(
-    `select r.id, r.name, r.object_type_id, r.filter_groups, r.access,
-            coalesce(json_agg(json_build_object('object_type_id', a.object_type_id, 'label_id', a.label_id, 'access', a.access))
-                     filter (where a.id is not null), '[]') as associations
-     from auth.role_sharing_rules r left join auth.role_sharing_rule_associations a on a.rule_id = r.id
-     where r.role_id = any ($1) group by r.id order by r.id`,
-    [roleIds]
-  );
+async function sharingRulesOf(rows: NonNullable<PermissionRows['rest']>['rules']): Promise<SharingRule[]> {
   if (rows.length === 0) return [];
   const registry = await getRegistry();
   const rules: SharingRule[] = [];

@@ -12,6 +12,7 @@ import { SANDBOX_MODE } from '../sandbox-mode.js';
 import { mediaStream, type TwilioAccount } from '../sms/twilio.js';
 import { vendorAllowed } from '../strict-mode.js';
 import { notify, recordingOf, SYSTEM } from './calls.js';
+import { watchCpu } from './pace.js';
 import { loadCallSettings } from './settings.js';
 import { queueSummary } from './summaries.js';
 import { audioInfo, downloadNow, engineHere, ensureModel, freeMemoryMb, listen, MEMORY_NEEDED_MB, modelFailedAt, modelHere, modelState, type Said } from './speech.js';
@@ -20,7 +21,8 @@ import { markVoicemail, reachedVoicemail } from './voicemail.js';
 // Transcripts of recorded calls and voicemails (Settings > Calling, on
 // unless turned off; docs/calling.md). A finished recording is queued in
 // auth.call_transcripts; one at a time is fetched from Twilio, listened to on
-// this server (speech.ts) and written on the call's Transcript property.
+// this server (speech.ts) and written on the call's Transcript property. Calls
+// somebody has open go first, then the newest.
 
 const EVERY_MS = 10_000;
 const TRIES = 3;
@@ -60,6 +62,18 @@ export async function queueTranscript(callId: string): Promise<void> {
     `insert into auth.call_transcripts (call_id) values ($1)
      on conflict (call_id) do update set state = 'waiting', attempts = 0, error = null, run_after = now(), created_at = now(), updated_at = now()
        where call_transcripts.state in ('done', 'failed')`, [callId]);
+}
+
+// Calls opened lately, by when (one API process does the transcripts and answers
+// the call's page)
+const OPEN_MS = 10 * 60_000;
+const opened = new Map<string, number>();
+export function noteOpened(callId: string, now = Date.now()): void {
+  opened.set(callId, now);
+}
+export function openedLately(now = Date.now()): string[] {
+  for (const [id, at] of opened) if (now - at > OPEN_MS) opened.delete(id);
+  return [...opened.keys()];
 }
 
 let short = false; // the last look found too little free memory
@@ -102,8 +116,8 @@ async function transcribe(callId: string, account: TwilioAccount): Promise<void>
     await save(account, call.sid, file);
     const { channels, seconds } = await audioInfo(file);
     const who = sidesOf(call.direction, channels, call.us ?? 'Our side', call.them ?? 'Hidden number');
-    const sides = [];
-    for (const [track, name] of who.entries()) sides.push({ who: name, said: await listen(file, track, seconds) });
+    const said = await listen(file, who.length, seconds);
+    const sides = who.map((name, track) => ({ who: name, said: said[track]! }));
     text = transcriptOf(sides);
     machine = call.direction === 'outbound' && sides.length === 2 && reachedVoicemail(sides[0]!.said, sides[1]!.said);
   } finally {
@@ -120,26 +134,28 @@ async function transcribe(callId: string, account: TwilioAccount): Promise<void>
   });
 }
 
-export async function nextTranscript(log: { error: (o: unknown, m: string) => void }): Promise<void> {
+// Whether there was one to do
+export async function nextTranscript(log: { error: (o: unknown, m: string) => void }): Promise<boolean> {
   const s = await loadCallSettings();
-  if (!s.transcripts || SANDBOX_MODE || !engineHere()) return;
+  if (!s.transcripts || SANDBOX_MODE || !engineHere()) return false;
   const usable = !!s.account && (await vendorAllowed('twilio'));
   const waiting = await pool.query("select 1 from auth.call_transcripts where state = 'waiting' and run_after <= now() limit 1");
   if (!modelHere()) {
     // before calling is even set up, so it is here by the first recording
     const start = downloadNow({ state: modelState().state, failedAt: modelFailedAt(), waiting: usable && !!waiting.rows[0], idle: await crmIdle(), now: Date.now() });
     if (start) ensureModel().catch((err) => log.error(err, 'downloading the speech model failed'));
-    return;
+    return false;
   }
-  if (!usable) return;
+  if (!usable) return false;
   const free = await freeMemoryMb();
   short = free !== null && free < MEMORY_NEEDED_MB;
-  if (!waiting.rows[0] || short) return;
+  if (!waiting.rows[0] || short) return false;
   const { rows } = await pool.query(
     `update auth.call_transcripts set state = 'working', attempts = attempts + 1, updated_at = now()
-     where call_id = (select call_id from auth.call_transcripts where state = 'waiting' and run_after <= now() order by created_at limit 1) returning call_id, attempts`);
+     where call_id = (select call_id from auth.call_transcripts where state = 'waiting' and run_after <= now()
+       order by call_id = any($1) desc, created_at desc limit 1) returning call_id, attempts`, [openedLately()]);
   const job = rows[0] as { call_id: string; attempts: number } | undefined;
-  if (!job) return;
+  if (!job) return false;
   let error: string | null = null;
   try {
     await transcribe(job.call_id, s.account!);
@@ -150,11 +166,14 @@ export async function nextTranscript(log: { error: (o: unknown, m: string) => vo
   await pool.query(
     `update auth.call_transcripts set state = $2, error = $3, updated_at = now(), run_after = now() + interval '5 minutes' * attempts where call_id = $1`,
     [job.call_id, !error ? 'done' : job.attempts < TRIES ? 'waiting' : 'failed', error]);
+  return true;
 }
 
 export function startTranscripts(log: { error: (o: unknown, m: string) => void }): () => void {
+  const unwatch = watchCpu();
   let busy = false;
   let first = true;
+  let stopped = false;
   const go = async () => {
     if (busy) return;
     busy = true;
@@ -163,7 +182,7 @@ export function startTranscripts(log: { error: (o: unknown, m: string) => void }
       if (first) await pool.query("update auth.call_transcripts set state = 'waiting' where state = 'working'");
       first = false;
       await pool.query("delete from auth.call_transcripts where state in ('done', 'failed') and updated_at < now() - interval '7 days'");
-      await nextTranscript(log);
+      while (!stopped && await nextTranscript(log)); // the next one at once
     } catch (err) {
       log.error(err, 'call transcripts failed');
     } finally {
@@ -171,7 +190,11 @@ export function startTranscripts(log: { error: (o: unknown, m: string) => void }
     }
   };
   const every = setInterval(go, EVERY_MS);
-  return () => clearInterval(every);
+  return () => {
+    stopped = true;
+    clearInterval(every);
+    unwatch();
+  };
 }
 
 // ---- Settings and the call --------------------------------------------------------------------------
@@ -193,6 +216,7 @@ export async function checkCanTranscribe(): Promise<void> {
 export type TranscriptState = 'none' | 'waiting' | 'working' | 'done' | 'failed';
 export async function transcriptState(p: Principal, callId: string): Promise<{ state: TranscriptState; can_start: boolean }> {
   await recordingOf(p, callId, 'read');
+  noteOpened(callId);
   const [s, { rows }] = await Promise.all([loadCallSettings(), pool.query('select state from auth.call_transcripts where call_id = $1', [callId])]);
   const calls = await getObject('calls');
   const may = !p.permissions || p.permissions.objects.get(calls.object_type_id)?.edit === true;

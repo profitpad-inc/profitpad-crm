@@ -206,7 +206,7 @@ export function publicApi(base: string) {
     return data as T;
   }
   return {
-    quote: (key: string) => call<{ quote: PublicQuote; theme: Record<string, string> }>('GET', `/quotes/${encodeURIComponent(key)}`),
+    quote: (key: string) => call<{ quote: PublicQuote; theme: Record<string, string> }>('GET', `/quotes/${encodeURIComponent(key)}?fonts=link`),
     quotePdfUrl: (key: string) => `${root}/v1/public/quotes/${encodeURIComponent(key)}/pdf`,
     respond: (key: string, action: 'accept' | 'decline', body: { name: string; email: string; reason?: string; fields?: Record<string, string>; signature_png?: string }) =>
       call<{ quote: PublicQuote }>('POST', `/quotes/${encodeURIComponent(key)}/${action}`, body),
@@ -234,7 +234,7 @@ export function publicApi(base: string) {
     // the rest of a survey answer after its one-click score
     finishSurvey: (key: string, edit: string, values: Record<string, unknown>) =>
       call<{ ok: true; message: string }>('PATCH', `/forms/${encodeURIComponent(key)}/submissions/${encodeURIComponent(edit)}`, { values }),
-    signing: (key: string) => call<{ signing: PublicSigning; theme: Record<string, string> }>('GET', `/sign/${encodeURIComponent(key)}`),
+    signing: (key: string) => call<{ signing: PublicSigning; theme: Record<string, string> }>('GET', `/sign/${encodeURIComponent(key)}?fonts=link`),
     signingAnswers: (key: string, values: Record<string, unknown>) =>
       call<{ signing: PublicSigning }>('POST', `/sign/${encodeURIComponent(key)}/answers`, { values }),
     signingSign: (key: string, body: { name: string; signature_png: string; fields: Record<string, string>; consent: boolean; document_sha256: string }) =>
@@ -243,9 +243,10 @@ export function publicApi(base: string) {
     signingPhone: (key: string, number: string) => call<PhoneResult>('POST', `/sign/${encodeURIComponent(key)}/phone`, { number }),
     signingPdfUrl: (key: string) => `${root}/v1/public/sign/${encodeURIComponent(key)}/pdf`,
     booking: (key: string) => call<PublicBookingPage>('GET', `/booking/${encodeURIComponent(key)}`),
-    bookingSlots: (key: string, from: Date, to: Date, duration: number) =>
+    // without a duration: the page's own
+    bookingSlots: (key: string, from: Date, to: Date, duration?: number) =>
       call<{ slots: string[]; duration_minutes: number }>('GET',
-        `/booking/${encodeURIComponent(key)}/slots?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}&duration=${duration}`),
+        `/booking/${encodeURIComponent(key)}/slots?from=${encodeURIComponent(from.toISOString())}&to=${encodeURIComponent(to.toISOString())}${duration ? `&duration=${duration}` : ''}`),
     bookingBefore: (key: string, values: Record<string, unknown>) => call<{ ok: true }>('POST', `/booking/${encodeURIComponent(key)}/before`, { values }),
     bookingPhone: (key: string, number: string) => call<PhoneResult>('POST', `/booking/${encodeURIComponent(key)}/phone`, { number }),
     book: (key: string, body: {

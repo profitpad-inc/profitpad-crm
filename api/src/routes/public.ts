@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import type pg from 'pg';
 import { pool, withTx } from '../db.js';
+import { withTxAndLookups } from '../lookups.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
 import { sandboxUse } from '../sandbox-mode.js';
 import { browserOrigins, propertyAccess, requireScope, type Principal } from '../auth.js';
@@ -10,7 +11,7 @@ import { cleanSlug, onWrite, SLUG_RE, updateRecord, type CreateContext } from '.
 import { checkPhone } from '../phone.js';
 import { addressBlocks, addressFields, applySubmission, cleanAnswers, publicDefinition, readDefinition, type FormDefinition } from '../forms.js';
 import { placeAddress, suggestAddresses } from '../address.js';
-import { renderPdf, renderTemplate, templateFor, type TemplateRow } from '../templates.js';
+import { renderPdf, renderTemplate, templateFor, withoutFonts, type TemplateRow } from '../templates.js';
 import { invoicePayable, publicPayment, quotePayable, type PublicPayment } from '../payments/state.js';
 import { invoiceTotal } from '../payments/amounts.js';
 import { GMAIL_TYPO_MESSAGE, isGmailTypo } from '../email-typo.js';
@@ -508,11 +509,13 @@ export const MIN_FILL_MS = 2000;
 // ---- routes ------------------------------------------------------------------
 
 export async function publicRoutes(app: FastifyInstance) {
-  app.get<{ Params: { key: string } }>('/v1/public/quotes/:key', async (req, reply) => {
+  // fonts=link: the page has the document's fonts itself (templates.ts withoutFonts)
+  app.get<{ Params: { key: string }; Querystring: { fonts?: string } }>('/v1/public/quotes/:key', async (req, reply) => {
     rateLimit(req, 'quote-read', 60);
     const quote = await loadPublicQuote(req.params.key);
     reply.header('cache-control', 'no-store');
     const { id: _id, ...shown } = quote;
+    if (req.query.fonts === 'link') shown.document_html = withoutFonts(shown.document_html);
     return { quote: shown, theme: await theme() };
   });
 
@@ -528,9 +531,9 @@ export async function publicRoutes(app: FastifyInstance) {
     rateLimit(req, 'quote-read', 60);
     const quote = await loadPublicQuote(req.params.key);
     // the template's page printed by Chromium
-    const drawn = quote.document_html ? await quoteDocument(quote.id) : null;
-    const pdf = drawn
-      ? await renderPdf(drawn.template, drawn.html).catch((err: Error) => {
+    const template = quote.document_html ? await templateFor(await getObject('quotes'), quote.id) : null;
+    const pdf = template
+      ? await renderPdf(template, quote.document_html!).catch((err: Error) => {
           req.log.error({ err }, 'document template PDF failed');
           return null;
         })
@@ -688,7 +691,7 @@ export async function publicRoutes(app: FastifyInstance) {
       }
       const values = cleanAnswers(form.definition, b.values, personal ? personalSkip(form.definition) : undefined);
       const pageUrl = typeof b.page_url === 'string' && /^https?:\/\//.test(b.page_url) ? b.page_url.slice(0, 2000) : null;
-      const done = await withTx({ actor: PUBLIC_PRINCIPAL.actor, source: 'public_form' }, (client) =>
+      const done = await withTxAndLookups({ actor: PUBLIC_PRINCIPAL.actor, source: 'public_form' }, (client) =>
         applySubmission(client, PUBLIC_PRINCIPAL, form.definition, values, {
           form: { id: form.id, name: form.name },
           pageUrl,

@@ -1,7 +1,8 @@
-import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Call, Device } from '@twilio/voice-sdk';
 import { api } from './api';
 import { useApp } from './app-context';
+import { lazyPart } from './lazy-part';
 
 // Calling from the CRM (api/src/calling/*, docs/calling.md). While someone is
 // signed in and takes calls in the browser, each open tab is signed in to
@@ -72,7 +73,7 @@ function problemOf(err: unknown): string {
   return e?.message || 'The call did not go through.';
 }
 
-const CallDock = lazy(() => import('../components/CallDock').then((m) => ({ default: m.CallDock })));
+const CallDock = lazyPart(() => import('../components/CallDock').then((m) => m.CallDock), { fallback: null });
 
 export function CallingProvider({ children }: { children: ReactNode }) {
   const { me: user, toast } = useApp();
@@ -314,7 +315,7 @@ export function CallingProvider({ children }: { children: ReactNode }) {
       setPrefs: (prefs) => setMe((m) => (m ? { ...m, prefs } : m))
     }}>
       {children}
-      {(call || dialer || ready) && <Suspense fallback={null}><CallDock /></Suspense>}
+      {(call || dialer || ready) && <CallDock />}
     </Ctx.Provider>
   );
 }

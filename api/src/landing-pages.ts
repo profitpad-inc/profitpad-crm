@@ -646,9 +646,26 @@ export async function loadShellHtml(): Promise<string> {
   return shellCache.html;
 }
 
+// The page's frame, already in the shell, so the browser asks for the page as
+// soon as it has the shell instead of after the shell's script and one more
+// question. The script (web/src/public/page.ts) takes this frame over; its
+// look, sandbox and allow are the ones it gives a frame it makes itself. The
+// visitor's address params go to the page too (withVisitorParams there).
+const FRAME_SANDBOX = 'allow-scripts allow-forms allow-popups allow-popups-to-escape-sandbox allow-modals allow-downloads allow-presentation allow-pointer-lock allow-orientation-lock allow-top-navigation-by-user-activation allow-same-origin';
+const FRAME_ALLOW = 'autoplay; fullscreen; picture-in-picture; clipboard-write; encrypted-media; web-share; camera; microphone; geolocation; payment';
+function shellFrame(page: LandingPageRow, params: URLSearchParams): string {
+  const visitor = new URLSearchParams(params);
+  visitor.delete('draft');
+  visitor.delete('preview');
+  const query = visitor.toString();
+  const src = `${htmlUrl(page.slug)}${query ? `?${query}` : ''}`;
+  return '<style>html, body { margin: 0; height: 100%; } .lp-frame { position: fixed; inset: 0; width: 100%; height: 100%; border: 0; display: block; }</style>'
+    + `<iframe class="lp-frame" title="${escAttr(pageTitle(page, page.html))}" sandbox="${FRAME_SANDBOX}" allow="${FRAME_ALLOW}" src="${escAttr(src)}"></iframe>`;
+}
+
 // The shell with the published page's title, description, canonical address
-// and Open Graph tags, and without the shell's noindex.
-export function shellWithHead(shell: string, page: LandingPageRow): string {
+// and Open Graph tags, without the shell's noindex, and with the page's frame.
+export function shellWithHead(shell: string, page: LandingPageRow, params = new URLSearchParams()): string {
   const title = page.meta_title?.trim() || pageTitle(page, page.html);
   const description = pageDescription(page, page.html);
   const url = pageUrl(page.slug);
@@ -665,7 +682,8 @@ export function shellWithHead(shell: string, page: LandingPageRow): string {
   ].filter(Boolean).join('\n    ');
   return shell
     .replace(/<meta\s+name=["']robots["'][^>]*>\s*/i, '')
-    .replace(/<title>[\s\S]*?<\/title>/i, tags);
+    .replace(/<title>[\s\S]*?<\/title>/i, () => tags)
+    .replace('<div id="root"></div>', () => `<div id="root">${shellFrame(page, params)}</div>`);
 }
 
 // ---- serving -------------------------------------------------------------------------
@@ -797,7 +815,15 @@ function restore(d){
 if(framed){
   window.addEventListener('scroll',function(){if(!scrollQueued){scrollQueued=true;setTimeout(sendScroll,150)}},{passive:true});
   window.addEventListener('pagehide',sendScroll);
-  window.addEventListener('message',function(e){if(e.source===parent&&e.data&&e.data.pcrmShell==='restore')restore(e.data)});
+  window.addEventListener('message',function(e){
+    if(e.source!==parent||!e.data)return;
+    if(e.data.pcrmShell==='restore')restore(e.data);
+    // the shell's script started after this page did: say again what it missed
+    if(e.data.pcrmShell==='hello'){
+      if(document.readyState!=='loading'){sendTitle();post({pcrmPage:'ready'})}
+      for(var i in asked)post(Object.assign({again:true},asked[i]));
+    }
+  });
   document.addEventListener('DOMContentLoaded',function(){post({pcrmPage:'ready'})});
 }
 var CARRY=[];
@@ -825,7 +851,7 @@ document.addEventListener('click',function(e){
   if(!a.target)a.target='_top';
 },true);
 var BRIDGED=/^\\/v1\\/public\\/(forms|booking|phone)\\//;
-var realFetch=window.fetch?window.fetch.bind(window):null,pending={},seq=0;
+var realFetch=window.fetch?window.fetch.bind(window):null,pending={},asked={},seq=0;
 function bridgePath(url){
   if(!framed)return null;
   var u;try{u=new URL(url,location.href)}catch(e){return null}
@@ -843,20 +869,20 @@ window.fetch=function(input,init){
   try{if(init.headers)type=new Headers(init.headers).get('content-type')}catch(e){}
   var id=++seq;
   return new Promise(function(resolve,reject){
-    var timer=setTimeout(function(){delete pending[id];reject(new TypeError('Failed to fetch'))},60000);
+    var timer=setTimeout(function(){delete pending[id];delete asked[id];reject(new TypeError('Failed to fetch'))},60000);
     pending[id]=function(d){
       clearTimeout(timer);
       if(d.error||typeof d.status!=='number'||d.status<200||d.status>599)return reject(new TypeError('Failed to fetch'));
       var empty=d.status===204||d.status===304;
       resolve(new Response(empty?null:String(d.body==null?'':d.body),{status:d.status,headers:{'content-type':d.type||'application/json'}}));
     };
-    post({pcrmBridge:'fetch',id:id,path:path,method:method,type:type,body:body});
+    post(asked[id]={pcrmBridge:'fetch',id:id,path:path,method:method,type:type,body:body});
   });
 };
 window.addEventListener('message',function(e){
   var d=e.data;
   if(e.source!==parent||!d||d.pcrmBridge!=='response'||!pending[d.id])return;
-  var done=pending[d.id];delete pending[d.id];done(d);
+  var done=pending[d.id];delete pending[d.id];delete asked[d.id];done(d);
 });
 var embedLoads=0,embedLoading=false;
 // embed.js mounts every placeholder not yet mounted each time it runs, so a

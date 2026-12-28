@@ -3,12 +3,12 @@ import { Link } from 'react-router-dom';
 import { ExternalLink, Sparkles } from 'lucide-react';
 import { Modal } from './ui';
 import { CopyField, StatusPill } from './settings';
-import { api } from '../lib/api';
+import { api, getOnce, GET_STARTED } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { friendlyDate } from '../lib/date-format';
 import { useIsMobile } from '../lib/use-mobile';
 import { useSandbox } from '../lib/sandbox';
-import { MCP_URL } from '../pages/ConnectedApps';
+import { MCP_URL } from '../lib/mcp-url';
 
 // "Connect Claude", "Connect ChatGPT", "Connect Gemini": a step-by-step guide
 // to adding the CRM's MCP server to an AI assistant. Each assistant is one
@@ -208,7 +208,7 @@ export function useAiToConnect(recheck: unknown): AiProvider[] {
   const [apps, setApps] = useState<string[] | null>(null);
   useEffect(() => {
     let gone = false;
-    api<{ connected_apps: string[] }>('GET', '/v1/me/get-started')
+    getOnce<{ connected_apps: string[] }>(GET_STARTED)
       .then((r) => { if (!gone) setApps(r.connected_apps); })
       .catch(() => { if (!gone) setApps((a) => a ?? []); });
     return () => { gone = true; };

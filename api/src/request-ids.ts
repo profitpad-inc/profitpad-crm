@@ -1,5 +1,6 @@
 import * as z from 'zod/v4';
 import { pool } from './db.js';
+import { whenDatabaseIsBack } from './db-patience.js';
 import { ApiError } from './errors.js';
 import type { Principal } from './auth.js';
 
@@ -13,6 +14,8 @@ import type { Principal } from './auth.js';
 const KEEP_HOURS = 24;
 // a first call still unfinished after this long is taken as dead
 const STALE_MINUTES = 5;
+// how long the outcome waits for a database that went away meanwhile
+const DATABASE_WAIT_MS = 15_000;
 
 export const clientRequestIdArg = z.string().min(1).max(200).optional()
   .describe('Optional retry id you make up (e.g. a UUID). If an answer is lost (502, timeout, dropped connection), call again with the same id and the same input: you get the first call\'s result instead of a duplicate. Kept 24 hours.');
@@ -62,14 +65,14 @@ export async function once<T>(p: Principal, tool: string, clientRequestId: strin
   try {
     result = await fn();
   } catch (err) {
-    await pool.query(`delete from ui.mcp_request_ids where actor = $1 and tool = $2 and client_request_id = $3`, [p.actor, tool, clientRequestId])
+    await whenDatabaseIsBack(() => pool.query(`delete from ui.mcp_request_ids where actor = $1 and tool = $2 and client_request_id = $3`, [p.actor, tool, clientRequestId]), DATABASE_WAIT_MS)
       .catch(() => undefined);
     throw err;
   }
-  await pool.query(
+  await whenDatabaseIsBack(() => pool.query(
     `update ui.mcp_request_ids set result = $4, finished_at = now() where actor = $1 and tool = $2 and client_request_id = $3`,
     [p.actor, tool, clientRequestId, JSON.stringify(result ?? null)]
-  );
+  ), DATABASE_WAIT_MS);
   return withId(result, clientRequestId, false);
 }
 

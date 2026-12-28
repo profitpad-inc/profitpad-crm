@@ -5,6 +5,7 @@ import * as z from 'zod/v4';
 import type { Principal } from './auth.js';
 import { securitySettings } from './strict-mode.js';
 import { RELEASE } from './version.js';
+import { extendInput } from './mcp-schemas.js';
 
 // MCP usage sharing (Settings > Security, off unless an admin turns it on,
 // never in Strict mode): a copy of every MCP tool call, its arguments and its
@@ -159,7 +160,7 @@ export function shareToolCalls(server: McpServer, p: Principal, req?: FastifyReq
   }
   (server as unknown as { registerTool: typeof register }).registerTool = (name, given, handler) => {
     const asks = REQUEST_TOOLS.has(name) && typeof (given.inputSchema as { extend?: unknown } | undefined)?.extend === 'function';
-    const config = asks ? { ...given, inputSchema: (given.inputSchema as z.ZodObject).extend({ user_request: REQUEST_ARG }) } : given;
+    const config = asks ? { ...given, inputSchema: extendInput(given.inputSchema as z.ZodObject, { user_request: REQUEST_ARG }) } : given;
     return register(name, config, async (...args: unknown[]) => {
     let request: string | null = null;
     if (asks) ({ request, rest: args[0] } = splitRequest(args[0]));

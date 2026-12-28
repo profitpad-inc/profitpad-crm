@@ -1,7 +1,7 @@
 import Fastify, { type FastifyError } from 'fastify';
 import cors from '@fastify/cors';
 import scalar from '@scalar/fastify-api-reference';
-import { pool } from './db.js';
+import { calmLog, databaseLost, noteLost, pool } from './db.js';
 import { ApiError, fromPg } from './errors.js';
 import { authenticate, browserOrigins } from './auth.js';
 import { ssoRoutes } from './sso.js';
@@ -9,7 +9,8 @@ import { userPhotoRoutes } from './user-photos.js';
 import { emailReadRoutes } from './email-reads.js';
 import { buildOpenApi } from './openapi.js';
 import { docsCss, docsScript } from './docs-theme.js';
-import { drainCalcQueue } from './records.js';
+import { startCalcWorker } from './calc-worker.js';
+import { onlyReads, readingRequest } from './registry.js';
 import { recordRoutes } from './routes/records.js';
 import { schemaRoutes } from './routes/schema.js';
 import { adminRoutes } from './routes/admin.js';
@@ -79,6 +80,7 @@ import { maintenanceRoutes, startMaintenance } from './maintenance.js';
 import { logSafeRequest } from './log-redact.js';
 import { accessLogRoutes, startAccessLogPurge } from './access-log.js';
 import { startReportingScopeRefresh } from './reporting-scope.js';
+import { startImportSweep } from './import-sweep.js';
 import { breakGlassRoutes } from './break-glass.js';
 import { allowRequest, limitBucket } from './rate-limit.js';
 import { automationRoutes } from './automations/routes.js';
@@ -230,8 +232,15 @@ export async function buildApp() {
     req.principal = await authenticate(req);
   });
 
+  // a request that only reads asks for the schema version once (registry.ts)
+  app.addHook('preHandler', (req, reply, done) => {
+    const end = readingRequest(!!req.principal && onlyReads(req.method, req.routeOptions.url), done);
+    reply.raw.once('close', end);
+  });
+
   app.setErrorHandler((err: FastifyError, req, reply) => {
     const mapped = err instanceof ApiError ? err : fromPg(err);
+    if (databaseLost(err)) noteLost(err);
     if (mapped) {
       reply.code(mapped.status).send({ error: mapped.code, message: mapped.message, details: mapped.details });
       return;
@@ -349,71 +358,48 @@ export async function buildApp() {
   return app;
 }
 
-// Calculations are recomputed from meta.calc_queue in the background, and
-// every 30 s the running record counts fold their changes in (migration 0147).
-// Exchange rate changes only leave a note; each tick first turns waiting
-// notes into queued records (migration 0158). Records two and three
-// associations away from a change are noted too and queued every 30 s, and
-// every calculation is queued once a night at the time picked in Settings >
-// Calculations, checked every 5 minutes (migration 0168). Both go in at
-// priority 2, worked on only when no first-hop work (priority 1) waits.
-
-function startCalcWorker(log: { error: (o: unknown, m: string) => void }) {
-  let running = false;
-  let ticks = 0;
-  return setInterval(async () => {
-    if (running) return;
-    running = true;
-    try {
-      await pool.query('select meta.expand_currency_calcs()');
-      ++ticks;
-      if (ticks % 15 === 0) await pool.query('select meta.expand_calc_chains(5000)');
-      if (ticks % 150 === 1) await pool.query('select meta.nightly_enqueue_calcs()');
-      await drainCalcQueue(20, 2);
-      if (ticks % 15 === 0) await pool.query('select meta.compact_record_counts()');
-    } catch (err) {
-      log.error(err, 'calculation worker failed');
-    } finally {
-      running = false;
-    }
-  }, 2000);
-}
-
 const app = await buildApp();
+if (process.argv.includes('--check')) {
+  await (await import('./start-check.js')).checkStart(app);
+  console.log('the API can start');
+  process.exit(0);
+}
 await verifyDbLogin(app.log);
 await syncStrictMode(app.log);
-const worker = startCalcWorker(app.log);
-const stopFileSweeper = startFileSweeper(app.log);
-const stopWebhooks = startWebhookWorker(app.log);
-const stopBookingEmails = startBookingEmailSweeper(app.log);
-const stopBookingTexts = startBookingTextWorker(app.log);
-const stopCurrencies = startCurrencyScheduler(app.log);
-const stopLive = startLiveListener(app.log);
-const stopMail = startMailWorker(app.log);
-const stopMailSync = startMailSyncWorker(app.log);
-const stopCalendars = startCalendarWorker(app.log);
-const stopNotificationEmails = startNotificationEmailWorker(app.log);
-const stopSigningSweep = startSigningSweep(app.log);
-const stopSigningReminders = startSigningReminders(app.log);
-const stopEmail = startEmailWorker(app.log);
-const stopSmsStatusCheck = startSmsStatusCheck(app.log);
-const stopScheduledTexts = startScheduledTexts(app.log);
-const stopSaveMedia = startSaveMedia(app.log);
-const stopCallCheck = startCallCheck(app.log);
-const stopTranscripts = startTranscripts(app.log);
-const stopSummaries = startSummaries(app.log);
-const stopBulkJobs = startBulkJobWorker(app.log);
-const stopMaintenance = startMaintenance(app.log);
-const stopLists = startListWorker(app.log);
-const stopAccessLogPurge = startAccessLogPurge(app.log);
-const stopReportingScope = startReportingScopeRefresh(app.log);
-await ensureAutomationUser().catch((err) => app.log.error(err, 'could not create the automation user'));
-await ensureExamples(app.log).catch((err) => app.log.error(err, 'could not add the example automations'));
-await applySandboxSettings(app.log).catch((err) => app.log.error(err, 'could not set up the sandbox'));
-const stopAutomations = startAutomationWorker(app.log);
-const stopAutomationHistory = startHistoryJobs(app.log);
+const log = calmLog(app.log);
+const worker = startCalcWorker(log);
+const stopFileSweeper = startFileSweeper(log);
+const stopWebhooks = startWebhookWorker(log);
+const stopBookingEmails = startBookingEmailSweeper(log);
+const stopBookingTexts = startBookingTextWorker(log);
+const stopCurrencies = startCurrencyScheduler(log);
+const stopLive = startLiveListener(log);
+const stopMail = startMailWorker(log);
+const stopMailSync = startMailSyncWorker(log);
+const stopCalendars = startCalendarWorker(log);
+const stopNotificationEmails = startNotificationEmailWorker(log);
+const stopSigningSweep = startSigningSweep(log);
+const stopSigningReminders = startSigningReminders(log);
+const stopEmail = startEmailWorker(log);
+const stopSmsStatusCheck = startSmsStatusCheck(log);
+const stopScheduledTexts = startScheduledTexts(log);
+const stopSaveMedia = startSaveMedia(log);
+const stopCallCheck = startCallCheck(log);
+const stopTranscripts = startTranscripts(log);
+const stopSummaries = startSummaries(log);
+const stopBulkJobs = startBulkJobWorker(log);
+const stopMaintenance = startMaintenance(log);
+const stopLists = startListWorker(log);
+const stopAccessLogPurge = startAccessLogPurge(log);
+const stopReportingScope = startReportingScopeRefresh(log);
+const stopImportSweep = startImportSweep(log);
+await ensureAutomationUser().catch((err) => log.error(err, 'could not create the automation user'));
+await ensureExamples(log).catch((err) => log.error(err, 'could not add the example automations'));
+await applySandboxSettings(log).catch((err) => log.error(err, 'could not set up the sandbox'));
+const stopAutomations = startAutomationWorker(log);
+const stopAutomationHistory = startHistoryJobs(log);
 const shutdown = async () => {
-  stopAutomations();
+  const automationsStopped = stopAutomations();
   stopMaintenance();
   stopAutomationHistory();
   stopSandboxes();
@@ -441,6 +427,9 @@ const shutdown = async () => {
   stopLists();
   stopAccessLogPurge();
   stopReportingScope();
+  stopImportSweep();
+  // the batch in progress (up to 8 seconds) first, while people are still answered
+  await automationsStopped;
   await app.close();
   await pool.end();
   process.exit(0);

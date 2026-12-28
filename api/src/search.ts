@@ -151,14 +151,24 @@ export interface SearchRequest {
   status?: 'active' | 'archived';
   associations?: { object: string; properties?: string[]; limit?: number }[];
   // counting every match can take far longer than finding the first page:
-  // 'none' leaves total null, 'only' returns the total and no records
+  // 'none' leaves total null, 'only' returns the total and no records. A
+  // search for one or two letters stops counting at COUNT_CAP (total_capped);
+  // 'exact' is 'only' without that stop
   count?: CountMode;
 }
-export type CountMode = 'with' | 'none' | 'only';
+export type CountMode = 'with' | 'none' | 'only' | 'exact';
 export function countMode(v: unknown): CountMode {
   if (v === undefined || v === null || v === '') return 'with';
-  if (v !== 'with' && v !== 'none' && v !== 'only') throw badRequest('count must be with, none or only');
+  if (v !== 'with' && v !== 'none' && v !== 'only' && v !== 'exact') throw badRequest('count must be with, none, only or exact');
   return v;
+}
+
+// One or two letters match a large part of a table and no trigram index helps
+// (2 s for "al" at a million contacts), so their total stops here.
+export const COUNT_CAP = 10_000;
+export function isShortQuery(query: string | undefined): boolean {
+  const n = [...normalizeQuery(query ?? '')].length;
+  return n > 0 && n <= 2;
 }
 
 export const OPERATORS = [
@@ -199,10 +209,26 @@ function likePattern(op: string, s: string): string {
 // Email and phone lists: true when any entry matches. A phone is compared
 // as stored (+15550100) for eq and in; contains and starts_with also match
 // its digits, so "555 0100" finds +15550100.
-function multiMatch(col: string, op: 'like' | 'eq', param: string, digitsParam?: string, caseSensitive = false): string {
-  if (op === 'eq') return `exists (select 1 from jsonb_array_elements(${col}) e where e ->> 'value' = ${param})`;
+function multiMatch(col: string, param: string, digitsParam?: string, caseSensitive = false): string {
   const digits = digitsParam ? ` or regexp_replace(e ->> 'value', '[^0-9]', '', 'g') like ${digitsParam}` : '';
   return `exists (select 1 from jsonb_array_elements(${col}) e where e ->> 'value' ${caseSensitive ? 'like' : 'ilike'} ${param}${digits})`;
+}
+
+// The same for whole values, as containment, which each email and phone
+// property's own index serves (pci_<id>_gin, migration 0129). An empty
+// property gives false, never null, so "not" keeps those records.
+const multiEntry = (value: string) => JSON.stringify([{ value: Buffer.from(value).toString() }]);
+
+// contains, starts_with and ends_with read every entry of every record, unless
+// row_search_text (its trigram index) first narrows them down. It holds each
+// value of the object's search properties, and phones' digits too, so this
+// condition is true whenever multiMatch is. Null when the column does not hold
+// the property, or the text has no three letters or digits in a row to look up.
+function multiPrefilter(obj: ObjectDef, prop: PropertyDef, alias: string, text: string, digits: string | null, p: (v: unknown, c: string) => string): string | null {
+  if (!obj.search_text_properties?.includes(prop.api_name)) return null;
+  // a phone containing the text also contains the text's digits
+  if (digits) return `${alias}.row_search_text like ${p('%' + digits + '%', 'text')}`;
+  return /[\p{L}\p{N}]{3}/u.test(text) ? `${alias}.row_search_text ilike ${p(likePattern('contains', text), 'text')}` : null;
 }
 
 function multiScalar(prop: PropertyDef, v: unknown): string {
@@ -255,14 +281,15 @@ export function compileFilter(
   if (isMultiType(prop)) {
     switch (f.operator) {
       case 'eq':
-        return multiMatch(col, 'eq', p(multiScalar(prop, f.value), 'text'));
-      case 'neq':
-        return `not ${multiMatch(col, 'eq', p(multiScalar(prop, f.value), 'text'))}`;
+      case 'neq': {
+        const is = `(${col} is not null and ${col} @> ${p(multiEntry(multiScalar(prop, f.value)), 'jsonb')})`;
+        return f.operator === 'eq' ? is : `not ${is}`;
+      }
       case 'in':
       case 'not_in': {
         const vals = f.values ?? (Array.isArray(f.value) ? f.value : undefined);
         if (!Array.isArray(vals) || vals.length === 0) throw badRequest(`"${f.operator}" on "${f.property}" needs values: [...]`);
-        const any = `exists (select 1 from jsonb_array_elements(${col}) e where e ->> 'value' = any (${p(vals.map((v) => multiScalar(prop, v)), 'text[]')}))`;
+        const any = `(${col} is not null and ${col} @> any (${p(vals.map((v) => multiEntry(multiScalar(prop, v))), 'jsonb[]')}))`;
         return f.operator === 'in' ? any : `not ${any}`;
       }
       case 'contains':
@@ -273,8 +300,10 @@ export function compileFilter(
         const s = f.value.trim();
         const d = prop.type === 'phone' ? phoneDigits(s) : null;
         const dp = d ? p(likePattern(f.operator, d), 'text') : undefined;
-        const m = multiMatch(col, 'like', p(likePattern(f.operator, s), 'text'), dp, f.case_sensitive === true);
-        return f.operator === 'not_contains' ? `not ${m}` : m;
+        const m = multiMatch(col, p(likePattern(f.operator, s), 'text'), dp, f.case_sensitive === true);
+        if (f.operator === 'not_contains') return `not ${m}`;
+        const narrow = multiPrefilter(obj, prop, alias, s, d, p);
+        return narrow ? `(${narrow} and ${m})` : m;
       }
       default:
         throw badRequest(`operator "${f.operator}" does not apply to ${prop.type} properties`);
@@ -470,8 +499,26 @@ export function compileFilterGroups(
 export interface CompiledSearch {
   where: string;
   orderBy: string;
+  // set when the first sort is descending on a column that can be empty: see pageSql
+  emptyLast?: { expr: string; filled: string; empty: string };
   limit: number;
   offset: number;
+}
+
+// One page of a search. "desc nulls last" matches no index (read backwards, an
+// index gives the empty values first), so it sorted every match: 330 ms at a
+// million contacts. The filled values are read in index order instead, and the
+// empty ones only when those do not reach the end of the page. The rows and
+// their order are those of "order by orderBy". where: every condition on t.
+export function pageSql(columns: string, table: string, idColumn: string, where: string, q: CompiledSearch): string {
+  const tail = `order by ${q.orderBy} limit ${q.limit} offset ${q.offset}`;
+  if (!q.emptyLast) return `select ${columns} from ${table} t where ${where} ${tail}`;
+  const id = `t.${quoteIdent(idColumn)}`;
+  const upTo = q.offset + q.limit;
+  const { expr, filled, empty } = q.emptyLast;
+  return `with filled as materialized (select ${id} as id from ${table} t where ${where} and ${expr} is not null order by ${filled} limit ${upTo}),
+    empty as materialized (select ${id} as id from ${table} t where ${where} and ${expr} is null and (select count(*) from filled) < ${upTo} order by ${empty} limit ${upTo})
+    select ${columns} from ${table} t where ${id} in (select id from filled union all select id from empty) ${tail}`;
 }
 
 // Whether the row_search_text column holds exactly the properties this
@@ -542,7 +589,7 @@ export function compileSearch(
         return d ? `(t.row_search_text ilike $${n} or t.row_search_text like ${d})` : `t.row_search_text ilike $${n}`;
       }
       const cols = searched.map((p) => isMultiType(p)
-        ? multiMatch(`t.${quoteIdent(p.api_name)}`, 'like', `$${n}`, withDigits && p.type === 'phone' ? digitsParam() : undefined)
+        ? multiMatch(`t.${quoteIdent(p.api_name)}`, `$${n}`, withDigits && p.type === 'phone' ? digitsParam() : undefined)
         : `t.${quoteIdent(p.api_name)} ilike $${n}`);
       if (canSee('first_name') && canSee('last_name') && obj.search_properties.includes('first_name')) {
         cols.push(`concat_ws(' ', t."first_name", t."last_name") ilike $${n}`);
@@ -565,7 +612,9 @@ export function compileSearch(
   const groups = compileFilterGroups(obj, req.filter_groups ?? [], params, isHidden, 't', assoc);
   if (groups) clauses.push(groups);
 
-  const orders = (req.sorts ?? []).map((s) => {
+  let emptyFirstKey: string | undefined;
+  const sorts = req.sorts ?? [];
+  const orders = sorts.map((s, i) => {
     const prop = getProperty(obj, s.property);
     if (!prop || prop.record_status !== 'active' || isHidden(prop)) throw badRequest(`unknown sort property "${s.property}"`);
     if ((prop.type === 'dropdown' && !isSingleValue(prop)) || prop.type === 'file' || prop.type === 'id_list') {
@@ -582,14 +631,19 @@ export function compileSearch(
     // email and phone lists sort by their primary entry
     const expr = prop.type === 'dropdown' ? `t.${quoteIdent(prop.api_name)}[1]`
       : isMultiType(prop) ? `(t.${quoteIdent(prop.api_name)} -> 0 ->> 'value')` : `t.${quoteIdent(prop.api_name)}`;
+    if (i === 0 && s.direction === 'desc') emptyFirstKey = expr;
     return `${expr} ${s.direction === 'desc' ? 'desc nulls last' : 'asc nulls last'}`;
   });
-  orders.push(`t.${quoteIdent(obj.id_column)} asc`);
+  // equal values run by record id, in the sort's own direction when it is the
+  // only one, so one index on (column, id) serves both directions (0252)
+  orders.push(`t.${quoteIdent(obj.id_column)} ${emptyFirstKey && sorts.length === 1 ? 'desc' : 'asc'}`);
+  const emptyLast = emptyFirstKey
+    ? { expr: emptyFirstKey, filled: [`${emptyFirstKey} desc`, ...orders.slice(1)].join(', '), empty: orders.slice(1).join(', ') } : undefined;
 
   const limit = Math.min(Math.max(Number(req.limit ?? 50), 1), 200);
   const offset = req.after ? Number(Buffer.from(req.after, 'base64url').toString()) : 0;
   if (!Number.isInteger(offset) || offset < 0 || offset > 10000) throw badRequest('invalid "after" cursor (searches page up to 10000 results)');
-  return { where: clauses.join(' and '), orderBy: orders.join(', '), limit, offset };
+  return { where: clauses.join(' and '), orderBy: orders.join(', '), ...(emptyLast ? { emptyLast } : {}), limit, offset };
 }
 
 export function nextCursor(offset: number, limit: number, returned: number): string | null {

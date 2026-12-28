@@ -295,8 +295,8 @@ function TranscriptsNow({ initial }: { initial: Transcription }) {
   }, []);
   const { state, percent, error } = t.model;
   if (state === 'failed') return <p className="small"><StatusPill tone="failed">Download failed</StatusPill> The speech model could not be downloaded: {error}. It is tried again within the hour, once nobody is using the CRM or a recording waits.</p>;
-  if (state === 'none') return <p className="small" role="status"><StatusPill tone="pending">Getting ready</StatusPill> The speech model (490 MB) downloads by itself once nobody has used the CRM for ten minutes, or as soon as there is a recording to write out.</p>;
-  if (state !== 'ready') return <p className="small" role="status"><StatusPill tone="pending">Getting ready</StatusPill> Downloading the speech model (490 MB){percent ? `, ${percent}%` : ''}. Recordings wait until it is here.</p>;
+  if (state === 'none') return <p className="small" role="status"><StatusPill tone="pending">Getting ready</StatusPill> The speech model (670 MB) downloads by itself once nobody has used the CRM for ten minutes, or as soon as there is a recording to write out.</p>;
+  if (state !== 'ready') return <p className="small" role="status"><StatusPill tone="pending">Getting ready</StatusPill> Downloading the speech model (670 MB){percent ? `, ${percent}%` : ''}. Recordings wait until it is here.</p>;
   if (t.low_memory && t.waiting) return <p className="small"><StatusPill tone="pending">Waiting for memory</StatusPill> {t.waiting} waiting. The server has less than 2 GB of free memory.</p>;
   return <p className="small"><StatusPill tone="on">Ready</StatusPill>{t.waiting ? ` ${t.waiting} waiting` : ''}</p>;
 }

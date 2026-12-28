@@ -7,7 +7,7 @@ import { ArrowRight, Clock, IdCard, Keyboard, Moon, MonitorSmartphone, Phone, Pl
 import { useIsMobile } from '../lib/use-mobile';
 import { useLockPageScroll } from '../lib/pin-editor';
 import { useApp } from '../lib/app-context';
-import { api, can, getSchema, type CrmRecord, type ObjectDef, type SearchResult } from '../lib/api';
+import { api, can, getSchema, totalText, type CrmRecord, type ObjectDef, type SearchResult } from '../lib/api';
 import { HomeIcon, formatValue, nameProperties, objectIcon, recordName } from '../lib/display';
 import { ACCOUNT_SECTIONS, SETTINGS_PAGES, flatNavLinks, scrollToSection, settingsAllowed } from '../lib/nav';
 import { ViewIcon } from '../lib/lucide-icons';
@@ -305,7 +305,7 @@ export function SearchPalette({ onClose }: { onClose: () => void }) {
             {results.map(({ object, result }) => (
               <button key={object} type="button" role="tab" aria-selected={only === object} className={`palette-chip${only === object ? ' on' : ''}`}
                 onClick={() => setOnly(only === object ? null : object)}>
-                {objectByName.get(object)?.label_plural ?? object} <span className="palette-chip-count">{result.total.toLocaleString()}</span>
+                {objectByName.get(object)?.label_plural ?? object} <span className="palette-chip-count">{totalText(result.total, result.total_capped)}</span>
               </button>
             ))}
           </div>
@@ -337,7 +337,7 @@ export function SearchPalette({ onClose }: { onClose: () => void }) {
             return (
               <div key={object} className="palette-group">
                 <div className="palette-group-head">
-                  {objectByName.get(object)?.label_plural} <span className="muted">{result.total.toLocaleString()}</span>
+                  {objectByName.get(object)?.label_plural} <span className="muted">{totalText(result.total, result.total_capped)}</span>
                 </div>
                 {result.results.map((r) => {
                   const i = ++rowIndex;
@@ -356,7 +356,7 @@ export function SearchPalette({ onClose }: { onClose: () => void }) {
                   const i = ++rowIndex;
                   return (
                     <button className={`palette-more${i === active ? ' palette-active' : ''}`} onMouseMove={() => setActive(i)} onClick={() => go(`/objects/${object}?s=${encodeURIComponent(effective)}`)}>
-                      See all {result.total.toLocaleString()}
+                      See all {totalText(result.total, result.total_capped)}
                     </button>
                   );
                 })()}

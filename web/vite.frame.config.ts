@@ -3,6 +3,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
+import { noIconGroups } from './vite.icons.ts';
 
 // The custom view frame (src/view-runtime) as one self-contained HTML file at
 // public/view-frame/index.html, so both the dev server and the main build
@@ -31,6 +32,20 @@ function importMap(): string {
     imports[name] = `data:text/javascript;charset=utf-8,${encodeURIComponent(code)}`;
   }
   return JSON.stringify({ imports });
+}
+
+// Each font file is listed as woff2 and again as woff, for browsers older than
+// the ones the CRM runs in. Inline, both would be part of the page, so only
+// woff2 stays.
+function woff2Only(): Plugin {
+  return {
+    name: 'pcrm-woff2-only',
+    enforce: 'pre',
+    transform(code, id) {
+      if (!id.includes('@fontsource') || !id.endsWith('.css')) return undefined;
+      return code.replace(/,\s*url\([^)]*\.woff\)\s*format\(['"]woff['"]\)/g, '');
+    }
+  };
 }
 
 function singleHtml(): Plugin {
@@ -89,7 +104,7 @@ function singleHtml(): Plugin {
 }
 
 export default defineConfig({
-  plugins: [react(), singleHtml()],
+  plugins: [react(), noIconGroups(), woff2Only(), singleHtml()],
   define: { 'process.env.NODE_ENV': JSON.stringify('production') },
   build: {
     outDir: 'public/view-frame',

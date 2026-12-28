@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { MapPin, TextCursorInput } from 'lucide-react';
 import { api, type Property } from '../lib/api';
@@ -111,7 +111,8 @@ export function useAddressGroup(object: string | undefined, property: string): {
 // This object's address groups, whether or not autocomplete is on.
 export function useAddressGroups(object: string | undefined): AddressGroup[] {
   const config = useAddressConfig(object);
-  return config?.groups.filter((g) => g.object === object) ?? [];
+  // the same array until the settings change (a new one redrew every table row)
+  return useMemo(() => config?.groups.filter((g) => g.object === object) ?? [], [config, object]);
 }
 
 export const GROUP_ORDER: readonly GroupPart[] = ['street_1', 'street_2', 'city', 'province', 'postal_code', 'county', 'country'];

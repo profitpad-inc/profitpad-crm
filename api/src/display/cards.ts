@@ -243,6 +243,8 @@ export interface ListCard extends CardFrame {
   object: CardObject;
   title: string;
   total: number;
+  // there are more than total (a search for one or two letters)
+  total_capped?: boolean;
   columns: Column[];
   rows: Row[];
   list_url: string | null;
@@ -468,6 +470,7 @@ export async function buildListCard(
   const request = [...new Set([...nameProps, ...cols.map((c) => c.api_name), ...currencies.map((n) => n.toLowerCase())])];
   let records: RecordOut[];
   let total: number;
+  let capped = false;
   let next: string | null = null;
   if (opts.ids?.length) {
     const out = await batchReadRecords(pool, obj, p, { ids: opts.ids, properties: request });
@@ -479,6 +482,7 @@ export async function buildListCard(
     const out = await searchRecords(obj, p, { ...opts.search, properties: request, count: 'with' });
     records = out.results;
     total = out.total ?? records.length;
+    capped = 'total_capped' in out;
     next = out.next;
   }
   // a card scan's row opens the contact it was saved as
@@ -500,6 +504,7 @@ export async function buildListCard(
     object: objOut,
     title: opts.heading?.trim() || obj.label_plural,
     total,
+    ...(capped ? { total_capped: true } : {}),
     columns: cols.map((c) => ({ api_name: c.api_name, label: c.label, numeric: valueType(c) === 'number', sort: sortKind(c) })),
     rows: records.map((r) => {
       const n = displayName(r.properties, r.id);
@@ -547,7 +552,7 @@ export function recordMarkdown(card: RecordCard): string {
 
 export function listMarkdown(card: ListCard): string {
   const plural = card.object.label_plural.toLowerCase();
-  const head = `**${md(card.title)}**: ${card.rows.length < card.total ? `${card.rows.length} of ${card.total.toLocaleString('en-US')}` : card.total.toLocaleString('en-US')} ${card.total === 1 ? card.object.label.toLowerCase() : plural}`;
+  const head = `**${md(card.title)}**: ${card.rows.length < card.total ? `${card.rows.length} of ${card.total.toLocaleString('en-US')}${card.total_capped ? '+' : ''}` : card.total.toLocaleString('en-US')} ${card.total === 1 ? card.object.label.toLowerCase() : plural}`;
   if (card.rows.length === 0) return `${head}\n\nNo ${plural} match.`;
   const cols = ['Name', ...card.columns.map((c) => c.label)];
   const lines = [

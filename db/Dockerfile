@@ -4,10 +4,10 @@
 # whatever is new and exits, and the API waits for it. See entrypoint.sh.
 # Same major version as the db service, so psql matches the server.
 FROM postgres:15
-COPY migrate.sh entrypoint.sh /pcrm-db/
+COPY migrate.sh vacuum.sh entrypoint.sh /pcrm-db/
 COPY bootstrap /pcrm-db/bootstrap
 COPY migrations /pcrm-db/migrations
-RUN chmod 755 /pcrm-db/migrate.sh /pcrm-db/entrypoint.sh
+RUN chmod 755 /pcrm-db/migrate.sh /pcrm-db/vacuum.sh /pcrm-db/entrypoint.sh
 USER postgres
 ENTRYPOINT ["/pcrm-db/entrypoint.sh"]
 CMD ["migrate"]

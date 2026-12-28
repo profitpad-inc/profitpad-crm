@@ -87,6 +87,6 @@ export async function correctDropdownDates(
   if (!(await canEditRecord(pool, obj, p, id))) throw forbidden(`you do not have access to edit this ${obj.label_singular.toLowerCase()}`);
   const periods = checkPeriods(input);
   await withTx({ principal: p, source }, (c) => c.query('select meta.set_dropdown_dates($1, $2, $3, $4)', [obj.object_type_id, id, prop.api_name, JSON.stringify(periods)]));
-  await drainCalcQueue(5);
+  await drainCalcQueue([{ object_type_id: obj.object_type_id, ids: [id] }]);
   return (await dropdownDates(p, obj, id, prop.api_name))[0];
 }

@@ -1,29 +1,20 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { History } from 'lucide-react';
-import { api, ApiError, type ObjectDef } from '../lib/api';
+import { api, ApiError, totalText, type ObjectDef } from '../lib/api';
 import { Modal } from './ui';
 import { Select } from './Select';
+import { exportSearch, type ExportView } from '../lib/export-search';
 import '../import.css';
 
 // Export a table's records as CSV or Excel (POST /v1/objects/{object}/exports,
-// logged in the export history). Records: the view's (its search, sorts and
-// archived), only the picked rows, or all. Columns: the view's
+// logged in the export history). Records: the view's (its search, filters, sorts
+// and archived), only the picked rows, or all. Columns: the view's
 // properties in order, or every property. Labels as headings (and choice
 // labels for dropdowns) read well and import straight back; internal names
 // suit the API.
 
 const MAX_EXPORT = 10000;
-
-export interface ExportView {
-  query?: string;
-  status?: 'archived';
-  sorts: { property: string; direction?: 'asc' | 'desc' }[];
-  // property columns shown in the view (association columns are left out)
-  properties: string[];
-  total: number | null;
-  picked: string[];
-}
 
 interface XlsxRows { columns: { key: string; label: string; type: string }[]; rows: unknown[][] }
 
@@ -87,7 +78,8 @@ export function ExportModal({ object, view, onClose }: { object: ObjectDef; view
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<number | null>(null);
 
-  const filtered = !!view.query || view.status === 'archived';
+  const narrowed = [...(view.query ? ['search'] : []), ...(view.filter_groups?.length ? ['filters'] : [])].join(' or ');
+  const filtered = !!narrowed || view.status === 'archived';
 
   async function run() {
     setBusy(true);
@@ -96,9 +88,7 @@ export function ExportModal({ object, view, onClose }: { object: ObjectDef; view
       headings, format,
       sorts: view.sorts,
       ...(columns === 'view' && view.properties.length > 0 ? { properties: view.properties } : {}),
-      ...(records !== 'all' && view.status ? { status: view.status } : {}),
-      ...(records === 'view' && view.query ? { query: view.query } : {}),
-      ...(records === 'picked' ? { filter_groups: [{ filters: [{ property: 'id', operator: 'in', values: view.picked }] }] } : {})
+      ...exportSearch(view, records)
     };
     const d = new Date();
     const name = `${object.api_name}-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -151,8 +141,8 @@ export function ExportModal({ object, view, onClose }: { object: ObjectDef; view
               value={records} onChange={(v) => setRecords(v as typeof records)} aria-label="Records"
               options={[
                 ...(view.picked.length > 0 ? [{ value: 'picked', label: `The ${view.picked.length.toLocaleString()} picked ${view.picked.length === 1 ? 'row' : 'rows'}` }] : []),
-                { value: 'view', label: filtered ? `This view's records${view.total !== null ? ` (${view.total.toLocaleString()})` : ''}` : `All ${plural}${view.total !== null ? ` (${view.total.toLocaleString()})` : ''}` },
-                ...(filtered ? [{ value: 'all', label: view.status === 'archived' ? `All archived ${plural}` : `All ${plural}, without the search` }] : [])
+                { value: 'view', label: filtered ? `This view's records${view.total !== null ? ` (${totalText(view.total, view.totalCapped)})` : ''}` : `All ${plural}${view.total !== null ? ` (${totalText(view.total, view.totalCapped)})` : ''}` },
+                ...(narrowed ? [{ value: 'all', label: `All ${view.status === 'archived' ? 'archived ' : ''}${plural}, without the ${narrowed}` }] : [])
               ]}
             />
           </label>
@@ -177,7 +167,7 @@ export function ExportModal({ object, view, onClose }: { object: ObjectDef; view
               options={[{ value: 'csv', label: 'CSV' }, { value: 'xlsx', label: 'Excel (.xlsx)' }]}
             />
           </label>
-          {count !== null && count > MAX_EXPORT && <p className="muted small">Only the first {MAX_EXPORT.toLocaleString()} records are exported.</p>}
+          {count !== null && (count > MAX_EXPORT || (records === 'view' && view.totalCapped)) && <p className="muted small">Only the first {MAX_EXPORT.toLocaleString()} records are exported.</p>}
           <p className="muted small">Every record gets its Record ID first. Exports are listed in Settings &gt; Imports and exports.</p>
         </div>
       )}

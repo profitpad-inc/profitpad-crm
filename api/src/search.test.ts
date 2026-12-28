@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ObjectDef, PropertyDef } from './registry.js';
-import { compileFilterGroups, compileSearch, type AssociationFilterContext, type Filter } from './search.js';
+import { compileFilterGroups, compileSearch, countMode, isShortQuery, pageSql, type AssociationFilterContext, type Filter } from './search.js';
 
 const prop = (api_name: string, type: string): PropertyDef => ({
   api_name, label: api_name, type, options: {}, record_status: 'active', dropdown_options: []
@@ -160,8 +160,52 @@ test('created_at, updated_at and the record id sort without nulls last, so their
     compileSearch(contacts(all), { sorts: [{ property, direction }] }, [], () => false).orderBy;
   assert.equal(order('created_at', 'desc'), 't."created_at" desc, t."pc_0010_id" asc');
   assert.equal(order('updated_at', 'desc'), 't."row_updated_at" desc, t."pc_0010_id" asc');
-  assert.equal(order('name', 'desc'), 't."name" desc nulls last, t."pc_0010_id" asc');
+  // equal values run the same way as the sort, so one index serves both directions
+  assert.equal(order('name', 'desc'), 't."name" desc nulls last, t."pc_0010_id" desc');
+  assert.equal(order('name', 'asc'), 't."name" asc nulls last, t."pc_0010_id" asc');
   assert.equal(order('email', 'asc'), '(t."email" -> 0 ->> \'value\') asc nulls last, t."pc_0010_id" asc');
+});
+
+test('a descending page reads the filled values first, the empty ones only when those run out', () => {
+  const page = (sorts: { property: string; direction: 'asc' | 'desc' }[]) =>
+    pageSql('t.*', 'crm.x', 'pc_0010_id', 'w', compileSearch(contacts(all), { sorts, limit: 50, after: Buffer.from('100').toString('base64url') }, [], () => false)).replace(/\s+/g, ' ');
+  assert.equal(page([{ property: 'name', direction: 'desc' }]),
+    'with filled as materialized (select t."pc_0010_id" as id from crm.x t where w and t."name" is not null order by t."name" desc, t."pc_0010_id" desc limit 150),'
+    + ' empty as materialized (select t."pc_0010_id" as id from crm.x t where w and t."name" is null and (select count(*) from filled) < 150 order by t."pc_0010_id" desc limit 150)'
+    + ' select t.* from crm.x t where t."pc_0010_id" in (select id from filled union all select id from empty) order by t."name" desc nulls last, t."pc_0010_id" desc limit 50 offset 100');
+  assert.match(page([{ property: 'name', direction: 'desc' }, { property: 'last_name', direction: 'desc' }]),
+    /order by t\."name" desc, t\."last_name" desc nulls last, t\."pc_0010_id" asc limit 150\), .* order by t\."last_name" desc nulls last, t\."pc_0010_id" asc limit 150\)/);
+  // ascending, never empty, or only the second sort descending: read as is
+  for (const sorts of [[{ property: 'name', direction: 'asc' }], [{ property: 'created_at', direction: 'desc' }], [{ property: 'created_at', direction: 'desc' }, { property: 'name', direction: 'desc' }]] as const) {
+    assert.match(page([...sorts]), /^select t\.\* from crm\.x t where w order by .* limit 50 offset 100$/);
+  }
+});
+
+test('email and phone filters use the property index, and the search column first where it can help', () => {
+  const run = (property: string, operator: string, value: unknown, built: string[] | null = all, alias = 't') => {
+    const params: unknown[] = [];
+    const f = Array.isArray(value) ? { property, operator, values: value } : { property, operator, value };
+    return { sql: compileFilterGroups(contacts(built), [{ filters: [f] }], params, () => false, alias)!.slice(2, -2), params };
+  };
+  assert.deepEqual(run('email', 'eq', ' Ana@Acme.com '), { sql: '(t."email" is not null and t."email" @> $1::jsonb)', params: ['[{"value":"ana@acme.com"}]'] });
+  assert.equal(run('email', 'neq', 'a@b.co').sql, 'not (t."email" is not null and t."email" @> $1::jsonb)');
+  assert.deepEqual(run('email', 'not_in', ['a@b.co']), { sql: 'not (t."email" is not null and t."email" @> any ($1::jsonb[]))', params: [['[{"value":"a@b.co"}]']] });
+  const entries = 'exists (select 1 from jsonb_array_elements(t."email") e where e ->> \'value\' ilike $1::text)';
+  assert.deepEqual(run('email', 'starts_with', 'a_na'), { sql: entries, params: ['a\\_na%'] });
+  assert.deepEqual(run('email', 'starts_with', 'an_ana', all, 'c'),
+    { sql: `(c.row_search_text ilike $2::text and ${entries.replace('t."email"', 'c."email"')})`, params: ['an\\_ana%', '%an\\_ana%'] });
+  assert.deepEqual(run('phone', 'contains', '(613) 5').params, ['%6135%', '%(613) 5%', '%6135%']);
+  // not held by the column, no such column, too short, or negated: the entries alone
+  for (const [built, op, v] of [[['name'], 'contains', 'acme'], [null, 'contains', 'acme'], [all, 'contains', 'ac'], [all, 'not_contains', 'acme']] as const) {
+    assert.doesNotMatch(run('email', op, v, built as string[] | null).sql, /row_search_text/);
+  }
+});
+
+test('only searches of one or two letters stop counting early', () => {
+  assert.deepEqual(['', '  ', 'a', ' al ', 'é', '👍👍', 'a b', 'ali'].map(isShortQuery), [false, false, true, true, true, true, false, false]);
+  assert.equal(isShortQuery(undefined), false);
+  assert.equal(countMode('exact'), 'exact');
+  assert.throws(() => countMode('all'), /count must be/);
 });
 
 test('a hidden first, last or full name takes no part in a search', () => {

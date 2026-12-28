@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import { AtSign, Briefcase, Check, CheckSquare, Clock, Sparkles, X } from 'lucide-react';
-import { api, can, getSchema, type CrmRecord, type ObjectDef, type Property, type SearchResult } from '../lib/api';
+import { api, can, getOnce, getSchema, GET_STARTED, UNREAD_MENTIONS, type CrmRecord, type ObjectDef, type Property, type SearchResult } from '../lib/api';
 import { useApp } from '../lib/app-context';
 import { formatValue, objectIcon, recordName } from '../lib/display';
 import { useIsMobile } from '../lib/use-mobile';
@@ -32,6 +32,17 @@ const TASK_LIMIT = 8;
 const DEAL_LIMIT = 100;
 const DEALS_PER_STAGE = 3;
 
+// Nothing on Home may move once it can be seen: a part shows when what is above
+// it has its answer, so it never gets pushed down under someone's finger. After
+// this long everything shows, answered or not.
+const SHOW_ALL_MS = 4_000;
+type Part = 'top' | 'tasks' | 'deals' | 'mentions';
+type OnReady = (part: Part) => void;
+// calls it once the part has its answer (or failed)
+function useReady(part: Part, ready: boolean, onReady: OnReady) {
+  useEffect(() => { if (ready) onReady(part); }, [part, ready, onReady]);
+}
+
 const first = (v: unknown): string | null => {
   const x = Array.isArray(v) ? v[0] : v;
   return x === null || x === undefined || x === '' ? null : String(x);
@@ -48,6 +59,22 @@ export function Home() {
   const sandbox = useSandboxKnown();
   const today = new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' });
   const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+
+  const [ready, setReady] = useState<ReadonlySet<Part>>(new Set());
+  const onReady = useCallback<OnReady>((part) => setReady((prev) => (prev.has(part) ? prev : new Set([...prev, part]))), []);
+  const [showAll, setShowAll] = useState(false);
+  useEffect(() => {
+    const t = setTimeout(() => setShowAll(true), SHOW_ALL_MS);
+    return () => clearTimeout(t);
+  }, []);
+  const hasTasks = !!userId && objectByName.has('tasks');
+  const hasDeals = !!userId && objectByName.has('deals');
+  const topReady = showAll || ((!me.user || ready.has('top')) && (!mobile || sandbox !== null));
+  const tasksReady = showAll || !hasTasks || ready.has('tasks');
+  const dealsReady = showAll || !hasDeals || ready.has('deals');
+  const cardsReady = topReady && tasksReady && dealsReady;
+  // it keeps its place in the grid, so the cards beside it do not change size either
+  const slot = (shown: boolean) => (shown ? 'home-slot' : 'home-slot waiting');
   return (
     <div className="page home">
       <header className="home-head">
@@ -58,16 +85,20 @@ export function Home() {
       {!me.is_admin && me.readable_objects.length === 0 && (
         <div className="callout">You don’t have access to anything yet. Ask an admin to give you a role.</div>
       )}
-      {/* never in the sandbox: a demo is not worth a place on the home screen */}
-      {mobile && sandbox === false && <InstallAppCard />}
-      {me.user && <WelcomeCard />}
-      <div className="home-grid">
-        {userId && objectByName.has('tasks') && <TasksCard userId={userId} />}
-        {userId && objectByName.has('deals') && <DealsCard userId={userId} />}
-        <RecentCard />
-        {me.user && <MentionsCard />}
+      <div className="home-top" hidden={!topReady}>
+        {/* never in the sandbox: a demo is not worth a place on the home screen */}
+        {mobile && sandbox === false && <InstallAppCard />}
+        {me.user && <WelcomeCard onReady={onReady} />}
       </div>
-      {objects.length > 0 && <ObjectCounts objects={objects} />}
+      {!topReady && <Loading />}
+      <div className="home-grid" hidden={!topReady}>
+        {hasTasks && <TasksCard userId={userId} onReady={onReady} />}
+        {/* on a phone the deals are under the tasks, on a computer beside them */}
+        {hasDeals && <div className={slot(!mobile || tasksReady)}><DealsCard userId={userId} onReady={onReady} /></div>}
+        <div className={slot(cardsReady)}><RecentCard /></div>
+        {me.user && <div className={slot(cardsReady)}><MentionsCard onReady={onReady} /></div>}
+      </div>
+      {objects.length > 0 && <div className={slot(cardsReady && (showAll || !me.user || ready.has('mentions')))}><ObjectCounts objects={objects} /></div>}
     </div>
   );
 }
@@ -86,11 +117,12 @@ function Card({ title, icon, link, children }: { title: string; icon: ReactNode;
 }
 
 // First day: a few things worth doing, dismissible for good (in this browser)
-function WelcomeCard() {
+function WelcomeCard({ onReady }: { onReady: OnReady }) {
   // nothing until it is known which card belongs here, so the wrong one never flashes
   const sandbox = useSandboxKnown();
+  useReady('top', sandbox === true, onReady);
   if (sandbox === null) return null;
-  return sandbox ? <SandboxTryCard /> : <GetStartedCard />;
+  return sandbox ? <SandboxTryCard /> : <GetStartedCard onReady={onReady} />;
 }
 
 // Whether a card was dismissed in this browser, and how to dismiss it
@@ -161,17 +193,18 @@ function SandboxTryCard() {
 interface StepsDone { connected_apps: string[]; calendar: boolean; email_signature: boolean }
 
 // Only the steps this user has not done yet; gone once none are left
-function GetStartedCard() {
+function GetStartedCard({ onReady }: { onReady: OnReady }) {
   const { me, objectByName } = useApp();
   const [dismissed, dismiss] = useDismissed(WELCOME_KEY);
   const [connecting, setConnecting] = useState<AiProviderId | null>(null);
   const [done, setDone] = useState<StepsDone | null>(null);
+  useReady('top', dismissed || !!done, onReady);
   useEffect(() => {
     if (dismissed) return;
     // if the check fails, every step shows
-    const check = () => api<StepsDone>('GET', '/v1/me/get-started').then(setDone)
+    const check = (first = false) => (first ? getOnce<StepsDone>(GET_STARTED) : api<StepsDone>('GET', GET_STARTED)).then(setDone)
       .catch(() => setDone((d) => d ?? { connected_apps: [], calendar: false, email_signature: false }));
-    void check();
+    void check(true);
     // connecting happens in another tab or app: look again on the way back
     const onVisible = () => { if (document.visibilityState === 'visible') void check(); };
     document.addEventListener('visibilitychange', onVisible);
@@ -214,10 +247,11 @@ function seeAll(object: string, filters: Record<string, unknown>[]): string {
 }
 
 // Open tasks assigned to me, the soonest due first; the round button completes one
-function TasksCard({ userId }: { userId: string }) {
+function TasksCard({ userId, onReady }: { userId: string; onReady: OnReady }) {
   const { toast } = useApp();
   const [data, setData] = useState<{ schema: ObjectDef; done: string | null; rows: CrmRecord[]; total: number; filters: Record<string, unknown>[] } | null>(null);
   const [error, setError] = useState(false);
+  useReady('tasks', !!data || error, onReady);
 
   const load = useCallback(async () => {
     try {
@@ -302,9 +336,10 @@ function money(amount: number, currency: string | null, amountProp: Property | u
 }
 
 // My open deals (closed stages left out), grouped by stage in pipeline order, with totals
-function DealsCard({ userId }: { userId: string }) {
+function DealsCard({ userId, onReady }: { userId: string; onReady: OnReady }) {
   const [data, setData] = useState<{ schema: ObjectDef; rows: CrmRecord[]; total: number; filters: Record<string, unknown>[] } | null>(null);
   const [error, setError] = useState(false);
+  useReady('deals', !!data || error, onReady);
 
   useEffect(() => {
     let cancelled = false;
@@ -455,11 +490,12 @@ const ago = (iso: string) => {
 };
 
 // Unread mentions (notes and comments someone tagged me in)
-function MentionsCard() {
+function MentionsCard({ onReady }: { onReady: OnReady }) {
   const [list, setList] = useState<Mention[] | null>(null);
   const [error, setError] = useState(false);
+  useReady('mentions', !!list || error, onReady);
   useEffect(() => {
-    api<{ results: Mention[] }>('GET', '/v1/me/mentions?unread=1')
+    getOnce<{ results: Mention[] }>(UNREAD_MENTIONS)
       .then((r) => setList(r.results))
       .catch(() => setError(true));
   }, []);
@@ -493,7 +529,7 @@ function ObjectCounts({ objects }: { objects: string[] }) {
   const [counts, setCounts] = useState<Record<string, number>>({});
   useEffect(() => {
     objects.forEach((o) =>
-      api<SearchResult>('QUERY', `/v1/objects/${o}/search`, { limit: 1, properties: ['name'] })
+      api<SearchResult>('QUERY', `/v1/objects/${o}/search`, { count: 'only' })
         .then((r) => setCounts((c) => ({ ...c, [o]: r.total })))
         .catch(() => undefined)
     );

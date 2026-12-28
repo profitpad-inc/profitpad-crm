@@ -33,6 +33,13 @@ su -d profitpad_crm_db -v ON_ERROR_STOP=1 -f "$root/db/bootstrap/000_superuser.s
 
 # the tests need an empty database: skip the example records (migration 0169)
 PGOPTIONS="-c pcrm.skip_example_records=on" PGHOST=127.0.0.1 PGPORT="$port" PGUSER=pc_migrator PGDATABASE=profitpad_crm_db "$root/db/migrate.sh" | grep -v '^applying'
-for t in "$root"/db/tests/*.sql; do
+# Tests run a migration once more inside their own transaction, where an index
+# cannot be built concurrently: from a copy without that word, as migrate.sh does.
+copy="$(mktemp -d)"
+trap 'rm -rf "$copy"' EXIT
+cp -R "$root/db/tests" "$copy/tests"
+mkdir "$copy/migrations"
+for m in "$root"/db/migrations/*.sql; do sed -E '/^--/!s/ concurrently( |$)/\1/g' "$m" > "$copy/migrations/${m##*/}"; done
+for t in "$copy"/tests/*.sql; do
   PGHOST=127.0.0.1 PGPORT="$port" PGUSER=pc_migrator PGDATABASE=profitpad_crm_db psql -X -v ON_ERROR_STOP=1 -f "$t" 2>&1 | grep -v '^NOTICE:  ok'
 done

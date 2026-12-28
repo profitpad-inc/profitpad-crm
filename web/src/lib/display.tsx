@@ -10,7 +10,7 @@ import { useAppMaybe } from './app-context';
 import { ViewIcon } from './lucide-icons';
 import type { CrmRecord, Property } from './api';
 import { ColorPill } from '../components/ColorPicker';
-import { dateFmt, dateTimeFmt } from './date-format';
+import { dateFmt, dateTimeFmt, localeNumber } from './date-format';
 import { entriesOf, primaryValue } from './multi-values';
 import { displayPhone } from './phone-display';
 
@@ -265,7 +265,7 @@ export function formatValue(p: Property, value: unknown, row?: Record<string, un
     // a file's size reads as "302 KB", not "302,041"
     if (p.api_name === 'size_bytes' && (format === undefined || format === 'formatted')) return formatBytes(n);
     if (format === 'unformatted') text = String(n);
-    else if (format === 'percentage') text = `${(n * 100).toLocaleString(undefined, { maximumFractionDigits: decimals ?? 2 })}%`;
+    else if (format === 'percentage') text = `${localeNumber(n * 100, { maximumFractionDigits: decimals ?? 2 })}%`;
     else if (format === 'currency') {
       const code = currencyOf(p, row);
       // on a record with its own currency, an amount in another currency (the
@@ -274,12 +274,12 @@ export function formatValue(p: Property, value: unknown, row?: Record<string, un
       const recordCurrency = row ? (Array.isArray(row.currency) ? row.currency[0] : row.currency) : null;
       const foreign = typeof recordCurrency === 'string' && recordCurrency !== '' && recordCurrency !== code;
       try {
-        text = n.toLocaleString(undefined, { style: 'currency', currency: code, currencyDisplay: foreign ? 'code' : 'symbol', minimumFractionDigits: decimals, maximumFractionDigits: decimals ?? 2 });
+        text = localeNumber(n, { style: 'currency', currency: code, currencyDisplay: foreign ? 'code' : 'symbol', minimumFractionDigits: decimals, maximumFractionDigits: decimals ?? 2 });
       } catch {
         // a code Intl does not know (a hand-made currency): the number and the code
         text = `${n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${code}`;
       }
-    } else text = n.toLocaleString(undefined, { maximumFractionDigits: decimals ?? 6 });
+    } else text = localeNumber(n, { maximumFractionDigits: decimals ?? 6 });
     return `${p.options.prefix ?? ''}${text}${p.options.suffix ?? ''}`;
   }
   if (t === 'date') return dateFmt.format(new Date(`${value}T00:00:00Z`));

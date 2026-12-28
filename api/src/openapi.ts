@@ -159,7 +159,7 @@ function viewPaths(): Record<string, Schema> {
   const draft = { name: 'draft', in: 'query', required: false, description: '1: the draft (schema scope)', schema: { type: 'string', enum: ['1'] } };
   const queries = { type: 'object', description: 'Named queries: {"name": {"sql": "select ...", "params": {"p": "text|number|date|datetime|boolean"}}} or {"name": "select ..."}', additionalProperties: true };
   const view = { type: 'object', properties: { id: { type: 'string' }, name: { type: 'string' }, slug: { type: 'string' }, icon: { type: 'string', nullable: true }, url_path: { type: 'string' }, description: { type: 'string', nullable: true }, status: { type: 'string', enum: ['draft', 'published'] }, audience: { type: 'string', enum: ['admins', 'everyone'] }, unpublished_changes: { type: 'boolean' }, published_at: { type: 'string', format: 'date-time', nullable: true }, draft_source: { type: 'string', nullable: true }, draft_queries: queries, source: { type: 'string', nullable: true }, queries } };
-  const result = { type: 'object', properties: { columns: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, type: { type: 'string' } } } }, rows: { type: 'array', items: { type: 'object' } }, truncated: { type: 'boolean' } } };
+  const result = { type: 'object', properties: { columns: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, type: { type: 'string' } } } }, rows: { type: 'array', items: { type: 'object' } }, truncated: { type: 'boolean' }, ms: { type: 'integer', description: 'How long the database took' } } };
   return {
     '/v1/views': {
       get: { tags, summary: 'Views the caller can open', description: 'Published views for their audience; admins also see drafts. Without code.', operationId: 'list_openable_views', responses: { 200: json({ type: 'object' }), ...errors } },
@@ -447,7 +447,7 @@ function recordPaths(o: ObjectDef): Record<string, Schema> {
   const tag = o.label_plural;
   const base = `/v1/objects/${o.api_name}`;
   const rec = ref(`${n}Record`);
-  const list = { type: 'object', properties: { total: { type: 'integer' }, results: { type: 'array', items: rec }, next: { type: 'string', nullable: true } } };
+  const list = { type: 'object', properties: { total: { type: 'integer', nullable: true }, total_capped: { type: 'boolean', description: 'Only when true: there are more matches than total' }, results: { type: 'array', items: rec }, next: { type: 'string', nullable: true } } };
   return {
     [base]: {
       get: {
@@ -758,7 +758,7 @@ export async function buildOpenApi(serverUrl: string): Promise<Schema> {
         limit: { type: 'integer', maximum: 200 },
         after: { type: 'string' },
         status: { type: 'string', enum: ['active', 'archived'] },
-        count: { type: 'string', enum: ['with', 'none', 'only'], default: 'with', description: 'Counting every match can be slow: none returns total null, only returns the total and no records' }
+        count: { type: 'string', enum: ['with', 'none', 'only', 'exact'], default: 'with', description: 'Counting every match can be slow: none returns total null, only returns the total and no records. A query of one or two characters stops counting at 10,000 (total_capped true: there are more than total); exact returns the full total and no records' }
       }
     },
     AssociationRequest: {

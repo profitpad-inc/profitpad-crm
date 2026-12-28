@@ -646,6 +646,7 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
 .sso-btn, .google-btn, .ms-btn { justify-content: center; gap: 10px; padding: 11px 12px; color: var(--text); text-decoration: none !important; border-radius: var(--radius); font-weight: 500; }
 .sso-btn:hover:not(:disabled) { border-color: color-mix(in srgb, var(--text) 25%, var(--border)); }
 .login-actions { display: flex; flex-direction: column; gap: 10px; }
+.login-retry { justify-content: center; }
 .login.reauth { position: fixed; inset: 0; z-index: 70; height: auto; background: rgba(27, 36, 48, 0.55); }
 /* security settings */
 .field-row { display: flex; gap: 10px; flex-wrap: wrap; align-items: end; }
@@ -843,6 +844,13 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
   animation: toast-in 0.15s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .toast-icon { color: #4cc38a; flex-shrink: 0; }
+/* the page is waiting for the CRM to answer (components/Unreachable.tsx): at the top, clear of toasts and the phone's bottom bar */
+.connection-notice {
+  position: fixed; top: calc(10px + env(safe-area-inset-top) + var(--sandbox-banner-h, 0px)); left: 50%; transform: translateX(-50%); z-index: 9999;
+  display: inline-flex; align-items: center; gap: 8px; width: max-content; max-width: calc(100vw - 24px); padding: 8px 14px; border-radius: var(--radius);
+  background: var(--text); color: var(--page-background); font-size: 13px; font-weight: 500; box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18); pointer-events: none;
+}
+.connection-notice svg { flex-shrink: 0; }
 /* the action in a toast ("Undo"): reads as part of the message, not a second button */
 .toast-action {
   margin-left: 4px;

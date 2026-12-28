@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import { AtSign, ChevronLeft } from 'lucide-react';
-import { api } from '../lib/api';
+import { api, getOnce, UNREAD_MENTIONS } from '../lib/api';
 import { onFrameFocus } from '../lib/frame-focus';
 import { Loading } from './Loading';
 
@@ -60,7 +60,7 @@ export function MentionsButton({ expanded, sheet = false }: { expanded: boolean;
   const ref = useRef<HTMLDivElement>(null);
 
   // the badge: the unread count, up to the API's 100
-  const refreshCount = useCallback(() => api<{ unseen: number }>('GET', '/v1/me/mentions?unread=1&limit=100')
+  const refreshCount = useCallback((first = false) => (first ? getOnce<{ unseen: number }>(UNREAD_MENTIONS) : api<{ unseen: number }>('GET', UNREAD_MENTIONS))
     .then((r) => setUnseen(r.unseen))
     .catch(() => undefined), []);
 
@@ -72,7 +72,7 @@ export function MentionsButton({ expanded, sheet = false }: { expanded: boolean;
 
   // the count: now, every two minutes, and when the tab comes back
   useEffect(() => {
-    void refresh();
+    void refresh(true);
     const t = setInterval(() => { if (document.visibilityState === 'visible') void refresh(); }, 120_000);
     const onVisible = () => { if (document.visibilityState === 'visible') void refresh(); };
     document.addEventListener('visibilitychange', onVisible);

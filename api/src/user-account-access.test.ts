@@ -36,8 +36,8 @@ test('archiving, restoring and merging users, and taking people out of teams, ar
     })) };
     if (sql.includes('count(*)')) return { rows: [{ n: new Set(params[0] as string[]).size }] };
     if (sql.includes('a.team_id = any ($1) and r.is_admin')) return { rows: (params[0] as string[]).includes(adminTeam) ? [{}] : [] };
-    if (sql.includes('from auth.roles r')) return { rows: params[0] === admin ? [{ id: 1, is_admin: true }] : [] };
-    if (sql.startsWith('select meta.process_calc_queue')) return { rows: [{ n: 0 }] };
+    if (sql.includes('from auth.roles r')) return { rows: [params[0] === admin ? { roles: [{ id: 1, is_admin: true }], rest: null } : { roles: [], rest: { objects: [], defaults: [], properties: [], team_users: null, rules: [] } }] };
+    if (sql.includes('meta.process_saved_calcs')) return { rows: [{ done: 0, waiting: 0 }] };
     if (/^select meta\.(set_record_status|merge_records|dissociate)/.test(sql)) { writes.push(sql); return { rows: [{ n: 1 }] }; }
     if (sql.startsWith('select t.')) return { rows: [{ pc_0000_id: user, pc_0006_id: team, record_status: 'active' }] };
     return { rows: [] };

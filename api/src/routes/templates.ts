@@ -71,7 +71,7 @@ export async function templateRoutes(app: FastifyInstance) {
     const out = await renderTemplate(t, recordId, draft, req.principal!);
     reply.header('cache-control', 'no-store');
     if (b.format === 'pdf') {
-      const pdf = await renderPdf(t, out.html);
+      const pdf = await renderPdf(t, out.html, true);
       reply.header('x-pdf-pages', String(pdfPages(pdf))).header('x-warnings', encodeURIComponent(JSON.stringify(out.warnings).slice(0, 4000)));
       reply.header('content-disposition', `inline; filename="${(t.name ?? 'template').replace(/[^A-Za-z0-9 _.-]+/g, '').trim().replace(/\s+/g, '-') || 'template'}.pdf"`);
       return reply.type('application/pdf').send(pdf);

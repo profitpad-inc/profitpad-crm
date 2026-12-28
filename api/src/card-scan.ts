@@ -3,6 +3,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import type { FastifyInstance } from 'fastify';
 import type pg from 'pg';
 import { pool, quoteIdent, withTx, type Db } from './db.js';
+import { withTxAndLookups } from './lookups.js';
 import { ApiError, badRequest, forbidden } from './errors.js';
 import { requireNotSandbox, sandboxUse, usageKey } from './sandbox-mode.js';
 import { hasPermission, propertyAccess, recordFilter, requireObjectPermission, requireRecentSignIn, requireScope, type Principal } from './auth.js';
@@ -665,7 +666,7 @@ async function save(p: Principal, b: SaveBody) {
   const followUp = clean(b.follow_up_date) || null;
   if (followUp && !/^\d{4}-\d{2}-\d{2}$/.test(followUp)) throw badRequest('follow_up_date must look like 2026-11-30');
 
-  const result = await withTx({ principal: p, source: 'card_scanner' }, async (c) => {
+  const result = await withTxAndLookups({ principal: p, source: 'card_scanner' }, async (c) => {
     let contactId: string;
     let created = false;
     if (existingId) {
@@ -755,7 +756,12 @@ async function save(p: Principal, b: SaveBody) {
     }
     return { contact_id: contactId, created, company_id: companyId, event_id: eventId, participation_id: participationId };
   });
-  await drainCalcQueue();
+  await drainCalcQueue([
+    { object_type_id: 'pc_0010', ids: [result.contact_id] },
+    { object_type_id: 'pc_0011', ids: result.company_id ? [result.company_id] : [] },
+    { object_type_id: 'pc_0060', ids: result.event_id ? [result.event_id] : [] },
+    { object_type_id: 'pc_0061', ids: result.participation_id ? [result.participation_id] : [] }
+  ]);
   return result;
 }
 

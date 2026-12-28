@@ -27,6 +27,9 @@
 
 /* the cards */
 .home-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 20px; align-items: start; }
+.home-grid[hidden], .home-top[hidden] { display: none; }
+.home-slot { display: contents; }
+.home-slot.waiting { visibility: hidden; }
 .home-card { border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--page-background); min-width: 0; }
 .home-card-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 14px 16px 10px; border-bottom: 1px solid var(--hairline); }
 .home-card-head h2 { display: flex; align-items: center; gap: 8px; font-size: 15px; margin: 0; }

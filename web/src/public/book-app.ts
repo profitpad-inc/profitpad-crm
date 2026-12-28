@@ -69,8 +69,16 @@ export function mountBooking(root: HTMLElement, opts: BookingMountOptions): void
   let loadingSlots = false;
   let slotError: string | null = null;
 
-  const dayKey = (d: Date) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
-  const fmt = (opts: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(undefined, { timeZone: tz, ...opts });
+  // one formatter per zone and look: making one takes far longer than using it
+  const formatters = new Map<string, Intl.DateTimeFormat>();
+  const formatter = (locale: string | undefined, o: Intl.DateTimeFormatOptions): Intl.DateTimeFormat => {
+    const k = `${locale}|${tz}|${JSON.stringify(o)}`;
+    const f = formatters.get(k) ?? new Intl.DateTimeFormat(locale, { timeZone: tz, ...o });
+    formatters.set(k, f);
+    return f;
+  };
+  const dayKey = (d: Date) => formatter('en-CA', { year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+  const fmt = (o: Intl.DateTimeFormatOptions) => formatter(undefined, o);
   const longDate = (d: Date) => fmt({ weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }).format(d);
   const clock = (d: Date) => fmt({ hour: 'numeric', minute: '2-digit' }).format(d);
   // A time zone as a place: "Toronto, Eastern Time" (the IANA name, such as
@@ -190,18 +198,39 @@ export function mountBooking(root: HTMLElement, opts: BookingMountOptions): void
 
   // ---- step 2: date and time -------------------------------------------------------------
 
+  // this month's times, asked for together with the page itself (load)
+  let early: { month: string; at: number; answer: Promise<{ slots: string[] }> } | null = null;
+  const thisMonth = () => {
+    const [y, m] = dayKey(new Date()).split('-').map(Number);
+    return { y, m };
+  };
+  // every day the grid shows, widened for any time zone
+  function shownDays(): [number, number] {
+    const { start, cells } = grid();
+    return [Math.max(Date.now(), start - 14 * 3600000), start + cells * 86400000 + 14 * 3600000];
+  }
+  function askEarly(): void {
+    month = thisMonth();
+    const [from, to] = shownDays();
+    const answer = api.bookingSlots(key, new Date(from), new Date(to));
+    answer.catch(() => undefined); // loadMonth says what went wrong
+    early = { month: monthKey(month.y, month.m), at: Date.now(), answer };
+    month = { y: 0, m: 0 };
+  }
+
   async function loadMonth(): Promise<void> {
     loadingSlots = true;
     slotError = null;
-    // every day the grid shows, widened for any time zone
-    const now = Date.now();
-    const { start, cells } = grid();
-    const from = new Date(Math.max(now, start - 14 * 3600000));
-    const to = new Date(Math.min(start + cells * 86400000 + 14 * 3600000, now + (page.max_days_ahead + 1) * 86400000));
+    const [from, until] = shownDays();
+    const to = Math.min(until, Date.now() + (page.max_days_ahead + 1) * 86400000);
+    // used once, in its first minute, for the page's own meeting length
+    const asked = early;
+    early = null;
+    const known = asked && asked.month === monthKey(month.y, month.m) && Date.now() - asked.at < 60000 && duration === page.duration_minutes ? asked.answer : null;
     slotsByDay = new Map();
     if (to > from) {
       try {
-        const { slots } = manageKey ? await api.manageSlots(manageKey, from, to, duration) : await api.bookingSlots(key, from, to, duration);
+        const { slots } = manageKey ? await api.manageSlots(manageKey, new Date(from), new Date(to), duration) : await (known ?? api.bookingSlots(key, new Date(from), new Date(to), duration));
         for (const s of slots) {
           const k = dayKey(new Date(s));
           slotsByDay.set(k, [...(slotsByDay.get(k) ?? []), s]);
@@ -233,10 +262,7 @@ export function mountBooking(root: HTMLElement, opts: BookingMountOptions): void
   }
 
   async function showPicker(first = false): Promise<void> {
-    if (!month.y || first) {
-      const [y, m] = dayKey(new Date()).split('-').map(Number);
-      month = { y, m };
-    }
+    if (!month.y || first) month = thisMonth();
     render('time', [el('p', { class: 'pp-muted' }, 'Finding open times…')], el('div', {}));
     await loadMonth();
     // nothing left this month: start on the next one
@@ -308,8 +334,14 @@ export function mountBooking(root: HTMLElement, opts: BookingMountOptions): void
     timeList.addEventListener('scroll', fade);
     new ResizeObserver(fade).observe(timeList);
 
-    const zoneSelect = el('select', { 'aria-label': 'Time zone' }, ...[...new Set([tz, ...zones()])].map((z) => el('option', { value: z, selected: z === tz, title: z }, zoneLabel(z))));
-    const zonePicker = enhanceSelect(zoneSelect);
+    const zoneSelect = el('select', { 'aria-label': 'Time zone' }, el('option', { value: tz, selected: true, title: tz }, zoneLabel(tz)));
+    // some 400 zones, and the browser takes a while to name them: only when the list is opened
+    const zonePicker = enhanceSelect(zoneSelect, {
+      fill: () => {
+        if (zoneSelect.options.length > 1) return;
+        zoneSelect.append(...zones().filter((z) => z !== tz).map((z) => el('option', { value: z, title: z }, zoneLabel(z))));
+      }
+    });
     zoneSelect.addEventListener('change', async () => {
       tz = zoneSelect.value;
       await loadMonth();
@@ -705,6 +737,7 @@ export function mountBooking(root: HTMLElement, opts: BookingMountOptions): void
         locationDetails = res.page.location_details;
         page = { ...res.page, theme: res.theme };
       } else {
+        askEarly();
         page = await api.booking(key);
       }
       duration = page.duration_minutes;

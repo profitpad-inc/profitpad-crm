@@ -37,10 +37,17 @@
 #                                      memory instead of its share of the
 #                                      server's (worked out at every start)
 #
+# Updates keep the version that is running in use for as long as they can: the
+# new one is downloaded and tried first, and the changes to the database that
+# are safe meanwhile are made (db/migrate.sh). Only then does it take over,
+# which takes some seconds, or longer when a release has changes that need the
+# CRM to be stopped. When something fails before that, the version from before
+# goes on (or starts again) with everything as it was.
+#
 # Backups: with PCRM_BACKUP_TARGET in .env, every run installs (or updates) a
 # systemd timer, profitpad-crm-backup.timer (profitpad-crm-<instance>-backup
-# for a named install), that backs up and uploads every night at
-# PCRM_BACKUP_TIME (UTC, default 02:30). Without it, the timer is removed.
+# for a named install), that backs up and uploads every night at 00:15 in the
+# CRM's time zone, or at PCRM_BACKUP_TIME (UTC). Without it, the timer is removed.
 # A drive:// or onedrive:// target also needs its account signed in once; on a
 # terminal the installer offers to do that (backup-bucket connect).
 #
@@ -328,6 +335,59 @@ if [[ ! -f .env ]]; then
   fi
 fi
 
+# ---- a way back until the new version has taken over -------------------------
+prefix="pc${instance:+-$instance}"
+box_running() { [[ "$(docker container inspect --format '{{.State.Running}}' "$1" 2>/dev/null || true)" == true ]]; }
+# the CRM as it is now, if it is running
+was_running="" switched="" api_stopped="" db_changed=""
+if [[ -f .env && -f docker-compose.yml ]] && box_running "$prefix-api" && box_running "$prefix-db"; then was_running=1; fi
+# Its docker-compose.yml and release. One that is still there is from a run
+# that was cut off, and older than what is in the folder now.
+if [[ -n "$was_running" && ! -f .before-update/docker-compose.yml ]]; then
+  mkdir -p .before-update
+  env_value PCRM_IMAGE_TAG > .before-update/tag
+  env_value PCRM_VERSION > .before-update/version
+  cp -p docker-compose.yml .before-update/docker-compose.yml
+fi
+set_env_line() { # key, value; no value takes the line out
+  if [[ -z "$2" ]]; then
+    sed -i.bak -E "/^$1=/d" .env && rm -f .env.bak
+  elif grep -qE "^$1=" .env; then
+    sed -i.bak -E "s/^$1=.*/$1=$2/" .env && rm -f .env.bak
+  else
+    echo "$1=$2" >> .env
+  fi
+  chmod 600 .env
+}
+files_back() {
+  [[ -f .before-update/docker-compose.yml ]] || return 0
+  cp -p .before-update/docker-compose.yml docker-compose.yml
+  set_env_line PCRM_IMAGE_TAG "$(cat .before-update/tag)"
+  set_env_line PCRM_VERSION "$(cat .before-update/version)"
+  rm -rf .before-update
+}
+undo() {
+  local code=$? box
+  trap - EXIT
+  if [[ "$code" != 0 && -n "$was_running" && -z "$switched" ]]; then
+    # a migration that is still running would finish without anyone noticing;
+    # stopped, it leaves nothing behind
+    for box in $(docker ps -q --filter "label=com.docker.compose.project.working_dir=$PWD" --filter label=com.docker.compose.service=migrate); do
+      docker stop "$box" >/dev/null 2>&1 || true
+    done
+    files_back
+    [[ -z "$db_changed" ]] || docker compose up -d --no-deps db </dev/null || true
+    if [[ -n "$api_stopped" ]]; then
+      docker start "$prefix-api" >/dev/null 2>&1 || true
+      docker update --restart unless-stopped "$prefix-api" >/dev/null 2>&1 || true
+    fi
+    if box_running "$prefix-api"; then echo "the version from before is running, with everything as it was" >&2; fi
+  fi
+  exit "$code"
+}
+trap undo EXIT
+trap 'exit 1' INT TERM HUP
+
 version="${PCRM_VERSION:-$(env_value PCRM_VERSION)}"
 if [[ -n "$install_release" ]]; then
   [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "$version" == "$install_release" ]] || die "this install is pinned to $version (PCRM_VERSION in .env)"
@@ -496,8 +556,9 @@ PCRM_BACKUP_TARGET=$backup_target
 PCRM_BACKUP_PASSPHRASE=$(openssl rand -hex 32)
 # days to keep backups there (0 keeps everything)
 PCRM_BACKUP_RETENTION_DAYS=30
-# when the backup runs, UTC
-PCRM_BACKUP_TIME=02:30
+# when the backup runs: empty is 00:15 in the CRM's time zone, or a time in UTC
+# such as 02:30
+PCRM_BACKUP_TIME=
 # S3: endpoint and region (blank endpoint is AWS); no keys uses the server's role
 PCRM_BACKUP_S3_ENDPOINT=$s3_endpoint
 PCRM_BACKUP_S3_REGION=$s3_region
@@ -586,8 +647,132 @@ for try in 1 2 3; do
   echo "pull failed; trying again in 15 seconds"
   sleep 15
 done
-echo "starting (database migrations run first)"
-docker compose up -d --remove-orphans </dev/null || die "starting failed (see above). Fix the cause and run this script again; nothing is lost."
+
+# ---- from the running version to the new one ---------------------------------
+image_of() { docker container inspect --format '{{.Image}}' "$1" 2>/dev/null || true; }
+registry="$(env_value PCRM_REGISTRY)"; registry="${registry:-ghcr.io/profitpad-inc}"
+image_tag="$(env_value PCRM_IMAGE_TAG)"; image_tag="${image_tag:-$(env_value PCRM_VERSION)}"; image_tag="${image_tag:-latest}"
+
+# The images this install stops using are remembered in .old-images, and the
+# ones it uses now get a name of their own, so the version from before can be
+# started again (tidy_images).
+remember_images() {
+  local s id now
+  for s in api web renderer migrate; do
+    id="$(image_of "$prefix-$s")"
+    now="$(docker image inspect --format '{{.Id}}' "$registry/profitpad-crm-$s:$image_tag" 2>/dev/null || true)"
+    [[ -n "$id" && -n "$now" && "$id" != "$now" ]] || continue
+    docker tag "$id" "$registry/profitpad-crm-$s:before-$prefix" 2>/dev/null || continue
+    echo "$id" >> .old-images
+  done
+  id="$(image_of "$prefix-db")"
+  now="$(docker image inspect --format '{{.Id}}' "$(docker compose config --images db 2>/dev/null | head -n 1)" 2>/dev/null || true)"
+  [[ -z "$id" || -z "$now" || "$id" == "$now" ]] || echo "$id" >> .old-images
+}
+db_will_change() {
+  local want have
+  want="$(docker compose config --hash db 2>/dev/null | awk '{ print $2 }')"
+  have="$(docker container inspect --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$prefix-db" 2>/dev/null || true)"
+  [[ "$want" != "$have" ]] && return 0
+  want="$(docker image inspect --format '{{.Id}}' "$(docker compose config --images db 2>/dev/null | head -n 1)" 2>/dev/null || true)"
+  [[ "$want" != "$(image_of "$prefix-db")" ]]
+}
+wait_for_db() {
+  local i
+  for i in $(seq 1 300); do
+    docker exec "$prefix-db" pg_isready -q -h 127.0.0.1 -U postgres -d profitpad_crm_db >/dev/null 2>&1 && return 0
+    sleep 0.2
+  done
+  return 1
+}
+# a backup that is running needs the database, and holds up migrations
+wait_for_backup() {
+  local i said=""
+  for i in $(seq 1 360); do
+    [[ -n "$(docker ps -q --filter "label=com.docker.compose.project.working_dir=$PWD" --filter label=com.docker.compose.service=backup)" ]] || return 0
+    [[ -n "$said" ]] || { said=1; echo "a backup is running; waiting for it to finish (the CRM stays up)"; }
+    sleep 10
+  done
+  die "a backup has been running for an hour; the CRM was not updated"
+}
+# whether the API in its container answers; not after it ended a few times
+wait_for_api() {
+  local end=$((SECONDS + 180))
+  while ((SECONDS < end)); do
+    docker exec "$prefix-api" wget -q -T 5 -O /dev/null http://127.0.0.1:3100/health >/dev/null 2>&1 && return 0
+    [[ "$(docker container inspect --format '{{.RestartCount}}' "$prefix-api" 2>/dev/null || echo 0)" -lt 4 ]] || return 1
+    sleep 0.3
+  done
+  return 1
+}
+switch_over() {
+  local left="" code=0
+  echo "trying whether the new version can start here"
+  docker compose run --rm -T --no-deps api node src/server.js --check </dev/null || die "the new version cannot start on this server (see above); the CRM was not updated"
+  echo "changing the database where that is possible while the CRM is in use"
+  docker compose run --rm -T --no-deps migrate online </dev/null || code=$?
+  case "$code" in
+    0) ;;
+    10) left=1 ;;
+    *) die "changing the database failed (see above); the CRM was not updated" ;;
+  esac
+  ! db_will_change || db_changed=1
+  remember_images
+  if [[ -n "$left$db_changed" ]]; then
+    wait_for_backup
+    # so that stopping the database has little left to write
+    [[ -z "$db_changed" ]] || docker exec "$prefix-db" psql -X -q -U postgres -c checkpoint >/dev/null 2>&1 || true
+    echo "stopping the CRM for the rest of the update"
+    # always: Docker starts it again should the server restart right now
+    docker update --restart always "$prefix-api" >/dev/null 2>&1 || true
+    api_stopped=1
+    docker stop -t 20 "$prefix-api" >/dev/null || die "the CRM could not be stopped; it was not updated"
+    if [[ -n "$db_changed" ]]; then
+      docker compose up -d --no-deps db </dev/null && wait_for_db || die "the database did not start with the new settings; the CRM was not updated"
+    fi
+    if [[ -n "$left" ]]; then
+      docker compose run --rm -T --no-deps migrate </dev/null || die "changing the database failed (see above), and all of it was undone; the CRM was not updated"
+      # from here on the version from before may not fit the database
+      switched=1
+    fi
+  fi
+  echo "starting the new version"
+  if ! docker compose up -d --no-deps -t 20 api </dev/null || ! wait_for_api; then
+    docker logs --tail 30 "$prefix-api" >&2 2>&1 || true
+    [[ -z "$left" ]] || die "The new version is installed, but it does not start (see above)."
+    # the database still fits the version from before
+    files_back
+    if docker image inspect "$registry/profitpad-crm-api:before-$prefix" >/dev/null 2>&1; then
+      PCRM_IMAGE_TAG="before-$prefix" docker compose up -d --no-deps api </dev/null && wait_for_api \
+        || die "The new version did not start (see above), and the one from before did not come back either."
+      docker update --restart unless-stopped "$prefix-api" >/dev/null 2>&1 || true
+    fi
+    switched=1
+    die "the new version did not start (see above); the version from before is running again"
+  fi
+  switched=1
+  docker update --restart unless-stopped "$prefix-api" >/dev/null 2>&1 || true
+}
+# PCRM_VERSION can name a release from before all this
+can_switch() {
+  docker compose run --rm -T --no-deps --entrypoint grep migrate -q '^  migrate|online)' /pcrm-db/entrypoint.sh </dev/null >/dev/null 2>&1
+}
+if [[ -n "$was_running" ]] && can_switch; then
+  switch_over
+  # The web server by itself: started along with the rest it would be stopped
+  # first and then wait for all of it. Three seconds to finish what it is
+  # sending; otherwise the live updates of open pages hold it up for ten.
+  if [[ "$(docker compose config --hash web 2>/dev/null | awk '{ print $2 }')" != "$(docker container inspect --format '{{index .Config.Labels "com.docker.compose.config-hash"}}' "$prefix-web" 2>/dev/null || true)" \
+    || "$(docker image inspect --format '{{.Id}}' "$registry/profitpad-crm-web:$image_tag" 2>/dev/null || true)" != "$(image_of "$prefix-web")" ]]; then
+    docker compose up -d --no-deps -t 3 web </dev/null || true
+  fi
+  docker compose up -d --remove-orphans </dev/null || die "The new version is running, but not all of it could be started (see above). Run this script again."
+else
+  echo "starting (database migrations run first)"
+  switched=1
+  docker compose up -d --remove-orphans </dev/null || die "starting failed (see above). Fix the cause and run this script again; nothing is lost."
+fi
+rm -rf .before-update
 
 # The nightly backup timer (docker-compose.yml, the backup and backup-bucket
 # services): installed while PCRM_BACKUP_TARGET is set, removed when it is not.
@@ -613,7 +798,27 @@ setup_backups() {
     echo "backup can be restored."
     echo
   fi
-  local when; when="$(env_value PCRM_BACKUP_TIME)"; when="${when:-02:30}"
+  # 02:30 UTC under this comment is what the installer used to write, not what
+  # someone chose; it is a working evening in America
+  if [[ "$(grep -A 1 -xF '# when the backup runs, UTC' .env | tail -n 1)" == "PCRM_BACKUP_TIME=02:30" ]]; then
+    sed -i.bak -e "s/^# when the backup runs, UTC\$/# when the backup runs: empty is 00:15 in the CRM's time zone, or a time in UTC (02:30)/" -e 's/^PCRM_BACKUP_TIME=02:30$/PCRM_BACKUP_TIME=/' .env && rm -f .env.bak
+    chmod 600 .env
+  fi
+  local when zone=UTC; when="$(env_value PCRM_BACKUP_TIME)"
+  if [[ -z "$when" ]]; then
+    # the zone weekly maintenance goes by (api/src/maintenance.ts), which starts
+    # at 01:00 and waits for a backup that is still running
+    zone="$(docker exec "$prefix-db" psql -X -U postgres -d profitpad_crm_db -Atc "
+      select coalesce(
+        (select timezone from crm.pc_0000 where record_status = 'active' and timezone <> '' group by timezone order by count(*) desc, timezone limit 1),
+        (select value ->> 'time_zone' from ui.settings where key = 'maintenance_zone'))" 2>/dev/null || true)"
+    if [[ "$zone" =~ ^[A-Za-z0-9_+-]+(/[A-Za-z0-9_+-]+)*$ && -f "/usr/share/zoneinfo/$zone" ]] && systemd-analyze calendar "*-*-* 00:15:00 $zone" >/dev/null 2>&1; then
+      when=00:15
+    else
+      # not known before the first people sign in; the next update looks again
+      when=02:30; zone=UTC
+    fi
+  fi
   [[ "$when" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || die "PCRM_BACKUP_TIME must be a UTC time such as 02:30"
   local nightly="cd $PWD && docker compose run --rm -T backup && docker compose run --rm -T backup-bucket"
   if [[ -z "$have_systemd" ]]; then
@@ -646,7 +851,7 @@ EOF
 Description=Nightly ProfitPad CRM backup ($PWD)
 
 [Timer]
-OnCalendar=*-*-* $when:00 UTC
+OnCalendar=*-*-* $when:00 $zone
 RandomizedDelaySec=10m
 Persistent=true
 
@@ -655,7 +860,7 @@ WantedBy=timers.target
 EOF
   systemctl daemon-reload
   systemctl enable --now "$backup_unit.timer" >/dev/null 2>&1 || die "could not turn on $backup_unit.timer"
-  echo "nightly backups to $target at $when UTC ($backup_unit.timer); run one now with: sudo systemctl start $backup_unit"
+  echo "nightly backups to $target at $when $zone ($backup_unit.timer); run one now with: sudo systemctl start $backup_unit"
 }
 setup_backups
 
@@ -879,6 +1084,8 @@ WorkingDirectory=$PWD
 Environment=HOME=/root
 TimeoutStartSec=2h
 ExecStart=/bin/bash $update_script
+# killed while the CRM was stopped for it: the version there is starts again
+ExecStopPost=-$(command -v docker) start $prefix-api
 EOF
   cat > "$units/$update_unit.path" <<EOF
 # Written by install.sh in $PWD; rewritten on every run.
@@ -992,6 +1199,48 @@ wait_until_up
 if [[ -n "${PCRM_REQUIRE_UP:-}" && -z "$crm_is_up" ]]; then
   die "The new version is installed, but the CRM does not answer yet."
 fi
+# Tidies the tables this release's migrations rewrote (db/vacuum.sh), while the
+# CRM is in use: in the background, nobody waits for it, and a release without
+# it, or a failure, changes nothing. Its container goes away by itself.
+if [[ -n "$crm_is_up" ]]; then
+  docker compose run -d --rm --no-deps -T migrate vacuum </dev/null >/dev/null 2>&1 || true
+fi
+
+# The images of the versions before the last one, a few hundred MB each and the
+# renderer more. The last one stays (before-<name>), to go back to by hand.
+# Never forced: Docker keeps what a container uses, this install's or another's.
+# Beside the ones this install remembers: ones of ours that have no name left,
+# and, where this is the only install, older releases by their number.
+tidy_images() {
+  local s id ref keep=" " gone=0
+  for s in api web renderer migrate; do
+    keep+="$(image_of "$prefix-$s") $(docker image inspect --format '{{.Id}}' "$registry/profitpad-crm-$s:before-$prefix" 2>/dev/null || true) "
+  done
+  keep+="$(image_of "$prefix-db") "
+  {
+    cat .old-images 2>/dev/null || true
+    for s in api web renderer migrate; do
+      docker images -q --no-trunc --filter dangling=true --filter "reference=$registry/profitpad-crm-$s" 2>/dev/null || true
+    done
+  } | sort -u > .old-images.new
+  : > .old-images
+  while IFS= read -r id; do
+    [[ -n "$id" ]] && docker image inspect "$id" >/dev/null 2>&1 || continue
+    if [[ "$keep" != *" $id "* ]] && docker rmi "$id" >/dev/null 2>&1; then gone=$((gone + 1)); else echo "$id" >> .old-images; fi
+  done < .old-images.new
+  rm -f .old-images.new
+  if [[ "$(find /var/lib/profitpad-crm/pg-installs -maxdepth 1 -type f 2>/dev/null | wc -l)" -eq 1 ]]; then
+    for s in api web renderer migrate; do
+      while IFS= read -r ref; do
+        [[ "${ref##*:}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+        id="$(docker image inspect --format '{{.Id}}' "$ref" 2>/dev/null || true)"
+        [[ "$keep" == *" $id "* ]] || { docker rmi "$ref" >/dev/null 2>&1 && gone=$((gone + 1)); } || true
+      done < <(docker images --format '{{.Repository}}:{{.Tag}}' "$registry/profitpad-crm-$s" 2>/dev/null || true)
+    done
+  fi
+  [[ "$gone" == 0 ]] || echo "removed $gone images of older versions"
+}
+[[ -z "$crm_is_up" ]] || tidy_images
 
 if [[ "$admins" == 0 ]]; then
   echo

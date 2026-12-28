@@ -16,7 +16,7 @@ import type { FilterField, FilterGroup } from '../lib/filters';
 import { decodeEntries, encodeEntries, entriesOf, labelText } from '../lib/multi-values';
 import { PhoneInput as BasePhoneInput, type PhoneResult, type PhoneSource } from '../components/PhoneInput';
 import { decorateRegions, type PhoneRegions, type RawPhoneRegions } from '../public/phone-regions';
-import { dateTimeFmt, formatCompactNumber, friendlyDate, friendlyMonth, relativeTime } from '../lib/date-format';
+import { dateTimeFmt, formatCompactNumber, friendlyDate, friendlyMonth, localeNumber, relativeTime } from '../lib/date-format';
 import { displayPhone } from '../lib/phone-display';
 import { usePinElement } from '../lib/pin-editor';
 import { pickRange } from '../lib/range-pick';
@@ -515,14 +515,14 @@ const num = (v: unknown) => (v === null || v === undefined || v === '' ? null : 
 export function formatNumber(v: unknown, decimals?: number): string {
   const n = num(v);
   if (n === null || !Number.isFinite(n)) return '';
-  return n.toLocaleString(undefined, decimals === undefined ? { maximumFractionDigits: 2 } : { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+  return localeNumber(n, decimals === undefined ? { maximumFractionDigits: 2 } : { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
 }
 
 export function formatMoney(v: unknown, currency = 'USD'): string {
   const n = num(v);
   if (n === null || !Number.isFinite(n)) return '';
   try {
-    return n.toLocaleString(undefined, { style: 'currency', currency, maximumFractionDigits: 2 });
+    return localeNumber(n, { style: 'currency', currency, maximumFractionDigits: 2 });
   } catch {
     return `${currency} ${formatNumber(n, 2)}`;
   }

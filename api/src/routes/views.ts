@@ -1,14 +1,15 @@
 import type { FastifyInstance } from 'fastify';
 import { pool } from '../db.js';
-import { badRequest } from '../errors.js';
+import { ApiError, badRequest } from '../errors.js';
 import { requireScope } from '../auth.js';
 import { ICON_NAMES } from '../icons.js';
 import { loadSettings as loadAddressSettings } from '../address.js';
 import { sameEtag, viewFrameResponse } from '../view-outside-code.js';
 import {
-  allowWrites, canEditViews, requireViewEdit, createView, getViewSettings, listViewErrors, listViews, loadView, logViewErrors, openView, parseQueries, previewSources, publishView, revertDraft, runQuery, runViewQuery,
-  saveDraft, setViewSetting, viewOut, writesAllowed, type DraftInput
+  allowWrites, canEditViews, requireViewEdit, createView, getViewSettings, listViewErrors, listViews, loadView, logViewErrors, openView, previewSources, publishView, revertDraft, runViewQuery,
+  saveDraft, setViewSetting, tryQuery, viewOut, writesAllowed, type DraftInput
 } from '../views.js';
+import { queryAnswer } from '../view-speed.js';
 
 type SlugParams = { slug: string };
 const isDraft = (q: { draft?: string }) => q.draft === '1' || q.draft === 'true';
@@ -96,10 +97,13 @@ export async function viewRoutes(app: FastifyInstance) {
 
   app.post<{ Params: { slug: string; name: string }; Querystring: { draft?: string }; Body: { params?: Record<string, unknown> } }>(
     '/v1/views/:slug/queries/:name',
-    async (req) => {
+    async (req, reply) => {
       const p = req.principal!;
       requireScope(p, 'read');
-      return runViewQuery(p, req.params.slug, req.params.name, req.body?.params ?? {}, isDraft(req.query));
+      // the page was closed: a query that has not started yet is dropped
+      const gone = new AbortController();
+      reply.raw.on('close', () => { if (!reply.raw.writableFinished) gone.abort(new ApiError(499, 'the page was closed', 'closed')); });
+      return runViewQuery(p, req.params.slug, req.params.name, req.body?.params ?? {}, isDraft(req.query), gone.signal);
     }
   );
 
@@ -154,7 +158,6 @@ export async function viewRoutes(app: FastifyInstance) {
     const p = req.principal!;
     requireViewEdit(p);
     if (typeof req.body?.sql !== 'string') throw badRequest('sql is required');
-    const spec = parseQueries({ try: { sql: req.body.sql, params: req.body.params ?? {} } }).try;
-    return runQuery(p, 'try', spec, req.body.values ?? {}, 50);
+    return queryAnswer(await tryQuery(p, { ...req.body, sql: req.body.sql }));
   });
 }

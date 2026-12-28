@@ -16,6 +16,7 @@ import { CreateUserModal, preloadCreateUser } from '../components/CreateUserModa
 import { CALENDAR_ERRORS } from './CalendarSettings';
 import { useIsMobile } from '../lib/use-mobile';
 import { useDirty } from '../lib/use-dirty';
+import { useUrlSearch } from '../lib/use-url-search';
 import { SANDBOX_LOCKED, useSandbox } from '../lib/sandbox';
 import '../settings-access.css';
 
@@ -162,8 +163,17 @@ function useAccessData() {
   }, []);
 
   const reloadUsers = useCallback(async () => {
-    const r = await api<SearchResult>('QUERY', '/v1/objects/users/search', { limit: 200, properties: ['name', 'first_name', 'last_name', 'email', 'status', 'user_type'], sorts: [{ property: 'name', direction: 'asc' }] });
-    setUsers(r.results.map((u) => ({
+    // everyone, not only the first page: the search below and the role pages need them all
+    const all: SearchResult['results'] = [];
+    let after: string | undefined;
+    do {
+      const r = await api<SearchResult>('QUERY', '/v1/objects/users/search', {
+        limit: 200, after, count: 'none', properties: ['name', 'first_name', 'last_name', 'email', 'status', 'user_type'], sorts: [{ property: 'name', direction: 'asc' }]
+      });
+      all.push(...r.results);
+      after = r.next ?? undefined;
+    } while (after);
+    setUsers(all.map((u) => ({
       id: u.id,
       name: displayName(u.properties, u.id),
       email: primaryValue(u.properties.email),
@@ -180,6 +190,9 @@ function useAccessData() {
 
   return { roles, users, loaded, error, setError, reloadRoles, reloadUsers };
 }
+
+// rows drawn at first, and with each Show more
+const USERS_SHOWN = 100;
 
 export function UserSettings() {
   const { me, toast } = useApp();
@@ -198,7 +211,13 @@ export function UserSettings() {
   // the sandbox: connecting mailboxes and calendars, and "Sign in as", are greyed
   const locked = useSandbox();
   const lockedTitle = locked ? SANDBOX_LOCKED : undefined;
-  const shown = users.filter((u) => (show === 'active') === !u.deactivated);
+  const [search, setSearch] = useUrlSearch();
+  const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const ofStatus = users.filter((u) => (show === 'active') === !u.deactivated);
+  const found = ofStatus.filter((u) => words.every((w) => `${u.name} ${u.email ?? ''}`.toLowerCase().includes(w)));
+  const [limit, setLimit] = useState(USERS_SHOWN);
+  useEffect(() => setLimit(USERS_SHOWN), [show, search]);
+  const shown = found.slice(0, limit);
   // giving roles (and so adding users): the Users or Roles permission; invites,
   // deactivating and sign-outs: Users. Super Admin roles, and the roles of a
   // Super Admin, stay with Super Admins (the API checks all of this again).
@@ -226,7 +245,8 @@ export function UserSettings() {
     else if (failed) setNotice([CALENDAR_ERRORS[failed] ?? CALENDAR_ERRORS.failed, params.get('calendar_detail')].filter(Boolean).join(' '));
     if (params.has('calendar') || failed) navigate('/settings/users', { replace: true });
   }, [params, navigate, toast]);
-  useEffect(() => { if (canAssign) preloadCreateUser(); }, [canAssign]);
+  // the roles are here already, so the form does not ask for them again
+  useEffect(() => { if (canAssign && loaded) preloadCreateUser(roles); }, [canAssign, loaded, roles]);
   // the sign-in options this CRM has set up, named in the description
   const [signIn, setSignIn] = useState('Google or Microsoft');
   useEffect(() => {
@@ -500,6 +520,7 @@ export function UserSettings() {
             <button type="button" aria-pressed={show === 'active'} onClick={() => setShow('active')}>Active</button>
             <button type="button" aria-pressed={show === 'deactivated'} onClick={() => setShow('deactivated')}>Deactivated</button>
           </div>
+          <input type="search" placeholder="Search name or email" value={search} onChange={(e) => setSearch(e.target.value)} aria-label="Search users" />
         </div>
       )}
       {error && <div className="error">{error}</div>}
@@ -510,7 +531,10 @@ export function UserSettings() {
           Create a user record with someone's email so they can sign in.
         </EmptyState>
       )}
-      {loaded && users.length > 0 && shown.length === 0 && (
+      {loaded && ofStatus.length > 0 && found.length === 0 && (
+        <EmptyState icon={<Users size={18} />} title="No matching users">Nobody here has that name or email.</EmptyState>
+      )}
+      {loaded && users.length > 0 && ofStatus.length === 0 && (
         <EmptyState icon={<Users size={18} />} title={show === 'active' ? 'No active users' : 'No deactivated users'}>
           {show === 'active' ? 'Everyone here is deactivated. Reactivate someone from Deactivated, or create a user.' : 'Users you deactivate will appear here.'}
         </EmptyState>
@@ -527,6 +551,12 @@ export function UserSettings() {
               <tbody>{shown.map(userRow)}</tbody>
             </table>
           )}
+        </div>
+      )}
+      {loaded && found.length > USERS_SHOWN && (
+        <div className="actions">
+          <span className="muted">Showing {shown.length.toLocaleString()} of {found.length.toLocaleString()}</span>
+          {shown.length < found.length && <button className="btn" onClick={() => setLimit((n) => n + USERS_SHOWN)}>Show more</button>}
         </div>
       )}
       {creating && (

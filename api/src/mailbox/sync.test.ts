@@ -195,7 +195,8 @@ test('Gmail reading: own read-only token, first run takes the history id only, t
     assert.equal(scope, 'https://www.googleapis.com/auth/gmail.readonly');
 
     const out = await readGmail(cfg, state({ gmail_history_id: '100' }), handle);
-    assert.deepEqual(out, { gmail_history_id: '130' });
+    // as of the first page: mail that came in while the pages were read is found next time
+    assert.deepEqual(out, { gmail_history_id: '120' });
     assert.deepEqual(seen.map((m) => [m.providerId, m.outbound]), [['m1', false], ['m2', true]]);
     assert.ok(fake.calls.some((c) => c.path.includes('startHistoryId=100') && c.path.includes('historyTypes=messageAdded')));
 

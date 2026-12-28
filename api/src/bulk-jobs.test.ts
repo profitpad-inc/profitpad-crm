@@ -30,13 +30,13 @@ for (const scenario of ['inactive', 'demoted between chunks', 'demoted during re
         assert.match(sql, /record_status = 'active'.*deactivated.*automation/);
         return { rows: scenario === 'inactive' ? [] : [{}] };
       }
-      if (/from (meta\.(pc_0002|pc_0003|option_list_members)|crm\.(pc_0000|associations_both)|auth\.role_(object_permissions|property_permissions)|auth\.property_access_defaults)\b/.test(sql)) return { rows: [] };
+      if (/from (meta\.(pc_0002|pc_0003|option_list_members)|crm\.pc_0000)\b/.test(sql)) return { rows: [] };
       if (sql.includes('from auth.api_keys')) {
         assert.deepEqual(args, [7]);
         assert.match(sql, /revoked_at is null.*expires_at/);
         return { rows: scenario === 'revoked key' ? [] : [{ scopes: ['read', 'write'] }] };
       }
-      if (sql.includes('from auth.roles r')) return { rows: deleted.length === 0 ? [{ is_admin: true }] : [] };
+      if (sql.includes('from auth.roles r')) return { rows: [deleted.length === 0 ? { roles: [{ is_admin: true }], rest: null } : { roles: [], rest: { objects: [], defaults: [], properties: [], team_users: null, rules: [] } }] };
       if (sql.startsWith('select status from meta.bulk_jobs')) return { rows: [{ status: 'running' }] };
       if (sql.startsWith('select record_id from meta.bulk_job_items')) {
         return { rows: args[1] === '' ? first : [{ record_id: 'remaining' }] };

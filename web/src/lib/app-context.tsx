@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { Check } from 'lucide-react';
 import { api, type CustomViewSummary, type Me, type NavItem, type ObjectSummary } from './api';
@@ -7,6 +7,7 @@ import {
   resolveMode, saveColorMode, systemPrefersDark, type ColorMode, type Mode, type Theme
 } from './theme';
 import { clearHistory, openHistory } from './recent';
+import { tablePlacesFor } from './table-place';
 import { confirmDialog } from '../components/confirm';
 import { Loading } from '../components/Loading';
 import { setHomeScreenIcon } from '../components/Logo';
@@ -129,7 +130,10 @@ export function AppProvider({ me, onSignOut, children }: { me: Me; onSignOut: ()
   }, []);
 
   // runs before the pages are drawn (they wait for ready)
-  useEffect(() => openHistory(me.user?.id ?? me.actor), [me]);
+  useEffect(() => {
+    openHistory(me.user?.id ?? me.actor);
+    tablePlacesFor(me.actor);
+  }, [me]);
 
   const reloadObjects = useCallback(async () => {
     const res = await api<{ results: ObjectSummary[] }>('GET', '/v1/schema');
@@ -201,18 +205,24 @@ export function AppProvider({ me, onSignOut, children }: { me: Me; onSignOut: ()
     }
   }, [onSignOut]);
 
+  // The same value until something in it changes: a toast, which is drawn here,
+  // does not redraw every page and part that reads the app state.
+  const objectByName = useMemo(() => new Map(objects.map((o) => [o.api_name, o])), [objects]);
+  const value = useMemo<AppState>(() => ({
+    me, objects, objectByName,
+    nav: navPreview?.items ?? nav, navSource, navCanEdit,
+    bottomNav: navPreview?.bottom ?? bottomNav,
+    moreHidden: navPreview?.moreHidden ?? moreHidden, landing,
+    navPreview, setNavPreview, customViews, theme: themes[mode], themes, mode, colorMode, setColorMode, setPreviewMode,
+    reloadNav, reloadObjects, reloadCustomViews, setThemes, dropdownColors, setDropdownColors, logo, setLogo, signOut, toast
+  }), [
+    me, objects, objectByName, nav, navSource, navCanEdit, bottomNav, moreHidden, landing, navPreview, customViews, themes, mode, colorMode, setColorMode,
+    reloadNav, reloadObjects, reloadCustomViews, dropdownColors, logo, signOut, toast
+  ]);
+
   if (!ready) return <div className="splash"><Loading /></div>;
   return (
-    <Ctx.Provider
-      value={{
-        me, objects, objectByName: new Map(objects.map((o) => [o.api_name, o])),
-        nav: navPreview?.items ?? nav, navSource, navCanEdit,
-        bottomNav: navPreview?.bottom ?? bottomNav,
-        moreHidden: navPreview?.moreHidden ?? moreHidden, landing,
-        navPreview, setNavPreview, customViews, theme: themes[mode], themes, mode, colorMode, setColorMode, setPreviewMode,
-        reloadNav, reloadObjects, reloadCustomViews, setThemes, dropdownColors, setDropdownColors, logo, setLogo, signOut, toast
-      }}
-    >
+    <Ctx.Provider value={value}>
       {children}
       {toastMessage &&
         createPortal(

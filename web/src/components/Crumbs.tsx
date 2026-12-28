@@ -1,7 +1,7 @@
 import { Fragment } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { useTrail } from '../lib/trail';
+import { BACK_TRAIL, useTrail } from '../lib/trail';
 import { useApp } from '../lib/app-context';
 
 const RECORD_PAGE = /^\/objects\/([^/]+)\/[^/]+$/;
@@ -41,7 +41,7 @@ export function Crumbs({ mobile }: { mobile: boolean }) {
         {before.map((c, i) => (
           <Fragment key={c.key}>
             {i > 0 && <ChevronRight size={14} aria-hidden />}
-            <Link to={c.to} className={crumbClass(phoneLabel(c))} title={c.label}>{phoneLabel(c)}</Link>
+            <Link to={c.to} state={BACK_TRAIL} className={crumbClass(phoneLabel(c))} title={c.label}>{phoneLabel(c)}</Link>
           </Fragment>
         ))}
       </nav>
@@ -58,7 +58,7 @@ export function Crumbs({ mobile }: { mobile: boolean }) {
       )}
       {before.map((c) => (
         <Fragment key={c.key}>
-          <Link to={c.to} className={crumbClass(c.label)}>{c.label}</Link>
+          <Link to={c.to} state={BACK_TRAIL} className={crumbClass(c.label)}>{c.label}</Link>
           <ChevronRight size={14} aria-hidden />
         </Fragment>
       ))}

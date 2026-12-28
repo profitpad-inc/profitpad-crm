@@ -1,3 +1,4 @@
+import { databaseLost } from './db.js';
 import { cachedObject, cachedPropertyById } from './registry.js';
 
 export class ApiError extends Error {
@@ -33,6 +34,14 @@ const PG_STATUS: Record<string, [number, string]> = {
 
 export function fromPg(err: unknown): ApiError | null {
   const code = (err as { code?: string })?.code;
+  // pg-pool: no connection came free in time (connectionTimeoutMillis, db.ts)
+  if (!code && (err as Error)?.message === 'timeout exceeded when trying to connect') {
+    return new ApiError(503, 'The CRM is too busy right now, so this was not done. Try again in a moment.', 'busy');
+  }
+  // a save may have gone through just before the connection ended, so ask to check
+  if (databaseLost(err)) {
+    return new ApiError(503, 'The CRM lost its connection to the database for a moment. Check whether this was done before you try again.', 'database_unavailable');
+  }
   if (!code || !PG_STATUS[code]) return null;
   const [status, kind] = PG_STATUS[code];
   const pgErr = err as { message: string; constraint?: string };

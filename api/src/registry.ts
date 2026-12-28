@@ -1,4 +1,5 @@
-import { pool } from './db.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { pool, prepareOnce } from './db.js';
 import { notFound } from './errors.js';
 
 export interface ObjectDef {
@@ -85,14 +86,63 @@ export interface Registry {
 }
 
 let cached: Registry | null = null;
+let loading: { version: string; registry: Promise<Registry> } | null = null;
+
+// Goes up with every schema change, whatever order they commit in: a change
+// that got its id first but commits last has a lower id than the newest one,
+// so the newest id alone would miss it. It adds its id to the sum instead (and
+// takes a lower one out), which only ever makes the sum larger.
+const VERSION_SQL = 'select max(id)::text || \'.\' || sum(id)::text as v from (select id from meta.schema_changes order by id desc limit 500) newest';
+prepareOnce('schema_version', VERSION_SQL);
+
+// One request that only reads asks for the version once and keeps that
+// registry to its end (server.ts). Requests that write, and work outside
+// requests, ask every time, so they see their own changes.
+interface Reading { registry: Promise<Registry> | null; done: boolean }
+const reading = new AsyncLocalStorage<Reading | null>();
+export function readingRequest(readsOnly: boolean, next: () => void): () => void {
+  const r: Reading | null = readsOnly ? { registry: null, done: false } : null;
+  reading.run(r, next);
+  // whatever the request leaves running after its answer asks again
+  return () => { if (r) r.done = true; };
+}
+
+// Which requests only read: signed in, and by method, or one of the reads that
+// are sent as POST because they carry a body.
+const READS = new Set(['GET', 'HEAD', 'QUERY']);
+const READ_POSTS = new Set(['/v1/objects/:object/search', '/v1/objects/:object/batch/read', '/v1/objects/:object/exports', '/v1/views/:slug/queries/:name', '/v1/comments/counts']);
+export const onlyReads = (method: string, route: string | undefined): boolean =>
+  READS.has(method) || (method === 'POST' && READ_POSTS.has(route ?? ''));
+
+export function getRegistry(): Promise<Registry> {
+  const r = reading.getStore();
+  if (!r || r.done) return loadRegistry();
+  if (!r.registry) {
+    const p = loadRegistry();
+    r.registry = p;
+    p.catch(() => { if (r.registry === p) r.registry = null; });
+  }
+  return r.registry;
+}
 
 // The registry is reloaded whenever meta.schema_changes has a newer row, so
 // schema changes made by the AI (or anyone) show up on the next request.
-export async function getRegistry(): Promise<Registry> {
-  const { rows } = await pool.query<{ v: string | null }>('select max(id)::text as v from meta.schema_changes');
+async function loadRegistry(): Promise<Registry> {
+  const { rows } = await pool.query<{ v: string | null }>(VERSION_SQL);
   const version = rows[0].v ?? '0';
   if (cached && cached.version === version) return cached;
+  // requests that find the same new version together read it once
+  if (loading?.version === version) return loading.registry;
+  const mine = { version, registry: readRegistry(version) };
+  loading = mine;
+  try {
+    return await mine.registry;
+  } finally {
+    if (loading === mine) loading = null;
+  }
+}
 
+async function readRegistry(version: string): Promise<Registry> {
   // user renames reach the registry through sync_user_options, which logs a schema change
   const [objects, properties, options, users, lists] = await Promise.all([
     pool.query(`select o.object_type_id, o.api_name, o.label_singular, o.label_plural, o.kind, o.description, o.record_status, o.search_properties, o.search_text_properties, o.aliases, o.icon, o.activity_types,

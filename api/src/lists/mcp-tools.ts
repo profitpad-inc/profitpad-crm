@@ -4,6 +4,9 @@ import { ApiError, fromPg } from '../errors.js';
 import { requireScope, type Principal } from '../auth.js';
 import { recordUrl } from '../record-url.js';
 import { addMembers, listFor, memberRecords, previewDefinition, refreshList, removeMembers } from './members.js';
+import { toolInput } from '../mcp-schemas.js';
+import { recordsForAi } from '../mcp-answers.js';
+import { objectForWrite } from '../records.js';
 
 // List tools for the MCP server (mcp.ts). Lists are records (create_record,
 // update_record and associate do the writing); these tools are about their
@@ -55,33 +58,33 @@ export function registerListTools(server: McpServer, p: Principal): void {
   server.registerTool('lists_guide', {
     title: 'Lists guide',
     description: 'How lists work: static and dynamic lists, the definition format (groups, match all or any, comparing properties with each other and with associated records), refresh schedules. Read before making or changing a list.',
-    inputSchema: z.object({}),
+    inputSchema: toolInput('lists_guide', () => z.object({})),
     annotations: { readOnlyHint: true }
   }, async () => ({ content: [{ type: 'text', text: LISTS_GUIDE }] }));
 
   server.registerTool('get_list_records', {
     title: 'Get list records',
-    description: 'The records in a list (the ones you may open), newest first, each with added_at. A dynamic list\'s members are as of its last refresh.',
-    inputSchema: z.object({
+    description: 'The records in a list (the ones you may open), newest first, each with added_at, without blank properties and with texts over 500 characters shortened and marked (name properties to get those whole). A dynamic list\'s members are as of its last refresh.',
+    inputSchema: toolInput('get_list_records', () => z.object({
       list: listArg,
       properties: z.array(z.string()).optional().describe('Property api_names to return (default: all you can see)'),
       limit: z.number().int().min(1).max(100).optional().describe('Default 20, at most 100'),
       after: z.string().optional().describe('The next cursor from a previous page')
-    }),
+    })),
     annotations: { readOnlyHint: true }
   }, async ({ list, properties, limit, after }) => run(async () => {
     requireScope(p, 'read');
-    const out = await memberRecords(p, list, { properties, limit: limit ?? 20, after });
-    return { ...out, url: recordUrl('lists', list) };
+    const { results, ...out } = await memberRecords(p, list, { properties, limit: limit ?? 20, after });
+    return { ...out, ...recordsForAi(await objectForWrite(out.list.object), results, properties), url: recordUrl('lists', list) };
   }));
 
   server.registerTool('preview_list', {
     title: 'Preview list',
     description: 'Tries a dynamic list\'s definition without saving it: how many records it matches, up to five of them, and the SQL. See lists_guide for the format.',
-    inputSchema: z.object({
+    inputSchema: toolInput('preview_list', () => z.object({
       object: z.string().describe('The listed object\'s api_name, e.g. contacts'),
       definition: z.record(z.string(), z.unknown()).describe('{"match": "all" | "any", "groups": [{"conditions": [...]}]}')
-    }),
+    })),
     annotations: { readOnlyHint: true }
   }, async ({ object, definition }) => run(async () => {
     requireScope(p, 'read');
@@ -91,7 +94,7 @@ export function registerListTools(server: McpServer, p: Principal): void {
   server.registerTool('add_list_members', {
     title: 'Add records to a list',
     description: 'Adds records to a static list (dynamic lists follow their filters). Records you can\'t read come back in not_found.',
-    inputSchema: z.object({ list: listArg, ids: idsArg }),
+    inputSchema: toolInput('add_list_members', () => z.object({ list: listArg, ids: idsArg })),
     scopeChallenge: writeChallenge
   }, async ({ list, ids }) => run(async () => {
     requireScope(p, 'write');
@@ -101,7 +104,7 @@ export function registerListTools(server: McpServer, p: Principal): void {
   server.registerTool('remove_list_members', {
     title: 'Remove records from a list',
     description: 'Takes records out of a static list. The records themselves stay.',
-    inputSchema: z.object({ list: listArg, ids: idsArg }),
+    inputSchema: toolInput('remove_list_members', () => z.object({ list: listArg, ids: idsArg })),
     scopeChallenge: writeChallenge
   }, async ({ list, ids }) => run(async () => {
     requireScope(p, 'write');
@@ -111,10 +114,10 @@ export function registerListTools(server: McpServer, p: Principal): void {
   server.registerTool('refresh_list', {
     title: 'Refresh list',
     description: 'Works out a list\'s members from its definition now: a dynamic list instead of waiting for its schedule, a static list filled once with what its saved definition matches (replacing its members, or with keep_added_by_hand keeping the ones people added by hand). Answers how many joined, left, and the total.',
-    inputSchema: z.object({
+    inputSchema: toolInput('refresh_list', () => z.object({
       list: listArg,
       keep_added_by_hand: z.boolean().optional().describe('Static lists: keep members added by hand that the filters don\'t match (default false: replace every member)')
-    }),
+    })),
     scopeChallenge: writeChallenge
   }, async ({ list, keep_added_by_hand }) => run(async () => {
     requireScope(p, 'write');

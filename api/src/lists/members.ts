@@ -287,7 +287,7 @@ export async function memberRecords(p: Principal, listId: string, opts: { proper
                 where lm.list_id = $1 and t.record_status = 'active' and ${access}${search}`;
   const countRows = async () => (counting === 'none' ? null : (await pool.query(`select count(*)::int as n ${from}`, params)).rows[0].n as number);
   const listInfo = { id: list.id, name: list.name, object: obj.api_name, type: list.list_type, member_count: list.member_count, last_refreshed_at: list.last_refreshed_at };
-  if (counting === 'only') return { list: listInfo, total: await countRows(), results: [], next: null };
+  if (counting === 'only' || counting === 'exact') return { list: listInfo, total: await countRows(), results: [], next: null };
   const [page, total] = await Promise.all([
     pool.query(`select ${selectList(obj, props)}, lm.added_at ${from} order by lm.added_at desc, lm.record_id limit ${limit} offset ${offset}`, params),
     countRows()

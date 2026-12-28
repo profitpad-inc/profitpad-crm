@@ -5,8 +5,9 @@ import { allowed, loadConfig, showBanner, storedChoice, type TrackingConfig } fr
 // Landing page shell: /p/page/<slug> (admins: /p/page/<slug>?draft=1 for the
 // draft; anyone with a preview link: /p/page/<slug>?preview=<token>). Landing pages are plain HTML written through the API or MCP and do
 // not use the CRM's look, so this page loads none of the public CSS or fonts:
-// it asks the API where the page's HTML is and shows it in a frame filling the
-// window. The HTML runs in a sandbox the API sets (api/src/landing-pages.ts),
+// it shows the page's HTML in a frame filling the window. The API puts that
+// frame in the shell for a published page; for drafts and previews this script
+// asks where the HTML is and makes the frame. The HTML runs in a sandbox the API sets (api/src/landing-pages.ts),
 // so the page's own scripts and embeds never run as this site.
 
 const API_BASE = (import.meta.env.VITE_API_URL ?? '').replace(/\/$/, '');
@@ -67,7 +68,31 @@ function message(title: string, text: string): void {
   root.replaceChildren(box);
 }
 
+// The frame the API already put in the shell (shellWithHead in
+// api/src/landing-pages.ts), or null when this script has to make it: drafts,
+// previews, params after a # (the API never sees those), and Back to a page
+// whose address changed while it was open, where the browser would put the
+// frame back at its first address.
+function readyFrame(place: Place | null): HTMLIFrameElement | null {
+  if (!slug || draft || previewToken || window.location.hash.includes('?')) return null;
+  if (place && (window.history.state as { pcrmParam?: boolean } | null)?.pcrmParam) return null;
+  return root.querySelector<HTMLIFrameElement>('iframe.lp-frame');
+}
+
 async function load(): Promise<void> {
+  const place = returningPlace();
+  const ready = readyFrame(place);
+  if (ready) {
+    document.title = ready.title;
+    listen(ready, slug, place);
+    // the page may have started before this script: it says again what was missed
+    ready.contentWindow?.postMessage({ pcrmShell: 'hello' }, '*');
+    void consentThenTrack(slug);
+    // counts the visit, and says when the page was taken down since the shell was kept
+    const res = await fetch(`${API_BASE}/v1/public/pages/${encodeURIComponent(slug)}`, { credentials: 'omit', headers: { accept: 'application/json' } }).catch(() => null);
+    if (res?.status === 404) message('Page not found', 'This page does not exist or is no longer available.');
+    return;
+  }
   if (!slug) return message('Page not found', 'This link is missing its page address.');
   const path = draft
     ? `/v1/landing-pages/${encodeURIComponent(slug)}/preview`
@@ -114,10 +139,16 @@ async function load(): Promise<void> {
     badge.textContent = draft ? 'Draft preview' : 'Preview';
     parts.push(badge);
   }
-  const place = returningPlace();
   root.replaceChildren(...parts);
+  listen(frame, page.slug, place);
   if (!draft && !previewToken) void consentThenTrack(page.slug);
+}
 
+// What the page in the frame says to this window.
+function listen(frame: HTMLIFrameElement, pageSlug: string, place: Place | null): void {
+  let giveBack = place;
+  // requests already answered: the page says them once more after a hello
+  const taken = new Set<unknown>();
   window.addEventListener('message', (e) => {
     if (e.source !== frame.contentWindow) return;
     const d = e.data as BridgeRequest & { pcrmPage?: string; title?: unknown; color?: unknown; y?: unknown; state?: unknown; name?: unknown; value?: unknown } | null;
@@ -127,14 +158,20 @@ async function load(): Promise<void> {
     // behind a phone's status bar and Safari's toolbar) matches it, not white
     if (d?.pcrmPage === 'bg' && typeof d.color === 'string') setBackground(d.color);
     // where the visitor is on the page, given back when they return to it
-    if (d?.pcrmPage === 'ready' && place) frame.contentWindow?.postMessage({ pcrmShell: 'restore', ...place }, '*');
+    if (d?.pcrmPage === 'ready' && giveBack) {
+      frame.contentWindow?.postMessage({ pcrmShell: 'restore', ...giveBack }, '*');
+      giveBack = null;
+    }
     if (d?.pcrmPage === 'scroll' && typeof d.y === 'number' && Number.isFinite(d.y)) savePlace({ y: Math.max(0, d.y) });
     if (d?.pcrmPage === 'state' && typeof d.state === 'string') savePlace({ state: d.state.slice(0, 500) });
     // something the page wants its address to remember (an open section)
     if (d?.pcrmPage === 'param') setParam(d.name, d.value);
-    if (d?.pcrmBridge === 'fetch') void answer(d, e.source as Window);
+    if (d?.pcrmBridge === 'fetch' && !(d.again === true && taken.has(d.id))) {
+      taken.add(d.id);
+      void answer(d, e.source as Window);
+    }
     // a "Cookie settings" link in the page: parent.postMessage({ pcrmConsent: 'show' }, '*')
-    if ((d as { pcrmConsent?: unknown } | null)?.pcrmConsent === 'show' && !draft && !previewToken) void showConsent(page.slug);
+    if ((d as { pcrmConsent?: unknown } | null)?.pcrmConsent === 'show' && !draft && !previewToken) void showConsent(pageSlug);
   });
 }
 
@@ -183,7 +220,7 @@ function setParam(name: unknown, value: unknown): void {
   if ((url.searchParams.get(name) ?? '') === text) return;
   if (text) url.searchParams.set(name, text);
   else url.searchParams.delete(name);
-  window.history.replaceState(window.history.state, '', url);
+  window.history.replaceState({ ...(window.history.state as object | null), pcrmParam: true }, '', url);
   // kept under the new address too, so a reload still returns to the same place
   savePlace({});
 }
@@ -273,6 +310,8 @@ function trackView(pageSlug: string): void {
 interface BridgeRequest {
   pcrmBridge?: string;
   id?: unknown;
+  // said a second time, after this page's hello
+  again?: unknown;
   path?: unknown;
   method?: unknown;
   type?: unknown;

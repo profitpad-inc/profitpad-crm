@@ -8,6 +8,7 @@ import { checkCampaign, previewAudience } from './campaigns.js';
 import { previewCampaign, sendCampaignTest } from '../routes/email.js';
 import { removeStep, requireCampaignAccess, saveStep, stepsOut } from './steps.js';
 import { recordUrl } from '../record-url.js';
+import { toolInput } from '../mcp-schemas.js';
 
 // Email campaign tools for the MCP server (mcp.ts). Campaigns and email
 // templates are ordinary records (create_record, update_record and
@@ -52,14 +53,14 @@ export function registerEmailTools(server: McpServer, p: Principal): void {
   server.registerTool('email_guide', {
     title: 'Email campaign guide',
     description: 'How email campaigns and email templates work: Liquid fields, writing email HTML, audiences, and how sending happens. Read before building a campaign.',
-    inputSchema: z.object({}),
+    inputSchema: toolInput('email_guide', () => z.object({})),
     annotations: { readOnlyHint: true }
   }, async () => ({ content: [{ type: 'text', text: EMAIL_GUIDE }] }));
 
   server.registerTool('email_campaign_status', {
     title: 'Email campaign status',
     description: 'Whether a campaign is ready to send (and what is missing), how many contacts it would go to, its status and its counts (contacts delivered, opened, clicked, replied, unsubscribed, bounced), and its emails: each with its send time, who it goes to, A/B settings, variants (with ids) and their results, and the winner.',
-    inputSchema: z.object({ campaign: campaignArg }),
+    inputSchema: toolInput('email_campaign_status', () => z.object({ campaign: campaignArg })),
     annotations: { readOnlyHint: true }
   }, async ({ campaign }) => run(async () => {
     await requireCampaignAccess(p, campaign);
@@ -76,21 +77,21 @@ export function registerEmailTools(server: McpServer, p: Principal): void {
   server.registerTool('count_email_audience', {
     title: 'Count email audience',
     description: 'How many contacts some contact lists reach together, as a campaign sent to them would (one copy per address, opted-out contacts and those without email left out, and with subscription_type, those who left that type), with a few example addresses from contacts you can read.',
-    inputSchema: z.object({
+    inputSchema: toolInput('count_email_audience', () => z.object({
       list_ids: z.array(z.string()).min(1).describe('Ids of contact lists you can read (object lists)'),
       subscription_type: z.string().optional().describe('A subscription type value (the campaign\'s subscription_type choices)')
-    }),
+    })),
     annotations: { readOnlyHint: true }
   }, async ({ list_ids, subscription_type }) => run(() => previewAudience(p, list_ids, subscription_type)));
 
   server.registerTool('preview_email_campaign', {
     title: 'Preview email campaign',
     description: 'The campaign\'s subject and full HTML, with a sample unsubscribe link. Draws it for a contact you can read, using only fields you can see. Defaults to a readable contact from its lists.',
-    inputSchema: z.object({
+    inputSchema: toolInput('preview_email_campaign', () => z.object({
       campaign: campaignArg, contact_id: z.string().optional(),
       step_id: z.string().optional().describe('Which email (its id from email_campaign_status; default email 1)'),
       variant_id: z.string().optional().describe('Which variant of that email (default A)')
-    }),
+    })),
     annotations: { readOnlyHint: true }
   }, async ({ campaign, contact_id, step_id, variant_id }) => run(async () => {
     return previewCampaign(p, campaign, contact_id, step_id, variant_id);
@@ -99,13 +100,13 @@ export function registerEmailTools(server: McpServer, p: Principal): void {
   server.registerTool('send_email_campaign_test', {
     title: 'Send campaign test',
     description: 'Sends the campaign\'s email, drawn for one contact, as a test (subject starts with [Test]) to CRM users only: the users in user_ids (active users with an email; find their ids with find_users_to_mention or search_records on users), else the signed-in user. It never goes to the contact.',
-    inputSchema: z.object({
+    inputSchema: toolInput('send_email_campaign_test', () => z.object({
       campaign: campaignArg,
       contact_id: z.string().optional().describe('The contact to draw it for (default: the newest contact in its audience)'),
       user_ids: z.array(z.string()).min(1).max(25).optional().describe('CRM user ids to send the test to (default: the signed-in user)'),
       step_id: z.string().optional().describe('Which email (default email 1)'),
       variant_id: z.string().optional().describe('Which variant of that email (default A)')
-    }),
+    })),
     scopeChallenge: writeChallenge
   }, async ({ campaign, contact_id, user_ids, step_id, variant_id }) => run(async () => {
     return sendCampaignTest(p, campaign, contact_id, user_ids, step_id, variant_id);
@@ -123,7 +124,7 @@ export function registerEmailTools(server: McpServer, p: Principal): void {
   server.registerTool('save_email_campaign_step', {
     title: 'Save campaign email',
     description: 'Adds an email to a campaign (no step_id: it goes at the end) or changes one that has not gone out. variants, when given, is the whole list in order (A, B, ...): variants left out are removed. Email 1\'s time is set when someone sends or schedules the campaign in the CRM; later emails need scheduled_at. Never sends anything: once the campaign is scheduled or went out, only a person signed in to the CRM can set or change an email with a send time, so leave scheduled_at out (or null) then and give the user the campaign\'s link.',
-    inputSchema: z.object({
+    inputSchema: toolInput('save_email_campaign_step', () => z.object({
       campaign: campaignArg,
       step_id: z.string().optional().describe('The email to change (from email_campaign_status); leave out to add one'),
       scheduled_at: z.string().nullable().optional().describe('ISO date and time for email 2 and later'),
@@ -133,7 +134,7 @@ export function registerEmailTools(server: McpServer, p: Principal): void {
       test_wait_minutes: z.number().int().min(60).max(4320).optional(),
       win_metric: z.enum(['clicks', 'opens']).optional(),
       variants: z.array(variant).min(1).max(5).optional()
-    }),
+    })),
     scopeChallenge: writeChallenge
   }, async ({ campaign, step_id, ...input }) => run(async () => {
     const out = await saveStep(campaign, step_id ?? null, input, p);
@@ -143,7 +144,7 @@ export function registerEmailTools(server: McpServer, p: Principal): void {
   server.registerTool('remove_email_campaign_step', {
     title: 'Remove campaign email',
     description: 'Removes an email (not email 1) that has not gone out; the ones after it move up.',
-    inputSchema: z.object({ campaign: campaignArg, step_id: z.string() }),
+    inputSchema: toolInput('remove_email_campaign_step', () => z.object({ campaign: campaignArg, step_id: z.string() })),
     scopeChallenge: writeChallenge
   }, async ({ campaign, step_id }) => run(async () => {
     const out = await removeStep(campaign, step_id, p);
