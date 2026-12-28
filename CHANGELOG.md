@@ -6,6 +6,8 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+## v0.4.5 (2026-12-28)
+
 - Menus near the bottom of the screen, such as the survey menu in the text message box, open upward instead of running off the screen. Long menus scroll
 - Call transcripts are ready sooner: they use more of the server when nobody else needs it (at least a quarter of the processor, up to three quarters), and calls you have open go first, then the newest
 - Prospecting: Leads qualified and New customers load faster for All owners too, in CRMs with a lot of contacts
