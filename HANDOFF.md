@@ -40,7 +40,7 @@ Newest release: v0.4.5 (the speed round, migrations 0249 to 0259). v0.4.4: dates
 | CRM | Address | Runs |
 |---|---|---|
 | Live | crm.profitpad.com | c5e9457, from main (the same code as v0.4.4). Used only for testing for now |
-| Dev | devcrm.profitpad.com (own server, see `LOCAL.md`) | v0.4.4. Updated through its own MCP connector |
+| Dev | devcrm.profitpad.com (own server, see `LOCAL.md`) | v0.4.5. Updated through its own MCP connector |
 | Sandbox | sandbox.profitpad.com | v0.4.0. Wiped every Sunday 00:00 UTC |
 | Defense | crm.defense.profitpad.com | v0.3.52. Shut down on purpose 2026-12-25 (containers stopped, data kept); start it before deploying |
 | Health | crm.health.profitpad.com (Strict mode) | v0.3.7 of 2026-12-01 is the last deploy in the log. Shut down on purpose (containers stopped, data kept); start it before deploying |
@@ -79,7 +79,7 @@ Safe playground: `.claude/launch.json` has `api-local-copy` (:3001, on the local
 - Recent phone, text and email UI changes marked "not tried in a browser" in `docs/history.md`
 
 **Open**
-- **Speed round, released in v0.4.5** (the user, 2026-12-28; migrations 0250 to 0259, `CHANGELOG.md` has the list). Everything tested together, and against v0.4.4 on the same 100,000 contacts: pages open 2 to 2.8 times faster on a simulated phone, and the API answers 3 times as many requests with 20 people at once. After the release, check on devcrm: brotli files, `render_view` with a chart, one test campaign, the update itself. Rules it added, easy to break:
+- **Speed round, released in v0.4.5** (the user, 2026-12-28; migrations 0250 to 0259, `CHANGELOG.md` has the list). Everything tested together, and against v0.4.4 on the same 100,000 contacts: pages open 2 to 2.8 times faster on a simulated phone, and the API answers 3 times as many requests with 20 people at once. Checked on devcrm: the update itself, brotli files, `render_view` with a chart. Still to check there: one test campaign. Rules it added, easy to break:
   - Inside `withTx`, `pool.query` goes to a side pool of 4 connections (`api/src/db.ts`), so a save never waits for a connection that another save holds. Never call Google, Zoom or a mailbox while holding one: addresses go through `withTxAndLookups` (`api/src/lookups.ts`), whose function can run twice; bookings wait in `api/src/calendar/booking-line.ts` (better design, not built: `docs/plans/booking-holds.md`)
   - `drainCalcQueue` needs every record the write touched. `prepareOnce` is only for fixed lookups by key
   - Custom view queries run 12 at a time (`api/src/view-queue.ts`)
