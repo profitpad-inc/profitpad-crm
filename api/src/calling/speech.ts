@@ -6,7 +6,7 @@ import path from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
-import { allowedNow, mine, threadsFor } from './pace.js';
+import { allowedNow, mine, threadsNow } from './pace.js';
 
 // Speech to text on this server: NVIDIA's Parakeet TDT 0.6b v3 (25 European
 // languages, English and French among them) run by sherpa-onnx. The sound
@@ -189,7 +189,7 @@ async function hear(file: string, filter: string[], seconds: number): Promise<Sa
     mine(made.child);
     await made;
     const m = (n: string) => path.join(modelDir, n);
-    const threads = threadsFor(allowedNow());
+    const threads = threadsNow();
     // through the C library beside it: the image is Alpine, the program is not
     return readSaid(await paced(threads, 'nice', ['-n', '19', path.join(STT_DIR, 'ld.so'), '--library-path', path.join(STT_DIR, 'lib'), path.join(STT_DIR, 'transcribe'),
       `--silero-vad-model=${m('silero_vad.onnx')}`,

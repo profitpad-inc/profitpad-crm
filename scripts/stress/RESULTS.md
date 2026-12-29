@@ -461,3 +461,30 @@ One run each. In round 8 the made-up call took about 130 to 136 s, with users on
 **Why:** the transcripts stayed at about 1 core nearly the whole time, though the database used only about 0.7 of 4 cores on average (samples every 15 s). Dashboards make short peaks (up to 3.5 cores), and `pace.ts` goes up only after 10 seconds without one, which hardly ever happens with 50 users.
 
 **Pages:** p95 passed the 2 s limit by 37 ms, so by the rule of these tests 50 users no longer passes. The difference from round 8 is too small to mean anything, and transcripts ran far more of the time. The slowest at p95 were Activity trend 6.3 s, Leaderboard 3.3 s and Prospecting 3.1 s. No errors, no restarts, lowest free memory 2.6 GB. Not measured: the same mix without transcripts.
+
+## Round 10, transcripts that ignore short peaks, v0.4.6, 2026-12-29 (UTC)
+
+Same server and data. A change to `pace.ts`, not released: a peak in the processor counts only once it has lasted 1 to 1.5 seconds (before: at once, and for 10 seconds), and 2 threads at most instead of 4. Tried with `PCRM_CALLS_LOCAL=1`. Raw output: `http_ramp_results_hostingcom_sales_v0.4.6_*.txt`.
+
+**Threads**, 2 minutes of sound, the server quiet: 1 thread 10.2 s, 2 threads 7.0 to 7.4 s, 3 threads 7.0 s, 4 threads 5.7 s. Processor time 10.2, 13 to 14, 17.8 and 17.0 s. An 8 minute call (`en_CA_Travel_1590630`) took 58 s with 2 threads and 57 s with 3.
+
+**How much a dashboard takes** (v0.4.5, one user, database only, two runs): the reports peak at 1.7 to 4 cores, mostly for 0.2 to 0.7 s above one core (Leaderboard 0.6 and 1.5 s). The salespeople's pages peak at 0.4 to 2.1 cores for 0 to 0.5 s.
+
+**50 sales users, 60 calls an hour, natural calls:**
+
+| | New pacing | Old pacing | No transcripts |
+|---|---|---|---|
+| Measured for | 528 s | 529 s | 319 s |
+| p50 | 441 ms | 449 ms | 374 ms |
+| p95 | 2.2 s | 2.25 s | **1.2 s** |
+| Errors (all Leaderboard, 504) | 3 of 1,619 | 4 of 1,627 | 0 of 977 |
+| An 8 minute call takes | 83 s | 87 s | |
+| Calls an hour, 8 minutes each | about 43 | about 41 | |
+| Came in, finished | 12, 4 | 8, 3 | |
+| Cores used, database and API (with transcripts) | 1.1 and 1.1 | 1.3 and 0.9 | 1.1 and 0.03 |
+
+- **The change helps little:** about 5% on 3 or 4 calls, which can be chance. It did not slow the pages either. Round 9 blamed the 10 second wait for the slow transcripts; that was mostly wrong. Even now they got only about 1.1 cores on average.
+- **Transcripts slow the pages:** without them p95 is about half. Prospecting p50 1.2 s against 2.3 s, Warm emails p95 0.7 s against 1.9 s, Call list p95 1.0 s against 2.7 s. The server was not full on average, so why is not known.
+- **60 calls an hour is too many for this server while 50 people work.** What is left over waits for the evening.
+- **Leaderboard got slower in v0.4.6:** 1.9 to 4.0 s alone, 0.8 s in v0.4.4. Not looked into here.
+- Lowest free memory 2.4 GB, no restarts.

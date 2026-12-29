@@ -20,6 +20,21 @@ test('a query tool answers with the time first, and warns only when it is slow',
   assert.equal(slow.truncated, true);
 });
 
+test('a slow query is told what in it takes long', () => {
+  const sql = "select a.id, (array_agg(concat_ws('|', h.how, coalesce(h.what, '')) order by h.at desc))[1] as how from a join h on h.id = a.id group by 1 order by 1";
+  assert.match(queryAnswer(result(2000), sql).warning!, /Likely cause here: An order by inside an aggregate.*max\(date\)/);
+  assert.equal(queryAnswer(result(20), sql).warning, undefined);
+  assert.match((withSpeedAdvice(new ApiError(504, 'late', 'timeout'), 'select count(*) over () from deals') as ApiError).message, /Likely cause here: count/);
+  noteRun(sql, 2000);
+  assert.match(speedNotes({ a: { sql, params: {} } })[0], /Likely cause here/);
+  assert.match(queryAnswer(result(900), 'select id, row_number() over (order by at desc) as pos from m order by pos limit 100').warning!, /Likely cause here: row_number/);
+  assert.doesNotMatch(queryAnswer(result(900), 'select id, row_number() over (partition by deal_id order by at desc) as rn from m').warning!, /Likely cause/);
+  assert.match(queryAnswer(result(900), "select count(*) from calls where coalesce(status, 'completed') = 'completed'").warning!, /Likely cause here: A filter with coalesce/);
+  assert.doesNotMatch(queryAnswer(result(900), "select coalesce(owner, 'none') as owner, count(*) from calls where (status is null or status = 'completed') group by 1").warning!, /Likely cause/);
+  // an order by that is not inside the aggregate is fine
+  assert.doesNotMatch(queryAnswer(result(2000), 'select owner, array_agg(id) as ids from deals group by owner order by owner').warning!, /Likely cause/);
+});
+
 test('a result given again says so, with the time of the run it came from', async () => {
   const run = async () => result(900);
   assert.equal((await reuseResult('speed', 5, run, 0)).from_cache, undefined);

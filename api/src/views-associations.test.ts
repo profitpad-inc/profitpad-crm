@@ -61,7 +61,7 @@ test('view_own is only for viewers with some records, over many associations', a
   assert.ok(!own(await statements(t, admin, sql, 50_000)), 'an admin');
   const plain = await statements(t, viewer(false), 'select 1 as n', 50_000);
   assert.ok(!plain.some((s) => s.startsWith('explain')), 'no associations: no extra question to the database');
-  assert.ok(plain.some((s) => s.includes("set_config('jit', 'off', true)") && s.includes("set_config('enable_mergejoin', 'off', true)")));
+  assert.ok(plain.some((s) => s.includes("set_config('jit', 'off', true)") && s.includes("set_config('enable_mergejoin', 'off', true)") && s.includes("set_config('join_collapse_limit', '20', true)")));
 });
 
 test('both views run in the database for a viewer with some records', { skip }, async (t) => {

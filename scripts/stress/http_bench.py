@@ -410,7 +410,14 @@ class Calls:
         with open(os.environ['PCRM_CALL_AUDIO'], 'rb') as f:
             subprocess.run(self.remote(host, ['sh', '-c', f'cat > {audio}']), stdin=f, check=True)
         code = open(os.path.join(here, 'calls_load.mjs')).read()
-        self.p = subprocess.Popen(self.remote(host, ['node', '--import', 'tsx', '--input-type=module', '-e', code], env=f'STRESS_AUDIO={audio}'),
+        env = f'STRESS_AUDIO={audio}'
+        if os.environ.get('PCRM_CALLS_LOCAL'):  # this checkout's speech code, before it is released
+            src = f'/tmp/stress-src-{uuid.uuid4()}'
+            files = {'package.json': '{"type":"module"}', **{n: open(os.path.join(here, '../../api/src/calling', n)).read() for n in ('speech.ts', 'pace.ts')}}
+            for n, text in files.items():
+                subprocess.run(self.remote(host, ['sh', '-c', f'mkdir -p {src} && cat > {src}/{n}']), input=text, text=True, check=True)
+            env = f'STRESS_AUDIO={audio} -e STRESS_SRC={src}'
+        self.p = subprocess.Popen(self.remote(host, ['node', '--import', 'tsx', '--input-type=module', '-e', code], env=env),
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
         first = json.loads(self.p.stdout.readline() or '{"error": "calls_load.mjs did not start"}')
         if 'error' in first:
@@ -419,7 +426,7 @@ class Calls:
 
     @staticmethod
     def remote(host, args, env=None):
-        return ['ssh', '-o', 'BatchMode=yes', host, 'docker exec -i ' + (f'-e {shlex.quote(env)} ' if env else '') + 'pc-api ' + shlex.join(args)]
+        return ['ssh', '-o', 'BatchMode=yes', host, 'docker exec -i ' + (f'-e {env} ' if env else '') + 'pc-api ' + shlex.join(args)]
 
     def rate(self, users):
         self.hourly = users * self.per_50 / 50

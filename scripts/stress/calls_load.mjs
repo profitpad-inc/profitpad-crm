@@ -11,8 +11,9 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const AUDIO = process.env.STRESS_AUDIO;
-const { audioInfo, listen, modelHere, engineHere, freeMemoryMb, MEMORY_NEEDED_MB } = await import(pathToFileURL(path.resolve('src/calling/speech.ts')).href);
-const { watchCpu } = await import(pathToFileURL(path.resolve('src/calling/pace.ts')).href);
+const SRC = process.env.STRESS_SRC ?? 'src/calling'; // a folder in /tmp with this Mac's speech.ts and pace.ts (PCRM_CALLS_LOCAL)
+const { audioInfo, listen, modelHere, engineHere, freeMemoryMb, MEMORY_NEEDED_MB } = await import(pathToFileURL(path.resolve(SRC, 'speech.ts')).href);
+const { watchCpu } = await import(pathToFileURL(path.resolve(SRC, 'pace.ts')).href);
 watchCpu();
 const say = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 if (!engineHere() || !modelHere()) {
@@ -33,6 +34,7 @@ async function stop() {
     if (Number(stat.slice(stat.lastIndexOf(')') + 2).split(' ')[1]) === process.pid) try { process.kill(Number(pid), 'SIGKILL'); } catch { /* gone */ }
   }
   for (const f of [AUDIO, file, file && `${file}.wav`]) if (f) await rm(f, { force: true });
+  if (SRC.startsWith('/tmp/stress-src-')) await rm(SRC, { recursive: true, force: true });
   process.exit(0);
 }
 createInterface({ input: process.stdin }).on('line', (l) => {

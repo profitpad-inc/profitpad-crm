@@ -6,6 +6,11 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+## v0.4.7 (2026-12-29)
+
+- Fixed: since v0.4.6 some reports in custom views took several times longer, such as calls and emails per salesperson over a year. Reports that filter by dropdown values or follow associations are faster too, and AI apps are told what makes a query slow
+- Call transcripts no longer slow down for ten seconds each time somebody opens a dashboard, and use at most two processor cores
+
 ## v0.4.6 (2026-12-28)
 
 - Prospecting opens sooner in CRMs with a lot of contacts: the leads show as soon as they are there, and the counts on the stage tabs follow

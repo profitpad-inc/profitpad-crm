@@ -1161,7 +1161,7 @@ function registerViewTools(server: McpServer, p: Principal) {
       values: z.record(z.string(), z.unknown()).optional().describe('Param values: {"since": "2026-01-01"}')
     })),
     annotations: { readOnlyHint: true }
-  }, async (args) => run(async () => queryAnswer(await tryQuery(p, args).catch((err) => { throw withSpeedAdvice(err); }))));
+  }, async (args) => run(async () => queryAnswer(await tryQuery(p, args).catch((err) => { throw withSpeedAdvice(err, args.sql); }), args.sql)));
 
   server.registerTool('run_view_query', {
     title: 'Run a view query',

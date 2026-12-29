@@ -11,9 +11,22 @@ const ADVICE = 'view_guide topic sql, "Fast queries", says how to make it faster
 
 export const seconds = (ms: number): string => `${(ms / 1000).toFixed(ms < 9950 ? 1 : 0)} s`;
 
-export function slowWarning(ms: number): string | null {
+// What in this SQL is known to take long, said by name: the general advice was
+// read and still missed.
+export function slowCauses(sql: string): string {
+  const causes: string[] = [];
+  if (/\b(?:array|string|json|jsonb)_agg\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\border\s+by\b/i.test(sql) || /\bdistinct\s+on\b/i.test(sql)) {
+    causes.push('An order by inside an aggregate (array_agg(x order by ...)) and distinct on sort every record. When there are thousands, take only max(date) with the id for all of them, sort and limit, and then look up the type, subject or name for just the rows you show');
+  }
+  if (/\bover\s*\(\s*\)/i.test(sql)) causes.push('count(*) over () counts every record before the first row shows. Make the total a query of its own');
+  if (/\bcoalesce\s*\([^()]*\)\s*(?:=|<>|!=|(?:not\s+)?in\s*\()/i.test(sql)) causes.push("A filter with coalesce() around the column hides from Postgres how many records it keeps, and it then looks up associations one by one. Write (status is null or status = 'completed') instead of coalesce(status, 'completed') = 'completed'");
+  if (/\brow_number\s*\(\s*\)\s*over\s*\(\s*order\s+by\b/i.test(sql)) causes.push('row_number() over (order by ...) before the limit sorts and numbers every record. Use order by with the limit, and repeat the order by at the end');
+  return causes.length ? ` Likely cause here: ${causes.join('. ')}.` : '';
+}
+
+export function slowWarning(ms: number, sql = ''): string | null {
   if (ms <= SLOW_MS) return null;
-  return `Slow: ${seconds(ms)}, and people wait that long each time the view opens. Aim for under ${SLOW_MS / 1000} s. Run it once more (the first run can be slower); if it stays slow, change the query before going on: ${ADVICE}.`;
+  return `Slow: ${seconds(ms)}, and people wait that long each time the view opens. Aim for under ${SLOW_MS / 1000} s. Run it once more (the first run can be slower); if it stays slow, change the query before going on: ${ADVICE}.${slowCauses(sql)}`;
 }
 
 // ---- the last time each query took ------------------------------------------------
@@ -36,7 +49,7 @@ export function speedNotes(queries: Queries): string[] {
     .sort((a, b) => lastRuns.get(queries[b].sql)! - lastRuns.get(queries[a].sql)!);
   const never = names.filter((n) => !lastRuns.has(queries[n].sql));
   return [
-    ...(slow.length ? [`Slow queries: ${slow.map((n) => `${n} (${seconds(lastRuns.get(queries[n].sql)!)})`).join(', ')}. Aim for under ${SLOW_MS / 1000} s; ${ADVICE}.`] : []),
+    ...(slow.length ? [`Slow queries: ${slow.map((n) => `${n} (${seconds(lastRuns.get(queries[n].sql)!)})`).join(', ')}. Aim for under ${SLOW_MS / 1000} s; ${ADVICE}.${slowCauses(slow.map((n) => queries[n].sql).join(';\n'))}`] : []),
     ...(never.length ? [`Not run since the CRM last started, so nobody knows how fast they are: ${never.join(', ')}. Run them with run_view_query or render_view, with the longest period and the busiest person.`] : [])
   ];
 }
@@ -44,9 +57,9 @@ export function speedNotes(queries: Queries): string[] {
 // ---- answers of the MCP's query tools ---------------------------------------------
 
 // The time and the warning come first, before rows that may be long.
-export function queryAnswer(r: QueryResult, limit = 50) {
+export function queryAnswer(r: QueryResult, sql = '', limit = 50) {
   const { ms, from_cache, columns, rows, truncated } = r;
-  const warning = ms === undefined || from_cache ? null : slowWarning(ms);
+  const warning = ms === undefined || from_cache ? null : slowWarning(ms, sql);
   return {
     ...(ms === undefined ? {} : { ms }),
     ...(from_cache ? { from_cache: 'an earlier result was reused (cache_minutes); ms is how long that run took' } : {}),
@@ -59,9 +72,9 @@ export function queryAnswer(r: QueryResult, limit = 50) {
 }
 
 // A query that ran out of time, with what to do about it.
-export function withSpeedAdvice(err: unknown): unknown {
+export function withSpeedAdvice(err: unknown, sql = ''): unknown {
   if (!(err instanceof ApiError) || err.code !== 'timeout') return err;
-  return new ApiError(err.status, `${err.message}. Do not try it again as it is; ${ADVICE}`, err.code, err.details);
+  return new ApiError(err.status, `${err.message}. Do not try it again as it is; ${ADVICE}.${slowCauses(sql)}`, err.code, err.details);
 }
 
 // The queries a page ran, slowest first, for render_view's report.

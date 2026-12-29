@@ -1,0 +1,48 @@
+transcribing calls of 2 to 20 minutes, around 8, 60 an hour for every 50 users
+--- 23:47:04 step: 50 users
+users=50 duration=528s actions=1619 (3.1/s) errors=3 p50=441ms p95=2215ms max=10269ms
+  builtin_deals_board              n=  46 p50=   1767 p95=   3460
+  builtin_prospecting              n=  59 p50=   2343 p95=   4602
+  builtin_reporting                n=  24 p50=    490 p95=    859
+  calls_table_newest               n=   2 p50=    156 p95=    190
+  companies_table_default_view     n=  15 p50=    176 p95=    272
+  contact_text_thread              n=  42 p50=    145 p95=    219
+  contact_timeline                 n= 145 p50=    180 p95=    267
+  contact_timeline_search          n=  18 p50=    154 p95=    247
+  contacts_filter_company_industry n=  12 p50=    851 p95=    984
+  contacts_filter_first_name_cs    n=   9 p50=    278 p95=    489
+  contacts_search_smith            n=  24 p50=    263 p95=    323
+  contacts_table_default_view      n=  13 p50=    194 p95=    260
+  contacts_table_newest            n=  35 p50=    183 p95=    282
+  deals_table_default_view         n=  19 p50=    160 p95=    210
+  edit_contact                     n=  37 p50=    159 p95=    233
+  emails_table_newest              n=   6 p50=    159 p95=    174
+  global_search_sarah              n=  46 p50=    393 p95=   1453
+  home_counts                      n=  29 p50=    152 p95=    236
+  home_page                        n=  73 p50=    301 p95=    746
+  list_page                        n=   4 p50=    392 p95=    428
+  log_call                         n=   9 p50=    197 p95=    291
+  meetings_by_owner                n=   9 p50=    320 p95=    443
+  open_app                         n=  32 p50=    192 p95=    274
+  record_page_company              n=  51 p50=    446 p95=    567
+  record_page_contact              n= 105 p50=    481 p95=    565
+  record_page_deal                 n=  57 p50=    434 p95=    543
+  tasks_table                      n=  12 p50=    306 p95=    372
+  view_activity_trend              n=  16 p50=   2057 p95=   2938
+  view_call_list                   n=  84 p50=    947 p95=   2725
+  view_company_finder              n=  82 p50=    513 p95=    833
+  view_email_results               n=  16 p50=   1153 p95=   1781
+  view_industries                  n=  10 p50=   1833 p95=   4752
+  view_lead_sources                n=  15 p50=   1000 p95=   2239
+  view_leaderboard                 n=  15 p50=   5691 p95=  10069 errors=[504]x3
+  view_meetings                    n=  87 p50=    447 p95=    616
+  view_my_day                      n=  79 p50=    484 p95=    819
+  view_my_pipeline                 n=  90 p50=    463 p95=   1103
+  view_pipeline                    n=  13 p50=    807 p95=   1375
+  view_stale_deals                 n=  83 p50=    440 p95=    717
+  view_warm_emails                 n=  84 p50=    951 p95=   1946
+  view_won_by_month                n=  12 p50=    628 p95=    820
+  landing page visits (public)     n=  76 p50=    618 p95=    705
+  call transcripts: 12 came in, 4 finished, 0 failed, 8 (72 minutes of calls) not finished at the end; an 8 minute call takes 83 s, so 60 calls an hour need 138% of the time there is
+    18.2 min in 186 s (2544 words), 2.5 min in 28 s (334 words), 6.1 min in 75 s (908 words), 10 min in 91 s (1420 words)
+stopped at 50 users: p95 2215 ms, 0.2% failed

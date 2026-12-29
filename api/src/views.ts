@@ -516,7 +516,11 @@ async function execute(
               set_config('jit', 'off', true),
               -- record ids are text: sorting them to merge two lists took seconds
               -- where a hash join takes a third of one
-              set_config('enable_mergejoin', 'off', true)`,
+              set_config('enable_mergejoin', 'off', true),
+              -- past 8 tables Postgres joins in the order written. A view's tables
+              -- bring their dropdown labels along, so three or four make 8, and the
+              -- last call of each of 100 deals was found by reading every call
+              set_config('join_collapse_limit', '20', true), set_config('from_collapse_limit', '20', true)`,
       [access, `{${owners.join(',')}}`, `{${rules.join(',')}}`, `${QUERY_TIMEOUT_MS}ms`, hidden, textArray(allObjects)]
     );
     let res: pg.QueryResult;

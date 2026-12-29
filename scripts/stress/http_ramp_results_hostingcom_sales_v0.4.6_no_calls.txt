@@ -1,0 +1,45 @@
+--- 00:06:42 step: 50 users
+users=50 duration=319s actions=977 (3.1/s) errors=0 p50=374ms p95=1178ms max=5890ms
+  builtin_deals_board              n=  26 p50=   1741 p95=   1962
+  builtin_prospecting              n=  29 p50=   1178 p95=   2017
+  builtin_reporting                n=  10 p50=    445 p95=    718
+  calls_table_newest               n=   1 p50=    159 p95=    159
+  companies_table_default_view     n=   8 p50=    186 p95=    319
+  contact_text_thread              n=  18 p50=    136 p95=    218
+  contact_timeline                 n=  76 p50=    169 p95=    250
+  contact_timeline_search          n=  11 p50=    149 p95=    216
+  contacts_filter_company_industry n=  10 p50=    352 p95=    709
+  contacts_filter_first_name_cs    n=   5 p50=    244 p95=    252
+  contacts_search_smith            n=  16 p50=    207 p95=    268
+  contacts_table_default_view      n=   8 p50=    152 p95=    233
+  contacts_table_newest            n=  17 p50=    178 p95=    204
+  deals_table_default_view         n=  11 p50=    144 p95=    252
+  edit_contact                     n=  30 p50=    138 p95=    217
+  emails_table_newest              n=   1 p50=    142 p95=    142
+  global_search_sarah              n=  42 p50=    272 p95=    399
+  home_counts                      n=  10 p50=    148 p95=    232
+  home_page                        n=  39 p50=    225 p95=    316
+  list_page                        n=   3 p50=    290 p95=    339
+  log_call                         n=   2 p50=    147 p95=    209
+  meetings_by_owner                n=   5 p50=    168 p95=    232
+  open_app                         n=  32 p50=    182 p95=    250
+  record_page_company              n=  21 p50=    451 p95=    509
+  record_page_contact              n=  54 p50=    448 p95=    529
+  record_page_deal                 n=  39 p50=    420 p95=    489
+  tasks_table                      n=   9 p50=    288 p95=    473
+  view_activity_trend              n=   7 p50=    897 p95=   1058
+  view_call_list                   n=  50 p50=    669 p95=   1015
+  view_company_finder              n=  47 p50=    381 p95=    579
+  view_email_results               n=   9 p50=    852 p95=   1031
+  view_industries                  n=  10 p50=   1216 p95=   1758
+  view_lead_sources                n=  10 p50=    875 p95=   1774
+  view_leaderboard                 n=  10 p50=   4025 p95=   5890
+  view_meetings                    n=  65 p50=    356 p95=    443
+  view_my_day                      n=  50 p50=    390 p95=    544
+  view_my_pipeline                 n=  51 p50=    397 p95=    503
+  view_pipeline                    n=   8 p50=    646 p95=    785
+  view_stale_deals                 n=  57 p50=    374 p95=    517
+  view_warm_emails                 n=  62 p50=    538 p95=    716
+  view_won_by_month                n=   8 p50=    533 p95=    798
+  landing page visits (public)     n=  45 p50=    588 p95=    680
+every step stayed under p95 2 s and 1% failures

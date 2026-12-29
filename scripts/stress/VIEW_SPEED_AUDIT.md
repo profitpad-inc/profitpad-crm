@@ -73,9 +73,45 @@ Tested on a private copy of the CRM on a Mac (the code and migrations of that da
 | Call list | 134 ms | rows under 100 ms; the total after them 348 to 1,682 ms, kept |
 | Sales leaderboard, this year | 423 ms | 293 ms |
 
-The other 8 opened in under 0.5 s in round 1 and were not built again after the later guide changes. No round had failed queries or script errors, and totals agreed between subagents.
+The other 8 opened in under 0.5 s in round 1. No round had script errors, and totals agreed between subagents that counted the same thing. What still looked slow "whatever the SQL" then was mostly Postgres choosing badly; see the next part.
 
-What stays slow, whatever the SQL: revenue by industry (a company lookup for each of 22,000 won deals, about 0.5 s at best; letting `rls.can_see` run in parallel did not help in a trial), and all time totals over a million contacts. The subagents keep those results for some minutes and say so. In Deals going quiet, the total for everyone with a quiet filter took about 4 s in the subagent's own check.
+### Rounds 5 to 12 (2026-12-28 and 29)
+
+Goal: every query of every view under 0.5 s, at opening and at the heaviest choices, on a new subagent's first try. Measured one view at a time on an idle Mac (M2, Postgres 14 with an 8 GB install's settings), best of three without kept results. The page's own queries run together, as they do for people. First loads after a restart still took up to 3 s: cold data.
+
+| Round | Views | Passed | What missed, and what changed |
+|---|---|---|---|
+| 5 | 14 | 13 | Opened but not called 0.85 s: collapse limits |
+| 6 | 14 | 12 | Deals going quiet 2.1 s, Opened but not called 0.52 s: opens index, dropdown statistics, named causes in the slow warning |
+| 7 | 14 | 12 | Deals going quiet 0.81 s, Call list 0.78 s (a search that finds nobody): two guide patterns |
+| 8 | 14 | 13 | Deals going quiet 0.83 s for one filter and order: total in the same query |
+| 9 | 2 | 1 | Deals going quiet 0.56 s: no row_number() over every record |
+| 10 | 1 | 0 | Deals going quiet about 2 to 4 s (the subagent's own timing): coalesce() in a filter |
+| 11 | 2 | 2 | |
+| 12 | 1 | 1 | Deals going quiet again, to see that round 11 was not luck: 0.41 s |
+
+So the 14 did not all pass in one round under one version of the guide: 12 passed in round 8, the other two in round 11, after three more additions to the guide. Slowest query per view in the round that passed: Activity by week 0.17 s, Call list 0.30, Company finder 0.14, Email results 0.20, Revenue by industry 0.34, Lead sources 0.27, Sales leaderboard 0.17, My recent meetings 0.04, My day 0.03, My pipeline 0.08, Pipeline by stage 0.08, Won deals by month 0.15, Opened but not called 0.27, Deals going quiet 0.43.
+
+Not measured: these views on devcrm, or many people using them at once.
+
+Causes in Postgres, fixed for every view:
+
+- `rls.can_see` was marked unsafe for parallel work, and one timestamp was taken for one group (migration 0261, v0.4.6).
+- Merge joins sorted text ids for seconds: off for view queries (v0.4.6). **This made `stress-leaderboard` about 6 times slower on devcrm (0.47 to 2.8 s for 12 months, measured there by another session)**: Postgres expected 1 active user and counted everything again for each. Fixed by migration 0263, not by turning merge joins back on: statistics on the first value of every dropdown, so the estimate is right (0.79 to 0.20 s here). It also fixed plans that merge joins never helped.
+- Past 8 tables Postgres joins in the order written, and labels count as tables: `join_collapse_limit` and `from_collapse_limit` 20. A query that found the last call of 100 deals by reading every call went from over 10 s to 0.6 s.
+- No index knew when an email was first opened (migration 0262).
+
+After those, none of the 67 query and period combinations of the `stress-` views was slower than with merge joins on (with the new statistics in both cases). Run them before any later change to these settings; that is how the leaderboard was missed.
+
+Causes in the SQL, now in the guide, the marked ones also named by the slow warning when they are in the query:
+
+- Everyone's records two associations away: read each list once, join the pairs with their records in one step, carry ids and dates only, and look up names and subjects for the rows shown (0.8 to 0.4 s).
+- (named) `array_agg(... order by ...)` or `distinct on` over every record.
+- (named) `row_number() over (order by ...)` before the limit.
+- (named) `coalesce()` around a column in a filter: 1.66 instead of 0.41 s.
+- (named) `count(*) over ()`.
+- A list that checks every record anyway gives back the total too. Postgres has 8 helper processes by default; two such queries at once compete for them, and each then takes twice as long.
+- A search sorted by newest: find the matches first, then sort (0.71 to 0.20 s when nobody matches).
 
 Found on the way and fixed: test renders sorted dates by the name of the weekday, and `run_view_query` repeated the old time of a kept result.
 

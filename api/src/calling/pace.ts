@@ -10,10 +10,17 @@ import { availableParallelism } from 'node:os';
 
 const LEAST = 0.25;
 const MOST = 0.75;
-const MAX_THREADS = 4; // more add little
-const CALM_MS = 10_000; // it goes down at once, and up after this long
+// Two are 1.4 times as fast as one. On a server a third added nothing but work
+// (scripts/stress/RESULTS.md, round 10).
+const MAX_THREADS = 2;
+// A dashboard takes several cores for well under a second, too short to back
+// off for (the user, 2026-12-28). So it follows the middle one of the last 5
+// looks: more use, or less, counts once it has lasted 1 to 1.5 seconds.
+const LOOK_MS = 500;
+const LOOKS = 5;
+const WHILE_MS = 30_000; // how far back a new transcript looks to pick its threads
 
-// In cores. `others` is the most everything else used lately, null when unknown.
+// In cores. `others` is what everything else uses, null when unknown.
 export function allowance(cores: number, others: number | null): number {
   const least = cores * LEAST;
   return others === null ? least : Math.min(cores * MOST, Math.max(least, cores * MOST - others));
@@ -61,7 +68,7 @@ async function look(): Promise<void> {
   last = now;
   const at = Date.now();
   if (others !== null) seen.push({ at, others });
-  seen = seen.filter((x) => at - x.at <= CALM_MS);
+  seen = seen.filter((x) => at - x.at <= WHILE_MS);
 }
 
 export function watchCpu(): () => void {
@@ -70,11 +77,22 @@ export function watchCpu(): () => void {
     if (looking) return;
     looking = true;
     void look().finally(() => { looking = false; });
-  }, 1000);
+  }, LOOK_MS);
   every.unref();
   return () => clearInterval(every);
 }
 
-// What a transcript may use now. A few looks are needed to know it is quiet.
-export const allowedNow = (): number => allowance(availableParallelism(), seen.length < 5 ? null : Math.max(...seen.map((x) => x.others)));
-export const threadsFor = (cores: number): number => Math.min(MAX_THREADS, Math.max(1, Math.ceil(cores)));
+// What everything else uses, without short peaks and dips. Null until there are enough looks.
+export function steady(looks: number[]): number | null {
+  const l = looks.slice(-LOOKS).sort((a, b) => a - b);
+  return l.length < LOOKS ? null : l[LOOKS >> 1]!;
+}
+// What a transcript may use now
+export const allowedNow = (): number => allowance(availableParallelism(), steady(seen.map((x) => x.others)));
+
+// A transcript keeps the threads it starts with, so they come from the last
+// half minute, not from the moment it starts. Two threads held to one core are
+// slower than one.
+export const threadsFor = (cores: number): number => Math.min(MAX_THREADS, Math.max(1, Math.round(cores)));
+export const threadsNow = (): number =>
+  threadsFor(allowance(availableParallelism(), seen.length < LOOKS ? null : seen.reduce((n, x) => n + x.others, 0) / seen.length));

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { allowance, othersUsed, readTicks, threadsFor } from './pace.js';
+import { allowance, othersUsed, readTicks, steady, threadsFor } from './pace.js';
 
 test('a transcript always has a quarter of the processor, and more when it is free', () => {
   assert.equal(allowance(4, null), 1, 'a quarter until it is known to be quiet');
@@ -9,7 +9,16 @@ test('a transcript always has a quarter of the processor, and more when it is fr
   assert.equal(allowance(4, 3.8), 1);
   assert.equal(allowance(1, 0), 0.75);
   assert.equal(allowance(2, 2), 0.5);
-  assert.deepEqual([0.25, 1, 1.5, 3, 12].map(threadsFor), [1, 1, 2, 3, 4]);
+  assert.deepEqual([0.25, 1, 1.4, 1.5, 3, 12].map(threadsFor), [1, 1, 1, 2, 2, 2]);
+});
+
+test('a peak or a dip counts once it has lasted a second', () => {
+  assert.equal(steady([0, 0, 0, 0]), null, 'too few looks to know');
+  assert.equal(steady([0.1, 0.1, 0.1, 4, 4]), 0.1, 'a short peak');
+  assert.equal(steady([0.1, 0.1, 4, 4, 4]), 4, 'one that lasts');
+  assert.equal(steady([4, 4, 4, 0.1, 0.1]), 4, 'a short dip');
+  assert.equal(steady([4, 4, 0.1, 0.1, 0.1]), 0.1, 'quiet again');
+  assert.equal(steady([9, 9, 9, 9, 0.1, 0.1, 0.1, 0.1, 0.1]), 0.1, 'only the last looks');
 });
 
 test('what everything else uses is the server\'s use without ours', () => {
