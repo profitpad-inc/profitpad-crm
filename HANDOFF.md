@@ -40,7 +40,7 @@ Newest release: v0.4.6 (AI apps know who the user is, better guides, faster view
 | CRM | Address | Runs |
 |---|---|---|
 | Live | crm.profitpad.com | c5e9457, from main (the same code as v0.4.4). Used only for testing for now |
-| Dev | devcrm.profitpad.com (own server, see `LOCAL.md`) | v0.4.5. Updated through its own MCP connector |
+| Dev | devcrm.profitpad.com (own server, see `LOCAL.md`) | v0.4.6. Updated through its own MCP connector |
 | Sandbox | sandbox.profitpad.com | v0.4.0. Wiped every Sunday 00:00 UTC |
 | Defense | crm.defense.profitpad.com | v0.3.52. Shut down on purpose 2026-12-25 (containers stopped, data kept); start it before deploying |
 | Health | crm.health.profitpad.com (Strict mode) | v0.3.7 of 2026-12-01 is the last deploy in the log. Shut down on purpose (containers stopped, data kept); start it before deploying |
