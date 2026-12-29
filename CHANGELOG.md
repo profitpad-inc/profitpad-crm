@@ -6,6 +6,8 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+## v0.4.6 (2026-12-28)
+
 - Prospecting opens sooner in CRMs with a lot of contacts: the leads show as soon as they are there, and the counts on the stage tabs follow
 - The first custom view you open after an update opens sooner: what it runs in is downloaded ahead of time
 - Fixed: newer versions of Claude and other AI apps were not told who you are when they connect, so they had to guess who "me" is
