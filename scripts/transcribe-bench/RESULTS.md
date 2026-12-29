@@ -1,5 +1,7 @@
 # Speech models for call transcripts, compared (2026-12-28)
 
+**Decided by the user, 2026-12-28: stay with Parakeet v3**, after listening to other models beside it. None was both faster and as accurate.
+
 sherpa-onnx 2.0.4, the voice detector settings of `api/src/calling/speech.ts`, one thread, network blocked. Apple M2, not the x86 server: only the speed beside the current model means anything here, and it may differ on x86.
 
 | Model (sherpa-onnx package) | Word errors, all | Real calls | Harper Valley | AppTek | Digits missed | Speed beside v3, CPU time (range) | Start | Peak memory | Download | Licence | Languages |
@@ -24,10 +26,23 @@ sherpa-onnx 2.0.4, the voice detector settings of `api/src/calling/speech.ts`, o
 
 44 tracks, 95 minutes, 8,859 reference words, a fixed random sample (seed in `prep.py`).
 
-- **Real**: two phone calls between relatives or partners, 20 minutes, US, both people on one track. [Santa Barbara Corpus of Spoken American English](https://www.linguistics.ucsb.edu/research/santa-barbara-corpus-spoken-american-english), CC BY-ND 3.0 US.
-- **Role-played**: 14 bank calls recorded at 8 kHz, a track each. [Gridspace-Stanford Harper Valley](https://github.com/cricketclub/gridspace-stanford-harper-valley), CC BY 4.0.
-- **Role-played**: 4 minutes each of 6 call-centre calls (2 Canadian, 4 US), a track each, passed through 8 kHz mu-law. [AppTek Call-Center Dialogues](https://huggingface.co/datasets/apptek-com/apptek_callcenter_dialogues), CC BY-SA 4.0.
+- **Real**: two phone calls between relatives or partners, 20 minutes, US, both people on one track: SBC028 and SBC052, two 5 minute parts of each. [Santa Barbara Corpus of Spoken American English](https://www.linguistics.ucsb.edu/research/santa-barbara-corpus-spoken-american-english), CC BY-ND 3.0 US.
+- **Role-played**: 14 bank calls recorded at 8 kHz, a track each, whole calls (IDs below). [Gridspace-Stanford Harper Valley](https://github.com/cricketclub/gridspace-stanford-harper-valley), CC BY 4.0.
+- **Role-played**: 4 minutes each of 6 call-centre calls (2 Canadian, 4 US), a track each, passed through 8 kHz mu-law (IDs below). [AppTek Call-Center Dialogues](https://huggingface.co/datasets/apptek-com/apptek_callcenter_dialogues), CC BY-SA 4.0.
+
+Harper Valley calls: `feb82e86eb764d7f`, `2d14ea3d234346bb`, `160200fdf7aa42c2`, `d39ad80a611241c5`, `86bed3d02b2d4ddb`, `2a4cd03815db469a`, `513ae451d439478d`, `6625925a3bcd409a`, `988e8d3c83f9431f`, `5c102312175e4084`, `20c62bcac4e34009`, `ee8c44fffee3428d`, `5614cbe304874883`, `ecbc3d17d459474c`.
+
+AppTek calls: `en_CA_Health_1588706`, `en_CA_Travel_1590630`, `en_US_General_Entertainment_1587340`, `en_US_General_Hospitality_1587185`, `en_US_Southern_Aviation_1593139`, `en_US_Aave_Telecom_1591819`.
+
+## Where the models come from
+
+The files are sherpa-onnx's [asr-models release](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models), named in `getmodels.sh`. The publishers, where the licences were read:
+
+- [Parakeet TDT 0.6b v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3), [v2](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v2), [Parakeet 110M, both versions](https://huggingface.co/nvidia/parakeet-tdt_ctc-110m), [FastConformer, both versions](https://huggingface.co/nvidia/stt_en_fastconformer_hybrid_large_pc), [Canary 180M flash](https://huggingface.co/nvidia/canary-180m-flash)
+- [Parakeet Redux](https://huggingface.co/moondream/parakeet-redux), [Whisper base.en](https://huggingface.co/openai/whisper-base.en), [Moonshine](https://github.com/moonshine-ai/moonshine/blob/main/LICENSE)
 
 ## Again
 
 `getmodels.sh` (in a `scripts` folder of the work folder), download the audio (see `prep.py` for the folders), `prep.py`, `run.py` for each model, `score.py`, `speed.py`. `score.py` needs `numpy` and `whisper-normalizer`.
+
+The models, audio and raw output are kept in `local/`, which git ignores. Never commit that folder.

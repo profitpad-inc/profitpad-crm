@@ -27,3 +27,6 @@ scripts/card-bench/out/
 LOCAL.md
 .local.env
 .claude/launch.json
+
+# speech model comparison: models, recordings and raw output. Never commit these
+scripts/transcribe-bench/local/
