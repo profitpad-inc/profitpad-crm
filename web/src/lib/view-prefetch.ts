@@ -1,4 +1,4 @@
-import { api } from './api';
+import { api, API_BASE } from './api';
 
 // Custom views open faster when their code is already on its way: pointing at,
 // focusing or touching any link to a view (/view/#<slug>) fetches the
@@ -26,6 +26,28 @@ export function fetchView<T>(slug: string, draft: boolean): Promise<T> {
   fetched.delete(slug);
   if (early && Date.now() - early.at < FRESH_MS) return early.answer as Promise<T>;
   return api<T>('GET', viewPath(slug));
+}
+
+// The sandboxed frame views run in. It comes from the API, which adds a
+// Content-Security-Policy built from Settings > Security > View script domains
+// (api/src/view-outside-code.ts).
+export const FRAME_URL = `${API_BASE}/v1/view-frame`;
+
+// The frame is one large file, the same for every view. Downloaded ahead of
+// time (lib/pages.tsx, when the browser is idle), the first view opened after
+// an update does not wait for it. Browsers keep what a frame loads apart from
+// what the page fetches, so only a frame does it. sandbox="": nothing in this
+// one runs, and it is gone once the file is here.
+export function preloadViewFrame(): void {
+  if (document.querySelector('.custom-view-frame')) return;
+  const frame = document.createElement('iframe');
+  frame.setAttribute('sandbox', '');
+  frame.setAttribute('aria-hidden', 'true');
+  frame.tabIndex = -1;
+  frame.style.display = 'none';
+  frame.addEventListener('load', () => frame.remove());
+  frame.src = FRAME_URL;
+  document.body.appendChild(frame);
 }
 
 export const forgetFetchedViews = () => fetched.clear();

@@ -131,6 +131,9 @@ begin
       ('unknown access', 'everything', format('{%s}', v_u1), '{}', v_all, '')
     ) p (profile, access, owners, rules, all_objects, hidden)
   loop
+    -- as the API runs them: in parallel workers too (migration 0261), except with sharing rules
+    perform set_config('force_parallel_mode', case when v_p.rules = '{}' then 'on' else 'off' end, true),
+      set_config('max_parallel_workers_per_gather', case when v_p.rules = '{}' then '2' else '0' end, true);
     set local role pc_view_reader;
     perform set_config('pcrm.access', v_p.access, true), set_config('pcrm.owner_ids', v_p.owners, true), set_config('pcrm.rule_ids', v_p.rules, true),
       set_config('pcrm.all_objects', v_p.all_objects, true), set_config('pcrm.hidden_properties', v_p.hidden, true);
@@ -141,6 +144,7 @@ begin
       if v_n <> 0 then raise exception '%: % rows of %.associations differ from before', v_p.profile, v_n, v_view; end if;
     end loop;
     reset role;
+    perform set_config('force_parallel_mode', 'off', true);
     insert into assoc_before.seen values (v_p.profile, v_old);
   end loop;
 

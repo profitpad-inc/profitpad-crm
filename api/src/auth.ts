@@ -83,6 +83,9 @@ export interface Principal {
   // set while an automation runs (automations/runtime.ts): its changes are
   // marked with the automation and run in meta.record_history (migration 0179)
   automation?: { id: string; runId: string; name: string };
+  // told each object permission that was needed and there: how a run knows
+  // which of its scopes it used, also for associated records
+  onPermission?: (obj: ObjectDef, action: 'read' | 'create' | 'edit' | 'delete') => void;
 }
 
 declare module 'fastify' {
@@ -521,6 +524,7 @@ export function requireObjectPermission(p: Principal, obj: ObjectDef, action: 'r
   if (!p.permissions) return;
   const perm = p.permissions.objects.get(obj.object_type_id);
   if (!perm || !perm[action]) throw forbidden(`your role cannot ${action} ${obj.api_name}`);
+  p.onPermission?.(obj, action);
 }
 
 const PERMISSION_LABELS: Record<RolePermission, string> = {

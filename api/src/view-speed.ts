@@ -7,7 +7,7 @@ import type { Queries, QueryResult } from './views.js';
 // Over this a query is worth making faster: people wait it out each time they
 // open the view.
 export const SLOW_MS = 500;
-const ADVICE = 'view_guide topic sql, "Fast queries", says how to make it faster';
+const ADVICE = 'view_guide topic sql, "Fast queries", says how to make it faster (never by dropping an order by before a limit: that shows the wrong records)';
 
 export const seconds = (ms: number): string => `${(ms / 1000).toFixed(ms < 9950 ? 1 : 0)} s`;
 

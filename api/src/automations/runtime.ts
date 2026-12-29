@@ -4,7 +4,7 @@ import { requireScope, USER_CAN_SIGN_IN } from '../auth.js';
 import { databaseLost, pool } from '../db.js';
 import { whenDatabaseIsBack } from '../db-patience.js';
 import { ApiError, badRequest, forbidden } from '../errors.js';
-import { getRegistry } from '../registry.js';
+import { getRegistry, type ObjectDef } from '../registry.js';
 import { analyzeQuery, runQuery, type Queries } from '../views.js';
 import { requireNotSandbox } from '../sandbox-mode.js';
 import { fetchPublic, publicHttpsUrl } from '../safe-fetch.js';
@@ -161,7 +161,11 @@ class Exec {
     public state: RunState,
     public historyParents: readonly string[]
   ) {
-    this.token = issueRunToken(id.principal);
+    // a call can need more objects than its path names: associated records it
+    // reads along, or records it associates. Each check says which. A copy, so
+    // runs side by side never report to each other
+    this.id = { ...id, principal: { ...id.principal, onPermission: (obj, action) => this.usedObject(obj, action) } };
+    this.token = issueRunToken(this.id.principal);
   }
   get current(): number | null {
     return this.open.length ? this.open[this.open.length - 1] : null;
@@ -173,6 +177,12 @@ class Exec {
   need(s: Scope, why: string) {
     if (!this.has(s)) throw forbidden(`${why} needs the scope "${scopeText(s)}" in the automation's settings`);
     this.scopesUsed.add(scopeText(s));
+  }
+  // only scopes the automation has: some reads need none (records it made)
+  usedObject(obj: ObjectDef, action: string) {
+    const verb = action === 'edit' ? 'update' : action;
+    const scope = this.id.scopes.find((s) => s.kind === 'object' && s.action === verb && (s.object === obj.api_name || s.object === obj.object_type_id));
+    if (scope) this.scopesUsed.add(scopeText(scope));
   }
   acted(what: string) {
     this.acts.push({ what, steps: new Set(this.open) });

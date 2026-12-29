@@ -43,8 +43,11 @@ export interface QueryState<Row = Record<string, any>> {
 
 // Runs one of the view's named queries. Re-runs when name or params change;
 // { enabled: false } waits (say, until a row is picked).
-export function useQuery<Row = Record<string, any>>(name: string, params: Record<string, unknown> = {}, opts: { enabled?: boolean } = {}): QueryState<Row> {
+// hold: false when the view may show before this query has answered (the page
+// otherwise keeps it hidden until the first queries have: CustomView.tsx)
+export function useQuery<Row = Record<string, any>>(name: string, params: Record<string, unknown> = {}, opts: { enabled?: boolean; hold?: boolean } = {}): QueryState<Row> {
   const enabled = opts.enabled ?? true;
+  const hold = opts.hold !== false;
   const key = JSON.stringify(params);
   const [tick, setTick] = useState(0);
   const [state, setState] = useState<Omit<QueryState<Row>, 'refresh'>>({ data: [], columns: [], loading: enabled, error: null, truncated: false });
@@ -55,13 +58,13 @@ export function useQuery<Row = Record<string, any>>(name: string, params: Record
     }
     let live = true;
     setState((s) => ({ ...s, loading: true, error: null }));
-    call<{ rows: Row[]; columns: { name: string; type: string }[]; truncated: boolean }>('query', [name, JSON.parse(key)])
+    call<{ rows: Row[]; columns: { name: string; type: string }[]; truncated: boolean }>('query', [name, JSON.parse(key), { hold }])
       .then((r) => live && setState({ data: r.rows, columns: r.columns, loading: false, error: null, truncated: r.truncated }))
       .catch((e: Error) => live && setState((s) => ({ ...s, loading: false, error: e })));
     return () => {
       live = false;
     };
-  }, [name, key, enabled, tick]);
+  }, [name, key, enabled, tick]); // eslint-disable-line react-hooks/exhaustive-deps
   const refresh = useCallback(() => setTick((t) => t + 1), []);
   // a record was changed in the CRM's side panel over the view
   useEffect(() => subscribeRecords(refresh), [refresh]);

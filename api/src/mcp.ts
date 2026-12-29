@@ -52,7 +52,7 @@ import { setupStatus } from './setup.js';
 import { requestUpdate, requireUpdater, updateNextStep, updateOverview } from './update.js';
 import { maintenanceOut } from './maintenance.js';
 import { RELEASE } from './version.js';
-import { userName } from './mailbox/senders.js';
+import { actsFor, actsForLine, withActsFor } from './mcp-who.js';
 import { shareToolCalls } from './mcp-usage.js';
 import { sendTestEmail } from './routes/email.js';
 import { describeCreateForm, listConfig } from './native-ui.js';
@@ -109,7 +109,7 @@ export function headInstructions(p: Pick<Principal, 'scopes' | 'permissions' | '
   return [
     `${SERVER_TITLE}: the user's CRM (contacts, companies, deals, tickets, quotes and more).`,
     ...(SERVER_ABOUT ? [SERVER_ABOUT] : []),
-    ...(who && p.userId ? [`You act for ${who} (user id ${p.userId}): "me", "my" and "I" mean this user. Never ask who they are.`] : []),
+    ...[actsForLine(p.userId, who)].filter((line) => line !== null),
     'The user is probably not technical. Pick the tools by what they mean, not by their words:',
     admin
       ? '- a page, dashboard, report, board or screen inside the CRM: a custom view. Read view_guide overview first. Except a report of open deals by stage: call create_view from_example "deals_report" at once; it is finished, read and check nothing first.'
@@ -915,7 +915,10 @@ function registerViewTools(server: McpServer, p: Principal) {
     try {
       const wanted = [...new Set([...(topic ? [topic] : []), ...(topics ?? [])])];
       if (wanted.length === 0) wanted.push(example ? 'examples' : 'overview');
-      const texts = await Promise.all(wanted.map((t) => viewGuide(p, t, object, example)));
+      const texts = await Promise.all(wanted.map(async (t) => {
+        const text = await viewGuide(p, t, object, example);
+        return t === 'overview' ? withActsFor(p, text) : text;
+      }));
       return { content: [{ type: 'text', text: texts.join('\n\n') }] };
     } catch (err) {
       return run(() => Promise.reject(err));
@@ -2105,9 +2108,10 @@ export async function mcpRoutes(app: FastifyInstance) {
       p.channel = 'mcp';
       req.principal = p;
       // the user's name, for the instructions ("you act for ..."): only the
-      // initialize request sends instructions, so only that one looks it up
-      const initializing = (req.body as { method?: unknown } | undefined)?.method === 'initialize';
-      const who = initializing && p.userId ? (await userName(pool, p.userId).catch(() => null))?.name ?? null : null;
+      // answers to initialize and server/discover (how newer apps connect) hold
+      // instructions, so only those look it up
+      const method = (req.body as { method?: unknown } | undefined)?.method;
+      const who = method === 'initialize' || method === 'server/discover' ? await actsFor(p) : null;
       const authInfo: AuthInfo = {
         token: match![1],
         clientId: p.oauth.clientId,

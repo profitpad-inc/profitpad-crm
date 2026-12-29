@@ -255,6 +255,31 @@ test('the guide gives several topics at once, and shared columns once', { skip }
   }
 });
 
+// Newer AI apps open with server/discover instead of initialize: both answers,
+// and the guides for apps that show their AI neither, say who the user is.
+test('the AI is told who the user is', { skip }, async () => {
+  const who = callers.admin!;
+  const line = `You act for admin ${run} Test (user id ${who.userId})`;
+  const old = await rpc(who, 'initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } });
+  assert.ok(old.result.instructions.includes(line), old.result.instructions.slice(0, 400));
+  const res = await app.inject({
+    method: 'POST', url: '/mcp',
+    payload: { jsonrpc: '2.0', id: 1, method: 'server/discover', params: { _meta: {
+      'io.modelcontextprotocol/protocolVersion': '2026-07-28', 'io.modelcontextprotocol/clientCapabilities': {}, 'io.modelcontextprotocol/clientInfo': { name: 'test', version: '1' }
+    } } },
+    headers: { authorization: `Bearer ${who.token}`, accept: 'application/json, text/event-stream', 'mcp-protocol-version': '2026-07-28', 'mcp-method': 'server/discover' }
+  });
+  assert.equal(res.statusCode, 200, res.body);
+  const found = JSON.parse(res.body.startsWith('{') ? res.body : res.body.split('\n').find((l) => l.startsWith('data:'))!.slice(5)).result;
+  assert.ok(found.instructions.includes(line), found.instructions.slice(0, 400));
+  // a name in the answer: nobody else may be given a stored copy of it
+  assert.equal(found.cacheScope, 'private');
+  for (const guide of ['view_guide', 'automations_guide']) {
+    assert.ok(((await call(who, guide)).text as string).includes(line), guide);
+    assert.ok(!((await call(who, guide, { topic: guide === 'view_guide' ? 'sql' : 'settings' })).text as string).includes('You act for'), guide);
+  }
+});
+
 test('records for an AI: blanks, ids and long texts', () => {
   const obj = { id_column: 'pc_0010_id' } as Parameters<typeof recordForAi>[0];
   const record = { id: '1', object_type_id: 'pc_0010', record_status: 'active', properties: { pc_0010_id: '1', object_type_id: 'pc_0010', zero: 0, no: false, empty: '', none: null, list: [], text: `${'a'.repeat(499)}\u{1F600}${'b'.repeat(50)}` } };

@@ -6,6 +6,14 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+- Prospecting opens sooner in CRMs with a lot of contacts: the leads show as soon as they are there, and the counts on the stage tabs follow
+- The first custom view you open after an update opens sooner: what it runs in is downloaded ahead of time
+- Fixed: newer versions of Claude and other AI apps were not told who you are when they connect, so they had to guess who "me" is
+- Pages and automations built with AI: better instructions for contact searches (the best match first, and always the same list), long lists, reminders that repeat, links in tasks, and contact forms that are also used for booking
+- Reports in custom views over a lot of records are faster: records per week or month, and totals that look up the company or the calls of every deal. AI apps are told how to write those
+- Fixed: an automation's runs did not list every permission they used, such as reading the company of a deal, so a needed permission could look unused
+- Fixed: some opened emails had a small scrollbar inside the message. The whole message now shows, also after the window changes width
+
 ## v0.4.5 (2026-12-28)
 
 - Menus near the bottom of the screen, such as the survey menu in the text message box, open upward instead of running off the screen. Long menus scroll

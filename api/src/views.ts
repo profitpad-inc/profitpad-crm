@@ -379,7 +379,8 @@ async function useOwnAssociations(client: pg.PoolClient, sql: string, values: un
     const { rows } = await client.query({ text: `explain (format json) ${sql}`, values });
     if (rows[0]['QUERY PLAN'][0].Plan['Total Cost'] < OWN_VIEW_COST) return;
   }
-  await client.query("select set_config('search_path', 'view_own, view_data, pg_catalog, public', true)");
+  // what a sharing rule shares cannot be worked out in a parallel worker (migration 0261)
+  await client.query(`select set_config('search_path', 'view_own, view_data, pg_catalog, public', true)${hasRules ? ", set_config('max_parallel_workers_per_gather', '0', true)" : ''}`);
 }
 
 // Results of queries with cache_minutes, so many people opening the same slow
@@ -512,7 +513,10 @@ async function execute(
               set_config('statement_timeout', $4, true), set_config('search_path', 'view_data, pg_catalog, public', true),
               set_config('pcrm.hidden_properties', $5, true), set_config('pcrm.all_objects', $6, true),
               -- compiling a plan (jit) cost these queries more time than it saved
-              set_config('jit', 'off', true)`,
+              set_config('jit', 'off', true),
+              -- record ids are text: sorting them to merge two lists took seconds
+              -- where a hash join takes a third of one
+              set_config('enable_mergejoin', 'off', true)`,
       [access, `{${owners.join(',')}}`, `{${rules.join(',')}}`, `${QUERY_TIMEOUT_MS}ms`, hidden, textArray(allObjects)]
     );
     let res: pg.QueryResult;

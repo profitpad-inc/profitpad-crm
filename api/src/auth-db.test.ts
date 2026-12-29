@@ -250,7 +250,7 @@ test('the activity stream counts what each type has, on any page', { skip }, asy
   do {
     const r = await listActivities(contacts, contact, admin, { limit: 2, after });
     assert.deepEqual([r.counts.notes, r.counts.tasks], [4, 2]);
-    seen.push(...r.results.map((x) => x.record.id));
+    seen.push(...r.results.map((x) => `${x.object} ${x.record.id}`)); // ids are only unique per object
     after = r.next ?? undefined;
   } while (after);
   assert.equal(new Set(seen).size, 6);

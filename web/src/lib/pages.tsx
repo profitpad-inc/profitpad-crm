@@ -1,6 +1,7 @@
 import { Loading } from '../components/Loading';
 import { lazyPart, preloadWhenIdle, type LazyPart } from './lazy-part';
 import { pageName, type PageName } from './start-list';
+import { preloadViewFrame } from './view-prefetch';
 
 // The app's pages, each in its own file that downloads when the page is
 // opened (lib/lazy-part.tsx). The page an address opens starts downloading as
@@ -30,7 +31,7 @@ function onPoint(e: Event): void {
 }
 
 export function installPagePreload(): () => void {
-  preloadWhenIdle([ObjectTable, RecordPage, CustomView, Home, ListPage].map((p) => p.preload));
+  preloadWhenIdle([...[ObjectTable, RecordPage, CustomView, Home, ListPage].map((p) => p.preload), preloadViewFrame]);
   const events = ['pointerover', 'focusin', 'touchstart'] as const;
   for (const type of events) document.addEventListener(type, onPoint, { passive: true });
   return () => {

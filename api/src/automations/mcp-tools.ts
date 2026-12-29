@@ -18,6 +18,7 @@ import { auditEvent } from './audit.js';
 import { describeTrigger } from './model.js';
 import { PASTE_WARNING } from './compile.js';
 import { toolInput } from '../mcp-schemas.js';
+import { withActsFor } from '../mcp-who.js';
 
 // Automation tools for the MCP server (mcp.ts): for anyone whose role can view
 // automations; changing them also needs edit (checked in store.ts).
@@ -50,7 +51,10 @@ export function registerAutomationTools(server: McpServer, p: Principal) {
     description: `How to build automations: JavaScript the CRM runs on record changes, criteria, schedules, inbound webhooks or on request, instead of n8n. Read "overview" first (the workflow, including checking for an existing automation), then "code" and "settings". Topics: ${AUTOMATION_GUIDE_TOPICS.join(', ')}.`,
     inputSchema: toolInput('automations_guide', () => z.object({ topic: z.enum(AUTOMATION_GUIDE_TOPICS).optional() })),
     annotations: { readOnlyHint: true }
-  }, async ({ topic }) => ({ content: [{ type: 'text', text: automationGuide(topic ?? 'overview') }] }));
+  }, async ({ topic = 'overview' }) => {
+    const text = automationGuide(topic);
+    return { content: [{ type: 'text', text: topic === 'overview' ? await withActsFor(p, text) : text }] };
+  });
 
   server.registerTool('list_automations', {
     title: 'List automations',

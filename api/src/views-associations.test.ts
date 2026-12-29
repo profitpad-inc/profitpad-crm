@@ -53,11 +53,15 @@ test('view_own is only for viewers with some records, over many associations', a
   assert.ok(!own(await statements(t, viewer(false), sql, 50)), 'a small lookup');
   const shared = viewer(false);
   shared.permissions!.sharingRules = [{ id: 7 }] as NonNullable<Principal['permissions']>['sharingRules'];
-  assert.ok(own(await statements(t, shared, sql, 50)), 'a small lookup with sharing rules');
+  const noParallel = (sent: string[]) => sent.some((s) => s.includes("set_config('max_parallel_workers_per_gather', '0', true)"));
+  const sharedSent = await statements(t, shared, sql, 50);
+  assert.ok(own(sharedSent), 'a small lookup with sharing rules');
+  assert.ok(noParallel(sharedSent), 'sharing rules cannot be worked out in a parallel worker');
+  assert.ok(!noParallel(await statements(t, viewer(false), sql, 50_000)), 'the others keep parallel work');
   assert.ok(!own(await statements(t, admin, sql, 50_000)), 'an admin');
   const plain = await statements(t, viewer(false), 'select 1 as n', 50_000);
   assert.ok(!plain.some((s) => s.startsWith('explain')), 'no associations: no extra question to the database');
-  assert.ok(plain.some((s) => s.includes("set_config('jit', 'off', true)")));
+  assert.ok(plain.some((s) => s.includes("set_config('jit', 'off', true)") && s.includes("set_config('enable_mergejoin', 'off', true)")));
 });
 
 test('both views run in the database for a viewer with some records', { skip }, async (t) => {

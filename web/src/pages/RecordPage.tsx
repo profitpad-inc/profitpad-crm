@@ -3600,12 +3600,15 @@ function HtmlBody({ html, email = false, seamless = false }: { html: string; ema
   const fit = () => {
     const doc = frame.current?.contentDocument;
     if (!doc?.body) return;
-    // the content's own height (the page's scrollHeight never drops below the
-    // frame's current height, so the frame could grow but never shrink back
-    // when "•••" hides the quote again); capped at 500px in the stream, a
-    // longer body scrolls inside the frame
-    const body = doc.body;
-    const content = Math.ceil(body.getBoundingClientRect().bottom + (parseFloat(doc.defaultView?.getComputedStyle(body).marginBottom ?? '0') || 0));
+    // the content's own height: the <html> box, which also holds the last
+    // paragraph's margin when that is larger than the body's own. scrollHeight
+    // never drops below the frame's current height (the frame could not shrink
+    // back when "•••" hides the quote again), so it only counts when the content
+    // is taller than the frame. A sideways scrollbar needs its own room. Capped at
+    // 500px in the stream, a longer body scrolls inside the frame
+    const page = doc.scrollingElement ?? doc.documentElement;
+    const bar = Math.max(0, (doc.defaultView?.innerHeight ?? 0) - page.clientHeight);
+    const content = bar + (page.scrollHeight > page.clientHeight ? page.scrollHeight : Math.ceil(doc.documentElement.getBoundingClientRect().height));
     setHeight(Math.min(seamless ? 20000 : 500, Math.max(seamless ? 20 : 40, content)));
   };
   // as soon as the message is in, without waiting for its pictures
@@ -3620,6 +3623,21 @@ function HtmlBody({ html, email = false, seamless = false }: { html: string; ema
     return () => cancelAnimationFrame(at);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+  // a narrower or wider frame wraps the text differently: fit again (on its width
+  // only, as fitting changes its height)
+  useEffect(() => {
+    const el = frame.current;
+    if (!el) return;
+    let width = el.clientWidth;
+    const watch = new ResizeObserver(() => {
+      if (el.clientWidth === width) return;
+      width = el.clientWidth;
+      if (width) fit();
+    });
+    watch.observe(el);
+    return () => watch.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [Boolean(read?.cut)]);
   const loaded = () => {
     fit();
     setFitted(true);

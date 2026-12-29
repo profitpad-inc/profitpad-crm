@@ -16,7 +16,10 @@ begin
   if (v.queries::jsonb -> 'metrics' ->> 'cache_minutes') is distinct from '5' then raise exception 'the boxes are not reused'; end if;
   if v.source <> v.draft_source or v.queries::jsonb <> v.draft_queries::jsonb then raise exception 'the draft differs from what is published'; end if;
 
-  if (select proparallel from pg_proc where oid = 'rls.can_see(text,text)'::regprocedure) <> 'u' then raise exception 'can_see must stay on one core'; end if;
+  -- a parallel worker may not catch errors; can_see did until migration 0261
+  if exists (select 1 from pg_proc where pronamespace = 'rls'::regnamespace and proparallel <> 'u' and prosrc ~* 'exception\s+when') then
+    raise exception 'an access function that catches errors must stay on one core';
+  end if;
   if (select proparallel from pg_proc where oid = 'rls.access()'::regprocedure) <> 's' then raise exception 'access is not parallel safe'; end if;
 
   -- the same records with one core and with several, for a viewer of their own

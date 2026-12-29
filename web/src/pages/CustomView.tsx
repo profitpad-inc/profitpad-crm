@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } fr
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ChevronUp, SlidersHorizontal } from 'lucide-react';
 import { api, API_BASE, ApiError, getSchema, type ObjectDef } from '../lib/api';
-import { fetchView, forgetFetchedViews } from '../lib/view-prefetch';
+import { fetchView, forgetFetchedViews, FRAME_URL } from '../lib/view-prefetch';
 import { useApp } from '../lib/app-context';
 import { useIsMobile } from '../lib/use-mobile';
 import { Modal } from '../components/ui';
@@ -54,9 +54,6 @@ interface ViewPayload {
   preview_sources?: string[];
 }
 
-// The frame comes from the API, which adds a Content-Security-Policy built from
-// Settings > Security > View script domains (api/src/view-outside-code.ts).
-const FRAME_URL = `${API_BASE}/v1/view-frame`;
 // the CRM's address for links views build (crmUrl in the kit)
 const CRM_URL = `${window.location.origin}${import.meta.env.BASE_URL}`.replace(/\/$/, '');
 // whose /files/ links (public files) show in previewed HTML
@@ -145,6 +142,9 @@ const SETTLE_MS = 30;
 const MAX_HIDDEN_MS = 10_000;
 // the calls that read what the view first shows (a query often waits on a setting)
 const HOLDING_CALLS = new Set<string>(['query', 'getSettings', 'objectFields', 'getFiles']);
+// (not a query the view said it can show without: useQuery's hold: false)
+const holds = (method: string, args: unknown): boolean => HOLDING_CALLS.has(method)
+  && !(method === 'query' && Array.isArray(args) && (args[2] as { hold?: unknown } | null | undefined)?.hold === false);
 
 // the CRM's colours as they are now, read from <html> once lib/theme.ts has set them
 function currentTheme(): { theme: Record<string, string>; mode: 'light' | 'dark' } {
@@ -913,7 +913,7 @@ export function CustomView() {
         const { slug: askedSlug, draft: askedDraft } = latest.current;
         const current = () => frameRef.current?.contentWindow === frame;
         const reply = (m: ToFrame) => { if (current()) frame.postMessage(m, '*'); };
-        const first = HOLDING_CALLS.has(msg.method) && !settledRef.current;
+        const first = holds(msg.method, msg.args) && !settledRef.current;
         if (first) {
           pendingQueries.current += 1;
           window.clearTimeout(settleTimer.current);

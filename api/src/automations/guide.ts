@@ -3,6 +3,7 @@
 // settings format, scopes, testing and examples.
 
 import { SANDBOX_MODE } from '../sandbox-mode.js';
+import { recordUrl } from '../record-url.js';
 import { HANDOFF_TEMPLATE } from './compile.js';
 
 export const AUTOMATION_GUIDE_TOPICS = ['overview', 'code', 'settings', 'scopes', 'testing', 'credentials', 'examples'] as const;
@@ -18,6 +19,7 @@ Automations are JavaScript (or TypeScript) modules the CRM runs on record change
 3. create_automation with name, description, folder, config (triggers, scopes, ...), queries, source and handoff. Put every unit of work, and every write, in step('Name', ...): steps are what the flowchart and history show, and what is not repeated after a delay or retry.
 4. test_automation (dry run by default: writes, emails, texts and outside calls that change things are reported, not made). Fix and test again. Test on a real record with record: {object, id}. Use as: "automation" to test exactly as the trigger would run it.
 4b. A test only counts when it went down the path that does the work, on a real record, and you read what it produced. Zero records found, or a step that failed, is not a pass: find or describe a record that fits, or tell the user plainly that it is untested and why (a connection has no key yet). Open the run (get_automation_run) and read the message, task, email or text it would send, word for word: no "[object Object]", raw ids, unformatted money or ISO dates. Fix and run again before you say it works; never report a fix you did not re-run.
+4c. One test goes down one path. Name in your reply each path it did not reach, in plain words ("I could not check how it handles a deal that has had a call, because none here has one").
 5. In the same reply as the build (not only when asked), show the user what it does: show_automation (the flowchart), and the exact message or record the test would have produced. Say it in plain words: what starts it, what happens, who gets it. Leave out scope names, permission names and the handoff unless they ask. Then ask whether to publish and turn it on. Never publish or turn on unless the user asked.
 6. publish_automation, then set_automation_enabled true. Publishing lists scopes the version adds; tell the user.
 7. Keep the handoff current on every change (below), with a change log line each time.
@@ -32,6 +34,10 @@ Automations are JavaScript (or TypeScript) modules the CRM runs on record change
 - "Last week" is the last full Monday to Sunday; "this month" the calendar month; "2 weeks" 14 days. "Untouched" means no call, email, note, task or meeting on the record, not updated_at alone (imports and recalculations change that).
 - Values in messages, as a person would write them: money with new Intl.NumberFormat('en-US', {style: 'currency', currency}).format(amount) ("$4,692.66"), dates with toLocaleDateString('en-US', {month: 'short', day: 'numeric', timeZone}) ("Nov 25"), names instead of ids ("Unknown owner" when a lookup fails, never the id). email and phone properties are lists: [{value, label}], the first is the primary, so write contact.email?.[0]?.value. Text shown in a Markdown property (a task or note body) needs a blank line between lines, or a list.
 - Once per record unless they asked otherwise, and no pile-up: the first run of a schedule must not create hundreds of tasks or emails; cap it and say so, or send one summary.
+- A reminder that repeats (a schedule over records that stay the way they are) must not bring back what the user already dealt with. Leave out records an earlier reminder covered, until something changed on them or a set time has passed (a week, say): keep one open task and update it, and before making a new one read the last completed one, whose body lists what was in it. When nothing is left to report, complete the open task or update it to say so, so no old list stays behind. Say in the reply when a record can come back.
+- How many: count how often it would have run over the last 30 days (a query on the same filter) and say it in the reply ("about 60 emails a day"). More than about 10 a day to one person: suggest one daily summary instead.
+- Links to records in a task, a note, an email or a message need the full address: ${recordUrl('<object>', '')}<id>, in a Markdown property as [name](address). A path alone (/objects/deals/...) is not a link anywhere.
+- "When someone fills out the contact form": filter the trigger on form_id, the form they mean (list_forms), not on every form. Forms also save a submission when someone books a meeting through a booking page that asks questions: if the form is used there, leave those out (api.get the submission with associations "booking_pages", scope booking_pages:read; one with a booking page came from a booking), or say that bookings count too. Put what the person wrote in the task: the submission's summary is a JSON list of {label, value, hidden?}, the questions and answers (JSON.parse it, leave out the hidden ones). No such form yet: say so first, build the draft for the form they will have, and offer to draft that form.
 - "Use our existing X" (a template, a form): use that record. When the kit cannot refer to it and you have to copy its text, say so and ask before copying.
 
 ## The handoff (HANDOFF.md)
