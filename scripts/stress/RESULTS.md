@@ -429,3 +429,35 @@ Same server and data as round 7. New mix, `PCRM_MIX=sales`: 51% of actions open 
 **Transcripts cannot keep up:** an 8 minute call took about 130 to 136 s, so the server does about 26 calls an hour at the average length of 8.3 minutes. That is about 22 users at these call rates; 50 users need more than twice that. Only 3 calls finished, and the made-up call has almost no silence, so real calls may go faster.
 
 Transcribing used half a core and about 0.9 GB of memory. The database reached 378% of 400% in samples. Lowest free memory was 2.3 GB, close to the 2 GB below which transcripts wait. No restarts. Not measured: the same mix without transcripts, so their share of the slowdown is not known.
+
+## Round 9, Parakeet v3 timed after the transcript speed-ups, v0.4.5, 2026-12-29 (UTC)
+
+Same server and data as round 8. v0.4.5 gives transcripts a quarter of the processor always (1 core here, half a core before) and up to three quarters when the rest is quiet, and loads the model once a call instead of twice. Raw output: `http_ramp_results_hostingcom_sales_calls_v0.4.5.txt`. The model comparison is in `../transcribe-bench/RESULTS.md`.
+
+**An 8 minute call alone on the server**, both sides, through the CRM's own speech code:
+
+| Call | Server quiet (2.7 to 3 cores) | Held to a quarter (1 core) |
+|---|---|---|
+| The made-up call of `make_call.py`, as in round 8 | 40 s | 60 s |
+| AppTek `en_CA_Travel_1590630` (role-played, natural speech) | 57 s | 96 s |
+| AppTek `en_US_General_Hospitality_1587185` (the same) | 42 s | not run |
+
+One run each. In round 8 the made-up call took about 130 to 136 s, with users on the CRM.
+
+**50 sales users for 9 minutes, 60 calls an hour coming in** (`PCRM_MIX=sales`, `PCRM_CALLS`), now with the natural calls (the two above and `en_CA_Health_1588706`, one after the other), which take longer than the made-up one:
+
+| | Round 8, v0.4.4 | Round 9, v0.4.5 |
+|---|---|---|
+| p50 | 416 ms | 417 ms |
+| p95 | 1.99 s | 2.04 s |
+| Max | 4.6 s | 6.3 s |
+| Errors | 0 | 0 of 1,627 |
+| An 8 minute call takes | 129 s (made-up call) | 92 s (natural calls) |
+| Calls an hour, 8 minutes each | about 28 | about 39 |
+| Came in, finished | 4, 1 | 9, 5 |
+
+**Transcripts are faster, but do not keep up with 50 busy users yet:** 60 calls an hour need about 1.5 times what the server does while they work. About 39 an hour is enough for about 32 users at these call rates. What is left waits and is done when it gets quieter: alone on the server, the natural calls went at about 63 to 86 an hour.
+
+**Why:** the transcripts stayed at about 1 core nearly the whole time, though the database used only about 0.7 of 4 cores on average (samples every 15 s). Dashboards make short peaks (up to 3.5 cores), and `pace.ts` goes up only after 10 seconds without one, which hardly ever happens with 50 users.
+
+**Pages:** p95 passed the 2 s limit by 37 ms, so by the rule of these tests 50 users no longer passes. The difference from round 8 is too small to mean anything, and transcripts ran far more of the time. The slowest at p95 were Activity trend 6.3 s, Leaderboard 3.3 s and Prospecting 3.1 s. No errors, no restarts, lowest free memory 2.6 GB. Not measured: the same mix without transcripts.
