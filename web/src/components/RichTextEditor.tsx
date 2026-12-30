@@ -1,10 +1,8 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { EditorContent, useEditor, type Editor } from '@tiptap/react';
+import { EditorContent, useEditor, useEditorState, type Editor } from '@tiptap/react';
 import StarterKit from '@tiptap/starter-kit';
-import Link from '@tiptap/extension-link';
-import Underline from '@tiptap/extension-underline';
-import Placeholder from '@tiptap/extension-placeholder';
+import { Placeholder } from '@tiptap/extensions';
 import { Bold, Italic, Link2, List, ListOrdered, RemoveFormatting, Underline as UnderlineIcon } from 'lucide-react';
 import { effectiveSnippets, matchSnippets, type Snippet } from '../lib/text-complete';
 import { loadSnippets, renderSnippet } from '../lib/snippets';
@@ -12,7 +10,7 @@ import '../lib/text-complete.css';
 import './rich-text.css';
 
 // A small rich text box for email bodies: bold, italic, underline, lists and
-// links (TipTap). Typing # at the start of a word offers snippets, like the
+// links (Tiptap 3). Typing # at the start of a word offers snippets, like the
 // CRM's plain text boxes (lib/text-complete.ts), filled in for `record`.
 
 export interface RichTextHandle {
@@ -71,9 +69,12 @@ export const RichTextEditor = forwardRef<RichTextHandle, {
 
   const editor = useEditor({
     extensions: [
-      StarterKit.configure({ heading: false, codeBlock: false, code: false, horizontalRule: false }),
-      Underline,
-      Link.configure({ openOnClick: false, autolink: true, protocols: ['http', 'https', 'mailto', 'tel'], HTMLAttributes: { rel: 'noopener noreferrer', target: '_blank' } }),
+      // Tiptap 3's StarterKit bundles Underline and Link (configured here) and
+      // adds a trailing empty paragraph unless trailingNode is off
+      StarterKit.configure({
+        heading: false, codeBlock: false, code: false, horizontalRule: false, trailingNode: false,
+        link: { openOnClick: false, autolink: true, protocols: ['http', 'https', 'mailto', 'tel'], HTMLAttributes: { rel: 'noopener noreferrer', target: '_blank' } }
+      }),
       Placeholder.configure({ placeholder: placeholder ?? '' })
     ],
     content: value,
@@ -108,6 +109,20 @@ export const RichTextEditor = forwardRef<RichTextHandle, {
     onBlur: () => setTimeout(() => setMenu(null), 150)
   });
 
+  // Tiptap 3 no longer re-renders on every transaction, so the toolbar's
+  // active states subscribe here
+  const active = useEditorState({
+    editor,
+    selector: ({ editor: ed }) => ({
+      bold: ed?.isActive('bold') ?? false,
+      italic: ed?.isActive('italic') ?? false,
+      underline: ed?.isActive('underline') ?? false,
+      bulletList: ed?.isActive('bulletList') ?? false,
+      orderedList: ed?.isActive('orderedList') ?? false,
+      link: ed?.isActive('link') ?? false
+    })
+  });
+
   pickRef.current = async (s: Snippet) => {
     const m = menuRef.current;
     if (!editor || !m) return;
@@ -124,7 +139,7 @@ export const RichTextEditor = forwardRef<RichTextHandle, {
 
   useImperativeHandle(ref, () => ({
     setHTML: (html: string) => {
-      editor?.commands.setContent(html, true);
+      editor?.commands.setContent(html, { emitUpdate: true });
     },
     focus: () => editor?.commands.focus('end')
   }), [editor]);
@@ -152,14 +167,14 @@ export const RichTextEditor = forwardRef<RichTextHandle, {
   return (
     <div className="rte">
       <div className="rte-toolbar" role="toolbar" aria-label="Formatting">
-        {tool('Bold', editor.isActive('bold'), () => editor.chain().focus().toggleBold().run(), Bold)}
-        {tool('Italic', editor.isActive('italic'), () => editor.chain().focus().toggleItalic().run(), Italic)}
-        {tool('Underline', editor.isActive('underline'), () => editor.chain().focus().toggleUnderline().run(), UnderlineIcon)}
+        {tool('Bold', active?.bold ?? false, () => editor.chain().focus().toggleBold().run(), Bold)}
+        {tool('Italic', active?.italic ?? false, () => editor.chain().focus().toggleItalic().run(), Italic)}
+        {tool('Underline', active?.underline ?? false, () => editor.chain().focus().toggleUnderline().run(), UnderlineIcon)}
         <span className="rte-sep" />
-        {tool('Bulleted list', editor.isActive('bulletList'), () => editor.chain().focus().toggleBulletList().run(), List)}
-        {tool('Numbered list', editor.isActive('orderedList'), () => editor.chain().focus().toggleOrderedList().run(), ListOrdered)}
+        {tool('Bulleted list', active?.bulletList ?? false, () => editor.chain().focus().toggleBulletList().run(), List)}
+        {tool('Numbered list', active?.orderedList ?? false, () => editor.chain().focus().toggleOrderedList().run(), ListOrdered)}
         <span className="rte-sep" />
-        {tool('Link', editor.isActive('link'), () => setLinking(editor.getAttributes('link').href ?? ''), Link2)}
+        {tool('Link', active?.link ?? false, () => setLinking(editor.getAttributes('link').href ?? ''), Link2)}
         {tool('Clear formatting', false, () => editor.chain().focus().unsetAllMarks().clearNodes().run(), RemoveFormatting)}
         {linking !== null && (
           <span className="rte-link">
