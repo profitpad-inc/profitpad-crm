@@ -1,6 +1,7 @@
 import { getRegistry, isSingleValue, type ObjectDef, type PropertyDef } from './registry.js';
 import { propertyAccess, type Principal } from './auth.js';
-import { MAX_QUERIES, MAX_SOURCE, PARAM_TYPES, ROW_CAP, VIEW_MODULES } from './views.js';
+import { listViews, MAX_QUERIES, MAX_SOURCE, PARAM_TYPES, ROW_CAP, VIEW_MODULES } from './views.js';
+import { QUICK_GUIDE } from './view-quick-guide.js';
 import { exampleText, examplesCatalog } from './view-examples.js';
 import { viewScriptDomains } from './view-outside-code.js';
 
@@ -22,7 +23,7 @@ export const CHECK_SIZES = [
 ] as const;
 export const CHECK_SIZES_TEXT = CHECK_SIZES.map((s) => `${s.width}x${s.height} (${s.name})`).join(', ');
 
-export const GUIDE_TOPICS = ['overview', 'runtime', 'ui_kit', 'styling', 'design', 'sql', 'schema', 'properties', 'outside_services', 'outside_code', 'examples', 'document_templates', 'landing_pages'] as const;
+export const GUIDE_TOPICS = ['overview', 'workflow', 'runtime', 'ui_kit', 'styling', 'design', 'sql', 'schema', 'properties', 'outside_services', 'outside_code', 'examples', 'document_templates', 'landing_pages'] as const;
 export type GuideTopic = (typeof GUIDE_TOPICS)[number];
 
 const DOCUMENT_TEMPLATES = `# Document templates
@@ -94,7 +95,7 @@ At /p/page/<slug> the CRM puts the page's title, description, canonical address 
 - list_landing_page_versions, get_landing_page_version, restore_landing_page_version: every saved draft and publish is kept (the newest 30 of each); restoring copies a version into the draft.
 - get_landing_page_stats: visits and form submissions by day.`;
 
-const OVERVIEW = `# Custom views
+const WORKFLOW = `# Views in full: building, changing, publishing
 
 A custom view is a page in the CRM built from React (TSX) plus named, read-only SQL queries. It lives in the database (object "views"), so creating or changing one needs no deploy. People open it at /view/#<slug>; admins see every view and its code under /objects/views.
 
@@ -701,6 +702,45 @@ function describeObject(o: ObjectDef, p: Principal, detailed: boolean): string {
   return lines.join('\n');
 }
 
+// What a query needs to know about an object, without what the overview says
+// once for all of them.
+function shortObject(o: ObjectDef, p: Principal): string {
+  const lines = [`## ${o.api_name} (code ${o.object_type_id}, id ${o.id_column})`];
+  if (FEATURE_ASSOCIATIONS[o.api_name]) lines.push(`How it is associated: ${FEATURE_ASSOCIATIONS[o.api_name]}`);
+  for (const pr of o.properties) {
+    if (pr.record_status !== 'active' || pr.api_name === 'object_type_id' || pr.api_name === o.id_column || SHARED_COLUMNS.includes(pr.api_name) || propertyAccess(p, pr) === 'hidden') continue;
+    let line = `- ${pr.api_name}: ${pr.type === 'dropdown' ? (isSingleValue(pr) ? 'dropdown' : 'dropdown, several') : pr.type === 'email' || pr.type === 'phone' ? pr.type : columnType(pr)}`;
+    if (pr.options.auto_append_users) line += ' of user ids';
+    else if (pr.type === 'dropdown') {
+      const opts = pr.dropdown_options.filter((x) => x.record_status === 'active');
+      const kind = (x: (typeof opts)[number]) => (x.is_won ? ' (won)' : x.is_closed ? ' (closed)' : '');
+      line += `: ${opts.slice(0, SHORT_OPTIONS).map((x) => x.api_value + kind(x)).join(', ')}${opts.length > SHORT_OPTIONS ? `, ... (${opts.length})` : ''}`;
+    } else if (typeof pr.options.currency_property === 'string') line += `, money in ${pr.options.currency_property}`;
+    else if (pr.description) line += `. ${pr.description.split(/(?<=\.)\s/)[0]!.slice(0, 120)}`;
+    lines.push(line);
+  }
+  return lines.join('\n');
+}
+const SHORT_OPTIONS = 15;
+const MAX_VIEWS_NAMED = 30;
+
+// The quick guide, then the objects asked for and the views people already
+// have, which it would otherwise take two more calls to learn.
+async function overviewTopic(p: Principal, object?: string): Promise<string> {
+  const reg = await getRegistry();
+  const readable = reg.objects.filter((o) => o.record_status === 'active' && (!p.permissions || p.permissions.objects.get(o.object_type_id)?.read));
+  const names = [...new Set((object ?? '').split(',').map((n) => n.trim()).filter(Boolean))];
+  const found = names.map((n) => readable.find((o) => o.api_name === n || o.object_type_id === n));
+  const unknown = names.filter((_, i) => !found[i]);
+  const views = (await listViews(p)).filter((v) => v.status === 'published');
+  const parts = [QUICK_GUIDE, '# The data', 'Every object also has name, created_at, updated_at, created_by, updated_by and merged_ids. Each dropdown also has <name>__label and <name>__dates; each email and phone <name>__all. users: pc_0000_id, name, email, status (active or deactivated).'];
+  for (const o of found) if (o) parts.push(shortObject(o, p));
+  if (unknown.length) parts.push(`No object you can read is called ${unknown.join(', ')}.`);
+  if (!names.length || unknown.length) parts.push(`Objects (call again with topic schema and object for their columns): ${readable.map((o) => `${o.api_name} (${o.object_type_id})`).join(', ')}`);
+  if (views.length) parts.push(`# Published views\n${views.slice(0, MAX_VIEWS_NAMED).map((v) => `- ${v.name}: /view/#${v.slug}`).join('\n')}${views.length > MAX_VIEWS_NAMED ? `\n${views.length - MAX_VIEWS_NAMED} more in list_views.` : ''}\nIf one already does this, say so in your reply. No need to read their code.`);
+  return parts.join('\n\n');
+}
+
 async function schemaTopic(p: Principal, object?: string): Promise<string> {
   const reg = await getRegistry();
   const readable = reg.objects.filter((o) => o.record_status === 'active' && (!p.permissions || p.permissions.objects.get(o.object_type_id)?.read));
@@ -759,7 +799,8 @@ async function outsideCodeTopic(): Promise<string> {
 
 export async function viewGuide(p: Principal, topic: GuideTopic = 'overview', object?: string, example?: string): Promise<string> {
   switch (topic) {
-    case 'overview': return `${OVERVIEW}\n\nTopics: ${GUIDE_TOPICS.join(', ')}.`;
+    case 'overview': return overviewTopic(p, object);
+    case 'workflow': return WORKFLOW;
     case 'runtime': return RUNTIME;
     case 'ui_kit': return UI_KIT;
     case 'styling': return STYLING;

@@ -1253,10 +1253,14 @@ iframe.activity-html.blend, .activity-html-box.blend > iframe { color-scheme: li
 .email-thread-comments .comments { padding-top: 0; border-top: 0; }
 @media (max-width: 767px) {
   .email-screen-reply { bottom: 0; padding-bottom: 10px; }
+  /* on the record's page there is no bottom bar under it (below): clear of the home indicator */
+  .record-middle .email-screen-reply { padding-bottom: max(10px, env(safe-area-inset-bottom)); }
   .email-screen-reply button.wide { flex: 1; }
   /* the newest email's reply is the bar under it: its sender's name gets the room */
   .mail-list > .email-card:last-child .email-card-reply { display: none; }
-  /* an email's screen is the whole page: no record header and no tabs, only back */
+  /* an email's screen is the whole page: no record header, no tabs and no bottom bar, only back
+     (.record-middle: on the record's page; a custom view's RecordTabs have their own rule in styles.css) */
+  .app.mobile:has(.record-middle .email-open) .bottom-bar { display: none; }
   .record-page:has(.email-open) .record-left, .record-page .activity.email-open > .tabs-scroll { display: none; }
   .email-screen-bar { margin-top: 0; }
   .email-screen-subject { margin: 12px 4px 14px; font-size: 20px; }

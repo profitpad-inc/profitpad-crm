@@ -54,17 +54,20 @@ export function speedNotes(queries: Queries): string[] {
   ];
 }
 
+export const isSpeedNote = (note: string): boolean => /^(?:Slow queries:|Not run since) /.test(note);
+
 // ---- answers of the MCP's query tools ---------------------------------------------
 
 // The time and the warning come first, before rows that may be long.
-export function queryAnswer(r: QueryResult, sql = '', limit = 50) {
+export function queryAnswer(r: QueryResult, sql = '', limit = 10) {
   const { ms, from_cache, columns, rows, truncated } = r;
   const warning = ms === undefined || from_cache ? null : slowWarning(ms, sql);
   return {
     ...(ms === undefined ? {} : { ms }),
     ...(from_cache ? { from_cache: 'an earlier result was reused (cache_minutes); ms is how long that run took' } : {}),
     ...(warning ? { warning } : {}),
-    columns,
+    // the rows name them already
+    ...(rows.length ? {} : { columns }),
     rows: rows.slice(0, limit),
     truncated: truncated || rows.length > limit,
     ...(rows.length > limit ? { row_count: truncated ? `more than ${rows.length}` : rows.length } : {})
@@ -78,16 +81,29 @@ export function withSpeedAdvice(err: unknown, sql = ''): unknown {
 }
 
 // The queries a page ran, slowest first, for render_view's report.
-export interface RanQuery { query: string; ms: number; rows: number; runs: number; truncated?: true; from_cache?: true }
-export function addRun(list: RanQuery[], query: string, r: QueryResult): void {
+// holds: the page waits for it before it shows (useQuery without hold: false).
+export interface RanQuery { query: string; ms: number; rows: number; runs: number; truncated?: true; from_cache?: true; holds?: true }
+export function addRun(list: RanQuery[], query: string, r: QueryResult, holds = false): void {
   const ms = r.ms ?? 0;
   const seen = list.find((q) => q.query === query);
-  if (!seen) list.push({ query, ms, rows: r.rows.length, runs: 1, ...(r.truncated ? { truncated: true as const } : {}), ...(r.from_cache ? { from_cache: true as const } : {}) });
+  if (!seen) list.push({ query, ms, rows: r.rows.length, runs: 1, ...(r.truncated ? { truncated: true as const } : {}), ...(r.from_cache ? { from_cache: true as const } : {}), ...(holds ? { holds: true as const } : {}) });
   else {
     seen.runs++;
+    if (holds) seen.holds = true;
     if (r.truncated) seen.truncated = true;
     if (ms > seen.ms) Object.assign(seen, { ms, rows: r.rows.length });
   }
+}
+// How long the page stays behind its spinner: until the slowest query it waits
+// for has answered. Ask right after the page opened, before any click.
+export const OPEN_MS = 200;
+export function opensAfter(list: RanQuery[]): { ms: number; query: string; advice?: string } | null {
+  const first = list.filter((q) => q.holds && !q.from_cache).sort((a, b) => b.ms - a.ms)[0];
+  if (!first) return null;
+  return {
+    ms: first.ms, query: first.query,
+    ...(first.ms > OPEN_MS ? { advice: `The page stays blank until "${first.query}" has answered. Aim for under ${OPEN_MS / 1000} s: show the rows first and let counts and totals follow in a query of their own with { hold: false }, or open on a shorter period (view_guide overview, "Opening fast")` } : {})
+  };
 }
 export function ranQueries(list: RanQuery[]): { queries: RanQuery[]; slow_queries?: string } {
   const queries = [...list].sort((a, b) => b.ms - a.ms);

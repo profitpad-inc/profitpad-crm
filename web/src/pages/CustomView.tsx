@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { memo, useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ChevronUp, SlidersHorizontal } from 'lucide-react';
 import { api, API_BASE, ApiError, getSchema, type ObjectDef } from '../lib/api';
@@ -112,11 +112,11 @@ function PreviewLayer({ previews, sources, onPush, onCounts }: { previews: Recor
         };
         if ('record' in p.content) {
           return (
-            <div key={`${id}-${recordTabsKey(p.content.record)}`} className={`record-page view-record-tabs${r.w < NARROW ? ' narrow' : ''}`}
+            <RecordTabsPlace key={`${id}-${recordTabsKey(p.content.record)}`} visible={!!c} w={r.w} h={r.h}
               // out of sight it is off the page, so its last place adds nothing to scroll to
               style={{ ...style, ...(c ? {} : { position: 'fixed', left: 0, top: 0 }), '--box-h': `${r.h}px` } as CSSProperties}>
               <RecordTabsBox id={id} content={p.content.record} onPush={onPush} onCounts={onCounts} />
-            </div>
+            </RecordTabsPlace>
           );
         }
         return 'html' in p.content
@@ -126,6 +126,24 @@ function PreviewLayer({ previews, sources, onPush, onCounts }: { previews: Recor
       })}
     </>
   );
+}
+// Its box on the page. While it takes up a good part of the screen it is marked,
+// and a phone's bottom bar makes room for an open conversation or email
+// (styles.css). Hidden, or scrolled past in a long view, the bar is there: it can
+// be the only way out of the view. Measured against the whole screen, which the
+// bar coming and going does not change, so the two never chase each other.
+const FILLS = 0.4;
+const STEPS = Array.from({ length: 21 }, (_, i) => i / 20);
+function RecordTabsPlace({ visible, w, h, style, children }: { visible: boolean; w: number; h: number; style: CSSProperties; children: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [fills, setFills] = useState(false);
+  useEffect(() => {
+    if (!visible || !ref.current) return setFills(false);
+    const watch = new IntersectionObserver((seen) => setFills(seen[seen.length - 1].intersectionRect.height >= window.innerHeight * FILLS), { threshold: STEPS });
+    watch.observe(ref.current);
+    return () => watch.disconnect();
+  }, [visible, w, h]);
+  return <div ref={ref} className={`record-page view-record-tabs${w < NARROW ? ' narrow' : ''}${fills ? ' fills-screen' : ''}`} style={style}>{children}</div>;
 }
 // (memo: the box moves often, what is in it does not change with it)
 const RecordTabsBox = memo(function RecordTabsBox({ id, content, onPush, onCounts }: { id: string; content: RecordTabsContent; onPush: () => void; onCounts: (id: string, counts: Record<RecordTab, number>) => void }) {

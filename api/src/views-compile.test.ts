@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { checkInputs, compileSource } from './views.js';
+import { LAST_SQL, LIST_QUERIES, LIST_SOURCE, QUICK_GUIDE, REPORT_QUERIES, REPORT_SOURCE } from './view-quick-guide.js';
+import { checkInputs, compileSource, parseQueries } from './views.js';
 
 test('compileSource: valid code compiles', () => {
   const code = compileSource("import { Page } from '@pcrm/view'\nexport default function V() { return <Page title=\"x\" /> }\n");
@@ -31,4 +32,16 @@ test('checkInputs: the kit date picker and other inputs pass', () => {
   checkInputs('<TextInput type="date" value={d} onChange={setD} />');
   checkInputs('<DateInput value={d} onChange={setD} withTime />');
   checkInputs('<input type="text" /><input type="time" />');
+});
+
+test('the examples of the first guide are views that save', () => {
+  for (const [source, queries] of [[LIST_SOURCE, LIST_QUERIES], [REPORT_SOURCE, REPORT_QUERIES]] as const) {
+    compileSource(source);
+    checkInputs(source);
+    const names = Object.keys(parseQueries(queries));
+    for (const [, name] of source.matchAll(/useQuery(?:<[^(]*>)?\('(\w+)'/g)) assert.ok(names.includes(name!), name);
+  }
+  parseQueries({ last: { sql: LAST_SQL, params: { owner: 'text', limit: 'number' } } });
+  // read before every build: what it costs is paid each time
+  assert.ok(QUICK_GUIDE.length < 20_000, String(QUICK_GUIDE.length));
 });

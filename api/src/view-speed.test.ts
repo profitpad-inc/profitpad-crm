@@ -3,7 +3,7 @@ import { after, test } from 'node:test';
 import type { Principal } from './auth.js';
 import { pool } from './db.js';
 import { ApiError } from './errors.js';
-import { addRun, noteRun, queryAnswer, ranQueries, speedNotes, withSpeedAdvice, type RanQuery } from './view-speed.js';
+import { addRun, isSpeedNote, noteRun, opensAfter, queryAnswer, ranQueries, speedNotes, withSpeedAdvice, type RanQuery } from './view-speed.js';
 import { reuseResult, tryQuery, type QueryResult } from './views.js';
 
 after(() => pool.end());
@@ -11,11 +11,14 @@ const result = (ms: number, rows = 1): QueryResult => ({ columns: [{ name: 'n', 
 
 test('a query tool answers with the time first, and warns only when it is slow', () => {
   const fast = queryAnswer(result(120));
-  assert.deepEqual(Object.keys(fast), ['ms', 'columns', 'rows', 'truncated']);
+  assert.deepEqual(Object.keys(fast), ['ms', 'rows', 'truncated']);
+  // no rows to name the columns: they are listed
+  assert.deepEqual(Object.keys(queryAnswer(result(120, 0))), ['ms', 'columns', 'rows', 'truncated']);
   const slow = queryAnswer(result(3120, 80));
   assert.deepEqual(Object.keys(slow).slice(0, 2), ['ms', 'warning']);
   assert.match(slow.warning!, /^Slow: 3\.1 s.*Fast queries/);
-  assert.equal(slow.rows.length, 50);
+  assert.equal(slow.rows.length, 10);
+  assert.equal(queryAnswer(result(20, 80), '', 50).rows.length, 50);
   assert.equal(slow.row_count, 80);
   assert.equal(slow.truncated, true);
 });
@@ -89,4 +92,22 @@ test('trying a query times it, and counts for the saved one', { skip }, async ()
   assert.ok(r.ms! > 20, `${r.ms} ms`);
   assert.ok(!speedNotes({ a: { sql, params: {} } }).some((n) => n.startsWith('Not run')));
   assert.equal(queryAnswer(await tryQuery(admin, { sql: 'select g as n from generate_series(1, 60) g' })).row_count, 60, 'the page\'s row cap, not 50');
+});
+
+test('a page opens when the slowest query it waits for has answered', () => {
+  const list: RanQuery[] = [];
+  assert.equal(opensAfter(list), null);
+  addRun(list, 'rows', result(90), true);
+  addRun(list, 'total', result(900));
+  assert.deepEqual(opensAfter(list), { ms: 90, query: 'rows' });
+  addRun(list, 'chart', result(350), true);
+  assert.match(opensAfter(list)!.advice!, /blank until "chart"/);
+});
+
+test('notes about speed are told from other warnings', () => {
+  const sql = 'select 1 as isspeednote';
+  const notes = speedNotes({ a: { sql, params: {} } });
+  noteRun(sql, 3000);
+  for (const note of [...notes, ...speedNotes({ a: { sql, params: {} } })]) assert.ok(isSpeedNote(note), note);
+  assert.ok(!isSpeedNote('There is no icon "x"'));
 });

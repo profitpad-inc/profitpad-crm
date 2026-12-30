@@ -2,7 +2,7 @@ import { chromium, type Browser, type BrowserContext, type BrowserContextOptions
 import { pool } from './db.js';
 import { ApiError, badRequest } from './errors.js';
 import { requireScope, type Principal } from './auth.js';
-import { addRun, ranQueries, withSpeedAdvice, type RanQuery } from './view-speed.js';
+import { addRun, opensAfter, ranQueries, type RanQuery, withSpeedAdvice } from './view-speed.js';
 import { getViewSettings, loadView, openView, runViewQuery } from './views.js';
 import { checkPhone, DEFAULT_REGION, phoneRegions } from './phone.js';
 import { CONTENT_MAX_BYTES, fileSummaries, readFileBytes } from './files.js';
@@ -30,6 +30,8 @@ const SETTLE_MS = 400;
 const LOAD_TIMEOUT = 15_000;
 const MAX_FULL_HEIGHT = 8000;
 const MAX_BOXES = 400;
+// a view follows a new screen size at once; what it loads then is waited for
+const RESIZE_MS = 150;
 // a whole render: this long, and more for each step, up to the most
 const RENDER_LIMIT_MS = 60_000;
 const STEP_LIMIT_MS = 20_000;
@@ -285,6 +287,8 @@ export interface Box {
   // what looks wrong: text_cut (text wider than its box), overflow (content
   // spills out or scrolls), off_right (past the right edge of the screen)
   issues?: string[];
+  // in a table wider than the screen, which scrolls sideways in its own frame
+  in_wide_table?: true;
   font?: string;
 }
 
@@ -304,7 +308,7 @@ const COLLECT_BOXES = `(opts) => {
     ctx.font = cs.fontStyle + ' ' + cs.fontWeight + ' ' + cs.fontSize + ' ' + cs.fontFamily;
     return ctx.measureText(text).width;
   };
-  const walk = (el, depth) => {
+  const walk = (el, depth, wide) => {
     const tag = el.tagName.toUpperCase();
     if (tag === 'SCRIPT' || tag === 'STYLE') return;
     const cs = getComputedStyle(el);
@@ -331,15 +335,17 @@ const COLLECT_BOXES = `(opts) => {
         }
         if (r.right > vw + 1) issues.push('off_right');
         if (issues.length) box.issues = issues;
+        if (wide) box.in_wide_table = true;
         if (opts.styles) box.font = cs.fontSize + '/' + cs.lineHeight + ' ' + cs.fontWeight;
         out.push(box);
       }
     }
     // chart internals are noise: the svg's own box is enough
     if (tag === 'SVG') return;
-    for (const child of Array.from(el.children)) walk(child, depth + 1);
+    const table = wide || (/(^|\\s)v-table-wrap(\\s|$)/.test(cls) && Array.from(el.querySelectorAll('table')).some((t) => t.getBoundingClientRect().right > vw + 1 || t.getBoundingClientRect().width > r.width + 1));
+    for (const child of Array.from(el.children)) walk(child, depth + 1, table);
   };
-  walk(document.body, 0);
+  walk(document.body, 0, false);
   return { boxes: out, more, page_width: document.documentElement.scrollWidth };
 }`;
 
@@ -353,6 +359,8 @@ export interface RenderOptions {
   params?: Record<string, string>;
   full_page?: boolean;
   screenshot?: boolean;
+  // then the same page at these sizes too, resized rather than opened again
+  sizes?: CheckSize[];
   styles?: boolean;
   // IANA zone the browser runs in; default the caller's (users.timezone)
   timezone?: string;
@@ -365,6 +373,8 @@ export interface RenderOptions {
   automation_answers?: Record<string, unknown>;
   call_automations?: string[];
 }
+
+export interface CheckSize { name: string; width: number; height: number; screenshot?: boolean }
 
 const MAX_STEPS = 8;
 // after typing, long enough for a 300 ms debounce to fire before settling
@@ -489,7 +499,7 @@ export async function renderView(p: Principal, slug: string, o: RenderOptions = 
             const name = String(args[0] ?? '');
             try {
               const result = await runViewQuery(p, v.slug, name, (args[1] ?? {}) as Record<string, unknown>, draft);
-              addRun(ran, name, result);
+              addRun(ran, name, result, (args[2] as { hold?: unknown } | null | undefined)?.hold !== false);
               // as the CRM page gets it: dates as text, or tables sort them by weekday here
               return { ok: true, value: JSON.parse(JSON.stringify(result)) };
             } catch (err) {
@@ -587,6 +597,7 @@ export async function renderView(p: Principal, slug: string, o: RenderOptions = 
       .then(() => true, () => false);
     await page.goto(HOST_URL, { waitUntil: 'load', timeout: LOAD_TIMEOUT });
     let settled = await settle();
+    const opened_after = opensAfter(ran);
     const fill = await page.evaluate('window.__pcrm.fill()') as boolean;
     const long = await page.evaluate('window.__pcrm.long()') as boolean;
     const view = page.frames().find((f) => f.url() === FRAME_URL);
@@ -622,9 +633,10 @@ export async function renderView(p: Principal, slug: string, o: RenderOptions = 
       const r = document.getElementById('f').getBoundingClientRect();
       return { x: r.left, y: r.top, scrollY: window.scrollY, docHeight: document.documentElement.scrollHeight };
     })()`) as { x: number; y: number; scrollY: number; docHeight: number };
-    const layout = view
-      ? await view.evaluate(`(${COLLECT_BOXES})(${JSON.stringify({ styles: !!o.styles, max: MAX_BOXES, all: !!o.full_page && !fill })})`) as { boxes: Box[]; more: number; page_width: number }
-      : { boxes: [], more: 0, page_width: width };
+    const readLayout = async (w: number, all: boolean) => (view
+      ? await view.evaluate(`(${COLLECT_BOXES})(${JSON.stringify({ styles: !!o.styles, max: MAX_BOXES, all })})`) as { boxes: Box[]; more: number; page_width: number }
+      : { boxes: [], more: 0, page_width: w });
+    const layout = await readLayout(width, !!o.full_page && !fill);
     // into screenshot pixels: the screen, or the whole page with full_page
     const full = !!o.full_page && !fill;
     for (const box of layout.boxes) {
@@ -639,8 +651,20 @@ export async function renderView(p: Principal, slug: string, o: RenderOptions = 
         : await page.screenshot({ type: 'png' });
       image = shot.toString('base64');
     }
+    const sizes: { name: string; width: number; height: number; page_width: number; boxes: Box[]; image: string | null }[] = [];
+    for (const s of o.sizes ?? []) {
+      await page.setViewportSize({ width: s.width, height: s.height });
+      await page.waitForTimeout(RESIZE_MS);
+      settled = (await settle()) && settled;
+      const at = await readLayout(s.width, false);
+      sizes.push({
+        name: s.name, width: s.width, height: s.height, page_width: at.page_width, boxes: at.boxes,
+        image: s.screenshot ? (await page.screenshot({ type: 'png' })).toString('base64') : null
+      });
+    }
     return {
       image,
+      sizes,
       report: {
         view: v.slug,
         version: opened.draft ? 'draft' : 'published',
@@ -657,6 +681,7 @@ export async function renderView(p: Principal, slug: string, o: RenderOptions = 
         ...(settled ? {} : { warning: `the view was still loading after ${LOAD_TIMEOUT / 1000} seconds; this is what it showed then` }),
         console: logs,
         failed_queries: failedQueries,
+        ...(opened_after ? { opens_after: opened_after } : {}),
         ...ranQueries(ran),
         ...(refused.length ? { not_run: [...new Set(refused)] } : {}),
         ...(automationCalls.length ? { automation_calls: automationCalls } : {}),

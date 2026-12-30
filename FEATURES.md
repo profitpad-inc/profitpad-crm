@@ -57,7 +57,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Custom views: pages admins build through their AI, with no deploy (dashboards, tools, calculators, reports)
 - Three views come with every CRM: Deals board (deals by stage as cards you drag, with counts, totals, search, owner and pipeline filters, and a side panel to edit or create deals), Reporting (counts, pipeline, won deals, open tickets) and Prospecting by lead stage (contacts by lifecycle stage with counts, leads qualified and new customers, owner filters, and a side panel per lead with its companies, emails and texts); all are in a new CRM's sidebar
 - Custom views have built-in components: a data table (frozen header, sorting, cards on phones), a drag-and-drop board and a record side panel that a click on a row or card opens; an AI changes them with settings, or copies one into a view for a very specific change
-- Custom views can hold the record page's own Emails and SMS tabs for any record (`<RecordTabs>`), for example in a contact's side panel: the same inbox and text conversation, with sending, replies, live updates and animations; the view's code never sees the messages
+- Custom views can hold the record page's own Emails and SMS tabs for any record (`<RecordTabs>`), for example in a contact's side panel: the same inbox and text conversation, with sending, replies, live updates and animations, and on phones no bottom bar under an open conversation or email; the view's code never sees the messages
 - Custom views can use outside code from domains a Super Admin allows (Settings > Security > View script domains): hosted scripts with loadScript, npm packages imported by pinned URL sharing the view's React, and the CRM's browser keys (Google Maps); an AI building a view can ask for a domain but not add one
 - Customizable navigation: default menu, menus per group, personal menus, menu groups, More menu, mobile hotbar
 - Object and property settings, icons, aliases
@@ -89,7 +89,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Reply, Reply all and Forward from an email's screen: the reply goes out from the address the email came to, stays in the same conversation in Gmail and other mail apps, and always carries the earlier email under it; a forward brings the attachments
 - Comments on an email are shared by its whole thread, in one place under it
 - The Emails tab shows whether a sent email was opened or clicked, and how often, at the bottom right of its row; a thread shows it for the last email sent
-- Clicking an email opens it on its own screen, like the Gmail app: a back button, the subject, and the whole thread oldest to newest with the newest open, the middle of a thread of more than four folded behind a circle with their count, a "to ... ⌄" box with From, To, Cc and Date, and quoted replies hidden behind "•••"
+- Clicking an email opens it on its own screen, like the Gmail app (on phones without the bottom bar): a back button, the subject, and the whole thread oldest to newest with the newest open, the middle of a thread of more than four folded behind a circle with their count, a "to ... ⌄" box with From, To, Cc and Date, and quoted replies hidden behind "•••"
 - Email signatures, with a prompt to have your AI write one and save it
 - Email templates
 - Email campaigns through Postmark: multi-step, A/B variants, activity per contact, audience counts, tracking; all of it, previews and test sends included, respects access to campaigns, lists, templates, contacts and fields

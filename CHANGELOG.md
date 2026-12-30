@@ -6,6 +6,10 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+- On phones, an opened email fills the screen without the bottom bar, like the SMS tab. The back button returns to the list and the bar. Emails and texts inside custom views do the same while they take up a good part of the screen
+- Fixed: some plain emails opened on a white background in dark mode. They now use the CRM's own colors and font. Designed emails, such as campaigns, keep their white background
+- Pages your AI builds in the CRM open sooner, and take about half the time to build. Reports filtered by date are faster in the views you already have too
+
 ## v0.4.7 (2026-12-29)
 
 - Fixed: since v0.4.6 some reports in custom views took several times longer, such as calls and emails per salesperson over a year. Reports that filter by dropdown values or follow associations are faster too, and AI apps are told what makes a query slow

@@ -11,6 +11,7 @@ import { findIcons, ICON_NAMES } from './icons.js';
 import { isUrlImport, MAX_URL_IMPORTS, urlImportProblem, viewScriptDomains } from './view-outside-code.js';
 import { cspSources, ownOrigins } from './strict-mode.js';
 import { createQueue, QueueTimeout } from './view-queue.js';
+import { compareAsDatetimes } from './view-dates.js';
 import { noteRun } from './view-speed.js';
 
 // Custom views (migration 0031): React (TSX) source plus named read-only SQL
@@ -472,7 +473,8 @@ export async function runQuery(
   await checkQueryAccess(p, name, info);
   const values: unknown[] = [];
   const index = new Map<string, number>();
-  const sql = substitute(spec.sql, (param) => {
+  const datetimes = await datetimeColumns();
+  const sql = substitute(compareAsDatetimes(spec.sql, spec.params, datetimes), (param) => {
     if (!index.has(param)) {
       values.push(param === 'me' ? p.userId : paramValue(name, param, spec.params[param], input[param]));
       index.set(param, values.length);
@@ -500,6 +502,17 @@ export async function runQuery(
   }).catch(busy);
 }
 
+// The names of datetime columns, for compareAsDatetimes; once per change of the setup.
+let datetimeNames: { version: unknown; names: ReadonlySet<string> } | null = null;
+async function datetimeColumns(): Promise<ReadonlySet<string>> {
+  const reg = await getRegistry();
+  if (datetimeNames?.version !== reg.version) {
+    const names = reg.objects.flatMap((o) => o.properties.filter((x) => (x.type === 'calculation' ? x.calc_output_type : x.type) === 'datetime').map((x) => x.api_name));
+    datetimeNames = { version: reg.version, names: new Set(names) };
+  }
+  return datetimeNames.names;
+}
+
 async function execute(
   name: string, sql: string, values: unknown[], info: QueryAnalysis,
   { access, owners, rules, allObjects, hidden }: { access: string; owners: string[]; rules: number[]; allObjects: string[]; hidden: string }, limit: number, deadline: number
@@ -514,6 +527,9 @@ async function execute(
               set_config('pcrm.hidden_properties', $5, true), set_config('pcrm.all_objects', $6, true),
               -- compiling a plan (jit) cost these queries more time than it saved
               set_config('jit', 'off', true),
+              -- the number of groups is often guessed far too high, and then a year
+              -- of email was counted by one process, not three: 230 ms, not 137
+              set_config('parallel_tuple_cost', '0.01', true),
               -- record ids are text: sorting them to merge two lists took seconds
               -- where a hash join takes a third of one
               set_config('enable_mergejoin', 'off', true),

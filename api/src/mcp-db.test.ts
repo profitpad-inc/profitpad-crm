@@ -255,6 +255,33 @@ test('the guide gives several topics at once, and shared columns once', { skip }
   }
 });
 
+test('the first guide has the columns of the objects named, and its queries run', { skip }, async () => {
+  const text = (await call(callers.admin!, 'view_guide', { topic: 'overview', object: 'deals,contacts' })).text as string;
+  assert.match(text, /# Custom views[\s\S]*close_date[\s\S]*lifecycle_stage/);
+  assert.ok(text.length < 32_000, String(text.length));
+  const { LAST_SQL, LIST_QUERIES, REPORT_QUERIES } = await import('./view-quick-guide.js');
+  const { parseQueries } = await import('./views.js');
+  const VALUES: Record<string, unknown> = { text: 'all', number: 100, date: '2026-01-01', datetime: '2026-01-01T00:00:00Z', boolean: true };
+  const specs = parseQueries({ ...LIST_QUERIES, ...REPORT_QUERIES, last: { sql: LAST_SQL, params: { owner: 'text', limit: 'number' } } });
+  const queries = Object.values(specs).map(({ sql, params }) => ({ sql, params, values: Object.fromEntries(Object.entries(params).map(([k, t]) => [k, VALUES[t]])) }));
+  for (let i = 0; i < queries.length; i += 8) {
+    const answer = await call(callers.admin!, 'try_view_query', { queries: queries.slice(i, i + 8) });
+    assert.doesNotMatch(JSON.stringify(answer), /"error"/);
+    assert.equal(JSON.stringify(answer).match(/"ms":/g)?.length, queries.slice(i, i + 8).length);
+  }
+});
+
+test('one wrong query does not hide the answers of the others', { skip }, async () => {
+  const answer = JSON.stringify(await call(callers.admin!, 'try_view_query', { queries: [{ sql: 'select 7 as n' }, { sql: 'select nothing_here from contacts' }] }));
+  assert.match(answer, /"n":7/);
+  assert.match(answer, /nothing_here/);
+});
+
+test('a view with an icon that does not exist is saved with one that does', { skip }, async () => {
+  const saved = await call(callers.admin!, 'create_view', { name: `Icon ${run}`, icon: 'not-an-icon-xyz', check: false, source: "import { Page } from '@pcrm/view'\nexport default function V() { return <Page title=\"x\" /> }" });
+  assert.match(JSON.stringify(saved.warnings), /There is no icon/);
+});
+
 // Newer AI apps open with server/discover instead of initialize: both answers,
 // and the guides for apps that show their AI neither, say who the user is.
 test('the AI is told who the user is', { skip }, async () => {

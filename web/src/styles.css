@@ -1039,6 +1039,10 @@ input:focus, .select-face:focus, textarea:focus { outline: 2px solid color-mix(i
 /* a phone with its keyboard open (SmsThread.tsx says when): the conversation takes the whole screen
    above it, with only the name on top, as on the record page */
 @media (max-width: 767px) {
+  /* no bottom bar under a conversation or an opened email, as on the record page (RecordTabsPlace in
+     pages/CustomView.tsx says when it fills the screen); the page stays clear of the home indicator */
+  .app.mobile:has(.view-record-tabs.fills-screen > :is(.sms-tab, .email-open)) { padding-bottom: env(safe-area-inset-bottom); }
+  .app.mobile:has(.view-record-tabs.fills-screen > :is(.sms-tab, .email-open)) .bottom-bar { display: none; }
   .sms-typing .view-record-tabs:has(> .sms-tab) {
     position: fixed; z-index: 60; inset: 0 0 auto !important; width: 100% !important; height: var(--sms-room) !important;
     display: flex; flex-direction: column; padding: env(safe-area-inset-top) 10px 6px; clip-path: none !important; visibility: visible !important;

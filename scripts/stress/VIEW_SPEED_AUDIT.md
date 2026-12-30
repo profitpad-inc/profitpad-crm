@@ -115,6 +115,30 @@ Causes in the SQL, now in the guide, the marked ones also named by the slow warn
 
 Found on the way and fixed: test renders sorted dates by the name of the weekday, and `run_view_query` repeated the old time of a kept result.
 
+### Rounds 13 to 17 (2026-12-29): opening, building, tokens
+
+Goal, in this order: how soon a view opens, how fast an AI builds it, how many tokens that takes. A view stays blank until the slowest query it waits for has answered (all but `{ hold: false }`), so that query's time is the opening time: best of three, no kept results, one view at a time, on the same Mac and server. Round 8's views were saved again and timed on 2026-12-29, before the two database fixes below.
+
+| | Round 8 | Newest build of each view |
+|---|---|---|
+| Opening, average | 87 ms | 37 ms |
+| Opening, slowest | 331 ms (Revenue by industry) | 77 ms (Pipeline by stage) |
+| Building, average | 105 s | 54 s |
+| Tokens written, average | 11,900 | 6,600 |
+| Tokens read for the build (without the subagent's own start) | 103,000 | 50,000 |
+
+Not one round: 8 views are from round 14, 3 from 15 (Opened but not called, Email results, Won deals by month), 2 from 16 (Revenue by industry, Lead sources) and 1 from 17 (Deals going quiet). Each round changed the guide a little. One build per view and round, and the same view differs by tens of seconds between builds: Email results took 53 s in round 14 and 77 s in 15. Part of the faster opening is that three reports now open on the last 30 days instead of 12 months; at 12 months Revenue by industry still takes 0.36 s, Lead sources 0.25 s.
+
+What changed:
+
+- One guide call instead of three: `api/src/view-quick-guide.ts` with the columns of the objects named, about 24,000 characters instead of 120,000. The old overview is topic `workflow`.
+- `create_view` and `save_view_draft` answer with a look at the saved view (`api/src/view-check.ts`): opening time, query times, errors and layout at four screen sizes. It was a call for each before.
+- `try_view_query` takes up to 8 queries and gives back 10 rows.
+- **A datetime column compared with a date read the whole table** (`sent_at >= :since::date`): Postgres does not run that comparison before the row access rules. `api/src/view-dates.ts` turns the date into a datetime before the query runs. A month of email 131 to 19 ms, a month of new contacts 170 to 15. Same rows in two time zones.
+- `parallel_tuple_cost` 0.01 for view queries: the number of groups is guessed too high, and Postgres then used one process. A year of email 234 to 137 ms. None of the 67 combinations of the `stress-` views got slower (`stress-` queries do not compare with dates, so they do not test the change above).
+
+Still slow: "contacted before, longest ago" over deals (0.45 to 0.55 s), and Deals going quiet takes the longest to build (87 s; 145 s in round 8).
+
 ## The faster queries
 
 ### Call list, rows

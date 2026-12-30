@@ -29,7 +29,8 @@ import {
 import { CHECK_SIZES_TEXT, FEATURE_ASSOCIATIONS, GUIDE_TOPICS, viewGuide } from './views-guide.js';
 import { EXAMPLE_KEYS, loadExample } from './view-examples.js';
 import { renderView } from './render.js';
-import { queryAnswer, speedNotes, withSpeedAdvice } from './view-speed.js';
+import { checkView, problems } from './view-check.js';
+import { isSpeedNote, queryAnswer, speedNotes, withSpeedAdvice } from './view-speed.js';
 import {
   createPage, createPreviewLink, duplicatePage, getVersionHtml, htmlExcerpt, listAssets, listPages, listPreviewLinks, listVersions, loadPage, pageOut,
   pageStats, pageSummary, publishPage, renderPage, restoreVersion, revertPageDraft, revokePreviewLink, savePageDraft, unpublishPage,
@@ -112,7 +113,7 @@ export function headInstructions(p: Pick<Principal, 'scopes' | 'permissions' | '
     ...[actsForLine(p.userId, who)].filter((line) => line !== null),
     'The user is probably not technical. Pick the tools by what they mean, not by their words:',
     admin
-      ? '- a page, dashboard, report, board or screen inside the CRM: a custom view. Read view_guide overview first. Except a report of open deals by stage: call create_view from_example "deals_report" at once; it is finished, read and check nothing first.'
+      ? '- a page, dashboard, report, board or screen inside the CRM: a custom view. Call view_guide with object naming the objects it reads ("deals,contacts"): one answer, enough for most views. Except a report of open deals by stage: call create_view from_example "deals_report" at once; it is finished, read and check nothing first.'
       : '- a page, dashboard or board inside the CRM, or a public web page: only an admin connection can build these; say so.',
     ...(automations ? ['- "when X happens, do Y", a reminder, an alert, a scheduled summary, an email sent when something happens, posting to Slack: an automation. Read automations_guide overview first.'] : []),
     ...(admin ? ['- a public web page (event, contact, booking or intro page): a landing page. Read view_guide topic landing_pages first.'] : []),
@@ -145,11 +146,11 @@ You can also add and change knowledge base articles. When the user tells you a l
 
 // for connections with the schema scope (admins)
 const ADMIN_INSTRUCTIONS = `
-You are connected as an admin. You can also build custom views (pages in the CRM made of React and read-only SQL, no deploy needed) and add, change and archive properties and dropdown options. Before building or changing a view, call view_guide (start with the overview) and follow it. You can also build landing pages: public pages written in plain HTML (website pages, demo pages for clients) at /p/page/<slug>, anyone can open them once published; read view_guide topic landing_pages first, and never publish one unless the user asked. Landing page tools: list_landing_pages, get_landing_page, create_landing_page, save_landing_page_draft, render_landing_page, update_landing_page, duplicate_landing_page, upload_landing_page_asset, list_landing_page_assets, list_forms, list_booking_pages, create_form, publish_form, archive_form, create_landing_page_preview_link, list_landing_page_versions, restore_landing_page_version, get_landing_page_stats, publish_landing_page. In views, every date or datetime box is the CRM's date picker, <DateInput> from @pcrm/view, never the browser's own <input type="date"> (saving refuses it); markdown is shown with <Markdown text />, never a hand-written parser or innerHTML; dropdowns are <Select>, never a raw <select>. Never publish a view unless the user asked you to publish it: after saving a draft, give them its draft_url to preview and ask whether to publish. Ask before changing properties. You can change the sidebar menus (the default menu, menu groups' and users' own) with get_nav_menus and update_nav_menu; confirm the change with the admin first. You can also set up webhooks (endpoints that receive record events, and their subscriptions) and embed domains (websites allowed to embed forms and booking pages). They send CRM data to outside addresses, so you can add them but never turn them on: what you add starts off, and changing where an enabled one sends data, or what it sends, turns it off again. Each result gives an approve_url; give it to the admin, who reviews and turns it on in the CRM. Confirm the URL and what will be sent with the admin before adding or changing one, and before deleting one.`;
+You are connected as an admin. You can also build custom views (pages in the CRM made of React and read-only SQL, no deploy needed) and add, change and archive properties and dropdown options. Before building or changing a view, call view_guide with object naming the objects it reads, and follow it. You can also build landing pages: public pages written in plain HTML (website pages, demo pages for clients) at /p/page/<slug>, anyone can open them once published; read view_guide topic landing_pages first, and never publish one unless the user asked. Landing page tools: list_landing_pages, get_landing_page, create_landing_page, save_landing_page_draft, render_landing_page, update_landing_page, duplicate_landing_page, upload_landing_page_asset, list_landing_page_assets, list_forms, list_booking_pages, create_form, publish_form, archive_form, create_landing_page_preview_link, list_landing_page_versions, restore_landing_page_version, get_landing_page_stats, publish_landing_page. In views, every date or datetime box is the CRM's date picker, <DateInput> from @pcrm/view, never the browser's own <input type="date"> (saving refuses it); markdown is shown with <Markdown text />, never a hand-written parser or innerHTML; dropdowns are <Select>, never a raw <select>. Never publish a view unless the user asked you to publish it: after saving a draft, give them its draft_url to preview and ask whether to publish. Ask before changing properties. You can change the sidebar menus (the default menu, menu groups' and users' own) with get_nav_menus and update_nav_menu; confirm the change with the admin first. You can also set up webhooks (endpoints that receive record events, and their subscriptions) and embed domains (websites allowed to embed forms and booking pages). They send CRM data to outside addresses, so you can add them but never turn them on: what you add starts off, and changing where an enabled one sends data, or what it sends, turns it off again. Each result gives an approve_url; give it to the admin, who reviews and turns it on in the CRM. Confirm the URL and what will be sent with the admin before adding or changing one, and before deleting one.`;
 
 // for users whose roles have the Views permission, without the schema scope
 const VIEW_INSTRUCTIONS = `
-Your roles let you build custom views (pages in the CRM made of React and read-only SQL, no deploy needed). Before building or changing a view, call view_guide (start with the overview) and follow it. In views, every date or datetime box is the CRM's date picker, <DateInput> from @pcrm/view, never the browser's own <input type="date"> (saving refuses it); markdown is shown with <Markdown text />, never a hand-written parser or innerHTML; dropdowns are <Select>, never a raw <select>. Never publish a view unless the user asked you to publish it: after saving a draft, give them its draft_url to preview and ask whether to publish. Document templates, landing pages, properties, menus and webhooks are for Super Admins.`;
+Your roles let you build custom views (pages in the CRM made of React and read-only SQL, no deploy needed). Before building or changing a view, call view_guide with object naming the objects it reads, and follow it. In views, every date or datetime box is the CRM's date picker, <DateInput> from @pcrm/view, never the browser's own <input type="date"> (saving refuses it); markdown is shown with <Markdown text />, never a hand-written parser or innerHTML; dropdowns are <Select>, never a raw <select>. Never publish a view unless the user asked you to publish it: after saving a draft, give them its draft_url to preview and ask whether to publish. Document templates, landing pages, properties, menus and webhooks are for Super Admins.`;
 
 // for admins (registerSetupTools)
 const SETUP_INSTRUCTIONS = `
@@ -837,8 +838,36 @@ const draftSaved = async (v: ViewRow, withCode = false) => {
     ...(withCode ? viewOut(v) : viewSummary(v)),
     ...(await publishState(v)),
     ...(warnings.length ? { warnings } : {}),
-    next_step: `Saved as a draft; the published version (if any) is unchanged. Before handing it over, check it with render_view at ${CHECK_SIZES_TEXT} (it must look right on phones unless the user said it is desktop only) and fix what you find, slow queries too. Then give the user this link to preview it: ${viewOut(v).draft_url} . After they open it, get_view_runtime_errors shows anything that went wrong in their browser. Your reply, in plain words and short: what the view shows and lets them do, the link, what you assumed (the period, who it is for), what you could not check (saving, dragging), and an offer to add it to their menu. Then ask whether to publish. Do not call publish_view unless they say yes.`
+    next_step: `A draft: what people see is unchanged. If check or warnings name something wrong, fix all of it in one save_view_draft, which checks again (checked at ${CHECK_SIZES_TEXT}). If not, it is done: do not render or save it again. Reply short and in plain words: what the view shows, this link: ${viewOut(v).draft_url} , what you assumed (the period, who it is for), what you could not check (saving, dragging), an offer to add it to their menu, and whether to publish. Do not call publish_view unless they say yes.`
   };
+};
+
+// A save's answer with a look at the saved view. The save stands whatever the
+// look finds, also when nothing can be drawn (no renderer).
+async function withCheck(p: Principal, saved: CallToolResult, look: { check?: boolean; return_code?: boolean; note?: string; check_params?: Record<string, string> | Record<string, string>[] }): Promise<CallToolResult> {
+  const first = saved.content[0];
+  if (saved.isError || first?.type !== 'text') return saved;
+  const answer = JSON.parse(first.text) as { slug: string; warnings?: string[] } & Record<string, unknown>;
+  if (look.check === false) return look.note ? { content: [{ type: 'text', text: JSON.stringify({ ...answer, warnings: [look.note, ...(answer.warnings ?? [])] }) }] } : saved;
+  // the caller sent these a moment ago
+  if (!look.return_code) for (const known of ['draft_queries', 'draft_source_length', 'unpublished_changes']) delete answer[known];
+  try {
+    const { images, report } = await checkView(p, answer.slug, [look.check_params ?? []].flat());
+    // said again now that the look has run them
+    const warnings = [...(look.note ? [look.note] : []), ...(answer.warnings ?? []).filter((w) => !isSpeedNote(w)), ...speedNotes(parseQueries((await loadView(pool, answer.slug)).draft_queries))];
+    return {
+      content: [
+        ...images.map((data) => ({ type: 'image' as const, data, mimeType: 'image/png' })),
+        { type: 'text' as const, text: JSON.stringify({ ...answer, warnings: warnings.length ? warnings : undefined, check: report }) }
+      ]
+    };
+  } catch (err) {
+    return { content: [{ type: 'text', text: JSON.stringify({ ...answer, ...(look.note ? { warnings: [look.note, ...(answer.warnings ?? [])] } : {}), check: `saved, but it could not be drawn: ${(err as Error).message}. Try render_view with all_sizes` }) }] };
+  }
+}
+const checkArgs = {
+  check: z.boolean().optional().describe('false: save without looking at it (default true: the answer has check, how it opens at every screen size)'),
+  check_params: z.union([z.record(z.string(), z.string()), z.array(z.record(z.string(), z.string())).max(4)]).optional().describe('Also open it with these address params and time its queries: the heaviest choices the page offers, e.g. [{"owner": "all"}, {"period": "all"}]')
 };
 
 const editsArg = z.array(z.object({ old_str: z.string(), new_str: z.string() }))
@@ -903,11 +932,11 @@ function registerViewTools(server: McpServer, p: Principal) {
 
   server.registerTool('view_guide', {
     title: 'Custom view guide',
-    description: `How to build custom views (workflow, React runtime, UI kit, styling, SQL rules, the data, property rules and full examples), document templates and landing pages. Read "overview" first for views, "document_templates" for templates and "landing_pages" for landing pages. Topics: ${GUIDE_TOPICS.join(', ')}. topics gives several in one answer: ask for all you need at once. For "schema", object narrows it to the objects you need, with dropdown values. "examples" lists finished views to copy (open deals report, record page, object table, landing page workspace, kanban board, markdown generator, scored form, dashboard) and copies of the built-in table and board for changes their props cannot make; with example, it returns that one's code and queries.`,
+    description: `How to build custom views (workflow, React runtime, UI kit, styling, SQL rules, the data, property rules and full examples), document templates and landing pages. For a view call it once, with only object naming every object the view reads ("deals,contacts,calls"): the overview, with their columns and dropdown values, is all most views need, and it says when another topic is worth reading. "document_templates" is for templates and "landing_pages" for landing pages. Topics: ${GUIDE_TOPICS.join(', ')}. topics gives several in one answer. "examples" lists finished views to copy (open deals report, record page, object table, landing page workspace, kanban board, markdown generator, scored form, dashboard) and copies of the built-in table and board for changes their props cannot make; with example, it returns that one's code and queries.`,
     inputSchema: toolInput('view_guide', () => z.object({
       topic: z.enum(GUIDE_TOPICS).optional(),
-      topics: z.array(z.enum(GUIDE_TOPICS)).min(1).max(8).optional().describe('Several topics in one answer, e.g. ["runtime", "ui_kit", "design", "sql", "schema"]'),
-      object: z.string().optional().describe('With topic "schema": an object, or several with commas between them, e.g. "deals,companies"'),
+      topics: z.array(z.enum(GUIDE_TOPICS)).min(1).max(8).optional().describe('Several topics in one answer'),
+      object: z.string().optional().describe('The objects the view reads, commas between them, e.g. "deals,companies": with the overview (the default) their columns and values, with topic "schema" every description too'),
       example: z.enum(EXAMPLE_KEYS).optional().describe('With topic "examples": one example\'s code and queries')
     })),
     annotations: { readOnlyHint: true }
@@ -970,7 +999,7 @@ function registerViewTools(server: McpServer, p: Principal) {
 
   server.registerTool('create_view', {
     title: 'Create custom view',
-    description: 'Creates a custom view as a draft (nobody but admins sees it until published). The code and queries are checked first; errors come back to fix. slug defaults from the name. from_example copies one of the view_guide examples as the starting point, without sending its code. For a report of open deals by stage with totals and the biggest deals, call this first with from_example "deals_report": it is finished as it is, so no guide, lookup or render_view is needed.',
+    description: 'Creates a custom view as a draft (nobody but admins sees it until published). The code and queries are checked first; errors come back to fix. Then the saved view is opened at desktop, tablet and phone sizes: check in the answer has how long it takes to open, the time of each query, errors and what does not fit, with pictures, so no render_view is needed. slug defaults from the name. from_example copies one of the view_guide examples as the starting point, without sending its code. For a report of open deals by stage with totals and the biggest deals, call this first with from_example "deals_report": it is finished as it is, so no guide, lookup or render_view is needed.',
     inputSchema: toolInput('create_view', () => z.object({
       client_request_id: clientRequestIdArg,
       name: z.string().describe('What the user asked to call it, exactly; else a short name for what it shows'),
@@ -980,11 +1009,19 @@ function registerViewTools(server: McpServer, p: Principal) {
       audience: z.enum(['admins', 'everyone']).optional().describe('Default admins'),
       source: z.string().optional().describe('React (TSX) module with a default export; see view_guide'),
       queries: queriesArg.optional(),
-      from_example: z.enum(EXAMPLE_KEYS).optional().describe('Start from this example\'s code and queries (view_guide topic examples), copied on the server; source and queries, if given, replace the example\'s')
+      from_example: z.enum(EXAMPLE_KEYS).optional().describe('Start from this example\'s code and queries (view_guide topic examples), copied on the server; source and queries, if given, replace the example\'s'),
+      ...checkArgs
     })),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     scopeChallenge: schemaChallenge
-  }, async ({ client_request_id, from_example, ...args }) => run(() => once(p, 'create_view', client_request_id, async () => {
+  }, async ({ client_request_id, from_example, check, check_params, ...args }) => {
+    let ready = false;
+    // a name that is not an icon is no reason to have all the code sent again
+    const icon = args.icon?.trim().toLowerCase();
+    const wrongIcon = icon && !ICON_NAMES.has(icon) ? icon : null;
+    const nearest = wrongIcon ? wrongIcon.split('-').flatMap((word) => findIcons(word, 1))[0] : undefined;
+    if (wrongIcon) args.icon = nearest;
+    const saved = await run(() => once(p, 'create_view', client_request_id, async () => {
     if (from_example) {
       const ex = await loadExample(from_example);
       if (ex.missing_objects.length && !args.queries) {
@@ -994,6 +1031,7 @@ function registerViewTools(server: McpServer, p: Principal) {
       args = { ...args, source: args.source ?? ex.source, queries: args.queries ?? (ex.queries as typeof args.queries) };
       if (ex.example.ready && unchanged) {
         const v = await createView(p, args);
+        ready = true;
         return {
           ...viewSummary(v),
           shows: ex.example.shows,
@@ -1002,7 +1040,10 @@ function registerViewTools(server: McpServer, p: Principal) {
       }
     }
     return draftSaved(await createView(p, args));
-  })));
+    }));
+    const iconNote = wrongIcon ? `There is no icon "${wrongIcon}", so the view got ${nearest ? `"${nearest}"` : 'the default one'}. update_view_settings changes it` : undefined;
+    return withCheck(p, saved, { check: ready ? false : check, check_params, note: iconNote });
+  });
 
   server.registerTool('duplicate_view', {
     title: 'Duplicate custom view',
@@ -1032,7 +1073,7 @@ function registerViewTools(server: McpServer, p: Principal) {
 
   server.registerTool('save_view_draft', {
     title: 'Save custom view draft',
-    description: 'Changes a view\'s draft code and/or queries (what is not given stays). For the code send edits (find and replace, best for changes) or source (the whole module). For the queries send set_queries (add or replace by name) and remove_queries, or queries (all of them). Checked first; errors come back to fix, and nothing is saved then. Answers with a short summary; return_code: true also returns the saved code and queries. The published version does not change until publish_view. Read view_guide first if you have not.',
+    description: 'Changes a view\'s draft code and/or queries (what is not given stays). For the code send edits (find and replace, best for changes) or source (the whole module). For the queries send set_queries (add or replace by name) and remove_queries, or queries (all of them). Checked first; errors come back to fix, and nothing is saved then. Answers with a short summary and check, a look at the saved view as create_view gives; return_code: true also returns the saved code and queries. Send all changes in one call. The published version does not change until publish_view. Read view_guide first if you have not.',
     inputSchema: toolInput('save_view_draft', () => z.object({
       view: viewArg,
       edits: editsArg.optional(),
@@ -1040,15 +1081,17 @@ function registerViewTools(server: McpServer, p: Principal) {
       set_queries: queriesArg.optional().describe('Named queries to add or replace; the others stay'),
       remove_queries: z.array(z.string()).optional().describe('Names of queries to remove'),
       queries: queriesArg.optional().describe('Every query; replaces them all'),
-      return_code: z.boolean().optional()
+      return_code: z.boolean().optional(),
+      ...checkArgs
     })),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: false },
     scopeChallenge: schemaChallenge
-  }, async ({ view, return_code, ...input }) => run(async () => draftSaved(await saveDraft(p, view, input), return_code)));
+  }, async ({ view, return_code, check, check_params, ...input }) =>
+    withCheck(p, await run(async () => draftSaved(await saveDraft(p, view, input), return_code)), { check, return_code, check_params }));
 
   server.registerTool('render_view', {
     title: 'Render custom view',
-    description: `Draws a view (the draft by default) in a headless browser as you, at a given screen size and scroll position, and returns a screenshot plus a report: the boxes of the elements on screen (tag, class, text, x, y, w, h in screenshot pixels, and issues: text_cut when text is wider than its box, overflow when content spills or scrolls, off_right past the screen edge), the console errors and failed queries of that render, and whether the view is one long page or fills the screen (frame: page or fill). Use it after each change to check layout before asking the user to look, at each of these sizes: ${CHECK_SIZES_TEXT}. Views must look right on phones unless the user said a view is desktop only. The browser runs in timezone (default: your user's zone, else the one most users have; the report says which), so formatDateTime shows what that person sees. click runs up to 8 steps in order before the screenshot, each found by visible text or CSS selector: a click (a selected row, an open panel, a tab), or with type, typing into that box key by key so onChange and debounces run (an autocomplete). Selections kept in address params can be rendered with params instead. Record changes and uploadFile are refused (listed in not_run); getFiles, getFileBlob and useFileUrl / FileImage read real files as you, and openFile is listed in navigations. openUrl and ExternalLink open nothing: the address shows in navigations. runAutomation is refused unless you give automation_answers (a canned output per key: nothing runs, good for checking how results look) or call_automations (read-only automations really run, as the view would, as you); automation_calls in the report lists every call with the input the view sent and how it was answered. screenshot: false returns the report only (cheaper).`,
+    description: `Draws a view (the draft by default) in a headless browser as you, at a given screen size and scroll position, and returns a screenshot plus a report: problems (text_cut when text is wider than its box, overflow when content spills or scrolls, off_right past the screen edge, with where; more is how many others like it), how long the page took to open (opens_after), the time of each query, the console errors and failed queries, and whether the view is one long page or fills the screen (frame: page or fill). boxes: true adds every element on screen with its place and size (long). create_view and save_view_draft already do this for the page as it opens, at every size, so use this for what they cannot see: a click, typing, an open panel. all_sizes: true does all of ${CHECK_SIZES_TEXT} in one call. The browser runs in timezone (default: your user's zone, else the one most users have; the report says which), so formatDateTime shows what that person sees. click runs up to 8 steps in order before the screenshot, each found by visible text or CSS selector: a click (a selected row, an open panel, a tab), or with type, typing into that box key by key so onChange and debounces run (an autocomplete). Selections kept in address params can be rendered with params instead. Record changes and uploadFile are refused (listed in not_run); getFiles, getFileBlob and useFileUrl / FileImage read real files as you, and openFile is listed in navigations. openUrl and ExternalLink open nothing: the address shows in navigations. runAutomation is refused unless you give automation_answers (a canned output per key: nothing runs, good for checking how results look) or call_automations (read-only automations really run, as the view would, as you); automation_calls in the report lists every call with the input the view sent and how it was answered. screenshot: false returns the report only (cheaper).`,
     inputSchema: toolInput('render_view', () => z.object({
       view: viewArg,
       width: z.number().int().min(320).max(2400).optional().describe(`Screen width in pixels (default 1280). Check every view at each width of ${CHECK_SIZES_TEXT}`),
@@ -1057,6 +1100,8 @@ function registerViewTools(server: McpServer, p: Principal) {
       params: z.record(z.string(), z.string()).optional().describe('Address params, as in /view/#slug?stage=won'),
       full_page: z.boolean().optional().describe('The whole page instead of one screen (not for fill views; at most 8000px tall)'),
       screenshot: z.boolean().optional().describe('false: only the report'),
+      all_sizes: z.boolean().optional().describe('Desktop, tablet and both phones in one call, as after a save (only view and params are used with it)'),
+      boxes: z.boolean().optional().describe('Every element on screen with its place and size, not only the problems'),
       styles: z.boolean().optional().describe('Add each box\'s font size, line height and weight'),
       published: z.boolean().optional().describe('Render the published version instead of the draft'),
       timezone: z.string().optional().describe('IANA time zone, like America/Toronto'),
@@ -1073,14 +1118,17 @@ function registerViewTools(server: McpServer, p: Principal) {
         .describe('Automation keys really run while rendering, as you (read-only ones only: callable.read_only)')
     })),
     annotations: { readOnlyHint: true }
-  }, async ({ view, ...opts }) => {
+  }, async ({ view, all_sizes, boxes, ...opts }) => {
     try {
-      const { image, report } = await renderView(p, view, opts);
+      const pictures = (images: string[]) => images.map((data) => ({ type: 'image' as const, data, mimeType: 'image/png' }));
+      if (all_sizes) {
+        const { images, report } = await checkView(p, view, [], opts.params);
+        return { content: [...pictures(opts.screenshot === false ? [] : images), { type: 'text' as const, text: JSON.stringify(report) }] };
+      }
+      const { image, report: { boxes: found, more_boxes, ...report } } = await renderView(p, view, opts);
+      const every = boxes || opts.styles ? { boxes: found, ...(more_boxes ? { more_boxes } : {}) } : {};
       return {
-        content: [
-          ...(image ? [{ type: 'image' as const, data: image, mimeType: 'image/png' }] : []),
-          { type: 'text' as const, text: JSON.stringify(report) }
-        ]
+        content: [...pictures(image ? [image] : []), { type: 'text' as const, text: JSON.stringify({ ...report, problems: problems(found), ...every }) }]
       };
     } catch (err) {
       return run(() => Promise.reject(err));
@@ -1154,18 +1202,39 @@ function registerViewTools(server: McpServer, p: Principal) {
 
   server.registerTool('try_view_query', {
     title: 'Try a view query',
-    description: 'Runs SQL that is not saved anywhere, with your own access, under the same rules as view queries (view_guide topic sql). Answers with ms, how long it took, a warning when it is slow, and the first 50 rows.',
+    description: 'Runs SQL that is not saved anywhere, with your own access, under the same rules as view queries (view_guide topic sql). Answers with ms, how long it took, a warning when it is slow, and the first 10 rows (rows: up to 50). queries runs several, one after the other, in one call: send all you want to try together.',
     inputSchema: toolInput('try_view_query', () => z.object({
-      sql: z.string(),
+      sql: z.string().optional(),
       params: z.record(z.string(), z.string()).optional().describe('Declared params: {"since": "date"}'),
-      values: z.record(z.string(), z.unknown()).optional().describe('Param values: {"since": "2026-01-01"}')
+      values: z.record(z.string(), z.unknown()).optional().describe('Param values: {"since": "2026-01-01"}'),
+      queries: z.array(z.object({ sql: z.string(), params: z.record(z.string(), z.string()).optional(), values: z.record(z.string(), z.unknown()).optional() })).min(1).max(8).optional()
+        .describe('Several, instead of sql: [{"sql", "params", "values"}]. Each has its own answer, in order'),
+      rows: z.number().int().min(1).max(50).optional().describe('Rows to give back of each (default 10)')
     })),
     annotations: { readOnlyHint: true }
-  }, async (args) => run(async () => queryAnswer(await tryQuery(p, args).catch((err) => { throw withSpeedAdvice(err, args.sql); }), args.sql)));
+  }, async ({ rows, queries, sql, ...one }) => run(async () => {
+    const answer = async (q: { sql: string; params?: Record<string, string>; values?: Record<string, unknown> }) =>
+      queryAnswer(await tryQuery(p, q).catch((err) => { throw withSpeedAdvice(err, q.sql); }), q.sql, rows);
+    if (!queries) {
+      if (!sql) throw badRequest('give sql, or queries');
+      return answer({ sql, ...one });
+    }
+    const results: unknown[] = [];
+    for (const q of queries) {
+      try {
+        results.push(await answer(q));
+      } catch (err) {
+        const known = err instanceof ApiError ? err : fromPg(err);
+        if (!known) throw err;
+        results.push({ error: known.code, message: known.message });
+      }
+    }
+    return { results };
+  }));
 
   server.registerTool('run_view_query', {
     title: 'Run a view query',
-    description: 'Runs one of a view\'s saved queries (the draft by default) with your own access. Always runs it, also with cache_minutes. Answers with ms, how long it took, a warning when it is slow, and the first 50 rows.',
+    description: 'Runs one of a view\'s saved queries (the draft by default) with your own access. Always runs it, also with cache_minutes. Answers with ms, how long it took, a warning when it is slow, and the first 10 rows.',
     inputSchema: toolInput('run_view_query', () => z.object({
       view: viewArg,
       query: z.string(),

@@ -3587,7 +3587,7 @@ function useDarkMode(): boolean {
 }
 
 // seamless: on an email's screen, no box and no height limit, on the page's own
-// colours. A whole document (a designed campaign) keeps the white it was made for.
+// colours. A designed document (a campaign) keeps the white it was made for.
 function HtmlBody({ html, email = false, seamless = false }: { html: string; email?: boolean; seamless?: boolean }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(80);
@@ -3645,8 +3645,9 @@ function HtmlBody({ html, email = false, seamless = false }: { html: string; ema
     frame.current?.contentDocument?.querySelectorAll('img').forEach((img) => { if (!img.complete) img.addEventListener('load', fit, { once: true }); });
   };
   // a whole document (a campaign email as sent) is shown as it is, with links
-  // still opening in a new tab; a fragment gets the reading styles
-  const whole = /^\s*(<!doctype|<html)/i.test(shown);
+  // still opening in a new tab; a fragment gets the reading styles, and so does
+  // a document with no design of its own (plain paragraphs in <html><body>)
+  const whole = /^\s*(<!doctype|<html)/i.test(shown) && /<(?:style|link|table|img|font)\b|<[^>]*\b(?:color|background|bgcolor)[\w-]*\s*[:=]/i.test(shown);
   const blend = seamless && !whole;
   // dark mode: a message with colours of its own is turned dark, like Gmail does (hues and pictures keep theirs)
   const flip = blend && dark && /color|background|<font|<img/i.test(shown);

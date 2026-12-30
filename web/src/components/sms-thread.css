@@ -317,7 +317,7 @@
    and the tabs stay put and only the conversation scrolls. The email and the
    Call, Email, Note and Task buttons are left out for room. */
 @media (max-width: 767px) {
-  /* (.record-middle: on the record's page, not in a custom view's RecordTabs) */
+  /* (.record-middle: on the record's page; a custom view's RecordTabs have their own rules in styles.css) */
   .main:has(.record-middle .sms-tab) { overflow: hidden; }
   .app.mobile:has(.record-middle .sms-tab) .bottom-bar { display: none; }
   .record-page:has(.sms-tab) { height: 100%; }
