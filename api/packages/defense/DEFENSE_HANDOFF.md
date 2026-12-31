@@ -15,7 +15,7 @@ Rewritten 2026-11-22 from the manifest, the view sources, `HANDOFF.md` and the c
 | Demo data for a real tenant | `scripts/seed_defense_data.py` (through the API) |
 | Smoke test for views | `scripts/package-views/smoke.mts` with `scripts/package-views/seed-defense.sql` (throwaway cluster only) |
 | Card scanner (core, used by the package's menu) | `web/src/pages/CardScanner.tsx`, `api/src/card-scan.ts`, `api/src/card-parse.ts` |
-| Defense CRM install | `https://crm.defense.profitpad.com`, `/opt/profitpad-defense-crm` on ProfitPad's server, `PCRM_INSTANCE=defense`, containers `pc-defense-*`, web on 127.0.0.1:8082, Google sign-in only |
+| Defense CRM install | `https://crm.defense.profitpad.com`, `/opt/profitpad-defense-crm` on ProfitPad's server, `PCRM_INSTANCE=defense`, containers `pc-defense-*`, web on 127.0.0.1:8082, sign-in with Google or Microsoft |
 | Theme backup for the defense CRM | `backups/defense_theme_restore.sql`, `backups/defense_theme_20261122.json` (git-ignored) |
 | Old worktree | `.claude/worktrees/defense-package` (branch `worktree-defense-package`) holds the first copy; everything in it is on main now |
 
@@ -27,7 +27,7 @@ Rewritten 2026-11-22 from the manifest, the view sources, `HANDOFF.md` and the c
 | Views | 19 built, all published on the defense CRM; 18 in the default menu (all but `defense-velocity`, which the Pipeline links to) |
 | AI features | 4 built as package automations the views call with `runAutomation`: Opportunity Evaluator, Reports, BOM reader, RFP Generator (since 2026-11-30, package 0.3.0; see AI features). Live on the defense CRM since 2026-11-30 (connection `anthropic` added, all four published and on; first runs of the evaluator and RFP generator succeeded, no report or BOM runs logged when checked) The card scanner calls Claude natively. The rest (follow-up drafts, lead extraction from email, intel feed, out-of-office email, receipt reading) are not built |
 | Package installer | Install only. No upgrade and no uninstall. Sets the default menu only on the first install. Installs the four AI automations as drafts that are off |
-| Defense CRM | Running release v0.3.7 (deployed 2026-12-01, see `docs/history.md`; newer: see `HANDOFF.md`). Package installed 2026-11-22 (0.1.0) and seeded with demo data; later package changes (through 0.3.1) were made there by hand through the MCP connector and `PUT /v1/ui/nav/default`, as the installer has no upgrade |
+| Defense CRM | Running v0.4.8 since 2026-12-31 (newer: see `HANDOFF.md`), with demo data. Package 0.4.0 is in place: all its properties, views and automations. Compared on 2026-12-31, the 10 automations and 15 of the views equal the package; `bant-calculator`, `defense-pipeline`, `materials-library` and `rfp-generator` differ only in spacing, wording or the object codes the installer fills in. On: Opportunity Evaluator, Reports, BOM reader, RFP Generator. Published but off: the other six. The installer has no upgrade, so later view changes are made there through the MCP connector |
 
 ## How to work on it
 
@@ -201,9 +201,9 @@ All built and on main. Listed so nobody rebuilds them.
 
 ## Still to do
 
-From Matt's app: everything on the 2026-12-01 gap list was built that day (package 0.4.0, see the `docs/history.md` entry of that day and "Built 2026-12-01" below), in the repo only. To reach the defense CRM it needs a release and deploy (the new view calls live in the CRM itself), then the package installer re-run there (it adds the six new automations as drafts that are off, the four new properties and the card scanner fields), then an admin publishes the six automations, and the eight changed views are saved and published there (the installer never changes an existing view). Not tried against Claude or in a browser.
+From Matt's app: everything on the 2026-12-01 gap list was built that day (package 0.4.0, see "Built 2026-12-01" below) and is on the defense CRM, `travel-ops` in its v0.4.8 version since 2026-12-31. Left there: turn on the six automations that are off (`defense-follow-up`, `defense-notify-team`, `defense-intel-search`, `defense-lead-extract`, `defense-ooo-email`, `defense-receipt-reader`) when they are wanted, and try a real trip approval, also as someone who is not a Super Admin.
 
-### Built 2026-12-01 (package 0.4.0, repo only)
+### Built 2026-12-01 (package 0.4.0)
 
 | View | What was added |
 |---|---|
@@ -218,7 +218,7 @@ From Matt's app: everything on the 2026-12-01 gap list was built that day (packa
 
 Core: kit `composeEmail`, `downloadFile`, `toCsv`, `printDocument`, `markdownToHtml`, `escapeHtml`, `downloadQuotePdf`, and `title` / `ariaLabel` on `Button` (see Core features). The card scanner reads branch, command or unit, and rank as their own fields (manifest `card_scanner`). It also reads a card that lists several people, each saved as their own contact (core, every CRM).
 
-Checked: API typecheck and 284 tests, web build, SQL suite, and on a throwaway cluster the 0.4.0 install (every view query passes the install check) plus `scripts/package-views/smoke.mts` (every query run for real, every view rendered in 54 param states, all clean). The seed (`seed-defense.sql`: user and contact emails are JSON lists now; product categories come from the package) and the smoke test (new states, a `window` stand-in, the user lookup) were fixed for the current schema. Not checked: any automation against Claude, printing, the composer opened from a view, downloads, the receipt photo shrink in the frame, and any layout (desktop or phone); none of it is on the defense CRM.
+Checked: API typecheck and 284 tests, web build, SQL suite, and on a throwaway cluster the 0.4.0 install (every view query passes the install check) plus `scripts/package-views/smoke.mts` (every query run for real, every view rendered in 54 param states, all clean). The seed (`seed-defense.sql`: user and contact emails are JSON lists now; product categories come from the package) and the smoke test (new states, a `window` stand-in, the user lookup) were fixed for the current schema. Not checked: any automation against Claude, printing, the composer opened from a view, downloads, the receipt photo shrink in the frame, and any layout (desktop or phone).
 
 Package and installer:
 
@@ -263,6 +263,15 @@ Mapping of his record types: Opportunity to deals; Contact to contacts plus the 
 - **Timeline (25):** 120 to 180 days 25, 6 to 12 months 20, 12 to 18 months 15, 18 to 24 months 10, over 24 months 0
 
 PWIN is set to the BANT total as a percent; reps may override it on the deal.
+
+## Controlled information (CUI)
+
+Researched 2026-12-31, nothing built. General guidance, not legal advice.
+
+- The defense CRM on ProfitPad's server is for demos only. Never put CUI in it.
+- Hiding protected deals with permissions is not enough: once CUI is in a CRM, the rules cover that whole CRM. Use a separate protected install, or keep CUI out.
+- A protected install needs a US government-ready cloud, FIPS 140-3 validated encryption in the operating system and in every container (today's images do not have it), Strict mode, approved people and computers, and backups and logs in approved services.
+- The AI automations call Anthropic directly, so they would have to be off or moved to an approved service.
 
 ## Open questions for Matt
 

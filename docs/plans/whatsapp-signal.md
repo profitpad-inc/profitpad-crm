@@ -1,6 +1,6 @@
 # WhatsApp and Signal next to SMS
 
-Status: built on the branch `claude/exciting-cerf-5gzm6w`, not released. Never tried against a real WhatsApp sender or a real Signal account. How it works once built is in [../sms.md](../sms.md), "WhatsApp and Signal"; this file is why, and what is left.
+Status: built and on main, not released. Never tried against a real WhatsApp sender or a real Signal account. How it works once built is in [../sms.md](../sms.md), "WhatsApp and Signal"; this file is why, and what is left.
 
 ## What was asked
 

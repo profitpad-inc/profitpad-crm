@@ -695,6 +695,7 @@ button.terr-row-pick:focus-visible { outline: 2px solid var(--primary); outline-
 /* Settings > ProfitPad: the about page */
 .profitpad-about .settings-section p { margin: 0; font-size: 14px; line-height: 1.6; max-width: 68ch; }
 .profitpad-about .settings-section p + p { margin-top: 8px; }
+.profitpad-about .settings-section p + .profitpad-about-list { margin-top: 12px; }
 .profitpad-about-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; max-width: 68ch; }
 .profitpad-about-list li { display: flex; flex-direction: column; gap: 2px; font-size: 14px; line-height: 1.5; }
 .profitpad-about-list span { color: var(--muted-text); }
