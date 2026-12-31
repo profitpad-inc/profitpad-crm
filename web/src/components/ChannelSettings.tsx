@@ -4,6 +4,7 @@ import { useApp } from '../lib/app-context';
 import { displayPhone } from '../lib/phone-display';
 import { SANDBOX_LOCKED } from '../lib/sandbox';
 import { confirmDialog } from './confirm';
+import { SignalRegister } from './SignalRegister';
 import { SettingRow, SettingsSection, StatusPill } from './settings';
 
 // WhatsApp and Signal in Settings > Text messages (api/src/sms/channel-routes.ts).
@@ -13,7 +14,7 @@ interface One { enabled: boolean; number: string | null; ready: boolean; missing
 interface State {
   // sender: what Twilio says about the number; null when it could not be asked
   whatsapp: One & { sender: 'ok' | 'missing' | 'not_found' | 'offline' | null };
-  signal: One & { account_id: string | null; installed: boolean; connected: boolean; link: { state: 'none' | 'waiting' | 'failed'; error: string | null } };
+  signal: One & { account_id: string | null; registered_here: boolean; installed: boolean; connected: boolean; link: { state: 'none' | 'waiting' | 'failed'; error: string | null } };
 }
 
 const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -32,6 +33,7 @@ export function ChannelSettings({ locked, hasAccount }: { locked: boolean; hasAc
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ at: 'whatsapp' | 'signal'; message: string } | null>(null);
   const [qr, setQr] = useState<string | null>(null);
+  const [registering, setRegistering] = useState(false);
 
   const take = (s: State) => {
     setState(s);
@@ -82,9 +84,19 @@ export function ChannelSettings({ locked, hasAccount }: { locked: boolean; hasAc
     }
   }
   async function unlink() {
-    if (await confirmDialog('Signal messages stop going out and coming in. Also remove the CRM on the phone, in Signal under Linked devices.', { title: 'Unlink the Signal account?', confirmLabel: 'Unlink', danger: true })) {
-      await run('signal', () => api<State>('DELETE', '/v1/sms/channels/signal/link'), 'Signal account unlinked.');
-    }
+    const here = state?.signal.registered_here;
+    const sure = await confirmDialog(here
+      ? 'Signal messages stop going out and coming in, and the account\u2019s keys are deleted from this server. To use the number on Signal again, here or on a phone, it needs a new code. Messages already in the CRM stay.'
+      : 'Signal messages stop going out and coming in, and the account\u2019s keys are deleted from this server. Also remove the CRM on the phone, in Signal under Linked devices. Messages already in the CRM stay.',
+      { title: here ? 'Disconnect this Signal number?' : 'Unlink the Signal account?', confirmLabel: here ? 'Disconnect' : 'Unlink', danger: true });
+    if (!sure) return;
+    let deleted = true;
+    await run('signal', async () => {
+      const s = await api<State & { deleted: boolean }>('DELETE', '/v1/sms/channels/signal/link');
+      deleted = s.deleted;
+      return s;
+    }, 'Signal account disconnected.');
+    if (!deleted) setError({ at: 'signal', message: 'The CRM no longer uses the account, but signal-cli did not delete its keys. It may not be running.' });
   }
 
   const problem = (at: 'whatsapp' | 'signal') => error?.at === at && <div className="field-error" role="alert">{error.message}</div>;
@@ -148,15 +160,28 @@ export function ChannelSettings({ locked, hasAccount }: { locked: boolean; hasAc
         {!g.installed ? (
           <SettingRow label="signal-cli" hint="It runs next to the CRM on your server and is not installed yet. The setup is in docs/sms.md, under Signal." />
         ) : (
-          <SettingRow label="Signal account" hint={linked ? undefined : 'On the phone with that Signal account, open Settings > Linked devices and scan the code. It has to be on another screen: open this page on a computer or tablet, or share the code to one.'}>
+          <SettingRow label="Signal account" hint={linked ? (g.registered_here ? 'Registered from this CRM, which is its only device.' : 'Linked to a phone.')
+            : qr ? 'On the phone with that Signal account, open Settings > Linked devices and scan the code. It has to be on another screen: open this page on a computer or tablet, or share the code to one.'
+              : 'Link a phone that has Signal, or register a number here without one.'}>
             {qr ? <img src={qr} alt="Code to scan in Signal" width={220} height={220} style={{ background: '#fff', padding: 12, borderRadius: 8 }} />
               : linked ? <span>{g.number ? displayPhone(g.number) : g.account_id}</span> : null}
             <div className="key-row">
               {qr && typeof navigator.share === 'function' && <button type="button" className="btn" onClick={() => void shareCode()}>Share the code</button>}
-              {linked ? <button type="button" className="btn" disabled={off} onClick={() => void unlink()}>Unlink</button>
-                : <button type="button" className="btn" disabled={off} onClick={() => void startLink()}>{qr ? 'New code' : 'Link an account'}</button>}
+              {linked ? <button type="button" className="btn" disabled={off} onClick={() => void unlink()}>{g.registered_here ? 'Disconnect' : 'Unlink'}</button>
+                : !registering && <>
+                  <button type="button" className="btn" disabled={off} onClick={() => void startLink()}>{qr ? 'New code' : 'Link a phone'}</button>
+                  {!qr && <button type="button" className="btn" disabled={off} onClick={() => { setError(null); setRegistering(true); }}>Register a number</button>}
+                </>}
             </div>
           </SettingRow>
+        )}
+        {g.installed && !linked && registering && (
+          <SignalRegister disabled={locked} onCancel={() => setRegistering(false)} onDone={(message) => {
+            setRegistering(false);
+            toast('The number is on Signal. Turn Signal on below.');
+            api<State>('GET', '/v1/sms/channels').then(take).catch(() => undefined);
+            if (message) setError({ at: 'signal', message });
+          }} />
         )}
         {g.installed && toggle('signal', 'Signal', g)}
         {problem('signal')}

@@ -28,12 +28,12 @@ export const OPT_OUT: Record<Channel, string> = { sms: 'sms_opt_out', whatsapp: 
 
 // ---- settings ----------------------------------------------------------------------
 
-export interface ChannelSettings { enabled: boolean; number: string | null; account_id: string | null; last_event_id: string | null }
+export interface ChannelSettings { enabled: boolean; number: string | null; account_id: string | null; last_event_id: string | null; registered_here: boolean }
 export interface AllChannels { sms: SmsSettings; whatsapp: ChannelSettings; signal: ChannelSettings }
 
-const NONE: ChannelSettings = { enabled: false, number: null, account_id: null, last_event_id: null };
+const NONE: ChannelSettings = { enabled: false, number: null, account_id: null, last_event_id: null, registered_here: false };
 export async function loadChannel(channel: 'whatsapp' | 'signal'): Promise<ChannelSettings> {
-  const { rows } = await pool.query<ChannelSettings>('select enabled, number, account_id, last_event_id from auth.message_channels where channel = $1', [channel]);
+  const { rows } = await pool.query<ChannelSettings>('select enabled, number, account_id, last_event_id, registered_here from auth.message_channels where channel = $1', [channel]);
   return rows[0] ?? NONE;
 }
 export async function loadChannels(): Promise<AllChannels> {

@@ -9,6 +9,7 @@ import { saveMediaSoon } from './save-media.js';
 import { handleSignalMessage, handleSignalReceipt } from './send.js';
 import { accountOf, loadSmsSettings } from './settings.js';
 import { linkSignal, linkState, restartSignal, signalConnected, unlinkSignal, type SignalMessage, type SignalReceipt } from './signal.js';
+import { registerSignal, verifySignal } from './signal-register.js';
 import { connectSender, senderState, templates } from './whatsapp.js';
 
 // WhatsApp and Signal in Settings > Text messages (docs/sms.md):
@@ -16,6 +17,7 @@ import { connectSender, senderState, templates } from './whatsapp.js';
 //   PUT /v1/sms/channels/:channel            on or off, WhatsApp's number
 //   POST /v1/sms/channels/whatsapp/webhook   points the sender's messages at the CRM
 //   POST/DELETE /v1/sms/channels/signal/link a code to scan; forget the account
+//   POST /v1/sms/channels/signal/register, /verify   a number of its own, without a phone
 //   GET /v1/sms/whatsapp-templates           for whoever may send
 
 async function channelsOut(req: FastifyRequest) {
@@ -37,7 +39,7 @@ async function channelsOut(req: FastifyRequest) {
   return {
     // sender: null when it is not set up, or Twilio could not be asked
     whatsapp: { ...out('whatsapp'), sender },
-    signal: { ...out('signal'), account_id: s.signal.account_id, installed: !!signalUrl(), connected: signalConnected(), link: linkState() }
+    signal: { ...out('signal'), account_id: s.signal.account_id, registered_here: s.signal.registered_here, installed: !!signalUrl(), connected: signalConnected(), link: linkState() }
   };
 }
 
@@ -79,9 +81,23 @@ export async function channelRoutes(app: FastifyInstance) {
 
   app.delete('/v1/sms/channels/signal/link', async (req) => {
     mayChange(req);
-    await unlinkSignal(req.principal!);
+    const deleted = await unlinkSignal(req.principal!);
     await log(req, 'signal', ['unlink']);
-    return channelsOut(req);
+    return { ...(await channelsOut(req)), deleted };
+  });
+
+  app.post<{ Body: { number?: unknown; voice?: unknown; captcha?: unknown } }>('/v1/sms/channels/signal/register', async (req) => {
+    mayChange(req);
+    const r = await registerSignal(req.principal!, req.body ?? {});
+    await log(req, 'signal', ['register']);
+    return r;
+  });
+
+  app.post<{ Body: { number?: unknown; code?: unknown; pin?: unknown; name?: unknown } }>('/v1/sms/channels/signal/verify', async (req) => {
+    mayChange(req);
+    const r = await verifySignal(req.principal!, req.body ?? {});
+    await log(req, 'signal', ['verify']);
+    return r;
   });
 
   app.get('/v1/sms/whatsapp-templates', async (req) => {

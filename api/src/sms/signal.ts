@@ -23,12 +23,13 @@ const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024;
 
 // unsure: signal-cli did not answer, so the message may have gone
 export class SignalError extends Error {
-  constructor(message: string, readonly unsure = false) {
+  // said: signal-cli's own words, when it answered with an error
+  constructor(message: string, readonly unsure = false, readonly said: string | null = null) {
     super(message);
   }
 }
 
-async function rpc(method: string, params: Record<string, unknown>, timeout = TIMEOUT_MS): Promise<unknown> {
+export async function rpc(method: string, params: Record<string, unknown>, timeout = TIMEOUT_MS): Promise<unknown> {
   const base = signalUrl();
   if (!base) throw new SignalError('signal-cli is not set up on this server (PCRM_SIGNAL_URL).');
   let data: { result?: unknown; error?: { message?: unknown; data?: unknown } } | null;
@@ -43,7 +44,7 @@ async function rpc(method: string, params: Record<string, unknown>, timeout = TI
     const refused = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'].includes(String(((err as Error).cause as { code?: unknown } | undefined)?.code));
     throw new SignalError(refused ? 'signal-cli is not running on this server.' : 'signal-cli did not answer in time.', !refused);
   }
-  if (data?.error) throw new SignalError(reasonFor(data.error));
+  if (data?.error) throw new SignalError(reasonFor(data.error), false, typeof data.error.message === 'string' ? data.error.message : null);
   if (!data || !('result' in data)) throw new SignalError('signal-cli gave an answer the CRM does not understand.', true);
   return data.result;
 }
@@ -277,6 +278,8 @@ export function startSignal(log: Log, handle: (e: SignalMessage | SignalReceipt)
 
 export interface LinkState { state: 'none' | 'waiting' | 'failed'; error: string | null }
 let link: LinkState & { id: number } = { state: 'none', error: null, id: 0 };
+// a code still on screen somewhere no longer counts
+export const forgetLink = () => { link = { state: 'none', error: null, id: link.id + 1 }; };
 export const linkState = (): LinkState => ({ state: link.state, error: link.error });
 
 // A QR code to scan in Signal on the phone (Settings > Linked devices). The
@@ -297,7 +300,7 @@ export async function linkSignal(p: Principal): Promise<{ qr: string }> {
     const { number, aci } = (r ?? {}) as { number?: string | null; aci?: string | null };
     if (!number && !aci) throw new SignalError('signal-cli did not say which account was linked.');
     if (link.id !== id) return; // a newer code was asked for
-    await pool.query("update auth.message_channels set number = $1, account_id = $2, last_event_id = null, updated_by = $3, updated_at = now() where channel = 'signal'", [number || null, aci || null, p.actor]);
+    await pool.query("update auth.message_channels set number = $1, account_id = $2, registered_here = false, last_event_id = null, updated_by = $3, updated_at = now() where channel = 'signal'", [number || null, aci || null, p.actor]);
     link = { state: 'none', error: null, id };
     restartSignal();
   }).catch((err: unknown) => {
@@ -306,10 +309,16 @@ export async function linkSignal(p: Principal): Promise<{ qr: string }> {
   return { qr: barcodeDataUrl('qrcode', uri) };
 }
 
-// The CRM forgets the account. The phone still lists the device until it is removed there.
-export async function unlinkSignal(p: Principal): Promise<void> {
+// The CRM forgets the account, and signal-cli deletes its keys and what it
+// stored. A phone still lists the device until it is removed there; a number
+// registered here needs a new code to come back. False: signal-cli did not
+// delete it (it may not be running).
+export async function unlinkSignal(p: Principal): Promise<boolean> {
   requireNotSandbox('sms');
-  link = { state: 'none', error: null, id: link.id + 1 };
-  await pool.query("update auth.message_channels set enabled = false, number = null, account_id = null, last_event_id = null, updated_by = $1, updated_at = now() where channel = 'signal'", [p.actor]);
+  forgetLink();
+  const was = await loadChannel('signal');
+  await pool.query("update auth.message_channels set enabled = false, registered_here = false, number = null, account_id = null, last_event_id = null, updated_by = $1, updated_at = now() where channel = 'signal'", [p.actor]);
   restartSignal();
+  const account = was.number ?? was.account_id;
+  return !account || rpc('deleteLocalAccountData', { account, ignoreRegistered: true }).then(() => true, () => false);
 }

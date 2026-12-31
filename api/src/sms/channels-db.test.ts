@@ -29,6 +29,9 @@ const HX = `HX${'a'.repeat(32)}`;
 const twilio: { url: string; form: URLSearchParams; json: any }[] = [];
 const signal: { method: string; params: any }[] = [];
 let signalFails: string | null = null;
+// the numbers registered in signal-cli, and what the next registration calls answer
+let accounts: string[] = [];
+const says: string[] = [];
 let events: ServerResponse | null = null;
 let lastEventId: string | undefined;
 let stamp = 1000;
@@ -48,6 +51,14 @@ const server = createServer(async (req, res) => {
     const { method, params, id } = JSON.parse(body);
     signal.push({ method, params });
     if (signalFails) return json({ jsonrpc: '2.0', id, error: { code: -1, message: 'Failed to send message', data: { response: { results: [{ type: signalFails }] } } } });
+    if (['register', 'verify', 'updateProfile'].includes(method) && says.length) {
+      const message = says.shift()!;
+      if (message) return json({ id, error: { code: -1, message, data: null } });
+    }
+    if (method === 'listAccounts') return json({ id, result: accounts.map((number) => ({ number, aci: '77777777-7777-4777-8777-777777777777' })) });
+    if (method === 'deleteLocalAccountData') accounts = accounts.filter((a) => a !== params.account);
+    if (method === 'verify') accounts.push(params.account);
+    if (['register', 'verify', 'updateProfile', 'deleteLocalAccountData'].includes(method)) return json({ id, result: {} });
     if (method === 'getAttachment') return json({ id, result: { data: Buffer.from([0xff, 0xd8, 0xff, 0xe0, 1, 2, 3]).toString('base64') } });
     if (method === 'startLink') return json({ id, result: { deviceLinkUri: 'sgnl://linkdevice?uuid=X&pub_key=Y' } });
     if (method === 'finishLink') return json({ id, result: { number: OURS_SIGNAL, aci: '22222222-2222-4222-8222-222222222222' } });
@@ -278,4 +289,40 @@ test('settings: the sender is pointed at the CRM and an account is linked', { sk
   await until(async () => (await call('GET', '/v1/sms/channels')).body.signal.number === OURS_SIGNAL);
   assert.equal((await call('PUT', '/v1/sms/channels/signal', { enabled: true })).body.signal.ready, true);
   assert.equal((await call('PUT', '/v1/sms/channels/whatsapp', { number: '' })).body.whatsapp.enabled, false, 'nothing to send from');
+});
+
+test('a number is registered without a phone: captcha, code, PIN, name', { skip }, async () => {
+  const number = '+16475550103';
+  const url = '/v1/sms/channels/signal';
+  assert.equal((await call('POST', `${url}/register`, { number })).status, 409, 'one is linked');
+  signal.length = 0;
+  accounts = [OURS_SIGNAL, number];
+  assert.equal((await call('DELETE', `${url}/link`)).body.deleted, true);
+  assert.deepEqual(signal.at(-1), { method: 'deleteLocalAccountData', params: { account: OURS_SIGNAL, ignoreRegistered: true } });
+  assert.deepEqual(accounts, [number]);
+
+  assert.equal((await call('POST', `${url}/register`, { number: '12' })).status, 400);
+  says.push('Captcha required for verification, use --captcha CAPTCHA');
+  assert.deepEqual((await call('POST', `${url}/register`, { number: '647-555-0103' })).body, { step: 'captcha', message: null });
+  assert.deepEqual(accounts, [], 'what was left of it is gone first');
+  says.push('Invalid captcha given.');
+  assert.match((await call('POST', `${url}/register`, { number, captcha: 'signalcaptcha://old' })).body.message, /solve a new one/);
+  assert.deepEqual((await call('POST', `${url}/register`, { number, captcha: ' signalcaptcha://ok ' })).body, { step: 'code', message: null });
+  assert.deepEqual(signal.filter((x) => x.method === 'register').at(-1)!.params, { account: number, voice: false, captcha: 'signalcaptcha://ok' });
+  says.push('Rate limit reached\nNext attempt may be tried at 2027-01-01');
+  const wait = await call('POST', `${url}/register`, { number, voice: true });
+  assert.deepEqual([wait.status, wait.body.message], [429, 'Signal wants you to wait before asking for another code. Next attempt may be tried at 2027-01-01']);
+
+  assert.equal((await call('POST', `${url}/verify`, { number, code: '12345', name: 'Acme' })).status, 400);
+  says.push('Verification failed! This number is locked with a pin. Hours remaining until reset: 5');
+  assert.equal((await call('POST', `${url}/verify`, { number, code: '123-456', name: 'Acme' })).body.step, 'pin');
+  says.push('Verify error: Verification code expired, please request a new one by registering again.');
+  assert.match((await call('POST', `${url}/verify`, { number, code: '123-456', pin: '9', name: 'Acme' })).body.message, /Ask for a new one/);
+  assert.equal((await call('GET', '/v1/sms/channels')).body.signal.number, null, 'nothing is saved before it worked');
+  assert.deepEqual((await call('POST', `${url}/verify`, { number, code: '123-456', pin: '2468', name: 'Acme' })).body, { step: 'done', message: null });
+  assert.deepEqual(signal.filter((x) => x.method === 'verify').at(-1)!.params, { account: number, verificationCode: '123456', pin: '2468' });
+  assert.deepEqual(signal.at(-1), { method: 'updateProfile', params: { account: number, givenName: 'Acme' } });
+  const s = (await call('GET', '/v1/sms/channels')).body.signal;
+  assert.deepEqual([s.number, s.account_id, s.registered_here, s.enabled], [number, '77777777-7777-4777-8777-777777777777', true, false]);
+  assert.equal((await call('PUT', url, { enabled: true })).body.signal.ready, true);
 });

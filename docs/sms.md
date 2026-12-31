@@ -97,8 +97,14 @@ Setting it up (needs access to the server):
    COMPOSE_PROFILES=signal
    PCRM_SIGNAL_URL=http://signal:8080
    ```
-2. Settings > Text messages > Signal > Link an account. On the phone, open Signal > Settings > Linked devices and scan the code within three minutes. The code must be on another screen than that phone's: Signal only takes one its camera sees.
+2. In Settings > Text messages > Signal, connect a number in one of two ways:
+   - **Link a phone** that has the number on Signal. On the phone, open Signal > Settings > Linked devices and scan the code within three minutes. The code must be on another screen than that phone's: Signal only takes one its camera sees.
+   - **Register a number**, without a phone (`api/src/sms/signal-register.ts`). Signal texts or calls the number with a code, and may ask for a captcha first. When the number's texts come to the CRM, the code is in the Text messages table. The CRM is then the number's only device: when signal-cli breaks, the messages cannot be read anywhere else. Registering stops Signal on a phone that had the number.
 3. Turn it on, and send that number a message from another phone.
+
+**Disconnecting** (Unlink, or Disconnect for a registered number) makes signal-cli delete the account's keys and what it stored. A registered number needs a new code to come back.
+
+**Backups** do not hold signal-cli's volume: old keys put back later would no longer match what contacts have. When it is lost, link the phone again or register the number again. Contacts may then see that the safety number changed.
 
 Updating: set `PCRM_SIGNAL_VERSION` in `.env` to the newest [release](https://github.com/AsamK/signal-cli/releases) and run `docker compose up -d`, about once a month. The version the compose file names was the newest on 2026-12-31. signal-cli has no sign-in: never publish its port.
 

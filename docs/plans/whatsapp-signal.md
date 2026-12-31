@@ -89,4 +89,3 @@ Only channels that are set up, that the contact has a number for and has not opt
 - WhatsApp group chats, reactions, stickers as pictures, edited messages, message templates with pictures, creating templates from the CRM.
 - A consent box on forms for WhatsApp. The one there is only covers texts.
 - Reminders for meetings and signing by WhatsApp: each would need an approved template.
-- Registering a number on Signal from the CRM itself, without a phone. signal-cli can; whether Signal takes a Twilio number is not tried.
