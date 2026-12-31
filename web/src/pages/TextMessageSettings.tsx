@@ -145,7 +145,7 @@ export function TextMessageSettings() {
     }
   }
 
-  const description = 'Text contacts from their SMS tab, and get their replies there, through your own Twilio account. For numbers in the US and Canada.';
+  const description = 'Text contacts from their Texts tab, and get their replies there, through your own Twilio account. For numbers in the US and Canada.';
   if (!state) {
     return <SettingsPage title="Text messages" description={description}>{error ? <div className="error">{error}</div> : <TableSkeleton rows={4} />}</SettingsPage>;
   }
@@ -324,8 +324,8 @@ function inboundHint(s: State, account: boolean): string {
 function testHint(s: State): string {
   if (s.last_delivered_at && s.last_received_at) return `Last delivered ${when(s.last_delivered_at)}, last received ${when(s.last_received_at)}.`;
   if (s.last_delivered_at) return 'A text was delivered. Now reply to it from that phone.';
-  if (s.last_received_at) return "A text came in. Now send one from a contact's SMS tab.";
-  return "Text your own phone from a contact's SMS tab, then reply to it.";
+  if (s.last_received_at) return "A text came in. Now send one from a contact's Texts tab.";
+  return "Text your own phone from a contact's Texts tab, then reply to it.";
 }
 
 function registrationHint(s: State): string {

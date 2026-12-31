@@ -72,7 +72,7 @@ export interface PropertyDef {
 
 // Every activity a record can show (activities.ts has them in the stream)
 export const ACTIVITY_OBJECTS = ['calls', 'emails', 'sms_messages', 'notes', 'tasks', 'signing_requests', 'form_submissions'] as const;
-// Built-in objects whose SMS tab has their contacts' texts (docs/sms.md)
+// Built-in objects whose Texts tab has their contacts' texts (docs/sms.md)
 const SMS_OF_CONTACTS = ['companies', 'deals', 'tickets', 'services'];
 export function activityTypes(o: { api_name: string; kind: string; associates_with: string[]; activity_types: string[] }): string[] {
   return ACTIVITY_OBJECTS.filter((a) => (o.kind === 'custom' ? a === 'notes' || a === 'tasks' || o.activity_types.includes(a)

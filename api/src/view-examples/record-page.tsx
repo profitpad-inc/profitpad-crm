@@ -8,7 +8,7 @@ import {
 // Record page (template): the CRM's own record page rebuilt as a view, for a
 // contact. Three columns like /objects/contacts/<id>:
 //   left:   back link, avatar and name, quick actions, "About this contact" (fields edit in place)
-//   middle: tabs Activity, Calls, Emails, SMS, Notes, Tasks, Changes. Emails and SMS are the
+//   middle: tabs Activity, Calls, Emails, Texts, Notes, Tasks, Changes. Emails and SMS are the
 //           record page's own tabs (RecordTabs): nothing to query or draw for them
 //   right:  association cards (Companies, Deals, Tickets) with counts
 // Open it as /view/#<slug>?id=<contact id>; tab=<key> picks the middle tab.
@@ -48,7 +48,7 @@ const TABS = [
   { key: 'activity', label: 'Activity' },
   { key: 'calls', label: 'Calls' },
   { key: 'emails', label: 'Emails' },
-  { key: 'sms', label: 'SMS' },
+  { key: 'sms', label: 'Texts' },
   { key: 'notes', label: 'Notes' },
   { key: 'tasks', label: 'Tasks' },
   { key: 'changes', label: 'Changes' }

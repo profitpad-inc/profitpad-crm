@@ -13,7 +13,7 @@ import { connectSender, senderState, templates } from './whatsapp.js';
 
 // WhatsApp and Signal in Settings > Text messages (docs/sms.md):
 //   GET /v1/sms/channels                     both, and what each still needs
-//   PUT /v1/sms/channels/:channel            on or off, WhatsApp's number
+//   PUT /v1/sms/channels/:channel            on or off, WhatsApp's number, contacts for new people
 //   POST /v1/sms/channels/whatsapp/webhook   points the sender's messages at the CRM
 //   POST/DELETE /v1/sms/channels/signal/link a code to scan; forget the account
 //   GET /v1/sms/whatsapp-templates           for whoever may send
@@ -30,7 +30,7 @@ async function channelsOut(req: FastifyRequest) {
   const out = (channel: 'whatsapp' | 'signal') => {
     const l = last.rows.find((r) => r.channel === channel);
     return {
-      enabled: s[channel].enabled, number: s[channel].number, ready: channelReady(channel, s), missing: missingFor(channel, s),
+      enabled: s[channel].enabled, create_contacts: s[channel].create_contacts, number: s[channel].number, ready: channelReady(channel, s), missing: missingFor(channel, s),
       last_received_at: l?.received?.toISOString() ?? null, last_delivered_at: l?.delivered?.toISOString() ?? null
     };
   };

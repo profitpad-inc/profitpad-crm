@@ -29,7 +29,7 @@ import { clock, RecordingWave, VoiceNote } from './VoiceNote';
 import { EmptyState } from './settings';
 import './sms-thread.css';
 
-// A contact's text messages (the SMS tab on their page), drawn like a phone's
+// A contact's text messages (the Texts tab on their page), drawn like a phone's
 // messages app, with their WhatsApp and Signal messages when those are set up.
 // The API (api/src/sms/) sends and receives through Twilio and signal-cli, and
 // tells the page about each new or changed text through the contact's live
@@ -93,7 +93,7 @@ const GAP_MS = 60 * 60_000;
 const drafts = new Map<string, string>();
 const pictureDrafts = new Map<string, TextPicture[]>();
 
-// Where someone had scrolled to when they left a contact's SMS tab. Back
+// Where someone had scrolled to when they left a contact's Texts tab. Back
 // within three minutes, they find it there; otherwise it opens at its end.
 // id, offset: the text at the top of the box, and how far it was from it
 interface Place { at: number; id: string; offset: number; messages: SmsMessage[]; next: string | null }
@@ -208,7 +208,7 @@ export function Media({ message, onLoad, mine, sending }: { message: { id: strin
 export function SmsThread({ contactId, contactName, about, archived, highlight, highlightTop, onSent }: {
   contactId: string;
   contactName: string;
-  // the record this is the SMS tab of, when that is not the contact: a survey texted here is about it
+  // the record this is the Texts tab of, when that is not the contact: a survey texted here is about it
   about?: { object: string; id: string };
   archived: boolean;
   // a text opened from a link: scrolled to and marked, older texts loaded until it is there
@@ -894,7 +894,7 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
     }
   }
 
-  // other contacts with the number being texted: its texts show on their SMS tab too
+  // other contacts with the number being texted: its texts show on their Texts tab too
   const shared = usable.find((n) => n.value === target)?.shared_with ?? [];
 
   const body = text.trim();
@@ -1011,7 +1011,9 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
     ...shownPending.map((p) => ({ key: `pending-${p.key}`, channel: p.channel, out: true, at: p.at, who: me.user?.id ?? 'crm', pending: p }))
   ];
   const lastOut = [...rows].reverse().find((r) => r.out)?.key;
-  const senderName = (r: Row) => (!r.out ? contactName : r.pending || r.message?.sender?.id === me.user?.id ? 'You' : r.message?.sender?.name ?? 'Sent automatically');
+  const senderName = (r: Row) => (!r.out ? contactName : r.pending || r.message?.sender?.id === me.user?.id ? 'You' : r.message?.sender?.name
+    // nothing automatic goes out on Signal: one without a sender was written on the linked phone
+    ?? (r.channel === 'signal' ? 'Sent from the phone' : 'Sent automatically'));
 
   function numberSaved() {
     focusInput.current = !touch;

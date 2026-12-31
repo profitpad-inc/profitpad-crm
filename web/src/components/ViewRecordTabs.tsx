@@ -15,7 +15,7 @@ import type { RecordTab, RecordTabsContent } from '../view-runtime/protocol';
 import { COMPOSE_OBJECTS } from './ActivityComposer';
 import { Loading } from './Loading';
 
-// <RecordTabs> in a custom view: the record page's own Emails and SMS tabs
+// <RecordTabs> in a custom view: the record page's own Emails and Texts tabs
 // (ActivityStream in pages/RecordPage.tsx, the same components, not copies),
 // drawn by the CRM page over the box the view keeps for them
 // (pages/CustomView.tsx). They run with the viewer's session, so sending,
@@ -145,7 +145,7 @@ function Tabs({ object, id, tabs, onCounts }: RecordTabsContent & { onCounts: (c
   const has = (o: string) => objectByName.has(o) && schema.activity_types.includes(o);
   const shown = tabs.map((t) => TAB_OF[t]).filter((t) => (t === 'sms_messages' && object !== 'contacts' ? has(t) && objectByName.has('contacts') : has(t) && associatesWith?.includes(t)));
   if (!shown.length) {
-    return <div className="muted small">{schema.label_plural} have no {tabs.map((t) => (t === 'sms' ? 'SMS' : 'Emails')).join(' or ')} tab.</div>;
+    return <div className="muted small">{schema.label_plural} have no {tabs.map((t) => (t === 'sms' ? 'Texts' : 'Emails')).join(' or ')} tab.</div>;
   }
   const canWrite = canSend && record.record_status !== 'archived' && COMPOSE_OBJECTS.includes('emails') && shown.includes('emails') && !NO_CALL_OR_EMAIL.includes(object);
   return (

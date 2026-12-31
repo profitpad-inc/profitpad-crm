@@ -99,7 +99,7 @@ export interface Associated {
 }
 
 // short tab names for activity objects whose plural label is too long for a record page tab
-const ACTIVITY_TAB_LABELS: Record<string, string> = { sms_messages: 'SMS', signing_requests: 'Signing', form_submissions: 'Forms' };
+const ACTIVITY_TAB_LABELS: Record<string, string> = { sms_messages: 'Texts', signing_requests: 'Signing', form_submissions: 'Forms' };
 // the activity stream's page (GET /v1/objects/:object/:id/activities, api/src/activities.ts)
 const STREAM_PAGE = ACTIVITY_PAGE;
 // what the server adds to an email in the stream (api/src/email-reads.ts): not opened yet by
@@ -440,7 +440,7 @@ export function RecordPage() {
   const onStreamLoaded = useCallback((keys: string[]) => {
     setStreamKeys((prev) => (prev.join(',') === keys.join(',') ? prev : keys));
   }, []);
-  // the contacts on the SMS tab's switcher, watched for new texts
+  // the contacts on the Texts tab's switcher, watched for new texts
   const [smsKeys, setSmsKeys] = useState<string[]>([]);
   const onSmsContacts = useCallback((ids: string[]) => {
     // sorted: a new text reorders the switcher, which must not reopen the live stream
@@ -1924,7 +1924,7 @@ const conversationName = (texts: { record: CrmRecord }[]) => {
   const [only] = all;
   return all.size > 1 || !only ? 'Message' : only === 'sms' ? 'Text' : CHANNEL_NAMES[only];
 };
-const SMS_NO_WORDS = 'No words. Pictures and files show on the SMS tab.';
+const SMS_NO_WORDS = 'No words. Pictures and files show on the Texts tab.';
 const smsText = (p: Record<string, unknown>) => (typeof p.body === 'string' && p.body.trim()) || SMS_NO_WORDS;
 
 function plain(text: unknown): string {
@@ -1993,7 +1993,7 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
   onReply?: ((to: string[], start: ComposeStart) => void) | null;
   // told which activities are loaded (object:id, newest first), for live updates
   onLoaded?: (keys: string[]) => void;
-  // told which contacts the SMS tab can show, for live updates
+  // told which contacts the Texts tab can show, for live updates
   onSmsContacts?: (ids: string[]) => void;
   // only the panels and Changes: no activity tabs (custom views)
   bare?: boolean;
@@ -2133,7 +2133,7 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
   // the time. Quote responses and visits are few and stay here.
   // text: the sentence of a Created entry
   type StreamItem = { object: string; record: CrmRecord; at: string; quoteResponse: boolean; text?: string } & EmailExtras;
-  // the SMS tab is a conversation (SmsThread), not a list
+  // the Texts tab is a conversation (SmsThread), not a list
   const smsTab = tab === 'sms_messages';
   const isStreamTab = !smsTab && (tab === 'activity' || (ACTIVITY_OBJECTS as readonly string[]).includes(tab));
   // the type filter is for the Activity tab; the other tabs are one type already
@@ -2509,7 +2509,7 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
   }
 
   // a copied link opens the activity in its own tab, whichever tab it was copied from
-  // a text opens in the Activity tab: the SMS tab starts at the newest texts, which may not reach it
+  // a text opens in the Activity tab: the Texts tab starts at the newest texts, which may not reach it
   async function copyLink(o: string, rid: string) {
     try {
       await navigator.clipboard.writeText(`${window.location.origin}${embedded ? `/objects/${object}/${id}` : window.location.pathname}${searchFor(o === 'sms_messages' ? 'activity' : o as Tab, o, rid)}`);
@@ -2527,7 +2527,7 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
     onCopyLink: (rid) => void copyLink('emails', rid)
   };
 
-  // texts in a row are one conversation, drawn as on the SMS tab. One opened
+  // texts in a row are one conversation, drawn as on the Texts tab. One opened
   // from a copied link stays an entry of its own, with its comments
   // A conversation keeps its key while texts are added at either end (new ones,
   // older ones loaded): drawn anew, an open picture would close and a voice
@@ -2543,7 +2543,7 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
   const renderTexts = (texts: StreamItem[]) => {
     const Icon = objectIcon('sms_messages');
     const showText = (rid: string, smsTop: boolean) => navigate({ search: searchFor('sms_messages', 'sms_messages', rid) }, { state: { smsTop } });
-    // An older conversation opens the SMS tab where it starts. The newest one
+    // An older conversation opens the Texts tab where it starts. The newest one
     // opens it at its end, or at the text clicked.
     const newest = !search && items.find((x) => x.object === 'sms_messages')?.record.id === texts[0]!.record.id;
     const openStart = async () => {
@@ -2747,7 +2747,7 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
                 if (emailScreen && t === tab) closeEmail();
                 else if (t !== tab) navigate({ search: emailScreen ? searchFor(t, null) : searchFor(t, opened?.object ?? null, opened?.id) });
               }}>
-                {panels.find((p) => p.key === t)?.label ?? (t === 'preview' ? (object === 'automations' ? 'Automation' : object === 'signing_flows' ? 'Signing flow' : 'Preview') : t === 'activity' ? 'Activity' : t === 'page_views' ? 'Page views' : t === 'automations' ? 'Automations' : t === 'changes' ? 'Changes' : object === 'forms' && t === 'form_submissions' ? 'Submissions' : t === 'sms_messages' && me.message_channels?.some((c) => c !== 'sms') ? 'Messages' : ACTIVITY_TAB_LABELS[t] ?? objectByName.get(t)?.label_plural)}
+                {panels.find((p) => p.key === t)?.label ?? (t === 'preview' ? (object === 'automations' ? 'Automation' : object === 'signing_flows' ? 'Signing flow' : 'Preview') : t === 'activity' ? 'Activity' : t === 'page_views' ? 'Page views' : t === 'automations' ? 'Automations' : t === 'changes' ? 'Changes' : object === 'forms' && t === 'form_submissions' ? 'Submissions' : ACTIVITY_TAB_LABELS[t] ?? objectByName.get(t)?.label_plural)}
                 {tabCount(t) > 0 && <span className="tab-count">{tabCount(t)}</span>}
               </button>
             </div>

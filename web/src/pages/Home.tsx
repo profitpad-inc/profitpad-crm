@@ -160,7 +160,7 @@ function SandboxTryCard() {
         </li>
         <li>
           <Link to="/objects/contacts?create=1">Create a contact and text them</Link>
-          <p className="muted">Use your own cell number (US or Canada), then send a text from the contact’s SMS tab. Everyone in the sandbox can see it until the weekly wipe.</p>
+          <p className="muted">Use your own cell number (US or Canada), then send a text from the contact’s Texts tab. Everyone in the sandbox can see it until the weekly wipe.</p>
         </li>
         <li>
           <Link to="/settings/navigation?tab=hotbar">Customize your hotbar</Link>

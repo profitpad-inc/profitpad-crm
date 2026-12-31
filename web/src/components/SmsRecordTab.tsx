@@ -10,7 +10,7 @@ import { Select, type SelectOption } from './Select';
 import { EmptyState } from './settings';
 import { SmsThread } from './SmsThread';
 
-// The SMS tab of a company, deal, ticket, service or custom object record:
+// The Texts tab of a company, deal, ticket, service or custom object record:
 // the texts of one of its associated contacts, with a switcher under the message box.
 // GET /v1/objects/:object/:id/sms-contacts (api/src/sms/send.ts) has the
 // contacts, the one with the newest text first.

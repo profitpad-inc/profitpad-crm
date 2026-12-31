@@ -1,4 +1,4 @@
-/* The SMS tab on a contact (SmsThread.tsx), drawn like a phone's messages app.
+/* The Texts tab on a contact (SmsThread.tsx), drawn like a phone's messages app.
    Sent texts are in the CRM's own colour, dark enough for white words
    (lib/theme.ts). */
 .sms-thread, .sms-conversation {
@@ -161,7 +161,7 @@
 .sms-group > .activity-body > .activity-head { margin: 0; padding: 5px 14px; border-bottom: 1px solid var(--hairline); }
 @media (hover: hover) { .record-page .activity-item.sms-group:hover > .activity-body { border-color: color-mix(in srgb, var(--primary) 45%, var(--border)); } }
 .sms-conversation { padding: 6px 16px 12px; }
-/* smaller than on the SMS tab, so a conversation leaves room for the rest */
+/* smaller than on the Texts tab, so a conversation leaves room for the rest */
 .sms-conversation .sms-row.starts { margin-top: 7px; }
 .sms-conversation .sms-bubble { padding: 5px 11px; border-radius: 15px; font-size: 13px; }
 .sms-conversation .sms-row.ends .sms-bubble::before { height: 13px; }
@@ -326,7 +326,7 @@
   .sms-send, .sms-attach { width: 30px; height: 30px; }
 }
 
-/* The SMS tab on a phone fills the screen, without the bottom bar: the header
+/* The Texts tab on a phone fills the screen, without the bottom bar: the header
    and the tabs stay put and only the conversation scrolls. The email and the
    Call, Email, Note and Task buttons are left out for room. */
 @media (max-width: 767px) {

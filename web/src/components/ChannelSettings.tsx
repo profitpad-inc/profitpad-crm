@@ -9,7 +9,7 @@ import { SettingRow, SettingsSection, StatusPill } from './settings';
 // WhatsApp and Signal in Settings > Text messages (api/src/sms/channel-routes.ts).
 // Each change is saved by itself.
 
-interface One { enabled: boolean; number: string | null; ready: boolean; missing: string[]; last_received_at: string | null; last_delivered_at: string | null }
+interface One { enabled: boolean; create_contacts: boolean; number: string | null; ready: boolean; missing: string[]; last_received_at: string | null; last_delivered_at: string | null }
 interface State {
   // sender: what Twilio says about the number; null when it could not be asked
   whatsapp: One & { sender: 'ok' | 'missing' | 'not_found' | 'offline' | null };
@@ -103,6 +103,34 @@ export function ChannelSettings({ locked, hasAccount }: { locked: boolean; hasAc
     </SettingRow>
   );
 
+  const adds = (channel: 'whatsapp' | 'signal', hint: string) => (
+    <SettingRow label="Add new people as contacts" htmlFor={`${channel}-contacts`} hint={hint}>
+      <label className="toggle">
+        <input id={`${channel}-contacts`} type="checkbox" role="switch" checked={state[channel].create_contacts} disabled={off}
+          onChange={(e) => void put(channel, { create_contacts: e.target.checked }, 'Saved.')} /> {state[channel].create_contacts ? 'On' : 'Off'}
+      </label>
+    </SettingRow>
+  );
+  // Signal does not take a code tapped or opened on the phone itself, only one its camera sees
+  async function shareCode() {
+    try {
+      const img = new Image();
+      img.src = qr!;
+      await img.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 640;
+      const g = canvas.getContext('2d')!;
+      g.fillStyle = '#fff';
+      g.fillRect(0, 0, 640, 640);
+      g.imageSmoothingEnabled = false;
+      g.drawImage(img, 40, 40, 560, 560);
+      const blob = await new Promise<Blob | null>((done) => canvas.toBlob(done, 'image/png'));
+      if (blob) await navigator.share({ files: [new File([blob], 'signal-code.png', { type: 'image/png' })] });
+    } catch (err) {
+      if ((err as Error).name !== 'AbortError') setError({ at: 'signal', message: 'The code could not be shared. Open this page on a computer instead.' });
+    }
+  }
+
   return (
     <>
       <SettingsSection id="whatsapp" title="WhatsApp" actions={<StatusPill tone={w.ready ? 'on' : w.number ? 'pending' : 'off'}>{w.ready ? 'Ready' : w.number ? 'Almost ready' : 'Not set up'}</StatusPill>}
@@ -120,6 +148,7 @@ export function ChannelSettings({ locked, hasAccount }: { locked: boolean; hasAc
           </SettingRow>
         )}
         {toggle('whatsapp', 'WhatsApp', w)}
+        {adds('whatsapp', 'When someone who is not a contact writes, they become one, with their WhatsApp name and number.')}
         {problem('whatsapp')}
       </SettingsSection>
 
@@ -128,16 +157,18 @@ export function ChannelSettings({ locked, hasAccount }: { locked: boolean; hasAc
         {!g.installed ? (
           <SettingRow label="signal-cli" hint="It runs next to the CRM on your server and is not installed yet. The setup is in docs/sms.md, under Signal." />
         ) : (
-          <SettingRow label="Signal account" hint={linked ? undefined : 'On the phone with that Signal account, open Settings > Linked devices and scan the code.'}>
+          <SettingRow label="Signal account" hint={linked ? undefined : 'On the phone with that Signal account, open Settings > Linked devices and scan the code. It has to be on another screen: open this page on a computer or tablet, or share the code to one.'}>
             {qr ? <img src={qr} alt="Code to scan in Signal" width={220} height={220} style={{ background: '#fff', padding: 12, borderRadius: 8 }} />
               : linked ? <span>{g.number ? displayPhone(g.number) : g.account_id}</span> : null}
             <div className="key-row">
+              {qr && typeof navigator.share === 'function' && <button type="button" className="btn" onClick={() => void shareCode()}>Share the code</button>}
               {linked ? <button type="button" className="btn" disabled={off} onClick={() => void unlink()}>Unlink</button>
                 : <button type="button" className="btn" disabled={off} onClick={() => void startLink()}>{qr ? 'New code' : 'Link an account'}</button>}
             </div>
           </SettingRow>
         )}
         {g.installed && toggle('signal', 'Signal', g)}
+        {g.installed && adds('signal', 'When someone who is not a contact writes, they become one, with their Signal name. Leave this off if the account also gets personal messages.')}
         {problem('signal')}
       </SettingsSection>
     </>

@@ -683,7 +683,7 @@ export function HtmlPreview({ html, landingPage, draft = false, height = 560, ti
   );
 }
 
-// The record page's own Emails and SMS tabs for one record, exactly as they are
+// The record page's own Emails and Texts tabs for one record, exactly as they are
 // there: the CRM page draws them over this box with the viewer's session
 // (components/ViewRecordTabs.tsx), so the view never sees the messages. One tab
 // shows without a strip (put it under the view's own Tabs); several bring the

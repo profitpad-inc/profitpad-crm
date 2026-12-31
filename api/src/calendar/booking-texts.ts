@@ -1,6 +1,6 @@
 // Text reminders to the visitor of a booked meeting (migration 0213). Queued
 // in the booking's own transaction as auth.booking_texts rows and sent when
-// due by the worker here, through the same sendText as the SMS tab, so each
+// due by the worker here, through the same sendText as the Texts tab, so each
 // one is a text message on the contact and an opt-out is respected. Only a
 // visitor who agreed to texts while booking gets them, at the number they gave.
 // Settings and text: booking-email-text.ts.

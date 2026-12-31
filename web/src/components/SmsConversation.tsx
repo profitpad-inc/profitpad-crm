@@ -5,7 +5,7 @@ import { CHANNEL_NAMES, channelOf } from '../lib/message-channels';
 import './sms-thread.css';
 
 // Texts that follow each other in a contact's Activity tab, as one entry drawn
-// with the SMS tab's bubbles. The newest few show; a click opens the SMS tab.
+// with the Texts tab's bubbles. The newest few show; a click opens the Texts tab.
 
 const SHOWN = 8;
 const firstOf = (v: unknown) => (Array.isArray(v) ? v[0] : v);
@@ -31,9 +31,9 @@ export function SmsConversation({ texts, contactName, timeOf, onOpen, onOpenStar
   texts: { record: CrmRecord; at: string }[];
   contactName: string;
   timeOf: (at: string) => string;
-  // the SMS tab, at this text
+  // the Texts tab, at this text
   onOpen: (id: string) => void;
-  // the SMS tab, at the first of these texts
+  // the Texts tab, at the first of these texts
   onOpenStart: () => void;
 }) {
   const shown = texts.slice(0, SHOWN).reverse();

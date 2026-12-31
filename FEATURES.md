@@ -57,7 +57,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Custom views: pages admins build through their AI, with no deploy (dashboards, tools, calculators, reports)
 - Three views come with every CRM: Deals board (deals by stage as cards you drag, with counts, totals, search, owner and pipeline filters, and a side panel to edit or create deals), Reporting (counts, pipeline, won deals, open tickets) and Prospecting by lead stage (contacts by lifecycle stage with counts, leads qualified and new customers, owner filters, and a side panel per lead with its companies, emails and texts); all are in a new CRM's sidebar
 - Custom views have built-in components: a data table (frozen header, sorting, cards on phones), a drag-and-drop board and a record side panel that a click on a row or card opens; an AI changes them with settings, or copies one into a view for a very specific change
-- Custom views can hold the record page's own Emails and SMS tabs for any record (`<RecordTabs>`), for example in a contact's side panel: the same inbox and text conversation, with sending, replies, live updates and animations, and on phones no bottom bar under an open conversation or email; the view's code never sees the messages
+- Custom views can hold the record page's own Emails and Texts tabs for any record (`<RecordTabs>`), for example in a contact's side panel: the same inbox and text conversation, with sending, replies, live updates and animations, and on phones no bottom bar under an open conversation or email; the view's code never sees the messages
 - Custom views can use outside code from domains a Super Admin allows (Settings > Security > View script domains): hosted scripts with loadScript, npm packages imported by pinned URL sharing the view's React, and the CRM's browser keys (Google Maps); an AI building a view can ask for a domain but not add one
 - Customizable navigation: default menu, menus per group, personal menus, menu groups, More menu, mobile hotbar
 - Object and property settings, icons, aliases
@@ -97,10 +97,10 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 
 ## Text messages
 
-- Two-way texting with contacts through the install's own Twilio account, on an SMS tab that looks like a phone's messages, US and Canada numbers
-- The SMS tab on companies, deals, tickets and services too, and on custom objects with text messages turned on (Settings > Objects): a switcher picks one of the record's contacts, starting with the one texted last
-- Contacts with the same phone number share one conversation: its texts show on the SMS tab of each
-- A company's phone number that no contact has can be made into a contact from its SMS tab
+- Two-way texting with contacts through the install's own Twilio account, on an Texts tab that looks like a phone's messages, US and Canada numbers
+- The Texts tab on companies, deals, tickets and services too, and on custom objects with text messages turned on (Settings > Objects): a switcher picks one of the record's contacts, starting with the one texted last
+- Contacts with the same phone number share one conversation: its texts show on the Texts tab of each
+- A company's phone number that no contact has can be made into a contact from its Texts tab
 - When several contacts share a number, the conversation says who else has it
 - On a contact's Activity tab, texts in a row show as one conversation with the same bubbles
 - Delivery status on each text, and the reason when one fails
@@ -108,21 +108,21 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - GIFs, sent like pictures
 - PDFs, sent as a link in the text, since some networks drop attached ones
 - Send later: pick a time for a text (with quick choices), then edit, cancel or send it now while it waits under the conversation
-- Voice notes: record up to two minutes on the SMS tab, listen, then send; sound that contacts send plays in the conversation when the browser can
+- Voice notes: record up to two minutes on the Texts tab, listen, then send; sound that contacts send plays in the conversation when the browser can
 - Pull the conversation to the left to see when each text was sent
 - Voice notes both ways, drawn with their sound wave; ones from phones (AMR) play in the browser
 - Big GIFs are made smaller before they are sent, so carriers do not ruin them
 - Texts of one to three emojis show big, without a bubble
 - Pictures in texts open full screen out of their bubble, with zoom, and close with a swipe
 - A sent text moves out of the message box into the conversation (scrolled to its end first), and a new one pops in
-- The SMS tab opens at the newest text, or where you were when you come back within three minutes, with a button to go to the end
+- The Texts tab opens at the newest text, or where you were when you come back within three minutes, with a button to go to the end
 - Emoji button on computers, with a search and the ones used lately
 - Videos contacts send show in the conversation with a play button, and play full screen
 - Pictures, videos and voice notes contacts text in are saved to the contact's Files
 - Incoming HEIC and WebP pictures show as JPEG, and incoming GIFs keep playing
 - A contact who replies STOP is opted out and can no longer be texted
 - The first text to a number ends with how to opt out
-- A reply that asks to stop in other words marks the contact, and the SMS tab asks whether to opt them out or keep texting; automated and scheduled texts wait for the answer
+- A reply that asks to stop in other words marks the contact, and the Texts tab asks whether to opt them out or keep texting; automated and scheduled texts wait for the answer
 - Automations can send transactional texts
 - Survey links in texts: a button in the message box adds the contact's own link to a published NPS or CSAT survey, and `{{ survey.<form>.url }}` is filled in when a text is sent
 - Setup checklist in Settings > Text messages that checks each step, with Twilio too

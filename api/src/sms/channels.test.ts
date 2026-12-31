@@ -52,7 +52,7 @@ const envelope = (more: object) => ({ envelope: { sourceNumber: '+14169671111', 
 
 test('a Signal message is read, with and without a number', () => {
   const m = readEvent(envelope({ dataMessage: { timestamp: at, message: 'Hi', attachments: [{ id: 'x.aac', contentType: 'audio/aac', isVoiceNote: true }] } }), NOW);
-  assert.deepEqual(m, { kind: 'message', direction: 'inbound', address: '+14169671111', number: '+14169671111', uuid: ANA, key: signalKey(ANA, at), at: new Date(at), body: 'Hi',
+  assert.deepEqual(m, { kind: 'message', direction: 'inbound', address: '+14169671111', number: '+14169671111', uuid: ANA, name: null, key: signalKey(ANA, at), at: new Date(at), body: 'Hi',
     media: [{ url: 'signal:+14169671111/x.aac', content_type: 'audio/aac' }] });
   const hidden = readEvent({ params: { result: envelope({ sourceNumber: null, dataMessage: { timestamp: at, message: 'Hi' } }) } }, NOW);
   assert.equal(hidden?.kind === 'message' && hidden.address, ANA);

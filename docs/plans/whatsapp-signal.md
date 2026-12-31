@@ -71,7 +71,7 @@ Only channels that are set up, that the contact has a number for and has not opt
 
 ## Where it shows
 
-- The SMS tab on contacts, companies, deals, tickets, services and custom objects. It is called Messages once WhatsApp or Signal is on.
+- The Texts tab on contacts, companies, deals, tickets, services and custom objects.
 - The Activity tab, in the same conversation entries, with the channel named.
 - The Text messages table, with Channel as a column and a filter.
 - Settings > Text messages, under the SMS settings.
@@ -89,4 +89,4 @@ Only channels that are set up, that the contact has a number for and has not opt
 - WhatsApp group chats, reactions, stickers as pictures, edited messages, message templates with pictures, creating templates from the CRM.
 - A consent box on forms for WhatsApp. The one there is only covers texts.
 - Reminders for meetings and signing by WhatsApp: each would need an approved template.
-- Attaching earlier messages from an unknown Signal account to a contact made later.
+- Registering a number on Signal from the CRM itself, without a phone. signal-cli can; whether Signal takes a Twilio number is not tried.

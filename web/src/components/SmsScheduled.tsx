@@ -9,7 +9,7 @@ import { confirmDialog } from './confirm';
 import { DatePicker } from './DatePicker';
 import { Modal } from './ui';
 
-// Texts that wait for their time, under the newest text on the SMS tab
+// Texts that wait for their time, under the newest text on the Texts tab
 // (api/src/sms/scheduled.ts), and the row where that time is picked.
 
 export interface ScheduledText {

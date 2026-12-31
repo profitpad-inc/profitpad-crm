@@ -19,7 +19,7 @@ import { signatureOk } from './twilio.js';
 
 // Texting contacts (docs/sms.md):
 //   a GIF made to fit    POST /v1/sms/gif
-//   the SMS tab          GET/POST /v1/contacts/:id/sms, GET /v1/sms/messages/:id/media/:index
+//   the Texts tab          GET/POST /v1/contacts/:id/sms, GET /v1/sms/messages/:id/media/:index
 //   sent later           POST /v1/contacts/:id/sms/scheduled, PATCH/DELETE /v1/sms/scheduled/:id,
 //                        POST /v1/sms/scheduled/:id/send
 //   asked to stop        POST /v1/contacts/:id/sms/stop-asked (opt them out, or keep texting)
@@ -94,7 +94,7 @@ export async function smsRoutes(app: FastifyInstance) {
   app.addContentTypeParser('application/octet-stream', { parseAs: 'buffer', bodyLimit: GIF_MAX_UPLOAD }, (_req, body, done) => done(null, body));
 
   // Takes a GIF and gives back one small enough to text. Nothing is kept: the
-  // SMS tab shows the result and uploads it as any picture.
+  // Texts tab shows the result and uploads it as any picture.
   app.post<{ Body: unknown }>('/v1/sms/gif', { bodyLimit: GIF_MAX_UPLOAD }, async (req, reply) => {
     const p = req.principal!;
     requireScope(p, 'write');

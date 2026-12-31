@@ -26,7 +26,7 @@ export interface ViewInit {
 // An <HtmlPreview> in the view. The frame cannot show other pages, so the CRM
 // page draws a sandboxed iframe over the box the view keeps for it. html: drawn
 // without scripts (srcdoc); page: a landing page by slug, as its shell shows it;
-// record: <RecordTabs>, the record page's own Emails and SMS tabs, drawn by the
+// record: <RecordTabs>, the record page's own Emails and Texts tabs, drawn by the
 // page with the viewer's session (components/ViewRecordTabs.tsx). The view only
 // says which record and where: it never sees what is in them.
 export type RecordTab = 'emails' | 'sms';

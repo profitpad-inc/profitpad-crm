@@ -6,8 +6,10 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
-- WhatsApp: message contacts on WhatsApp from the same tab as texts, with pictures, voice notes and PDFs, through your Twilio account and a new number (Settings > Text messages). The tab is then called Messages. Off until you set it up
+- WhatsApp: message contacts on WhatsApp from the same tab as texts, with pictures, voice notes and PDFs, through your Twilio account and a new number (Settings > Text messages). Off until you set it up
 - Signal: message contacts on Signal by hand, through an unofficial app on your own server. Off until you set it up
+- The SMS tab is now called Texts
+- People who write on WhatsApp or Signal can be added as contacts by themselves: a switch for each in Settings > Text messages, off to begin with
 - Contacts have a Preferred message channel and an opt-out for each channel. The message box starts on the channel they wrote on last
 - Automations that start from an incoming text message also start for WhatsApp and Signal messages, once those are on. Filter on Channel to keep one to SMS
 - Settings > ProfitPad is rewritten: why we built the CRM, why it is free, the ways to run it, and the people behind it

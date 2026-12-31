@@ -5,7 +5,7 @@ import { useSandbox } from '../lib/sandbox';
 import { alertDialog, confirmDialog } from './confirm';
 import { Menu } from './ui';
 
-// The survey button in the message box of the SMS tab: puts the contact's own
+// The survey button in the message box of the Texts tab: puts the contact's own
 // link to a published NPS or CSAT form in the text (GET /v1/surveys and
 // POST /v1/objects/forms/:id/survey-link, api/src/routes/surveys.ts). Not
 // there when the CRM has no published survey.
@@ -15,7 +15,7 @@ interface Survey { id: string; name: string | null; type: 'nps' | 'csat' }
 export function SmsSurveyButton({ contactId, contactName, about, onPick, onError }: {
   contactId: string;
   contactName: string;
-  // the record the survey is about, when it is texted from another record's SMS tab
+  // the record the survey is about, when it is texted from another record's Texts tab
   about?: { object: string; id: string };
   onPick: (url: string) => void;
   onError: (message: string | null) => void;

@@ -1,6 +1,6 @@
 // Texts written now and sent later (docs/sms.md, "Scheduled texts"). They wait
 // in auth.scheduled_texts (migration 0218) and go out through the same sendText
-// as the SMS tab, as the person who scheduled them and with the access they
+// as the Texts tab, as the person who scheduled them and with the access they
 // have at that moment. A text becomes an sms_messages record when it is sent.
 
 import { userPrincipal, USER_CAN_SIGN_IN, type Principal } from '../auth.js';

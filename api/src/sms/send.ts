@@ -9,7 +9,7 @@ import { requireNotSandboxAutomation, SANDBOX_MODE, sandboxText, sandboxTextRule
 import { requireVendor } from '../strict-mode.js';
 import { fillSurveyLinks } from '../survey-links.js';
 import {
-  channelOf, channelReady, CHANNEL_NAMES, CHANNELS, contactNumbers, loadChannels, notReady, numberFor, OPT_OUT, readChannel, startingChannel,
+  channelOf, channelReady, CHANNEL_NAMES, CHANNELS, contactNumbers, loadChannel, loadChannels, notReady, numberFor, OPT_OUT, readChannel, startingChannel,
   type AllChannels, type Channel, type ChannelUse, type ContactNumber
 } from './channels.js';
 import { asksToStop, saysHowToStop, STOP_LINE, withStopLine } from './opt-out.js';
@@ -271,13 +271,13 @@ async function addSharedWith(p: Principal, contactId: string, numbers: ContactNu
   }));
 }
 
-// ---- the SMS tab on other records ----------------------------------------------------
+// ---- the Texts tab on other records ----------------------------------------------------
 
 export const CONTACTS_SHOWN = 100;
 export interface ContactToText { id: string; name: string | null; texts: number; last_text_at: string | null }
 
 // The contacts associated with a company, deal, ticket, service or custom
-// object record, for its SMS tab: the one with the newest text first, then
+// object record, for its Texts tab: the one with the newest text first, then
 // the newest contacts. Contacts with one number share its texts; the one they
 // were last saved on comes first. Only contacts and texts the caller may read count.
 // contact: one to include wherever it falls (the one being looked at).
@@ -397,7 +397,7 @@ export async function checkText(input: { principal: Principal; contactId: string
   if (contact.record_status !== 'active') throw badRequest('This contact is archived, so it cannot be texted.');
   if (contact.opted_out[channel]) throw new ApiError(409, `This contact opted out of ${channel === 'sms' ? 'text' : name} messages.`, 'sms_opted_out');
   if (contact.stop_asked && (input.automatic || p.automation)) {
-    throw new ApiError(409, 'This contact may have asked to stop getting texts. Automated texts to them are paused until someone picks Opt out or Keep texting on their SMS tab.', 'sms_paused');
+    throw new ApiError(409, 'This contact may have asked to stop getting texts. Automated texts to them are paused until someone picks Opt out or Keep texting on their Texts tab.', 'sms_paused');
   }
   // {{ survey.<form>.url }}: this contact's own link, so the length is counted with it
   try {
@@ -709,6 +709,28 @@ async function lastMessaged(c: Db, contacts: { id: string; owner: string | null 
   return contacts.find((x) => x.id === rows[0]?.id) ?? contacts[0];
 }
 
+// Someone new who wrote on WhatsApp or Signal, when that channel adds them
+// (Settings > Text messages). name: what they call themselves there.
+async function newContact(c: Db, channel: Channel, who: { name: string | null; number: string | null; uuid: string | null }): Promise<{ id: string; owner: string | null }> {
+  const name = (who.name ?? '').replace(/[\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 100);
+  // some have no name, or their number for one
+  const [first, ...rest] = /\p{L}/u.test(name) ? name.split(' ') : [`${CHANNEL_NAMES[channel]} contact`];
+  const { rows } = await c.query(
+    'insert into crm.pc_0010 (first_name, last_name, phone, signal_id) values ($1, $2, $3, $4) returning pc_0010_id as id',
+    [first, rest.join(' ') || null, who.number ? JSON.stringify([{ value: who.number }]) : null, channel === 'signal' && !who.number ? who.uuid : null]);
+  return { id: rows[0].id as string, owner: null };
+}
+
+// What they wrote there before they were a contact goes to them too
+async function adoptMessages(c: Db, channel: Channel, contactId: string, from: (string | null)[]): Promise<void> {
+  const { rows } = await c.query(
+    `select t.pc_0069_id as id from crm.pc_0069 t
+     where t.from_number = any ($1) and t.channel[1] = $2 and t.direction[1] = 'inbound' and t.record_status = 'active'
+       and not exists (select 1 from crm.associations_both a where a.object_type_id = $3 and a.record_id = t.pc_0069_id and a.other_object_type_id = $4) limit 200`,
+    [from.filter(Boolean), channel, TEXTS, CONTACTS]);
+  for (const t of rows) await c.query('select meta.associate($1, $2, $3, $4)', [TEXTS, t.id, CONTACTS, contactId]);
+}
+
 // What an incoming message says about wanting more of them: STOP and START
 // count for the channel they came on, other words are left to a person.
 async function readConsent(c: Db, channel: Channel, word: 'stop' | 'start' | null, body: string, ids: string[]): Promise<void> {
@@ -735,11 +757,16 @@ export async function handleInbound(params: Record<string, string>): Promise<boo
   const number = from.ok ? from.e164 : theirs.slice(0, 40);
   const body = (params.Body ?? '').slice(0, 4000);
   const media = inboundMedia(params);
+  const adds = channel === 'whatsapp' && from.ok && (await loadChannel('whatsapp')).create_contacts;
   return withTx({ actor: 'system:sms', source: 'sms' }, async (c) => {
+    // two first messages at once make one contact
+    if (adds) await c.query("select pg_advisory_xact_lock(hashtext('pcrm.new_contact'), hashtext($1))", [number]);
     await c.query("select pg_advisory_xact_lock(hashtext('pcrm.sms_inbound'), hashtext($1))", [sid]);
     if ((await c.query('select 1 from crm.pc_0069 where twilio_sid = $1', [sid])).rows[0]) return false;
     const contacts = await contactsWithNumber(c, number);
+    if (!contacts.length && adds) contacts.push(await newContact(c, channel, { name: params.ProfileName ?? null, number, uuid: null }));
     const contact = await lastMessaged(c, contacts, number);
+    if (contact && channel === 'whatsapp') await adoptMessages(c, channel, contact.id, [number]);
     const { rows } = await c.query(
       `insert into crm.pc_0069 (name, body, direction, status, from_number, to_number, sent_at, twilio_sid, media, owner, channel)
        values ($1, $2, '{inbound}', '{received}', $3, $4, now(), $5, $6, $7, $8) returning pc_0069_id as id`,
@@ -759,11 +786,15 @@ export async function handleSignalMessage(m: SignalMessage): Promise<boolean> {
   const ours = (await loadChannels()).signal;
   const inbound = m.direction === 'inbound';
   return withTx({ actor: 'system:signal', source: 'sms' }, async (c) => {
+    // one at a time for one person, so two first messages make one contact
+    await c.query("select pg_advisory_xact_lock(hashtext('pcrm.new_contact'), hashtext($1))", [m.uuid ?? m.address]);
     await c.query("select pg_advisory_xact_lock(hashtext('pcrm.sms_inbound'), hashtext($1))", [m.key]);
     if ((await c.query('select 1 from crm.pc_0069 where signal_message_id = $1', [m.key])).rows[0]) return false;
     let contacts = m.number ? await contactsWithNumber(c, m.number) : [];
     if (!contacts.length && m.uuid) contacts = await contactsOnSignal(c, m.uuid);
+    if (!contacts.length && inbound && ours.create_contacts) contacts = [await newContact(c, 'signal', m)];
     const contact = await lastMessaged(c, contacts, m.address);
+    if (contact) await adoptMessages(c, 'signal', contact.id, [m.number, m.uuid]);
     const mine = ours.number ?? ours.account_id;
     const { rows } = await c.query(
       `insert into crm.pc_0069 (name, body, direction, status, from_number, to_number, sent_at, signal_message_id, media, owner, channel)

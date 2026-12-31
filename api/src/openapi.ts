@@ -676,7 +676,7 @@ function recordPaths(o: ObjectDef): Record<string, Schema> {
     ...(o.api_name !== 'contacts' && o.associates_with.includes('contacts') ? { [`${base}/{id}/sms-contacts`]: {
       get: {
         tags: [tag], summary: 'Contacts to text',
-        description: 'Read scope. The active contacts associated with this record that the caller may read, for the SMS tab: the one with the newest text first, then those without texts, newest created first. texts counts the ones the caller may read.',
+        description: 'Read scope. The active contacts associated with this record that the caller may read, for the Texts tab: the one with the newest text first, then those without texts, newest created first. texts counts the ones the caller may read.',
         operationId: `sms_contacts_${o.api_name}`,
         parameters: [
           idParam,

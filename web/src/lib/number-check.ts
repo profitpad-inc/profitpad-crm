@@ -3,7 +3,7 @@ import type { PhoneResult } from '../components/PhoneInput';
 import { APP_PHONE } from '../components/ui';
 
 // A US or Canada number for texting, checked while it is typed: the Twilio
-// number (Settings > Text messages) and a contact's (the SMS tab).
+// number (Settings > Text messages) and a contact's (the Texts tab).
 
 // Checks the number while it is typed, a moment after each key, with the same
 // check the API makes when it is saved. A number that is only unfinished is

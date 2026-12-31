@@ -1,4 +1,4 @@
-// The SMS tab's movements. A sent text moves out of the message box into its place in the conversation,
+// The Texts tab's movements. A sent text moves out of the message box into its place in the conversation,
 // as in Messages, while the texts above make room for it. What moves is a copy
 // over the whole tab, since the conversation cuts off what is outside it; the
 // real text shows when the copy has landed.

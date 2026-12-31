@@ -53,7 +53,7 @@ const LOCK_MESSAGES: Record<SandboxLock, string> = {
   calling: 'Calling is off in the sandbox.',
   sign_in_as: '"Sign in as" is off in the sandbox: everyone here is someone else signed in from the internet.',
   update: 'ProfitPad updates the sandbox.',
-  automation_texts: 'Automations cannot send text messages in the sandbox. Texts can only be sent by hand from the SMS tab.',
+  automation_texts: 'Automations cannot send text messages in the sandbox. Texts can only be sent by hand from the Texts tab.',
   automation_emails: 'In the sandbox, automations can only email CRM users: use notify(), not sendEmail() or signature requests.'
 };
 
@@ -202,7 +202,7 @@ const textsTo = new Map<string, number>();
 export function sandboxTextRules(t: { userId: string | null; source: string; body: string; files: number }): void {
   if (!SANDBOX_MODE) return;
   const no = (message: string) => new ApiError(403, message, 'sandbox_locked', { lock: 'sms' });
-  if (!t.userId || t.source !== 'sms') throw no('In the sandbox, texts can only be sent by hand from the SMS tab.');
+  if (!t.userId || t.source !== 'sms') throw no('In the sandbox, texts can only be sent by hand from the Texts tab.');
   if (t.files) throw no('Pictures and voice notes cannot be texted from the sandbox.');
   if (LINK.test(t.body)) throw no('Links cannot be texted from the sandbox.');
   if (t.body.length > SANDBOX_TEXT_MAX) throw no(`A text from the sandbox can have at most ${SANDBOX_TEXT_MAX} characters.`);

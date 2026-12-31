@@ -1,4 +1,3 @@
-import { readyChannels } from '../sms/channels.js';
 import { loadSmsConsentSettings, readSmsConsentSettings, smsConsentField, termsConsentField, type SmsConsentSettings } from '../sms/consent.js';
 import { requireNotSandbox } from '../sandbox-mode.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
@@ -739,8 +738,6 @@ export async function uiRoutes(app: FastifyInstance) {
       // Strict mode and the idle sign-out (strict-mode.ts); admins also see
       // which outside services Strict mode stopped sending to
       security: await meSecurity(p),
-      // what contacts can be messaged on (sms/channels.ts): the SMS tab is called Messages with more than SMS
-      message_channels: await readyChannels(),
       readable_objects: reg.objects.filter((o) => o.record_status === 'active' && canRead(p, o)).map((o) => o.api_name)
     };
   });

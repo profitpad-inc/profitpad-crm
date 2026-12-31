@@ -17,7 +17,7 @@ import { loadSmsSettings, smsReady } from './sms/settings.js';
 // when the request was sent; anyone who may change a request can also send one
 // by hand. Emails go out from the mailbox of the request's owner (by hand: of
 // whoever pressed it) through the mailbox worker, texts through the same
-// sendText as the SMS tab and only to contacts who agreed to texts. Each one
+// sendText as the Texts tab and only to contacts who agreed to texts. Each one
 // is a row in auth.signing_reminders, written before it is sent.
 
 export type Channel = 'email' | 'text';
