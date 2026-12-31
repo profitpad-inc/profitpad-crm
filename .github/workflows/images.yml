@@ -2,7 +2,8 @@
 #   push to main   -> :main and :sha-<commit>   (ProfitPad's own server)
 #   tag v1.4.0     -> :1.4.0, :1, :latest       (everyone else), plus a GitHub
 #                     release with docker-compose.yml and install.sh attached
-# Cut a release: git tag v1.4.0 && git push origin v1.4.0
+# Cut a release: a new version in CHANGELOG.md on main (release.yml tags it and
+# starts this workflow on the tag)
 # The packages must be public (GitHub: the package's settings, Change
 # visibility), once each, after their first publish.
 name: Images

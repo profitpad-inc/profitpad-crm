@@ -224,13 +224,9 @@ Installs apply new migrations on their own when they update. To apply them to a 
 `.github/workflows/images.yml` builds four images (`api`, `web`, `migrate`, `renderer`) for amd64 and arm64 and publishes them to `ghcr.io/profitpad-inc/profitpad-crm-*`:
 
 - every push to `main` publishes `:main`
-- a version tag publishes `:X.Y.Z`, `:X` and `:latest`, and a GitHub release with `docker-compose.yml` and `install.sh` attached:
+- a version tag publishes `:X.Y.Z`, `:X` and `:latest`, and a GitHub release with `docker-compose.yml` and `install.sh` attached
 
-```bash
-git tag v1.4.0 && git push origin v1.4.0
-```
-
-Do not create the release by hand (`gh release create`): the workflow's release job fails if one already exists.
+To cut a release, put its version at the top of `CHANGELOG.md` (`## vX.Y.Z (YYYY-MM-DD)`) and push that to `main`: once CI passes, `.github/workflows/release.yml` makes the tag. Do not create the release by hand (`gh release create`): the workflow's release job fails if one already exists.
 
 To try local changes in the full setup, build the images yourself (`docker build -t ghcr.io/profitpad-inc/profitpad-crm-api:dev api`, likewise `web`, `db` as `-migrate` and `deploy/renderer` as `-renderer`) and set `PCRM_VERSION=dev` in an install's `.env`.
 

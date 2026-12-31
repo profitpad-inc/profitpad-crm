@@ -19,6 +19,7 @@ ProfitPad CRM (working name): an object-based, AI-customizable CRM in the spirit
 - `db/tests/`: SQL assertions, run with `./db/test-local.sh` (throwaway local cluster, never a real database)
 - `db/bootstrap/`: one-time superuser grants
 - `deploy/install/` + `.github/workflows/images.yml`: the install from published images (`install.sh`; services `web`, `api`, `migrate`, `db`, `renderer`). `deploy/sandbox/`: the public sandbox
+- `.github/workflows/release.yml`: tags and releases a new version in `CHANGELOG.md` once CI passes on main (`AGENTS.md`, Releasing)
 - `scripts/deploy.sh`: deploys to live, defense, health or the sandbox. `scripts/generate_sample_data.py` (its argument `nps` adds only the NPS surveys and the views in `scripts/sample-views/`) and `scripts/seed_defense_data.py`: demo data, never against a real CRM unless asked
 
 ## Which doc to read
