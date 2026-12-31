@@ -40,7 +40,7 @@ Newest release: v0.4.8 (faster opening and building of custom views, phone email
 
 | CRM | Address | Runs |
 |---|---|---|
-| Live | crm.profitpad.com | c5e9457, from main (the same code as v0.4.4). Used only for testing for now |
+| Live | crm.profitpad.com | 26f8617, from main (v0.4.8 plus WhatsApp and Signal) since 2026-12-31. Used only for testing for now. Its built-in updater is on; it follows main, so an update from inside the CRM installs the newest main, not the newest release |
 | Dev | devcrm.profitpad.com (own server, see `LOCAL.md`) | v0.4.8 since 2026-12-31. Updated through its own MCP connector |
 | Sandbox | sandbox.profitpad.com | v0.4.0. Wiped every Sunday 00:00 UTC |
 | Defense | crm.defense.profitpad.com | v0.4.8 since 2026-12-31. For demos only, no real or controlled (CUI) data. Updated through its own MCP connector (ProfitPad Defense CRM) |
@@ -109,7 +109,7 @@ Safe playground: `.claude/launch.json` has `api-local-copy` (:3001, on the local
 - Defense package: "Still to do" in DEFENSE_HANDOFF.md
 - What the sandbox's knowledge base starts with
 
-- **WhatsApp and Signal** (migration 0264, on main since 2026-12-31, not released, not on live until the user runs `./scripts/deploy.sh`): built and tested against stand-ins only, never a real WhatsApp sender or Signal account, and not looked at in a browser. Needs from the user: a new Twilio number registered as a WhatsApp sender, an approved template, and for Signal (a client asked for it) a spare number and the server steps. Plan and open points: `docs/plans/whatsapp-signal.md`; setup: `docs/sms.md`
+- **WhatsApp and Signal** (migration 0264, on main and on live since 2026-12-31, both channels off, not released): built and tested against stand-ins only, never a real WhatsApp sender or Signal account, and not looked at in a browser. Needs from the user: a new Twilio number registered as a WhatsApp sender, an approved template, and for Signal (a client asked for it) a spare number and the server steps. Plan and open points: `docs/plans/whatsapp-signal.md`; setup: `docs/sms.md`
 
 **Later**
 - Security: row-level security and tenant isolation (`docs/tenant-isolation.md`), security log retention, stopping public forms from overwriting existing contact data
