@@ -236,29 +236,19 @@ test('what signal-cli hears arrives, whoever it is from, and goes on after a bre
   assert.deepEqual(errors, []);
 });
 
-test('someone new becomes a contact only when that is on, with what they wrote before', { skip }, async () => {
+test('someone new is kept without a contact until their Signal ID is on one', { skip }, async () => {
   const uuid = '44444444-4444-4444-8444-444444444444';
-  const from = (text: string, at: number) => handleSignal({ kind: 'message', direction: 'inbound', address: uuid, number: null, uuid, name: 'Vera Van Dyk', key: `${uuid}:${at}`, at: new Date(at), body: text, media: [] });
-  const made = async () => (await pool.query("select pc_0010_id as id, first_name, last_name from crm.pc_0010 where signal_id = $1 and record_status = 'active'", [uuid])).rows;
   const now = Date.now();
-  await from('Hello', now - 3000);
-  assert.equal((await made()).length, 0, 'off to begin with');
-  assert.equal((await call('PUT', '/v1/sms/channels/signal', { create_contacts: true })).body.signal.create_contacts, true);
-  await Promise.all([from('Anyone?', now - 2000), from('Hi again', now - 1000)]);
-  const rows = await made();
-  assert.deepEqual(rows.map((r) => [r.first_name, r.last_name]), [['Vera', 'Van Dyk']]);
-  assert.equal((await contactThread(me, rows[0].id, {})).results.length, 3);
-  await call('PUT', '/v1/sms/channels/signal', { create_contacts: false });
-
-  const number = `+1416967${String(now).slice(-4)}`;
-  await call('PUT', '/v1/sms/channels/whatsapp', { create_contacts: true });
-  await handleInbound({ MessageSid: `SMnew${now}`, From: `whatsapp:${number}`, To: `whatsapp:${OURS_WA}`, Body: 'Hi', ProfileName: '😀' });
-  const wa = (await pool.query("select first_name from crm.pc_0010 where phone @> jsonb_build_array(jsonb_build_object('value', $1::text))", [number])).rows;
-  assert.deepEqual(wa, [{ first_name: 'WhatsApp contact' }]);
-  await call('PUT', '/v1/sms/channels/whatsapp', { create_contacts: false });
-  // a text by SMS never makes one
-  await handleInbound({ MessageSid: `SMsms${now}`, From: '+14169670000', To: OURS_SMS, Body: 'Hi' });
-  assert.equal((await pool.query("select 1 from crm.pc_0010 where phone @> '[{\"value\": \"+14169670000\"}]'")).rowCount, 0);
+  await handleSignal({ kind: 'message', direction: 'inbound', address: uuid, number: null, uuid, key: `${uuid}:${now}`, at: new Date(now), body: 'It is Vera', media: [] });
+  assert.equal((await pool.query("select 1 from crm.pc_0010 where signal_id = $1 and record_status = 'active'", [uuid])).rowCount, 0);
+  const vera = await withTx({ principal: me, source: 'test' }, async (c) => {
+    const id = (await c.query("insert into crm.pc_0010 (first_name) values ('Vera') returning pc_0010_id as id")).rows[0].id as string;
+    await c.query('update crm.pc_0010 set signal_id = $2 where pc_0010_id = $1', [id, uuid]);
+    return id;
+  });
+  const page = await contactThread(me, vera, {});
+  assert.deepEqual(page.results.map((m) => m.body), ['It is Vera']);
+  assert.equal(page.channel, 'signal');
 });
 
 test('a scheduled WhatsApp message must fall inside the 24 hours', { skip }, async () => {

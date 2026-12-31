@@ -56,7 +56,7 @@ Contacts can also be messaged on WhatsApp and Signal, in the same conversation a
 - Every message is a `sms_messages` record with a **Channel** (migration 0264). It is empty on texts from before, which are SMS. Attachments, roles, live updates, shared numbers and erasing a contact work as for texts. Roles need no change: access to text messages covers all three.
 - **Where:** the Texts tab. A small heading names the channel where it changes, WhatsApp bubbles are green and Signal ones blue. The Activity tab names the channel as well.
 - **Send by:** with more than one channel set up, a picker over the message box. It starts on the contact's Preferred message channel, else the one they wrote on last, else the one last used to write to them, else SMS. It stays put while something is typed, also when they write on another one. A channel they opted out of, or have no number for, cannot be picked.
-- **New people:** as with SMS, a message from someone who is not a contact is kept without one. Add new people as contacts (Settings > Text messages, one switch for WhatsApp and one for Signal, off to begin with; migration 0265) makes a contact with the name they use there, and gives it what they wrote before.
+- **New people:** as with SMS, a message from someone who is not a contact is kept without one, in the Text messages table.
 - **Opting out** is per channel: STOP on WhatsApp sets "Opted out of WhatsApp messages" and leaves SMS alone. Asking to stop in other words asks a person, and Opt out then counts for all three.
 - **Automations** that start from an incoming text message now start for WhatsApp and Signal messages too. Filter on Channel to keep one to SMS. `sendText` sends by SMS unless it says `channel: 'whatsapp'`.
 - **Attachments that come in** are saved as files, and WhatsApp's Ogg and Signal's AAC voice notes are turned into MP3.
@@ -85,7 +85,7 @@ Signal has no official connection for businesses. The CRM uses [signal-cli](http
 
 - **By hand only.** Signal's terms forbid automatic and bulk messages, so automations, scheduled messages and API keys are refused (error code `signal_by_hand`).
 - **It can break.** Signal may stop taking an old signal-cli after about two months, or block the number. Use a number you do not need for anything else.
-- **Hidden numbers:** someone who hides their phone number shows as a Signal ID (letters and digits). When they had messages with a contact before, theirs go there too. Otherwise the message is kept without a contact: put the ID in the contact's Signal ID, and with their next message the earlier ones go there too.
+- **Hidden numbers:** someone who hides their phone number shows as a Signal ID (letters and digits). When they had messages with a contact before, theirs go there too. Otherwise the message is kept without a contact: copy the ID from its From field into the contact's Signal ID, and every message with that ID that is on no contact yet goes there at once (migration 0265), as do later ones.
 - **Sent from the phone:** messages sent in Signal on the linked phone show in the conversation too. So does everything else that account does with one person at a time. Never link a personal account.
 - **Not kept:** groups, reactions, edits and deletions. For view-once and disappearing messages the CRM says that one came, not what it said.
 - **Erasing a contact** does not reach the phone or signal-cli's own volume, which keeps attachments that came in.

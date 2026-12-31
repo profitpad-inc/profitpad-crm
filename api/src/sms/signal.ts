@@ -120,8 +120,6 @@ export interface SignalMessage {
   address: string;
   // every way they are named, to find the contact
   number: string | null; uuid: string | null;
-  // what they call themselves; null for one sent from the phone
-  name: string | null;
   key: string;
   at: Date;
   body: string;
@@ -172,7 +170,6 @@ export function readEvent(raw: unknown, now = new Date()): SignalMessage | Signa
   }
   return {
     kind: 'message', direction: sent ? 'outbound' : 'inbound', address, number: theirNumber, uuid: theirUuid,
-    name: !sent && typeof e.sourceName === 'string' ? e.sourceName : null,
     // both ways the other person's account and the time, so a receipt finds it
     key: signalKey(theirUuid ?? address, d.timestamp), at: time(d.timestamp), body: body.slice(0, 4000), media: media.slice(0, 32)
   };

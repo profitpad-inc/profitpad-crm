@@ -9,7 +9,7 @@ import { SettingRow, SettingsSection, StatusPill } from './settings';
 // WhatsApp and Signal in Settings > Text messages (api/src/sms/channel-routes.ts).
 // Each change is saved by itself.
 
-interface One { enabled: boolean; create_contacts: boolean; number: string | null; ready: boolean; missing: string[]; last_received_at: string | null; last_delivered_at: string | null }
+interface One { enabled: boolean; number: string | null; ready: boolean; missing: string[]; last_received_at: string | null; last_delivered_at: string | null }
 interface State {
   // sender: what Twilio says about the number; null when it could not be asked
   whatsapp: One & { sender: 'ok' | 'missing' | 'not_found' | 'offline' | null };
@@ -103,14 +103,6 @@ export function ChannelSettings({ locked, hasAccount }: { locked: boolean; hasAc
     </SettingRow>
   );
 
-  const adds = (channel: 'whatsapp' | 'signal', hint: string) => (
-    <SettingRow label="Add new people as contacts" htmlFor={`${channel}-contacts`} hint={hint}>
-      <label className="toggle">
-        <input id={`${channel}-contacts`} type="checkbox" role="switch" checked={state[channel].create_contacts} disabled={off}
-          onChange={(e) => void put(channel, { create_contacts: e.target.checked }, 'Saved.')} /> {state[channel].create_contacts ? 'On' : 'Off'}
-      </label>
-    </SettingRow>
-  );
   // Signal does not take a code tapped or opened on the phone itself, only one its camera sees
   async function shareCode() {
     try {
@@ -148,7 +140,6 @@ export function ChannelSettings({ locked, hasAccount }: { locked: boolean; hasAc
           </SettingRow>
         )}
         {toggle('whatsapp', 'WhatsApp', w)}
-        {adds('whatsapp', 'When someone who is not a contact writes, they become one, with their WhatsApp name and number.')}
         {problem('whatsapp')}
       </SettingsSection>
 
@@ -168,7 +159,6 @@ export function ChannelSettings({ locked, hasAccount }: { locked: boolean; hasAc
           </SettingRow>
         )}
         {g.installed && toggle('signal', 'Signal', g)}
-        {g.installed && adds('signal', 'When someone who is not a contact writes, they become one, with their Signal name. Leave this off if the account also gets personal messages.')}
         {problem('signal')}
       </SettingsSection>
     </>

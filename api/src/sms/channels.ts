@@ -28,12 +28,12 @@ export const OPT_OUT: Record<Channel, string> = { sms: 'sms_opt_out', whatsapp: 
 
 // ---- settings ----------------------------------------------------------------------
 
-export interface ChannelSettings { enabled: boolean; number: string | null; account_id: string | null; last_event_id: string | null; create_contacts: boolean }
+export interface ChannelSettings { enabled: boolean; number: string | null; account_id: string | null; last_event_id: string | null }
 export interface AllChannels { sms: SmsSettings; whatsapp: ChannelSettings; signal: ChannelSettings }
 
-const NONE: ChannelSettings = { enabled: false, number: null, account_id: null, last_event_id: null, create_contacts: false };
+const NONE: ChannelSettings = { enabled: false, number: null, account_id: null, last_event_id: null };
 export async function loadChannel(channel: 'whatsapp' | 'signal'): Promise<ChannelSettings> {
-  const { rows } = await pool.query<ChannelSettings>('select enabled, number, account_id, last_event_id, create_contacts from auth.message_channels where channel = $1', [channel]);
+  const { rows } = await pool.query<ChannelSettings>('select enabled, number, account_id, last_event_id from auth.message_channels where channel = $1', [channel]);
   return rows[0] ?? NONE;
 }
 export async function loadChannels(): Promise<AllChannels> {
@@ -81,17 +81,13 @@ export async function saveChannel(p: Principal, channel: 'whatsapp' | 'signal', 
     if (typeof b.enabled !== 'boolean') throw badRequest('enabled must be true or false');
     next.enabled = b.enabled;
   }
-  if (b.create_contacts !== undefined) {
-    if (typeof b.create_contacts !== 'boolean') throw badRequest('create_contacts must be true or false');
-    next.create_contacts = b.create_contacts;
-  }
   // removing something it needs turns it off
   const gaps = missingFor(channel, { ...all, [channel]: { ...next, enabled: true } });
   if (gaps.length) {
     if (b.enabled === true) throw badRequest(`${CHANNEL_NAMES[channel]} still needs ${gaps.join(', ')}.`);
     next.enabled = false;
   }
-  await pool.query('update auth.message_channels set enabled = $2, number = $3, create_contacts = $5, updated_by = $4, updated_at = now() where channel = $1', [channel, next.enabled, next.number, p.actor, next.create_contacts]);
+  await pool.query('update auth.message_channels set enabled = $2, number = $3, updated_by = $4, updated_at = now() where channel = $1', [channel, next.enabled, next.number, p.actor]);
 }
 
 // ---- a contact's addresses -----------------------------------------------------------
