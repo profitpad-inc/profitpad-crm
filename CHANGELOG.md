@@ -6,6 +6,8 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+- Settings > ProfitPad is rewritten: why we built the CRM, why it is free, the ways to run it, and the people behind it
+
 ## v0.4.8 (2026-12-31)
 
 - On phones, an opened email fills the screen without the bottom bar, like the SMS tab. The back button returns to the list and the bar. Emails and texts inside custom views do the same while they take up a good part of the screen

@@ -2,6 +2,10 @@
 
 ProfitPad CRM was built with a lot of help. Thank you to everyone below.
 
+## Chris Becher
+
+Leads ProfitPad's technical builds and client work.
+
 ## Matthew Parsons
 
 For the Base44 app that the Defense CRM package is modeled on. Matthew's app set the shape of the defense views, and many of them follow its layout section for section:
@@ -21,7 +25,7 @@ Screenshots of the Base44 app go here. Save them in docs/credits/ and uncomment,
 ![Base44 Operations BOM](docs/credits/base44-operations-bom.png)
 -->
 
-## Vitaly
+## Vitaly Kan
 
 For reviewing the CRM and suggesting changes.
 
