@@ -258,15 +258,17 @@ export async function mediaToText(p: Principal, ids: string[], maxBytes: number)
 // turning it on needs, and never a PHI file.
 const MAX_TEXT_PDF_BYTES = 25_000_000;
 export interface PdfToText { id: string; name: string | null }
-export async function pdfsToText(p: Principal, ids: string[]): Promise<PdfToText[]> {
+// attached: it goes as a file of its own instead (WhatsApp and Signal), at most 16 MB.
+const MAX_ATTACHED_PDF_BYTES = 16_000_000;
+export async function pdfsToText(p: Principal, ids: string[], attached = false): Promise<PdfToText[]> {
   const out: PdfToText[] = [];
   for (const id of ids) {
     const f = await fileFor(pool, p, id);
     if (f.mime_type !== 'application/pdf') continue;
     if (!isReady(f) || !f.storage_key || f.record_status !== 'active') throw new ApiError(409, 'An attachment has not finished uploading.', 'conflict');
-    await fileFor(pool, p, id, 'edit');
-    if (isPhi(f)) throw new ApiError(409, 'This PDF is marked as PHI, so it cannot be texted: anyone with the link could open it.', 'conflict');
-    const { bytes } = await readFileBytes(pool, p, id, MAX_TEXT_PDF_BYTES);
+    if (!attached) await fileFor(pool, p, id, 'edit');
+    if (isPhi(f)) throw new ApiError(409, attached ? 'This PDF is marked as PHI, so it cannot be sent this way.' : 'This PDF is marked as PHI, so it cannot be texted: anyone with the link could open it.', 'conflict');
+    const { bytes } = await readFileBytes(pool, p, id, attached ? MAX_ATTACHED_PDF_BYTES : MAX_TEXT_PDF_BYTES);
     if (bytes.subarray(0, 5).toString('latin1') !== '%PDF-') throw badRequest(`${f.name ?? 'This file'} is not a PDF.`);
     out.push({ id: f.id, name: f.name });
   }

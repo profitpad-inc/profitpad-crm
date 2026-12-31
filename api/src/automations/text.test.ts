@@ -38,7 +38,7 @@ const CONTACT = '00000000c1';
 const principal = { actor: 'user:00000000a1', userId: '00000000a1' } as Principal;
 const run = (id = '7') => ({ id, principal, ownerId: null, source: 'automation:reminder' });
 const message = (o: Partial<SmsMessage> = {}): SmsMessage => ({
-  id: '00000000f1', direction: 'outbound', body: 'Hi', status: 'queued', error: null, from_number: '+14165550100', to_number: '+14165550101',
+  id: '00000000f1', channel: 'sms', read_at: null, direction: 'outbound', body: 'Hi', status: 'queued', error: null, from_number: '+14165550100', to_number: '+14165550101',
   sent_at: '2026-12-22T15:00:00.000Z', delivered_at: null, sender: null, media: [], ...o
 });
 const sender = (answer: () => SmsMessage) => {
@@ -109,6 +109,15 @@ test('a send that broke off is not repeated', async () => {
     await assert.rejects(textOnce(run('9'), text(), send), unsure);
   }
   assert.equal(sent.length, 1);
+});
+
+test('WhatsApp can be named with a body or a template, Signal never', () => {
+  assert.deepEqual(text({ channel: 'whatsapp' }), { contactId: CONTACT, body: 'Hi', channel: 'whatsapp' });
+  assert.deepEqual(text({ channel: 'sms' }), { contactId: CONTACT, body: 'Hi' });
+  assert.deepEqual(text({ body: undefined, channel: 'whatsapp', template: { sid: 'HX1' } }), { contactId: CONTACT, body: '', channel: 'whatsapp', template: { sid: 'HX1', variables: {} } });
+  assert.throws(() => text({ channel: 'signal' }), /automatic/);
+  assert.throws(() => text({ template: { sid: 'HX1' } }), /whatsapp/);
+  assert.notEqual(textRequestId('1', text()), textRequestId('1', text({ channel: 'whatsapp' })));
 });
 
 test('its scopes are object scopes, and a read-only automation cannot have them', () => {

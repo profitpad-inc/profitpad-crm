@@ -3,6 +3,7 @@ import { Clock, Paperclip } from 'lucide-react';
 import { api } from '../lib/api';
 import { friendlyDate } from '../lib/date-format';
 import { laterOk, laterPresets, localStamp } from '../lib/send-later';
+import { CHANNEL_NAMES, type Channel } from '../lib/message-channels';
 import { TextArea } from '../lib/snippets';
 import { confirmDialog } from './confirm';
 import { DatePicker } from './DatePicker';
@@ -13,6 +14,7 @@ import { Modal } from './ui';
 
 export interface ScheduledText {
   id: string;
+  channel: Channel;
   body: string;
   to_number: string;
   send_at: string;
@@ -37,12 +39,12 @@ export function SendAt({ value, onChange }: { value: string; onChange: (v: strin
   );
 }
 
-function attached(media: ScheduledText['media']): string | null {
+function attached(media: ScheduledText['media'], channel: Channel): string | null {
   if (!media.length) return null;
   const voice = media.filter((m) => m.content_type.startsWith('audio/')).length;
   const pdfs = media.filter((m) => m.content_type === 'application/pdf').length;
   const pictures = media.length - voice - pdfs;
-  return [pictures ? `${pictures} picture${pictures > 1 ? 's' : ''}` : '', voice ? 'voice note' : '', pdfs ? `${pdfs} PDF${pdfs > 1 ? 's' : ''} (as a link)` : ''].filter(Boolean).join(', ');
+  return [pictures ? `${pictures} picture${pictures > 1 ? 's' : ''}` : '', voice ? 'voice note' : '', pdfs ? `${pdfs} PDF${pdfs > 1 ? 's' : ''}${channel === 'sms' ? ' (as a link)' : ''}` : ''].filter(Boolean).join(', ');
 }
 
 export function SmsScheduled({ texts, meId, canChange, maxChars, onChanged }: {
@@ -73,12 +75,12 @@ export function SmsScheduled({ texts, meId, canChange, maxChars, onChanged }: {
   return (
     <div className="sms-planned" role="group" aria-label="Scheduled texts">
       {texts.map((t) => {
-        const files = attached(t.media);
+        const files = attached(t.media, t.channel);
         const failed = t.status === 'failed';
         const who = t.sender.id === meId ? '' : ` by ${t.sender.name ?? 'someone else'}`;
         return (
           <div key={t.id} className="sms-planned-text">
-            <div className="sms-planned-when"><Clock size={12} aria-hidden /> {failed ? 'Was scheduled' : 'Scheduled'}{who} for {friendlyDate(localStamp(new Date(t.send_at)), true)}</div>
+            <div className="sms-planned-when"><Clock size={12} aria-hidden /> {failed ? 'Was scheduled' : 'Scheduled'}{who}{t.channel === 'sms' ? '' : ` on ${CHANNEL_NAMES[t.channel]}`} for {friendlyDate(localStamp(new Date(t.send_at)), true)}</div>
             <div className="sms-planned-bubble">
               {files && <div className="sms-planned-files"><Paperclip size={13} aria-hidden /> {files}</div>}
               {t.body}

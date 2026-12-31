@@ -51,6 +51,7 @@ const { automationRoutes } = await import('./automations/routes.js');
 const { ssoRoutes } = await import('./sso.js');
 const { userRoutes } = await import('./routes/users.js');
 const { smsRoutes } = await import('./sms/routes.js');
+const { channelRoutes } = await import('./sms/channel-routes.js');
 const { callingRoutes } = await import('./calling/routes.js');
 const { updateRoutes } = await import('./update.js');
 const { maintenanceRoutes } = await import('./maintenance.js');
@@ -82,18 +83,18 @@ async function build(): Promise<FastifyInstance> {
     }
   });
   for (const r of [addressRoutes, cardScanRoutes, emailRoutes, paymentRoutes, mailboxRoutes, userConnectionRoutes,
-    calendarRoutes, meetingAdminRoutes, automationRoutes, ssoRoutes, userRoutes, smsRoutes, callingRoutes, updateRoutes, maintenanceRoutes]) await a.register(r);
+    calendarRoutes, meetingAdminRoutes, automationRoutes, ssoRoutes, userRoutes, smsRoutes, channelRoutes, callingRoutes, updateRoutes, maintenanceRoutes]) await a.register(r);
   await a.ready();
   return a;
 }
 
-const call = async (method: 'GET' | 'POST' | 'PUT', url: string, payload?: unknown) => {
+const call = async (method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, payload?: unknown) => {
   app ??= await build();
   return app.inject({ method, url, payload: payload as Record<string, unknown> | undefined, headers: { host: 'sandbox.example.com' } });
 };
 
 // A refusal from the sandbox lock itself, not a missing setting or a bad body
-async function assertLocked(method: 'GET' | 'POST' | 'PUT', url: string, payload: unknown, lock: string) {
+async function assertLocked(method: 'GET' | 'POST' | 'PUT' | 'DELETE', url: string, payload: unknown, lock: string) {
   const res = await call(method, url, payload);
   assert.equal(res.statusCode, 403, `${method} ${url}: ${res.body}`);
   const body = res.json();
@@ -176,6 +177,11 @@ test('sandbox: calling cannot be set up or used', async () => {
 test('sandbox: text messages cannot be set up', async () => {
   await assertLocked('PUT', '/v1/sms/settings', { account_sid: `AC${'a'.repeat(32)}`, auth_token: 'b'.repeat(32) }, 'sms');
   await assertLocked('POST', '/v1/sms/settings/webhook', {}, 'sms');
+  await assertLocked('PUT', '/v1/sms/channels/whatsapp', { number: '+16135550100' }, 'sms');
+  await assertLocked('PUT', '/v1/sms/channels/signal', { enabled: false }, 'sms');
+  await assertLocked('POST', '/v1/sms/channels/whatsapp/webhook', {}, 'sms');
+  await assertLocked('POST', '/v1/sms/channels/signal/link', {}, 'sms');
+  await assertLocked('DELETE', '/v1/sms/channels/signal/link', {}, 'sms');
   // everyone is an admin here, so whose account it is only shows shortened
   const before = stub.query;
   const saved = { enabled: true, account_sid: `AC${'a'.repeat(28)}1234`, auth_token: null, token_hint: '9999', from_number: '+16135550100', messaging_service_sid: `MG${'b'.repeat(28)}5678` };

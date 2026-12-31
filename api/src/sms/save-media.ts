@@ -7,6 +7,7 @@ import { vendorAllowed } from '../strict-mode.js';
 import { toMp4 } from '../video-convert.js';
 import { convertedType, mediaOf, type StoredMedia } from './send.js';
 import { accountOf, loadSmsSettings } from './settings.js';
+import { fetchSignalMedia, isSignalMedia } from './signal.js';
 import { fetchMedia, MediaError, type TwilioAccount } from './twilio.js';
 
 // Pictures, videos, voice notes and other files that contacts text in are
@@ -28,7 +29,7 @@ const KINDS: Record<string, [string, string]> = {
   'image/jpeg': ['picture', 'jpg'], 'image/jpg': ['picture', 'jpg'], 'image/png': ['picture', 'png'], 'image/gif': ['picture', 'gif'],
   'image/webp': ['picture', 'webp'], 'image/heic': ['picture', 'heic'], 'image/heif': ['picture', 'heif'],
   'audio/mpeg': ['voice-note', 'mp3'], 'audio/mp3': ['voice-note', 'mp3'], 'audio/mp4': ['voice-note', 'm4a'], 'audio/amr': ['voice-note', 'amr'],
-  'audio/ogg': ['voice-note', 'ogg'], 'audio/3gpp': ['voice-note', '3gp'],
+  'audio/ogg': ['voice-note', 'ogg'], 'audio/aac': ['voice-note', 'aac'], 'audio/3gpp': ['voice-note', '3gp'],
   'video/mp4': ['video', 'mp4'], 'video/quicktime': ['video', 'mov'], 'video/3gpp': ['video', '3gp'], 'video/webm': ['video', 'webm'],
   'application/pdf': ['document', 'pdf'], 'text/vcard': ['contact-card', 'vcf'], 'text/x-vcard': ['contact-card', 'vcf'], 'text/plain': ['text', 'txt']
 };
@@ -42,6 +43,13 @@ export function mediaFileName(type: string, at: Date): string {
 // still at Twilio only. unsaved: it cannot be saved, so it is not tried again
 export const toSave = (m: StoredMedia): m is StoredMedia & { url: string } => !m.file_id && !!m.url && !m.unsaved;
 
+// From Twilio, or from signal-cli for one that came by Signal
+export async function mediaBytes(account: TwilioAccount | null, url: string): Promise<Buffer> {
+  if (isSignalMedia(url)) return fetchSignalMedia(url);
+  if (!account) throw new MediaError(null);
+  return fetchMedia(account, url);
+}
+
 async function asShown(bytes: Buffer, type: string): Promise<{ bytes: Buffer; type: string }> {
   const want = convertedType(type);
   const made = want === 'image/jpeg' ? await toJpeg(bytes) : want === 'audio/mpeg' ? await toMp3(bytes) : want === 'video/mp4' ? await toMp4(bytes) : null;
@@ -51,7 +59,7 @@ async function asShown(bytes: Buffer, type: string): Promise<{ bytes: Buffer; ty
 
 // Saves what one text brought. Each attachment is written down as it is
 // saved, so one that fails does not hold back or repeat the others.
-export async function saveMediaOf(account: TwilioAccount, id: string): Promise<number> {
+export async function saveMediaOf(account: TwilioAccount | null, id: string): Promise<number> {
   const { rows } = await pool.query("select media, coalesce(sent_at, created_at) as at from crm.pc_0069 where pc_0069_id = $1 and record_status in ('active', 'archived')", [id]);
   if (!rows[0]) return 0;
   let saved = 0;
@@ -61,7 +69,7 @@ export async function saveMediaOf(account: TwilioAccount, id: string): Promise<n
     let now: StoredMedia;
     let fileId: string | null = null;
     try {
-      const file = await asShown(await fetchMedia(account, m.url), m.content_type);
+      const file = await asShown(await mediaBytes(account, m.url), m.content_type);
       fileId = await saveFileBytes(SYSTEM, mediaFileName(file.type, rows[0].at), file.type, file.bytes);
       now = { url: m.url, content_type: file.type, file_id: fileId };
     } catch (err) {
@@ -93,14 +101,15 @@ export async function saveMediaOf(account: TwilioAccount, id: string): Promise<n
 }
 
 // Texts whose attachments are not saved yet, newest first
-export async function textsToSave(skip: string[]): Promise<string[]> {
+// signalOnly: there is no Twilio account to read the others from
+export async function textsToSave(skip: string[], signalOnly = false): Promise<string[]> {
   const { rows } = await pool.query(
     `select t.pc_0069_id as id from crm.pc_0069 t
-     where t.direction[1] = 'inbound' and t.media like '[{%' and t.record_status in ('active', 'archived') and t.pc_0069_id <> all ($1)
+     where t.direction[1] = 'inbound' and t.media like '[{%' and t.record_status in ('active', 'archived') and t.pc_0069_id <> all ($1) and (not $2 or t.channel[1] = 'signal')
        and exists (select 1 from jsonb_array_elements(t.media::jsonb) m where m ? 'url' and not m ? 'file_id' and not m ? 'unsaved')
        and exists (select 1 from crm.associations_both a where a.object_type_id = 'pc_0069' and a.record_id = t.pc_0069_id and a.other_object_type_id = 'pc_0010')
      order by t.sent_at desc nulls last limit ${AT_ONCE}`,
-    [skip]
+    [skip, signalOnly]
   );
   return rows.map((r) => r.id as string);
 }
@@ -126,10 +135,10 @@ export function startSaveMedia(log: { error: (o: unknown, m: string) => void; in
         again = false;
         for (const [id, until] of waiting) if (until < Date.now()) waiting.delete(id);
         for (;;) {
-          const ids = stopped ? [] : await textsToSave([...waiting.keys()]);
+          const twilio = accountOf(await loadSmsSettings());
+          const account = twilio && (await vendorAllowed('twilio')) ? twilio : null;
+          const ids = stopped ? [] : await textsToSave([...waiting.keys()], !account);
           if (!ids.length) break;
-          const account = accountOf(await loadSmsSettings());
-          if (!account || !(await vendorAllowed('twilio'))) break;
           for (const id of ids) {
             if (stopped) break;
             // also when it went well: never the same text over and over

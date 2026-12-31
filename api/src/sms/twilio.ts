@@ -26,7 +26,11 @@ const REASONS: Record<number, string> = {
   30005: 'This number does not exist or is no longer in service.',
   30006: 'This is a landline, or its carrier cannot receive texts.',
   30007: 'The carrier filtered this text as unwanted.',
-  30034: 'Your Twilio number is not registered to text US numbers yet (A2P 10DLC registration).'
+  30034: 'Your Twilio number is not registered to text US numbers yet (A2P 10DLC registration).',
+  63003: 'WhatsApp could not find this number. They may not use WhatsApp.',
+  63007: 'The WhatsApp number in Settings > Text messages is not a WhatsApp sender on your Twilio account.',
+  63016: 'WhatsApp only takes a template here: more than 24 hours have passed since their last message.',
+  63049: 'Meta chose not to deliver this template. It does not deliver marketing templates to US numbers.'
 };
 
 export function reasonFor(code: unknown, message?: unknown): string {
@@ -48,14 +52,18 @@ type Method = 'GET' | 'POST' | 'DELETE';
 export const call = (a: TwilioAccount, method: Method, path: string, form?: Form, timeout?: number) =>
   request(a, method, `${apiBase()}/2010-04-01/Accounts/${encodeURIComponent(a.accountSid)}${path}`, form, timeout);
 
-async function request(a: TwilioAccount, method: Method, url: string, form?: Form, timeout = TIMEOUT_MS): Promise<Record<string, unknown>> {
+// Twilio's newer addresses take and give JSON
+export const twilioJson = (a: TwilioAccount, method: Method, url: string, body?: unknown) =>
+  request(a, method, url, undefined, STATUS_TIMEOUT_MS, body);
+
+async function request(a: TwilioAccount, method: Method, url: string, form?: Form, timeout = TIMEOUT_MS, json?: unknown): Promise<Record<string, unknown>> {
   let res: Response;
   let data: Record<string, unknown> | null;
   try {
     res = await fetch(url, {
       method,
-      headers: { authorization: authHeader(a), ...(form ? { 'content-type': 'application/x-www-form-urlencoded' } : {}) },
-      body: form ? new URLSearchParams(Object.entries(form).flatMap(([k, v]) => [v].flat().map((x) => [k, x]))).toString() : undefined,
+      headers: { authorization: authHeader(a), ...(form ? { 'content-type': 'application/x-www-form-urlencoded' } : json !== undefined ? { 'content-type': 'application/json' } : {}) },
+      body: json !== undefined ? JSON.stringify(json) : form ? new URLSearchParams(Object.entries(form).flatMap(([k, v]) => [v].flat().map((x) => [k, x]))).toString() : undefined,
       signal: AbortSignal.timeout(timeout)
     });
     data = (await res.json().catch(() => null)) as Record<string, unknown> | null;
@@ -93,9 +101,13 @@ export async function messageStatus(a: TwilioAccount, sid: string): Promise<{ st
   }
 }
 
-export async function sendMessage(a: TwilioAccount, m: { to: string; from: string | null; serviceSid: string | null; body: string; mediaUrls?: string[]; statusCallback: string | null }): Promise<{ sid: string; status: string }> {
+export async function sendMessage(a: TwilioAccount, m: { to: string; from: string | null; serviceSid: string | null; body: string; mediaUrls?: string[]; statusCallback: string | null; template?: { sid: string; variables: Record<string, string> } | null }): Promise<{ sid: string; status: string }> {
   const form: Form = { To: m.to };
-  if (m.body) form.Body = m.body;
+  // a WhatsApp template: Twilio puts the words together itself, and takes no others with it
+  if (m.template) {
+    form.ContentSid = m.template.sid;
+    if (Object.keys(m.template.variables).length) form.ContentVariables = JSON.stringify(m.template.variables);
+  } else if (m.body) form.Body = m.body;
   if (m.mediaUrls?.length) form.MediaUrl = m.mediaUrls;
   if (m.from) form.From = m.from;
   if (m.serviceSid) form.MessagingServiceSid = m.serviceSid;

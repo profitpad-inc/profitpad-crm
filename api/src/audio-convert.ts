@@ -4,7 +4,8 @@ import { rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
-// Phones send voice notes by text as AMR or 3GPP, which browsers do not play.
+// Phones send voice notes by text as AMR or 3GPP, WhatsApp as Ogg and Signal as
+// AAC, which not every browser plays.
 // ffmpeg (in the API image, see Dockerfile) turns them into MP3. They come
 // from strangers, so it runs as a program of its own with a time limit, reads
 // one local file as the kind its first bytes say, and nothing else.
@@ -12,8 +13,12 @@ import path from 'node:path';
 const TIMEOUT_MS = 20_000;
 const MAX_SECONDS = 1800;
 
-export function phoneAudioKind(b: Buffer): 'amr' | 'mov' | null {
+type Kind = 'amr' | 'mov' | 'ogg' | 'aac';
+export function phoneAudioKind(b: Buffer): Kind | null {
   const start = b.toString('latin1', 0, 12);
+  if (start.startsWith('OggS')) return 'ogg';
+  // AAC as Signal on Android records it: the start of an ADTS frame
+  if (b.length > 7 && b[0] === 0xff && (b[1]! & 0xf6) === 0xf0) return 'aac';
   if (/^#!AMR(-WB)?\n/.test(start)) return 'amr';
   return /^.{4}ftyp3g/s.test(start) ? 'mov' : null;
 }
@@ -29,7 +34,7 @@ export function toMp3(sound: Buffer): Promise<Buffer | null> {
   return mine;
 }
 
-async function convert(sound: Buffer, kind: 'amr' | 'mov'): Promise<Buffer | null> {
+async function convert(sound: Buffer, kind: Kind): Promise<Buffer | null> {
   // a file, not stdin: 3GPP can have its index at the end
   const file = path.join(tmpdir(), `pcrm-voice-${randomUUID()}`);
   try {

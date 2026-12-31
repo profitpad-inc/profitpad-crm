@@ -133,17 +133,17 @@ destroy_install() {
   local containers=() volumes=() networks=() files=() units=() c v
   while IFS= read -r c; do [[ -n "$c" ]] && containers+=("$c"); done < <(
     {
-      for s in db api web migrate renderer; do
+      for s in db api web migrate renderer signal; do
         docker container inspect --format '{{.Name}}' "$prefix-$s" 2>/dev/null | sed 's#^/##' || true
       done
       docker ps -a --filter "label=com.docker.compose.project.working_dir=$PWD" --format '{{.Names}}' || true
     } | sort -u)
   for v in "$db_volume" "pcrm${inst:+_$inst}_files" "pcrm${inst:+_$inst}_models" "pcrm${inst:+_$inst}_caddy_data" "pcrm${inst:+_$inst}_caddy_config" \
            "pcrm${inst:+_$inst}_backup" "pcrm${inst:+_$inst}_backup_status" "pcrm${inst:+_$inst}_backup_remote" \
-           "pcrm${inst:+_$inst}_update" "pcrm${inst:+_$inst}_update_status"; do
+           "pcrm${inst:+_$inst}_update" "pcrm${inst:+_$inst}_update_status" "pcrm${inst:+_$inst}_signal"; do
     docker volume inspect "$v" >/dev/null 2>&1 && volumes+=("$v")
   done
-  for v in db_net web_net renderer_net; do
+  for v in db_net web_net renderer_net signal_net; do
     docker network inspect "${project}_$v" >/dev/null 2>&1 && networks+=("${project}_$v")
   done
   for v in "/etc/systemd/system/$unit.timer" "/etc/systemd/system/$unit.service" \

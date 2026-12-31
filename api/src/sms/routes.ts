@@ -11,10 +11,11 @@ import { getObject } from '../registry.js';
 import { requireVendor, STRICT_MODE } from '../strict-mode.js';
 import { contactsToText, contactThread, convertedType, decideStop, handleInbound, handleStatus, messageMedia, saveHistory, sendText } from './send.js';
 import { mayOpenUnsaved } from './phi.js';
-import { saveMediaSoon } from './save-media.js';
+import { mediaBytes, saveMediaSoon } from './save-media.js';
+import { isSignalMedia } from './signal.js';
 import { cancelScheduled, changeScheduled, scheduledFor, scheduleText, sendScheduledNow } from './scheduled.js';
 import { accountOf, connectNumber, INBOUND_PATH, loadSmsSettings, saveSmsSettings, settingsOutWithStatus, smsBaseUrl, STATUS_PATH } from './settings.js';
-import { fetchMedia, signatureOk } from './twilio.js';
+import { signatureOk } from './twilio.js';
 
 // Texting contacts (docs/sms.md):
 //   a GIF made to fit    POST /v1/sms/gif
@@ -113,11 +114,11 @@ export async function smsRoutes(app: FastifyInstance) {
   app.get<{ Params: { object: string; id: string }; Querystring: { q?: string; contact?: string } }>('/v1/objects/:object/:id/sms-contacts', async (req) =>
     contactsToText(req.principal!, req.params.object, req.params.id, { q: req.query.q, contact: req.query.contact }));
 
-  app.post<{ Params: { id: string }; Body: { body?: string; to?: string; files?: string[] } }>('/v1/contacts/:id/sms', { bodyLimit: 32 * 1024 }, async (req) =>
-    sendText({ principal: req.principal!, contactId: req.params.id, body: req.body?.body ?? '', to: req.body?.to, files: req.body?.files, source: 'sms' }));
+  app.post<{ Params: { id: string }; Body: { body?: string; to?: string; files?: string[]; channel?: string; template?: unknown } }>('/v1/contacts/:id/sms', { bodyLimit: 32 * 1024 }, async (req) =>
+    sendText({ principal: req.principal!, contactId: req.params.id, body: req.body?.body ?? '', to: req.body?.to, files: req.body?.files, channel: req.body?.channel, template: req.body?.template, source: 'sms' }));
 
-  app.post<{ Params: { id: string }; Body: { body?: string; to?: string; files?: string[]; send_at?: string } }>('/v1/contacts/:id/sms/scheduled', { bodyLimit: 32 * 1024 }, async (req) =>
-    scheduleText({ principal: req.principal!, contactId: req.params.id, body: req.body?.body ?? '', to: req.body?.to, files: req.body?.files, sendAt: req.body?.send_at }));
+  app.post<{ Params: { id: string }; Body: { body?: string; to?: string; files?: string[]; channel?: string; send_at?: string } }>('/v1/contacts/:id/sms/scheduled', { bodyLimit: 32 * 1024 }, async (req) =>
+    scheduleText({ principal: req.principal!, contactId: req.params.id, body: req.body?.body ?? '', to: req.body?.to, files: req.body?.files, channel: req.body?.channel, sendAt: req.body?.send_at }));
 
   app.post<{ Params: { id: string }; Body: { opt_out?: unknown } }>('/v1/contacts/:id/sms/stop-asked', async (req, reply) => {
     await decideStop(req.principal!, req.params.id, req.body?.opt_out);
@@ -147,17 +148,17 @@ export async function smsRoutes(app: FastifyInstance) {
       if (!(await mayOpenUnsaved(req.principal!, req.params.id, STRICT_MODE))) throw notFound('This attachment was not found.');
       await logRecordRead(req.principal!, await getObject('sms_messages'), req.params.id, req);
       const account = accountOf(await loadSmsSettings());
-      if (account) {
-        await requireVendor('twilio');
+      if (account || isSignalMedia(media.url)) {
+        if (!isSignalMedia(media.url)) await requireVendor('twilio');
         const want = convertedType(type);
         if (want === 'audio/mpeg' || want === 'video/mp4') {
           ({ bytes, type } = await playable(`${req.params.id}/${req.params.index}`, async () => {
-            const original = await fetchMedia(account, media.url);
+            const original = await mediaBytes(account, media.url);
             const made = want === 'video/mp4' ? await toMp4(original) : await toMp3(original);
             return made ? { bytes: made, type: want, keep: true } : { bytes: original, type: media.content_type, keep: false };
           }));
         } else {
-          bytes = await fetchMedia(account, media.url);
+          bytes = await mediaBytes(account, media.url);
           const made = want ? await toJpeg(bytes) : null;
           if (want && made) {
             bytes = made;

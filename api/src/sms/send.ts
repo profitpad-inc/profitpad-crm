@@ -2,18 +2,26 @@ import type pg from 'pg';
 import { pool, withTx, type Db } from '../db.js';
 import { ApiError, badRequest } from '../errors.js';
 import { propertyAccess, recordFilter, requireObjectPermission, requireScope, type Principal } from '../auth.js';
-import { makeFilePublic, mediaToText, pdfsToText, textMediaLink, withPdfLinks } from '../files.js';
-import { entriesOf } from '../multi-values.js';
+import { makeFilePublic, mediaToText, pdfsToText, readFileBytes, textMediaLink, withPdfLinks } from '../files.js';
 import { assertAccessible, canEditRecord, objectForWrite, visibleProperties } from '../records.js';
 import { getObject, type ObjectDef } from '../registry.js';
 import { requireNotSandboxAutomation, SANDBOX_MODE, sandboxText, sandboxTextRules } from '../sandbox-mode.js';
 import { requireVendor } from '../strict-mode.js';
 import { fillSurveyLinks } from '../survey-links.js';
+import {
+  channelOf, channelReady, CHANNEL_NAMES, CHANNELS, contactNumbers, loadChannels, notReady, numberFor, OPT_OUT, readChannel, startingChannel,
+  type AllChannels, type Channel, type ChannelUse, type ContactNumber
+} from './channels.js';
 import { asksToStop, saysHowToStop, STOP_LINE, withStopLine } from './opt-out.js';
 import { accountOf, loadSmsSettings, missingSettings, northAmerican, smsBaseUrl, smsReady, STATUS_PATH } from './settings.js';
+import { sendSignal, SignalError, type SignalMessage, type SignalReceipt } from './signal.js';
 import { reasonFor, sendMessage, TwilioError } from './twilio.js';
+import { readAddress, templateToSend, toWhatsApp, windowFor } from './whatsapp.js';
 
-// Texts with contacts through Twilio (docs/sms.md): each one is an
+export { contactNumbers, type ContactNumber };
+
+// Texts with contacts through Twilio (docs/sms.md), and their WhatsApp and
+// Signal messages (channels.ts): each one is an
 // sms_messages record (pc_0069, migration 0207) associated with its contact.
 // Its properties are read only, so only this file writes them.
 
@@ -21,12 +29,15 @@ export const MAX_BODY = 1600;
 // Twilio's limits for one text: ten attachments, 5 MB in all with the words
 export const MAX_MEDIA = 10;
 export const MAX_MEDIA_BYTES = 4_900_000;
+// files.ts allows a PDF as much
+const MAX_SIGNAL_FILE_BYTES = 25_000_000;
 const FILES = 'pc_0050';
 const CONTACTS = 'pc_0010';
 const TEXTS = 'pc_0069';
 
 export interface SmsMessage {
   id: string;
+  channel: Channel;
   direction: 'inbound' | 'outbound';
   // null when the reader's role hides it, as for the fields below
   body: string | null;
@@ -36,6 +47,7 @@ export interface SmsMessage {
   to_number: string | null;
   sent_at: string;
   delivered_at: string | null;
+  read_at: string | null;
   sender: { id: string; name: string | null } | null;
   // file_id: its CRM file, for one that was sent or is saved
   media: { index: number; content_type: string; file_id?: string }[];
@@ -55,16 +67,16 @@ export function mediaOf(raw: unknown): StoredMedia[] {
 }
 
 // Pictures that came in as HEIC or WebP are shown as JPEG, a phone's voice
-// notes play as MP3 and its videos as MP4 (routes.ts). Null: shown as it came
+// notes (Ogg from WhatsApp, AAC from Signal) play as MP3 and its videos as MP4 (routes.ts). Null: shown as it came
 export function convertedType(type: string): 'image/jpeg' | 'audio/mpeg' | 'video/mp4' | null {
   const t = type.trim().toLowerCase();
   if (/^image\/(hei[cf](-sequence)?|webp)$/.test(t)) return 'image/jpeg';
   if (/^video\/(3gpp2?|quicktime)$/.test(t)) return 'video/mp4';
-  return /^audio\/(x-)?(amr(-[nw]b)?|3gpp2?)$/.test(t) ? 'audio/mpeg' : null;
+  return /^audio\/(x-)?(amr(-[nw]b)?|3gpp2?|aac|ogg|opus)(\s*;.*)?$/.test(t) ? 'audio/mpeg' : null;
 }
 
-const COLUMNS = `t.pc_0069_id as id, t.direction[1] as direction, t.body, t.status[1] as status, t.error, t.from_number, t.to_number,
-  coalesce(t.sent_at, t.created_at) as sent_at, t.created_at, t.delivered_at, t.media, t.owner[1] as owner,
+const COLUMNS = `t.pc_0069_id as id, t.channel[1] as channel, t.direction[1] as direction, t.body, t.status[1] as status, t.error, t.from_number, t.to_number,
+  coalesce(t.sent_at, t.created_at) as sent_at, t.created_at, t.delivered_at, t.read_at, t.media, t.owner[1] as owner,
   (select coalesce(nullif(btrim(u.name), ''), nullif(btrim(concat_ws(' ', u.first_name, u.last_name)), '')) from crm.pc_0000 u where u.pc_0000_id = t.owner[1]) as owner_name`;
 
 // What of a text the reader's role shows. Hiding a contact's phone property
@@ -81,9 +93,9 @@ export function messageOut(r: Record<string, unknown>, shown: Shown): SmsMessage
   const outbound = r.direction === 'outbound';
   const see = (property: string, v: unknown) => (shown.text(property) ? v : null) as string | null ?? null;
   return {
-    id: String(r.id), direction: outbound ? 'outbound' : 'inbound', body: shown.text('body') ? String(r.body ?? '') : null, status: r.status as SmsMessage['status'],
+    id: String(r.id), channel: channelOf(r.channel), direction: outbound ? 'outbound' : 'inbound', body: shown.text('body') ? String(r.body ?? '') : null, status: r.status as SmsMessage['status'],
     error: see('error', r.error), from_number: outbound || shown.phone ? see('from_number', r.from_number) : null, to_number: !outbound || shown.phone ? see('to_number', r.to_number) : null,
-    sent_at: iso(shown.text('sent_at') ? r.sent_at : r.created_at)!, delivered_at: iso(see('delivered_at', r.delivered_at)),
+    sent_at: iso(shown.text('sent_at') ? r.sent_at : r.created_at)!, delivered_at: iso(see('delivered_at', r.delivered_at)), read_at: iso(see('read_at', r.read_at)),
     // an incoming text's owner is the contact's owner, not who wrote it
     sender: outbound && r.owner && shown.text('owner') ? { id: String(r.owner), name: (r.owner_name as string | null) ?? null } : null,
     media: mediaOf(see('media', r.media)).map((m, index) => ({ index, content_type: (!m.file_id && convertedType(m.content_type)) || m.content_type, ...(m.file_id ? { file_id: m.file_id } : {}) }))
@@ -113,27 +125,13 @@ const shortName = (body: string): string => {
   return !t ? 'Text message' : t.length > 60 ? `${t.slice(0, 59).trimEnd()}…` : t;
 };
 
-// shared_with: the other active contacts with this number that the reader may see.
-// first_text: nothing was texted to it yet, so how to opt out is added (checkText)
-export interface ContactNumber { value: string; label: string | null; ok: boolean; reason: string | null; shared_with?: { id: string; name: string | null }[]; first_text?: boolean }
-export function contactNumbers(phone: unknown): ContactNumber[] {
-  const out: ContactNumber[] = [];
-  for (const e of entriesOf(phone)) {
-    const n = northAmerican(e.value);
-    const value = n.ok ? n.e164 : e.value;
-    if (out.some((x) => x.value === value)) continue;
-    out.push({ value, label: e.label ?? null, ok: n.ok, reason: n.ok ? null : n.reason });
-  }
-  return out;
-}
-
 // For someone whose role hides the phone property: one entry that says only
 // whether the contact can be texted. Sent back as "to", it is the number
 // checkText picks by itself.
 export const HIDDEN_NUMBER = 'hidden';
 export function hiddenNumbers(numbers: ContactNumber[]): ContactNumber[] {
   const n = numbers.find((x) => x.ok) ?? numbers[0];
-  return n ? [{ value: HIDDEN_NUMBER, label: null, ok: n.ok, reason: n.reason, ...(n.first_text === undefined ? {} : { first_text: n.first_text }) }] : [];
+  return n ? [{ value: HIDDEN_NUMBER, label: null, ok: n.ok, reason: n.reason, ...(n.first_text === undefined ? {} : { first_text: n.first_text }), ...(n.window_until === undefined ? {} : { window_until: n.window_until }) }] : [];
 }
 
 // ---- reading a contact's texts ------------------------------------------------------
@@ -154,8 +152,13 @@ export async function contactRow(p: Principal, id: string) {
   const contacts = await getObject('contacts');
   requireObjectPermission(p, contacts, 'read');
   await assertAccessible(pool, contacts, p, [id]);
-  const { rows } = await pool.query("select phone, coalesce(sms_opt_out[1] = 'true', false) as opted_out, coalesce(sms_stop_asked[1] = 'true', false) as stop_asked, record_status from crm.pc_0010 where pc_0010_id = $1", [id]);
-  return rows[0] as { phone: unknown; opted_out: boolean; stop_asked: boolean; record_status: string };
+  const { rows } = await pool.query(`select phone, coalesce(sms_opt_out[1] = 'true', false) as sms_out, coalesce(whatsapp_opt_out[1] = 'true', false) as whatsapp_out,
+    coalesce(signal_opt_out[1] = 'true', false) as signal_out, signal_id, message_channel[1] as preferred, coalesce(sms_stop_asked[1] = 'true', false) as stop_asked, record_status from crm.pc_0010 where pc_0010_id = $1`, [id]);
+  const r = rows[0] as { phone: unknown; sms_out: boolean; whatsapp_out: boolean; signal_out: boolean; signal_id: string | null; preferred: string | null; stop_asked: boolean; record_status: string };
+  return {
+    phone: r.phone, signal_id: r.signal_id, preferred: r.preferred ? channelOf(r.preferred) : null, stop_asked: r.stop_asked, record_status: r.record_status,
+    opted_out: { sms: r.sms_out, whatsapp: r.whatsapp_out, signal: r.signal_out } as Record<Channel, boolean>
+  };
 }
 
 // The texts with the numbers of the contacts in `people` (a query or CTE with
@@ -191,30 +194,43 @@ export async function contactThread(p: Principal, contactId: string, opts: { lim
   }
   const access = recordFilter(p, texts, params);
   const others = recordFilter(p, await getObject('contacts'), params, 's');
+  const theirs = `t.record_status = 'active' and t.pc_0069_id in (select a.other_record_id from crm.associations_both a
+       where a.object_type_id = $1 and a.record_id = $2 and a.other_object_type_id = $3
+       union select text_id from (${sharedTexts('(select pc_0010_id as id, phone from crm.pc_0010 where pc_0010_id = $2)', others)}) shared) ${older} and ${access}`;
   const { rows } = await pool.query(
     `select ${COLUMNS}, to_char(${at} at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') as at
      from crm.pc_0069 t
-     where t.record_status = 'active' and t.pc_0069_id in (select a.other_record_id from crm.associations_both a
-       where a.object_type_id = $1 and a.record_id = $2 and a.other_object_type_id = $3
-       union select text_id from (${sharedTexts('(select pc_0010_id as id, phone from crm.pc_0010 where pc_0010_id = $2)', others)}) shared) ${older} and ${access}
+     where ${theirs}
      order by ${at} desc, t.pc_0069_id collate "C" desc limit ${limit + 1}`,
     params
   );
   const page = rows.slice(0, limit);
   const last = page[page.length - 1];
-  const s = await loadSmsSettings();
+  const all = await loadChannels();
+  const s = all.sms;
   const numbers = contactNumbers(contact.phone);
+  let channels: ChannelToUse[] = [];
+  let channel: Channel = 'sms';
   if (!opts.before) {
     if (shown.phone) await addSharedWith(p, contactId, numbers);
     await Promise.all(numbers.filter((n) => n.ok).map(async (n) => { n.first_text = await isFirstText(n.value, s.from_number); }));
+    // which channels they were in touch on, for where the message box starts
+    const used = CHANNELS.some((x) => x !== 'sms' && channelReady(x, all)) ? (await pool.query<ChannelUse>(
+      `select coalesce(t.channel[1], 'sms') as channel, max(${at}) filter (where t.direction[1] = 'inbound') as last_in,
+         max(${at}) filter (where t.direction[1] = 'outbound' and t.status[1] <> 'failed') as last_out
+       from crm.pc_0069 t where ${theirs} group by 1`, params)).rows : [];
+    channels = await channelsFor(p, contactId, contact, all, used, numbers, shown.phone);
+    channel = startingChannel(channels.filter((x) => !x.opted_out && x.numbers.some((n) => n.ok)).map((x) => x.channel), contact.preferred, used);
   }
   return {
     results: page.map((r) => messageOut(r, shown)).reverse(),
     next: rows.length > limit && last ? Buffer.from(JSON.stringify([last.at, last.id])).toString('base64url') : null,
     numbers: shown.phone ? numbers : hiddenNumbers(numbers),
-    opted_out: contact.opted_out,
+    opted_out: contact.opted_out.sms,
+    // the ones that are set up, and the one to start on; with the newest page only
+    channels, channel,
     // a reply seems to ask for no more texts; can_decide: may opt them out or say otherwise
-    stop_asked: contact.stop_asked && !contact.opted_out,
+    stop_asked: contact.stop_asked && !(contact.opted_out.sms && contact.opted_out.whatsapp && contact.opted_out.signal),
     can_decide: contact.stop_asked && mayDecideStop(p, await getObject('contacts')) && await canEditRecord(pool, await getObject('contacts'), p, contactId),
     ready: smsReady(s),
     can_send: mayCreate(p) && contact.record_status === 'active',
@@ -222,6 +238,18 @@ export async function contactThread(p: Principal, contactId: string, opts: { lim
     can_send_pictures: !SANDBOX_MODE && (!p.permissions || p.permissions.objects.get(FILES)?.create === true),
     from: s.from_number
   };
+}
+
+export interface ChannelToUse { channel: Channel; numbers: ContactNumber[]; opted_out: boolean; used: boolean }
+async function channelsFor(p: Principal, contactId: string, contact: Awaited<ReturnType<typeof contactRow>>, all: AllChannels, used: ChannelUse[], sms: ContactNumber[], phoneShown: boolean): Promise<ChannelToUse[]> {
+  const signalIdShown = visibleProperties(await getObject('contacts'), p).some((x) => x.api_name === 'signal_id');
+  return Promise.all(CHANNELS.filter((x) => channelReady(x, all)).map(async (channel) => {
+    const numbers = channel === 'sms' ? sms : contactNumbers(contact.phone, channel, contact.signal_id);
+    if (channel !== 'sms' && phoneShown) await addSharedWith(p, contactId, numbers);
+    if (channel === 'whatsapp') await Promise.all(numbers.filter((n) => n.ok).map(async (n) => { n.window_until = (await windowFor(n.value, all.whatsapp.number))?.toISOString() ?? null; }));
+    const shown = phoneShown && (channel !== 'signal' || signalIdShown);
+    return { channel, numbers: shown ? numbers : hiddenNumbers(numbers), opted_out: contact.opted_out[channel], used: used.some((u) => u.channel === channel && u.last_in) };
+  }));
 }
 
 // Two contacts can have one number (a couple, an office line). Each text is
@@ -323,6 +351,7 @@ export async function messageMedia(p: Principal, id: string, index: number): Pro
 }
 
 export const UNSURE_IF_SENT = 'Twilio did not answer in time, so this text may or may not have gone out. Check before sending it again.';
+export const UNSURE_SIGNAL = 'Signal did not answer in time, so this message may or may not have gone out. Check on the phone before sending it again.';
 
 // ---- sending --------------------------------------------------------------------------
 
@@ -330,7 +359,7 @@ export const UNSURE_IF_SENT = 'Twilio did not answer in time, so this text may o
 // not reach them, so it does not count.
 async function isFirstText(to: string, from: string | null): Promise<boolean> {
   const { rows } = await pool.query(
-    `select 1 from crm.pc_0069 where to_number = $1 and direction[1] = 'outbound' and status[1] <> 'failed'
+    `select 1 from crm.pc_0069 where to_number = $1 and direction[1] = 'outbound' and status[1] <> 'failed' and coalesce(channel[1], 'sms') = 'sms'
        and ($2::text is null or from_number = $2) limit 1`,
     [to, from]
   );
@@ -341,8 +370,10 @@ async function isFirstText(to: string, from: string | null): Promise<boolean> {
 // is sent, and when it is scheduled (scheduled.ts). automatic: nobody pressed
 // Send just now, so it waits while the contact may want texts to stop. Always so
 // for an automation, also when its code calls the contact page's own route.
-export async function checkText(input: { principal: Principal; contactId: string; body: string; files?: unknown; to?: string; automatic?: boolean }) {
+export async function checkText(input: { principal: Principal; contactId: string; body: string; files?: unknown; to?: string; channel?: unknown; template?: unknown; at?: Date; automatic?: boolean }) {
   const p = input.principal;
+  const channel = readChannel(input.channel);
+  const name = CHANNEL_NAMES[channel];
   requireScope(p, 'write');
   // also when its code calls the contact page's own route
   requireNotSandboxAutomation(p, 'automation_texts');
@@ -352,11 +383,19 @@ export async function checkText(input: { principal: Principal; contactId: string
   if (!Array.isArray(files) || files.some((f) => typeof f !== 'string')) throw badRequest('files must be a list of file ids');
   const fileIds = [...new Set(files as string[])];
   if (fileIds.length > MAX_MEDIA) throw badRequest(`A text can have at most ${MAX_MEDIA} attachments.`);
-  if (!body && !fileIds.length) throw badRequest('Write a message first.');
+  const templated = input.template !== undefined && input.template !== null;
+  if (templated && channel !== 'whatsapp') throw badRequest('Only WhatsApp messages have a template.');
+  if (templated && fileIds.length) throw badRequest('A WhatsApp template cannot have attachments.');
+  if (templated) body = '';
+  else if (!body && !fileIds.length) throw badRequest('Write a message first.');
+  // Signal forbids automatic messages (docs/sms.md): somebody signed in presses Send
+  if (channel === 'signal' && (input.automatic || p.automation || !p.userId || p.keyId !== null || input.at)) {
+    throw new ApiError(403, 'Signal messages can only be sent by hand by someone signed in: Signal does not allow automatic messages.', 'signal_by_hand');
+  }
   if (body.length > MAX_BODY) throw badRequest(`A text can have at most ${MAX_BODY} characters (this one has ${body.length}).`);
   const contact = await contactRow(p, input.contactId);
   if (contact.record_status !== 'active') throw badRequest('This contact is archived, so it cannot be texted.');
-  if (contact.opted_out) throw new ApiError(409, 'This contact opted out of text messages.', 'sms_opted_out');
+  if (contact.opted_out[channel]) throw new ApiError(409, `This contact opted out of ${channel === 'sms' ? 'text' : name} messages.`, 'sms_opted_out');
   if (contact.stop_asked && (input.automatic || p.automation)) {
     throw new ApiError(409, 'This contact may have asked to stop getting texts. Automated texts to them are paused until someone picks Opt out or Keep texting on their SMS tab.', 'sms_paused');
   }
@@ -367,10 +406,12 @@ export async function checkText(input: { principal: Principal; contactId: string
     throw badRequest((err as Error).message);
   }
   if (body.length > MAX_BODY) throw badRequest(`A text can have at most ${MAX_BODY} characters (this one has ${body.length} with its survey link).`);
-  const numbers = contactNumbers(contact.phone);
+  const numbers = contactNumbers(contact.phone, channel, contact.signal_id);
   let to: string;
   if (input.to && input.to !== HIDDEN_NUMBER) {
-    const wanted = northAmerican(input.to);
+    // a Signal ID is not a number
+    const same = numbers.find((n) => n.ok && n.value === input.to);
+    const wanted = same ? { ok: true as const, e164: same.value } : numberFor(channel, input.to);
     if (!wanted.ok) throw badRequest(wanted.reason);
     if (!numbers.some((n) => n.ok && n.value === wanted.e164)) throw badRequest('That is not one of this contact\'s phone numbers.');
     to = wanted.e164;
@@ -379,33 +420,61 @@ export async function checkText(input: { principal: Principal; contactId: string
     if (!first) throw badRequest(numbers[0]?.reason ?? 'This contact has no phone number.');
     to = first.value;
   }
-  const s = await loadSmsSettings();
+  const all = await loadChannels();
+  const s = all.sms;
   const account = accountOf(s);
-  if (!smsReady(s) || !account) throw new ApiError(503, `Text messages are not set up yet. They need ${missingSettings(s).join(', ')} (Settings > Text messages).`, 'sms_not_configured');
-  await requireVendor('twilio');
-  // PDFs go as links in the words, the rest as attachments
-  const pdfs = fileIds.length ? await pdfsToText(p, fileIds) : [];
+  if (channel === 'sms' && (!smsReady(s) || !account)) throw new ApiError(503, `Text messages are not set up yet. They need ${missingSettings(s).join(', ')} (Settings > Text messages).`, 'sms_not_configured');
+  if (channel !== 'sms' && !channelReady(channel, all)) throw notReady(channel, all);
+  if (channel !== 'signal') await requireVendor('twilio');
+  const from = channel === 'sms' ? s.from_number : channel === 'whatsapp' ? all.whatsapp.number : all.signal.number ?? all.signal.account_id;
+
+  let template: Awaited<ReturnType<typeof templateToSend>> | null = null;
+  if (channel === 'whatsapp') {
+    if (templated) {
+      template = await templateToSend(account!, input.template);
+      body = template.body;
+    } else {
+      const until = await windowFor(to, from);
+      if (!until || until <= (input.at ?? new Date())) {
+        throw new ApiError(409, until && input.at && until > new Date()
+          ? 'WhatsApp takes your own words only until 24 hours after their last message, which is before this time. Pick an earlier one.'
+          : 'WhatsApp takes your own words only for 24 hours after their last message. Send an approved template instead.', 'whatsapp_window');
+      }
+    }
+  }
+
+  // By SMS PDFs go as links in the words, the rest as attachments. WhatsApp and Signal take the PDF itself
+  const found = fileIds.length ? await pdfsToText(p, fileIds, channel !== 'sms') : [];
+  const pdfs = channel === 'sms' ? found : [];
   if (pdfs.length && !smsBaseUrl().startsWith('https://')) throw new ApiError(503, 'PDFs are sent as a link, which needs a CRM with a public https address.', 'sms_not_configured');
   // the length with links as long as the real ones, which are made when it is sent
   const linked = withPdfLinks(body, pdfs.map((f) => ({ token: 'x'.repeat(22), name: f.name })));
   if (linked.length > MAX_BODY) throw badRequest(`A text can have at most ${MAX_BODY} characters (this one has ${linked.length} with its links).`);
   // the first text to someone says how to opt out
-  const addStop = !saysHowToStop(body) && await isFirstText(to, s.from_number);
+  const addStop = channel === 'sms' && !saysHowToStop(body) && await isFirstText(to, s.from_number);
   if (addStop && withStopLine(linked).length > MAX_BODY) {
     throw badRequest(`The first text to someone ends with "${STOP_LINE}", which makes this one ${withStopLine(linked).length} characters. A text can have at most ${MAX_BODY}.`);
   }
-  const media = fileIds.filter((id) => !pdfs.some((f) => f.id === id));
-  const attachments = media.length ? await mediaToText(p, media, MAX_MEDIA_BYTES) : [];
-  const mediaUrls = attachments.map((x) => textMediaLink(x.id, x.phi)).filter((x): x is string => !!x);
-  if (mediaUrls.length !== attachments.length) throw new ApiError(503, 'Attachments cannot be sent: Twilio can only read them from a CRM with a public https address.', 'sms_not_configured');
-  return { body, to, pdfs, attachments, mediaUrls, addStop, settings: s, account };
+  const media = fileIds.filter((id) => !found.some((f) => f.id === id));
+  const attachments = [
+    ...(media.length ? await mediaToText(p, media, MAX_MEDIA_BYTES) : []),
+    ...(channel === 'sms' ? [] : found.map((f) => ({ id: f.id, content_type: 'application/pdf', phi: false })))
+  ];
+  if (channel === 'whatsapp') {
+    if (attachments.length > 1) throw badRequest('A WhatsApp message can have one attachment. Send the others on their own.');
+    if (attachments.some((x) => x.content_type === 'image/gif')) throw badRequest('WhatsApp does not take GIFs. Send a JPEG or PNG picture.');
+    if (body && attachments.some((x) => x.content_type.startsWith('audio/'))) throw badRequest('A voice note goes without words on WhatsApp. Send the words on their own.');
+  }
+  const mediaUrls = channel === 'signal' ? [] : attachments.map((x) => textMediaLink(x.id, x.phi)).filter((x): x is string => !!x);
+  if (channel !== 'signal' && mediaUrls.length !== attachments.length) throw new ApiError(503, 'Attachments cannot be sent: Twilio can only read them from a CRM with a public https address.', 'sms_not_configured');
+  return { channel, from, body, to, pdfs, attachments, mediaUrls, addStop, template, settings: s, account };
 }
 
 // Texts one contact. The record is saved before Twilio is called, so nothing
 // goes out without a trace; when Twilio refuses, the record says why.
-export async function sendText(input: { principal: Principal; contactId: string; body: string; files?: unknown; to?: string; ownerId?: string | null; source: string; automatic?: boolean }): Promise<SmsMessage> {
+export async function sendText(input: { principal: Principal; contactId: string; body: string; files?: unknown; to?: string; channel?: unknown; template?: unknown; ownerId?: string | null; source: string; automatic?: boolean }): Promise<SmsMessage> {
   const p = input.principal;
-  const { body: typed, to, pdfs, attachments, mediaUrls, addStop, settings: s, account } = await checkText(input);
+  const { channel, from, body: typed, to, pdfs, attachments, mediaUrls, addStop, template, settings: s, account } = await checkText(input);
 
   // the sandbox puts what it is in front, and refuses what it should not send
   sandboxTextRules({ userId: p.userId, source: input.source, body: typed, files: pdfs.length });
@@ -419,10 +488,10 @@ export async function sendText(input: { principal: Principal; contactId: string;
   const owner = input.ownerId === undefined ? p.userId : input.ownerId;
   const id = await withTx({ principal: p, source: input.source }, async (c) => {
     const { rows } = await c.query(
-      `insert into crm.pc_0069 (name, body, direction, status, from_number, to_number, sent_at, owner, media)
-       values ($1, $2, '{outbound}', '{queued}', $3, $4, now(), $5, $6) returning pc_0069_id as id`,
-      [typed ? shortName(typed) : pdfs.length ? 'PDF' : attachments.every((x) => x.content_type === 'audio/mpeg') ? 'Voice note' : 'Picture', body, s.from_number, to, owner ? [owner] : null,
-        attachments.length ? JSON.stringify(attachments.map((x) => ({ file_id: x.id, content_type: x.content_type }))) : null]
+      `insert into crm.pc_0069 (name, body, direction, status, from_number, to_number, sent_at, owner, media, channel)
+       values ($1, $2, '{outbound}', '{queued}', $3, $4, now(), $5, $6, $7) returning pc_0069_id as id`,
+      [typed ? shortName(typed) : pdfs.length || attachments.some((x) => x.content_type === 'application/pdf') ? 'PDF' : attachments.every((x) => x.content_type === 'audio/mpeg') ? 'Voice note' : 'Picture', body, from, to, owner ? [owner] : null,
+        attachments.length ? JSON.stringify(attachments.map((x) => ({ file_id: x.id, content_type: x.content_type }))) : null, [channel]]
     );
     await c.query('select meta.associate($1, $2, $3, $4)', [TEXTS, rows[0].id, CONTACTS, input.contactId]);
     // on the contact's files too, so erasing the contact finds them
@@ -435,15 +504,29 @@ export async function sendText(input: { principal: Principal; contactId: string;
   const base = smsBaseUrl();
   const statusCallback = base.startsWith('https://') ? `${base}${STATUS_PATH}?m=${id}` : null;
   let sid: string | null = null;
+  let signalId: string | null = null;
   let status = 'queued';
   let error: string | null = null;
   try {
-    const r = await sendMessage(account, { to, from: s.from_number, serviceSid: s.messaging_service_sid, body: words, mediaUrls, statusCallback });
-    sid = r.sid || null;
-    status = statusFor(r.status) ?? 'queued';
+    if (channel === 'signal') {
+      const files = [];
+      for (const x of attachments) {
+        const f = await readFileBytes(pool, p, x.id, MAX_SIGNAL_FILE_BYTES);
+        files.push({ content_type: x.content_type, name: f.name ?? 'file', bytes: f.bytes });
+      }
+      signalId = (await sendSignal({ to, body: words, files })).messageId;
+      status = 'sent';
+    } else {
+      const r = channel === 'whatsapp'
+        ? await sendMessage(account!, { to: toWhatsApp(to), from: toWhatsApp(from!), serviceSid: null, body: words, mediaUrls, statusCallback, template })
+        : await sendMessage(account!, { to, from, serviceSid: s.messaging_service_sid, body: words, mediaUrls, statusCallback });
+      sid = r.sid || null;
+      status = statusFor(r.status) ?? 'queued';
+    }
   } catch (err) {
     status = 'failed';
-    error = err instanceof TwilioError && err.status === 0
+    error = err instanceof SignalError && err.unsure ? UNSURE_SIGNAL
+      : err instanceof TwilioError && err.status === 0
       ? UNSURE_IF_SENT
       : (err as Error).message;
   }
@@ -452,8 +535,8 @@ export async function sendText(input: { principal: Principal; contactId: string;
     await c.query(
       `update crm.pc_0069 set twilio_sid = coalesce(twilio_sid, $2),
          status = case when status[1] = 'queued' then $3::text[] else status end,
-         error = case when status[1] = 'queued' then $4 else error end where pc_0069_id = $1`,
-      [id, sid, [status], error]
+         error = case when status[1] = 'queued' then $4 else error end, signal_message_id = $5 where pc_0069_id = $1`,
+      [id, sid, [status], error, signalId]
     );
     await notifyContacts(c, [input.contactId], to, p.actor);
   });
@@ -514,8 +597,8 @@ export async function saveHistory(p: Principal, messages: unknown): Promise<{ re
       if (!theirs) throw badRequest(`contact ${t.contact_id} has no such phone number that can be texted`);
       const inbound = t.direction === 'inbound';
       const { rows } = await c.query(
-        `insert into crm.pc_0069 (name, body, direction, status, from_number, to_number, sent_at, delivered_at, error, owner)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning pc_0069_id as id`,
+        `insert into crm.pc_0069 (name, body, direction, status, from_number, to_number, sent_at, delivered_at, error, owner, channel)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, '{sms}') returning pc_0069_id as id`,
         [shortName(t.body), t.body, [t.direction], [t.status], inbound ? theirs : ours, inbound ? ours : theirs, t.sent_at,
           t.status === 'delivered' ? t.sent_at : null, t.error, contact.owner]
       );
@@ -549,7 +632,8 @@ export function movesOn(from: string, to: string, hasSid: boolean): boolean {
 
 // at: when it happened, when that was not just now (status-check.ts)
 export async function handleStatus(params: Record<string, string>, messageId: string | null, at: Date | null = null): Promise<boolean> {
-  const status = statusFor(params.MessageStatus ?? params.SmsStatus);
+  const said = params.MessageStatus ?? params.SmsStatus;
+  const status = statusFor(said);
   const sid = params.MessageSid ?? params.SmsSid;
   if (!status || !sid) return false;
   return withTx({ actor: 'system:sms', source: 'sms' }, async (c) => {
@@ -565,10 +649,11 @@ export async function handleStatus(params: Record<string, string>, messageId: st
     await c.query(
       `update crm.pc_0069 set twilio_sid = $2, status = case when $3 then $4::text[] else status end,
          delivered_at = case when $3 and $4::text[] = '{delivered}' then coalesce($6::timestamptz, now()) else delivered_at end,
-         error = case when $3 then $5 else error end where pc_0069_id = $1`,
-      [m.id, sid, on, [status], status === 'failed' ? reasonFor(params.ErrorCode, params.ErrorMessage) : null, at]
+         error = case when $3 then $5 else error end,
+         read_at = case when $7 and read_at is null and status[1] <> 'failed' then coalesce($6::timestamptz, now()) else read_at end where pc_0069_id = $1`,
+      [m.id, sid, on, [status], status === 'failed' ? reasonFor(params.ErrorCode, params.ErrorMessage) : null, at, said === 'read']
     );
-    if (on) await notifyContacts(c, await contactsOf(c, m.id), m.to_number, 'system:sms');
+    if (on || said === 'read') await notifyContacts(c, await contactsOf(c, m.id), m.to_number, 'system:sms');
     return on;
   });
 }
@@ -599,60 +684,122 @@ async function contactsWithNumber(c: Db, number: string): Promise<{ id: string; 
   return rows;
 }
 
+// Signal often names someone only by their account: whoever has it in Signal
+// ID, else whoever had a Signal message with that account before.
+async function contactsOnSignal(c: Db, uuid: string): Promise<{ id: string; owner: string | null }[]> {
+  const { rows } = await c.query("select pc_0010_id as id, owner[1] as owner from crm.pc_0010 where record_status = 'active' and lower(btrim(signal_id)) = $1 order by created_at, pc_0010_id", [uuid]);
+  if (rows.length) return rows;
+  return (await c.query(
+    `select p.pc_0010_id as id, p.owner[1] as owner from crm.pc_0069 t
+     join crm.associations_both a on a.object_type_id = $2 and a.record_id = t.pc_0069_id and a.other_object_type_id = $3
+     join crm.pc_0010 p on p.pc_0010_id = a.other_record_id and p.record_status = 'active'
+     where split_part(t.signal_message_id, ':', 1) = $1 and t.signal_message_id is not null
+     order by t.sent_at desc nulls last limit 1`, [uuid, TEXTS, CONTACTS])).rows;
+}
+
+// Of several contacts with one number, the one last messaged at it, else the oldest
+async function lastMessaged(c: Db, contacts: { id: string; owner: string | null }[], number: string) {
+  if (contacts.length < 2) return contacts[0];
+  const { rows } = await c.query(
+    `select a.other_record_id as id from crm.pc_0069 t
+     join crm.associations_both a on a.object_type_id = $1 and a.record_id = t.pc_0069_id and a.other_object_type_id = $2
+     where t.to_number = $3 and a.other_record_id = any ($4) order by t.sent_at desc nulls last limit 1`,
+    [TEXTS, CONTACTS, number, contacts.map((x) => x.id)]
+  );
+  return contacts.find((x) => x.id === rows[0]?.id) ?? contacts[0];
+}
+
+// What an incoming message says about wanting more of them: STOP and START
+// count for the channel they came on, other words are left to a person.
+async function readConsent(c: Db, channel: Channel, word: 'stop' | 'start' | null, body: string, ids: string[]): Promise<void> {
+  if (!ids.length) return;
+  const out = OPT_OUT[channel];
+  if (word) {
+    await c.query(`update crm.pc_0010 set ${out} = $2, ${out}_at = $3${word === 'stop' && channel === 'sms' ? ", sms_opt_in = case when sms_opt_in is null then null else '{false}'::text[] end" : ''},
+        sms_stop_asked = case when sms_stop_asked is null then null else '{false}'::text[] end where pc_0010_id = any ($1)`,
+      [ids, [word === 'stop' ? 'true' : 'false'], word === 'stop' ? new Date() : null]);
+  } else if (asksToStop(body)) {
+    // in their own words: a person decides (decideStop)
+    await c.query(`update crm.pc_0010 set sms_stop_asked = '{true}' where pc_0010_id = any ($1) and ${out}[1] is distinct from 'true'`, [ids]);
+  }
+}
+
 // Saves an incoming text on the contact with that number. When several have
 // it, the one last texted at it, else the oldest. With none it is kept in the
 // Text messages table without a contact. False: this text was saved already.
 export async function handleInbound(params: Record<string, string>): Promise<boolean> {
   const sid = params.MessageSid ?? params.SmsMessageSid ?? params.SmsSid;
   if (!sid || !params.From) throw badRequest('not a Twilio message');
-  const from = northAmerican(params.From);
-  const number = from.ok ? from.e164 : params.From.slice(0, 40);
+  const { channel, number: theirs } = readAddress(params.From);
+  const from = numberFor(channel, theirs);
+  const number = from.ok ? from.e164 : theirs.slice(0, 40);
   const body = (params.Body ?? '').slice(0, 4000);
   const media = inboundMedia(params);
   return withTx({ actor: 'system:sms', source: 'sms' }, async (c) => {
     await c.query("select pg_advisory_xact_lock(hashtext('pcrm.sms_inbound'), hashtext($1))", [sid]);
     if ((await c.query('select 1 from crm.pc_0069 where twilio_sid = $1', [sid])).rows[0]) return false;
     const contacts = await contactsWithNumber(c, number);
-    let contact = contacts[0];
-    if (contacts.length > 1) {
-      const { rows } = await c.query(
-        `select a.other_record_id as id from crm.pc_0069 t
-         join crm.associations_both a on a.object_type_id = $1 and a.record_id = t.pc_0069_id and a.other_object_type_id = $2
-         where t.to_number = $3 and a.other_record_id = any ($4) order by t.sent_at desc nulls last limit 1`,
-        [TEXTS, CONTACTS, number, contacts.map((x) => x.id)]
-      );
-      contact = contacts.find((x) => x.id === rows[0]?.id) ?? contact;
-    }
+    const contact = await lastMessaged(c, contacts, number);
     const { rows } = await c.query(
-      `insert into crm.pc_0069 (name, body, direction, status, from_number, to_number, sent_at, twilio_sid, media, owner)
-       values ($1, $2, '{inbound}', '{received}', $3, $4, now(), $5, $6, $7) returning pc_0069_id as id`,
-      [body.trim() ? shortName(body) : media.length ? 'Picture or attachment' : 'Text message', body, number, params.To?.slice(0, 40) ?? null, sid,
-        media.length ? JSON.stringify(media) : null, contact?.owner ? [contact.owner] : null]
+      `insert into crm.pc_0069 (name, body, direction, status, from_number, to_number, sent_at, twilio_sid, media, owner, channel)
+       values ($1, $2, '{inbound}', '{received}', $3, $4, now(), $5, $6, $7, $8) returning pc_0069_id as id`,
+      [body.trim() ? shortName(body) : media.length ? 'Picture or attachment' : 'Text message', body, number, params.To ? readAddress(params.To).number.slice(0, 40) : null, sid,
+        media.length ? JSON.stringify(media) : null, contact?.owner ? [contact.owner] : null, [channel]]
     );
     if (contact) await c.query('select meta.associate($1, $2, $3, $4)', [TEXTS, rows[0].id, CONTACTS, contact.id]);
-    const word = optOutWord(params);
-    if (word && contacts.length) {
-      await c.query(`update crm.pc_0010 set sms_opt_out = $2, sms_opt_out_at = $3${word === 'stop' ? ", sms_opt_in = case when sms_opt_in is null then null else '{false}'::text[] end" : ''},
-          sms_stop_asked = case when sms_stop_asked is null then null else '{false}'::text[] end where pc_0010_id = any ($1)`,
-        [contacts.map((x) => x.id), [word === 'stop' ? 'true' : 'false'], word === 'stop' ? new Date() : null]);
-    } else if (contacts.length && asksToStop(body)) {
-      // in their own words: a person decides (decideStop)
-      await c.query("update crm.pc_0010 set sms_stop_asked = '{true}' where pc_0010_id = any ($1) and sms_opt_out[1] is distinct from 'true'", [contacts.map((x) => x.id)]);
-    }
+    await readConsent(c, channel, optOutWord(params), body, contacts.map((x) => x.id));
     if (contact) await notifyContacts(c, [contact.id], number, 'system:sms');
     return true;
   });
 }
 
+// Saves what signal-cli received (signal.ts): a message from someone, or one
+// sent to them from the phone the CRM is linked to. False: saved already.
+export async function handleSignalMessage(m: SignalMessage): Promise<boolean> {
+  const ours = (await loadChannels()).signal;
+  const inbound = m.direction === 'inbound';
+  return withTx({ actor: 'system:signal', source: 'sms' }, async (c) => {
+    await c.query("select pg_advisory_xact_lock(hashtext('pcrm.sms_inbound'), hashtext($1))", [m.key]);
+    if ((await c.query('select 1 from crm.pc_0069 where signal_message_id = $1', [m.key])).rows[0]) return false;
+    let contacts = m.number ? await contactsWithNumber(c, m.number) : [];
+    if (!contacts.length && m.uuid) contacts = await contactsOnSignal(c, m.uuid);
+    const contact = await lastMessaged(c, contacts, m.address);
+    const mine = ours.number ?? ours.account_id;
+    const { rows } = await c.query(
+      `insert into crm.pc_0069 (name, body, direction, status, from_number, to_number, sent_at, signal_message_id, media, owner, channel)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, '{signal}') returning pc_0069_id as id`,
+      [m.body.trim() ? shortName(m.body) : 'Picture or attachment', m.body, [m.direction], [inbound ? 'received' : 'sent'], inbound ? m.address : mine, inbound ? mine : m.address, m.at, m.key,
+        m.media.length ? JSON.stringify(m.media) : null, inbound && contact?.owner ? [contact.owner] : null]
+    );
+    if (contact) await c.query('select meta.associate($1, $2, $3, $4)', [TEXTS, rows[0].id, CONTACTS, contact.id]);
+    if (inbound) await readConsent(c, 'signal', optOutWord({ Body: m.body }), m.body, contacts.map((x) => x.id));
+    if (contact) await notifyContacts(c, [contact.id], m.number, 'system:signal');
+    return true;
+  });
+}
+
+// Delivered or read, for messages sent on Signal. How many it named were found.
+export async function handleSignalReceipt(r: SignalReceipt): Promise<number> {
+  return withTx({ actor: 'system:signal', source: 'sms' }, async (c) => {
+    const { rows } = await c.query(
+      `update crm.pc_0069 set status = '{delivered}', delivered_at = coalesce(delivered_at, $2), read_at = case when $3 then coalesce(read_at, $2) else read_at end
+       where signal_message_id = any ($1) and direction[1] = 'outbound' and record_status in ('active', 'archived') returning pc_0069_id as id, to_number`,
+      [r.keys, r.at, r.read]
+    );
+    for (const m of rows) await notifyContacts(c, await contactsOf(c, m.id), m.to_number, 'system:signal');
+    return rows.length;
+  });
+}
+
 // Deciding changes the contact's consent, so the role must let them change it
 // by hand as well.
-const mayDecideStop = (p: Principal, contacts: ObjectDef): boolean => ['sms_opt_out', 'sms_stop_asked'].every((name) => {
+const mayDecideStop = (p: Principal, contacts: ObjectDef): boolean => [...Object.values(OPT_OUT), 'sms_stop_asked'].every((name) => {
   const prop = contacts.byName.get(name);
   return !!prop && propertyAccess(p, prop) === 'full';
 });
 
 // What a person decided about a reply that seems to ask for no more texts:
-// opt them out, as STOP does, or keep texting. It counts for every marked
+// opt them out of every channel, or keep texting. It counts for every marked
 // contact with the number, since the reply was marked on all of them.
 export async function decideStop(p: Principal, contactId: string, optOut: unknown): Promise<void> {
   requireScope(p, 'write');
@@ -667,7 +814,7 @@ export async function decideStop(p: Principal, contactId: string, optOut: unknow
     const ids = new Set([contactId]);
     for (const n of numbers) for (const x of await contactsWithNumber(c, n)) ids.add(x.id);
     await c.query(
-      `update crm.pc_0010 set sms_stop_asked = '{false}'${optOut ? ", sms_opt_out = '{true}', sms_opt_out_at = now(), sms_opt_in = case when sms_opt_in is null then null else '{false}'::text[] end" : ''}
+      `update crm.pc_0010 set sms_stop_asked = '{false}'${optOut ? ", sms_opt_out = '{true}', sms_opt_out_at = now(), whatsapp_opt_out = '{true}', whatsapp_opt_out_at = now(), signal_opt_out = '{true}', signal_opt_out_at = now(), sms_opt_in = case when sms_opt_in is null then null else '{false}'::text[] end" : ''}
        where pc_0010_id = any ($1) and sms_stop_asked[1] = 'true'`,
       [[...ids]]
     );

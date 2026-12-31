@@ -49,6 +49,58 @@ The CRM must be reachable from the internet at its public address for replies an
 
 If the Auth Token is changed in Twilio, replace it in Settings > Text messages: sending, replies and delivery updates stop working until it is.
 
+## WhatsApp and Signal
+
+Contacts can also be messaged on WhatsApp and Signal, in the same conversation as their texts. Why it was built this way, and what is left out: [plans/whatsapp-signal.md](plans/whatsapp-signal.md).
+
+- Every message is a `sms_messages` record with a **Channel** (migration 0264). It is empty on texts from before, which are SMS. Attachments, roles, live updates, shared numbers and erasing a contact work as for texts. Roles need no change: access to text messages covers all three.
+- **Where:** the SMS tab, called Messages once WhatsApp or Signal is on. A small heading names the channel where it changes, WhatsApp bubbles are green and Signal ones blue. The Activity tab names the channel as well.
+- **Send by:** with more than one channel set up, a picker over the message box. It starts on the contact's Preferred message channel, else the one they wrote on last, else the one last used to write to them, else SMS. It stays put while something is typed, also when they write on another one. A channel they opted out of, or have no number for, cannot be picked.
+- **Opting out** is per channel: STOP on WhatsApp sets "Opted out of WhatsApp messages" and leaves SMS alone. Asking to stop in other words asks a person, and Opt out then counts for all three.
+- **Automations** that start from an incoming text message now start for WhatsApp and Signal messages too. Filter on Channel to keep one to SMS. `sendText` sends by SMS unless it says `channel: 'whatsapp'`.
+- **Attachments that come in** are saved as files, and WhatsApp's Ogg and Signal's AAC voice notes are turned into MP3.
+- **Strict mode** and the sandbox: both are off there.
+
+### WhatsApp
+
+Through the Twilio account texting uses, with a number of its own.
+
+- **The 24 hours:** WhatsApp takes free words only for 24 hours after the contact's last message there. Outside them the message box becomes a list of the approved templates, with a box for each `{{1}}`. A scheduled message must fall inside the 24 hours.
+- **Templates** are made in Twilio (Content Template Builder) and approved by Meta. Only approved ones made of words show; ones with a picture, or with something to fill in outside the body, are left out. The list is kept for a minute.
+- **One attachment per message:** the message box splits several into messages that follow each other. JPEG, PNG, MP3 and PDF; no GIFs. A PDF goes as a file, at most 16 MB, not as a public link.
+- **Numbers** of any country.
+- Status and Read come from the same calls as for texts.
+
+Setting it up:
+
+1. Buy a new number in Twilio, and register it as a WhatsApp sender in the Twilio Console. That needs admin access to a Meta business portfolio. Do not use a number that is on the WhatsApp app.
+2. Settings > Text messages > WhatsApp: save the number, click Set up on Twilio, and turn it on. The button puts the CRM's address on the sender and keeps its fallback address.
+3. Create a template in Twilio and wait for approval.
+4. Send the number a WhatsApp message from your own phone, then answer it from the contact.
+
+### Signal
+
+Signal has no official connection for businesses. The CRM uses [signal-cli](https://github.com/AsamK/signal-cli), an unofficial app, linked to a phone's Signal account the way Signal Desktop is.
+
+- **By hand only.** Signal's terms forbid automatic and bulk messages, so automations, scheduled messages and API keys are refused (error code `signal_by_hand`).
+- **It can break.** Signal may stop taking an old signal-cli after about two months, or block the number. Use a number you do not need for anything else.
+- **Hidden numbers:** someone who hides their phone number shows as a Signal ID (letters and digits). When they had messages with a contact before, theirs go there too. Otherwise the message is kept without a contact: put the ID in the contact's Signal ID, and the next ones go there.
+- **Sent from the phone:** messages sent in Signal on the linked phone show in the conversation too. So does everything else that account does with one person at a time. Never link a personal account.
+- **Not kept:** groups, reactions, edits and deletions. For view-once and disappearing messages the CRM says that one came, not what it said.
+- **Erasing a contact** does not reach the phone or signal-cli's own volume, which keeps attachments that came in.
+
+Setting it up (needs access to the server):
+
+1. In the install's `.env` add these lines, then run `docker compose up -d`:
+   ```
+   COMPOSE_PROFILES=signal
+   PCRM_SIGNAL_URL=http://signal:8080
+   ```
+2. Settings > Text messages > Signal > Link an account. On the phone, open Signal > Settings > Linked devices and scan the code within three minutes.
+3. Turn it on, and send that number a message from another phone.
+
+Updating: set `PCRM_SIGNAL_VERSION` in `.env` to the newest [release](https://github.com/AsamK/signal-cli/releases) and run `docker compose up -d`, about once a month. The version the compose file names was the newest on 2026-12-31. signal-cli has no sign-in: never publish its port.
+
 ## In the sandbox
 
 - sandbox.profitpad.com texts from its own number on the live CRM's Twilio account. `deploy/sandbox/setup.sh keys` copies the Account SID and Auth Token on the server; the number (`PCRM_SANDBOX_TWILIO_FROM`) and its Messaging Service SID (`PCRM_SANDBOX_TWILIO_SERVICE`) are set by hand in the sandbox's `.env` and kept. The API writes them all into its database at every start (`applySandboxSettings`). They cannot be changed there, and Settings > Text messages shows the SIDs only as `AC...1234` and `MG...1234` (`sidOut` in `api/src/sms/settings.ts`).

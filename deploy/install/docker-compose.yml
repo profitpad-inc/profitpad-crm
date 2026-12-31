@@ -7,6 +7,8 @@
 #             and the API waits for it
 #   db        Postgres
 #   renderer  headless Chromium for custom view previews and quote PDFs
+#   signal    signal-cli, only for messaging contacts on Signal; started when
+#             .env has COMPOSE_PROFILES=signal (docs/sms.md, "Signal")
 #   backup, backup-bucket, restore
 #             nightly encrypted backups to your bucket (or Google Drive or
 #             OneDrive) and restoring them;
@@ -208,11 +210,28 @@ services:
       - db_net
       - renderer_net
       - web_net
+      - signal_net
     depends_on:
       migrate:
         condition: service_completed_successfully
       renderer:
         condition: service_started
+    logging: *logging
+
+  # An unofficial Signal client. It has no sign-in of its own, so only the API
+  # shares a network with it: never publish its port. Signal's servers stop
+  # taking old versions after a few months, so raise PCRM_SIGNAL_VERSION often.
+  signal:
+    image: ghcr.io/asamk/signal-cli:${PCRM_SIGNAL_VERSION:-0.14.11}
+    container_name: pc${PCRM_INSTANCE:+-${PCRM_INSTANCE}}-signal
+    profiles: [signal]
+    restart: unless-stopped
+    command: ["daemon", "--http", "0.0.0.0:8080", "--no-receive-stdout", "--ignore-stories", "--ignore-stickers", "--ignore-avatars"]
+    volumes:
+      # the linked account's keys, and attachments that came in
+      - pc_signal:/var/lib/signal-cli
+    networks:
+      - signal_net
     logging: *logging
 
   # Reachable only by the API on renderer_net, which has no way out to the
@@ -552,6 +571,8 @@ services:
     logging: *logging
 
 volumes:
+  pc_signal:
+    name: pcrm${PCRM_INSTANCE:+_${PCRM_INSTANCE}}_signal
   pc_db_data:
     name: ${PCRM_DB_VOLUME:-pcrm${PCRM_INSTANCE:+_${PCRM_INSTANCE}}_db_data}
   pc_files:
@@ -578,5 +599,6 @@ volumes:
 networks:
   db_net:
   web_net:
+  signal_net:
   renderer_net:
     internal: true

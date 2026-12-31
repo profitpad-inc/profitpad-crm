@@ -7,6 +7,7 @@ import { userPrincipal, USER_CAN_SIGN_IN, type Principal } from '../auth.js';
 import { pool } from '../db.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
 import { sandboxTextRules } from '../sandbox-mode.js';
+import type { Channel } from './channels.js';
 import { checkText, contactRow, HIDDEN_NUMBER, mayCreate, notifyContacts, sendText, shownTo, type SmsMessage } from './send.js';
 
 const TEXTS = 'pc_0069';
@@ -19,6 +20,7 @@ const UNSURE = 'Something went wrong while sending this, so it may or may not ha
 
 export interface ScheduledText {
   id: string;
+  channel: Channel;
   body: string;
   to_number: string;
   send_at: string;
@@ -29,7 +31,7 @@ export interface ScheduledText {
 }
 
 interface Row {
-  id: string; contact_id: string; user_id: string; to_number: string; body: string; send_at: Date; status: string; reason: string | null;
+  id: string; channel: Channel; contact_id: string; user_id: string; to_number: string; body: string; send_at: Date; status: string; reason: string | null;
   media: { file_id: string; content_type: string }[]; user_name?: string | null;
 }
 
@@ -37,7 +39,7 @@ interface Row {
 // conversation. What they wrote themselves they see.
 type Shown = Awaited<ReturnType<typeof shownTo>>;
 export const scheduledOut = (r: Row, p: Principal, shown: Shown): ScheduledText => ({
-  id: String(r.id), body: r.user_id === p.userId || shown.text('body') ? r.body : '', to_number: shown.phone && shown.text('to_number') ? r.to_number : HIDDEN_NUMBER, send_at: r.send_at.toISOString(), status: r.status === 'failed' ? 'failed' : 'queued', error: r.reason,
+  id: String(r.id), channel: r.channel, body: r.user_id === p.userId || shown.text('body') ? r.body : '', to_number: shown.phone && shown.text('to_number') ? r.to_number : HIDDEN_NUMBER, send_at: r.send_at.toISOString(), status: r.status === 'failed' ? 'failed' : 'queued', error: r.reason,
   sender: { id: r.user_id, name: r.user_name ?? null },
   media: (r.user_id === p.userId || shown.text('media') ? r.media : []).map((m, index) => ({ index, content_type: m.content_type, file_id: m.file_id }))
 });
@@ -72,17 +74,17 @@ export async function scheduledFor(p: Principal, contactId: string): Promise<Sch
   return rows.map((r) => scheduledOut(r, p, shown));
 }
 
-export async function scheduleText(input: { principal: Principal; contactId: string; body: string; files?: unknown; to?: string; sendAt: unknown }): Promise<ScheduledText> {
+export async function scheduleText(input: { principal: Principal; contactId: string; body: string; files?: unknown; to?: string; channel?: unknown; sendAt: unknown }): Promise<ScheduledText> {
   const p = input.principal;
   if (!p.userId) throw new ApiError(403, 'Only a user can schedule a text: it is sent as them.', 'forbidden');
   const at = sendTime(input.sendAt);
-  const t = await checkText(input);
+  const t = await checkText({ ...input, at });
   sandboxTextRules({ userId: p.userId, source: 'sms', body: t.body, files: t.attachments.length + t.pdfs.length });
   const { rows: waiting } = await pool.query("select count(*)::int as n from auth.scheduled_texts where contact_id = $1 and status = 'queued'", [input.contactId]);
   if (waiting[0].n >= MAX_WAITING) throw badRequest(`A contact can have at most ${MAX_WAITING} scheduled texts.`);
   const { rows } = await pool.query<{ id: string }>(
-    'insert into auth.scheduled_texts (contact_id, user_id, to_number, body, media, send_at) values ($1, $2, $3, $4, $5, $6) returning id',
-    [input.contactId, p.userId, t.to, t.body, JSON.stringify([...t.attachments, ...t.pdfs.map((f) => ({ id: f.id, content_type: 'application/pdf' }))].map((x) => ({ file_id: x.id, content_type: x.content_type }))), at]
+    'insert into auth.scheduled_texts (contact_id, user_id, to_number, body, media, send_at, channel) values ($1, $2, $3, $4, $5, $6, $7) returning id',
+    [input.contactId, p.userId, t.to, t.body, JSON.stringify([...t.attachments, ...t.pdfs.map((f) => ({ id: f.id, content_type: 'application/pdf' }))].map((x) => ({ file_id: x.id, content_type: x.content_type }))), at, t.channel]
   );
   await notifyContacts(pool, [input.contactId], null, p.actor);
   return scheduledOut((await load(rows[0]!.id))!, p, await shownTo(p));
@@ -108,7 +110,7 @@ export async function changeScheduled(p: Principal, id: string, change: { body?:
   if (!p.userId) throw new ApiError(403, 'Only a user can change a scheduled text: it is sent as them.', 'forbidden');
   const r = await changeable(p, id);
   const at = change.sendAt === undefined && r.status === 'queued' ? r.send_at : sendTime(change.sendAt);
-  const t = await checkText({ principal: p, contactId: r.contact_id, body: change.body === undefined ? r.body : String(change.body ?? ''), to: r.to_number, files: r.media.map((m) => m.file_id) });
+  const t = await checkText({ principal: p, contactId: r.contact_id, body: change.body === undefined ? r.body : String(change.body ?? ''), to: r.to_number, files: r.media.map((m) => m.file_id), channel: r.channel, at });
   sandboxTextRules({ userId: p.userId, source: 'sms', body: t.body, files: t.attachments.length + t.pdfs.length });
   const { rowCount } = await pool.query(
     `update auth.scheduled_texts set body = $2, send_at = $3, user_id = $4, status = 'queued', reason = null, updated_at = now() where id = $1 and status in ('queued', 'failed')`,
@@ -129,7 +131,7 @@ export async function cancelScheduled(p: Principal, id: string): Promise<void> {
 // Not waiting for its time: sent by whoever presses it.
 export async function sendScheduledNow(p: Principal, id: string): Promise<SmsMessage> {
   const r = await changeable(p, id);
-  const text = { principal: p, contactId: r.contact_id, body: r.body, to: r.to_number, files: r.media.map((m) => m.file_id) };
+  const text = { principal: p, contactId: r.contact_id, body: r.body, to: r.to_number, files: r.media.map((m) => m.file_id), channel: r.channel };
   await checkText(text); // what is wrong is said here, and it stays scheduled
   const { rowCount } = await pool.query("update auth.scheduled_texts set status = 'sending', updated_at = now() where id = $1 and status in ('queued', 'failed')", [r.id]);
   if (!rowCount) throw gone();
@@ -182,7 +184,7 @@ export async function sendDueTexts(): Promise<number> {
     try {
       const principal = await senderOf(r.user_id);
       if (!principal) { await end(r, 'failed', 'The person who scheduled this can no longer use the CRM.'); continue; }
-      const m = await sendText({ principal, contactId: r.contact_id, body: r.body, to: r.to_number, files: r.media.map((x) => x.file_id), source: 'sms', automatic: true });
+      const m = await sendText({ principal, contactId: r.contact_id, body: r.body, to: r.to_number, files: r.media.map((x) => x.file_id), channel: r.channel, source: 'sms', automatic: true });
       await end(r, 'sent', null, m.id);
       sent++;
     } catch (err) {

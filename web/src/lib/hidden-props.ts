@@ -17,7 +17,7 @@ export const HIDDEN_PROPS: Record<string, string[]> = {
   // played from CallRecording
   calls: ['twilio_sid', 'recording_sid'],
   emails: ['reply_token'],
-  sms_messages: ['media'],
+  sms_messages: ['media', 'signal_message_id'],
   // the editor cards (DocumentTemplateEditor, AutomationCard, LandingPageCard)
   // fetch and show these themselves; this list only hides the raw values
   document_templates: ['draft_source', 'draft_queries', 'source', 'queries'],

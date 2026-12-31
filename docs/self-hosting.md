@@ -105,6 +105,7 @@ Optional:
 | `PGPOOL_WAIT_MS` | how long a request waits for a database connection before it gives up (default 120000, 2 minutes) |
 | `PGPOOL_IDLE_MS` | how long an unused database connection stays open (default 120000, or 30000 on servers with less than 3.5 GB of memory) |
 | `PCRM_VIEW_QUERIES` | how many custom view queries run at once (default 12); the others wait their turn |
+| `COMPOSE_PROFILES`, `PCRM_SIGNAL_URL`, `PCRM_SIGNAL_VERSION` | messaging contacts on Signal ([sms.md](sms.md#signal)) |
 | `LOG_LEVEL` | API log level (default `info`) |
 | `PCRM_PG_SHARED_BUFFERS`, `PCRM_PG_EFFECTIVE_CACHE_SIZE`, `PCRM_PG_WORK_MEM`, `PCRM_PG_MAINTENANCE_WORK_MEM`, `PCRM_PG_RANDOM_PAGE_COST` | Postgres memory and planner settings, each set outright. Leave them out and the database works them out at every start from the server's memory, split evenly between the ProfitPad installs on it ([the table](../README.md#server-size) lists them per memory size); `PCRM_PG_RANDOM_PAGE_COST` defaults to `1.1` |
 | `PCRM_PG_MEMORY_MB` | memory (MB) Postgres plans on instead of its share of the server's, e.g. when other apps run on the server |

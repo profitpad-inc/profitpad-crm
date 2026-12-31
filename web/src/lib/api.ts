@@ -252,6 +252,8 @@ export interface Me {
   // sources images may load from besides the CRM itself (lib/strict-csp.ts)
   security?: { strict_mode: boolean; mcp_enabled?: boolean; idle_minutes: number | null; locked: string[]; image_sources?: string[] };
   readable_objects: string[];
+  // what contacts can be messaged on here (api/src/sms/channels.ts)
+  message_channels?: ('sms' | 'whatsapp' | 'signal')[];
 }
 
 export interface ObjectSummary {

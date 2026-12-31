@@ -109,6 +109,8 @@ Safe playground: `.claude/launch.json` has `api-local-copy` (:3001, on the local
 - Defense package: "Still to do" in DEFENSE_HANDOFF.md
 - What the sandbox's knowledge base starts with
 
+- **WhatsApp and Signal** (branch `claude/exciting-cerf-5gzm6w`, migration 0264, not merged, not released): built and tested against stand-ins only, never a real WhatsApp sender or Signal account, and not looked at in a browser. Needs from the user: a new Twilio number registered as a WhatsApp sender, an approved template, and a decision whether Signal is worth its risks. Plan and open points: `docs/plans/whatsapp-signal.md`; setup: `docs/sms.md`
+
 **Later**
 - Security: row-level security and tenant isolation (`docs/tenant-isolation.md`), security log retention, stopping public forms from overwriting existing contact data
 - Google Maps in custom views: does not draw today. Two routes, a view host of its own (recommended; not decided) or a map piece the CRM draws over the view: "Google Maps in views" in `docs/plans/view-outside-code.md`

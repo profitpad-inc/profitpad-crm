@@ -6,6 +6,11 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+- WhatsApp: message contacts on WhatsApp from the same tab as texts, with pictures, voice notes and PDFs, through your Twilio account and a new number (Settings > Text messages). The tab is then called Messages. Off until you set it up
+- Signal: message contacts on Signal by hand, through an unofficial app on your own server. Off until you set it up
+- Contacts have a Preferred message channel and an opt-out for each channel. The message box starts on the channel they wrote on last
+- Automations that start from an incoming text message also start for WhatsApp and Signal messages, once those are on. Filter on Channel to keep one to SMS
+
 ## v0.4.8 (2026-12-31)
 
 - On phones, an opened email fills the screen without the bottom bar, like the SMS tab. The back button returns to the list and the bar. Emails and texts inside custom views do the same while they take up a good part of the screen

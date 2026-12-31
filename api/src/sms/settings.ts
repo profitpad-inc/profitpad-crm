@@ -90,7 +90,7 @@ async function lastTexts(): Promise<{ last_received_at: string | null; last_deli
   const { rows } = await pool.query(
     `select max(sent_at) filter (where direction[1] = 'inbound') as received,
             max(coalesce(delivered_at, sent_at)) filter (where direction[1] = 'outbound' and status[1] = 'delivered') as delivered
-     from crm.pc_0069`
+     from crm.pc_0069 where coalesce(channel[1], 'sms') = 'sms'`
   );
   const iso = (v: unknown) => (v ? new Date(v as string).toISOString() : null);
   return { last_received_at: iso(rows[0]?.received), last_delivered_at: iso(rows[0]?.delivered) };

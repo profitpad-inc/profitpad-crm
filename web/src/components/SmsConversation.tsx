@@ -1,6 +1,7 @@
-import type { MouseEvent } from 'react';
+import { Fragment, type MouseEvent } from 'react';
 import type { CrmRecord } from '../lib/api';
 import { emojiClass, Media, TextWithLinks } from './SmsThread';
+import { CHANNEL_NAMES, channelOf } from '../lib/message-channels';
 import './sms-thread.css';
 
 // Texts that follow each other in a contact's Activity tab, as one entry drawn
@@ -14,7 +15,7 @@ const text = (v: unknown) => (typeof v === 'string' ? v : '');
 function shownType(type: string): string {
   if (/^image\/(hei[cf](-sequence)?|webp)$/i.test(type)) return 'image/jpeg';
   if (/^video\/(3gpp2?|quicktime)$/i.test(type)) return 'video/mp4';
-  return /^audio\/(x-)?(amr(-[nw]b)?|3gpp2?)$/i.test(type) ? 'audio/mpeg' : type;
+  return /^audio\/(x-)?(amr(-[nw]b)?|3gpp2?|aac|ogg|opus)(\s*;.*)?$/i.test(type) ? 'audio/mpeg' : type;
 }
 function mediaOf(v: unknown): { index: number; content_type: string }[] {
   try {
@@ -49,12 +50,16 @@ export function SmsConversation({ texts, contactName, timeOf, onOpen, onOpenStar
       {shown.map(({ record, at }, i) => {
         const p = record.properties;
         const out = firstOf(p.direction) === 'outbound';
-        const same = (j: number) => !!shown[j] && (firstOf(shown[j]!.record.properties.direction) === 'outbound') === out;
+        const channel = channelOf(p.channel);
+        const same = (j: number) => !!shown[j] && (firstOf(shown[j]!.record.properties.direction) === 'outbound') === out && channelOf(shown[j]!.record.properties.channel) === channel;
+        const channelStarts = i ? channelOf(shown[i - 1]!.record.properties.channel) !== channel : channel !== 'sms';
         const status = String(firstOf(p.status) ?? '');
         const words = text(p.body).trim();
         const media = mediaOf(p.media);
         return (
-          <div key={record.id} id={`activity-sms_messages-${record.id}`} className={`sms-row ${out ? 'out' : 'in'}${same(i - 1) ? '' : ' starts'}${same(i + 1) ? '' : ' ends'}`} onClick={open(record.id)}>
+          <Fragment key={record.id}>
+          {channelStarts && <div className="sms-channel">{CHANNEL_NAMES[channel]}</div>}
+          <div id={`activity-sms_messages-${record.id}`} className={`sms-row ${out ? 'out' : 'in'} via-${channel}${same(i - 1) ? '' : ' starts'}${same(i + 1) ? '' : ' ends'}`} onClick={open(record.id)}>
             <span className="sr-only">{out ? 'Sent' : contactName}, {timeOf(at)}: </span>
             {media.length > 0 && <Media message={{ id: record.id, media }} />}
             {(words || media.length === 0) && (
@@ -63,8 +68,9 @@ export function SmsConversation({ texts, contactName, timeOf, onOpen, onOpenStar
               </div>
             )}
             {out && status === 'failed' ? <div className="sms-status failed"><strong>Not delivered.</strong>{p.error ? ` ${String(p.error)}` : ''}</div>
-              : record.id === lastOut && <div className="sms-status">{status === 'delivered' ? 'Delivered' : status === 'sent' ? 'Sent' : 'Sending…'}</div>}
+              : record.id === lastOut && <div className="sms-status">{p.read_at ? 'Read' : status === 'delivered' ? 'Delivered' : status === 'sent' ? 'Sent' : 'Sending…'}</div>}
           </div>
+          </Fragment>
         );
       })}
     </div>

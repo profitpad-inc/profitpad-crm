@@ -610,7 +610,7 @@ async function answer(e: Exec, op: string, a: Record<string, any>, signal: Abort
       e.inStep('sendText()');
       const t = readText(a);
       const name = `Text to contact ${t.contactId}`;
-      if (e.run.dry_run) return call(e, 'text', name, async () => ({ value: { dry_run: true }, status: 'dry_run', summary: { dry_run: true }, detail: { contact: t.contactId, to: t.to ?? null, body: t.body } }));
+      if (e.run.dry_run) return call(e, 'text', name, async () => ({ value: { dry_run: true }, status: 'dry_run', summary: { dry_run: true }, detail: { contact: t.contactId, to: t.to ?? null, body: t.body, ...(t.channel ? { channel: t.channel, template: t.template ?? null } : {}) } }));
       return call(e, 'text', name, async () => {
         const r = await textOnce({
           id: e.run.id, principal: e.id.principal, ownerId: e.id.actsAs === 'automation' ? null : e.id.actsAs, source: `automation:${e.automation.key}`

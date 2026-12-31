@@ -6,6 +6,7 @@ import { useNumberCheck } from '../lib/number-check';
 import { useDirty } from '../lib/use-dirty';
 import { SANDBOX_LOCKED, useSandbox } from '../lib/sandbox';
 import { confirmDialog } from '../components/confirm';
+import { ChannelSettings } from '../components/ChannelSettings';
 import { SetupSteps, type SetupStep } from '../components/SetupSteps';
 import { CopyField, SaveBar, SavedSecret, SettingRow, SettingsPage, SettingsSection, StatusPill, TableSkeleton } from '../components/settings';
 
@@ -213,6 +214,8 @@ export function TextMessageSettings() {
           </div>
         </SettingRow>
       </SettingsSection>
+
+      <ChannelSettings locked={locked} hasAccount={!!state.account_sid && state.has_token && !state.token_unreadable} />
 
       <FormConsent locked={locked} />
 

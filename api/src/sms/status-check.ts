@@ -1,6 +1,6 @@
 import { pool, withTx } from '../db.js';
 import { vendorAllowed } from '../strict-mode.js';
-import { handleStatus, statusFor, UNSURE_IF_SENT } from './send.js';
+import { handleStatus, statusFor, UNSURE_IF_SENT, UNSURE_SIGNAL } from './send.js';
 import { accountOf, loadSmsSettings } from './settings.js';
 import { messageStatus } from './twilio.js';
 
@@ -19,10 +19,10 @@ const STARTING = { queued: '3 days', sent: '3 days' };
 export async function checkStatuses(look: { queued: string; sent: string }): Promise<number> {
   // the CRM stopped between saving the text and hearing Twilio's answer
   await withTx({ actor: 'system:sms', source: 'sms' }, (c) => c.query(
-    `update crm.pc_0069 set status = '{failed}', error = $1
+    `update crm.pc_0069 set status = '{failed}', error = case when channel[1] = 'signal' then $2 else $1 end
      where direction[1] = 'outbound' and status[1] = 'queued' and twilio_sid is null and record_status in ('active', 'archived')
        and sent_at < now() - interval '15 minutes'`,
-    [UNSURE_IF_SENT]
+    [UNSURE_IF_SENT, UNSURE_SIGNAL]
   ));
   const { rows } = await pool.query<{ sid: string; status: string }>(
     `select twilio_sid as sid, status[1] as status from crm.pc_0069

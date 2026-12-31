@@ -36,6 +36,7 @@ import { CallIcon, isNumberText, MaybePhone } from '../components/CallIcon';
 import { CallRecording } from '../components/CallRecording';
 import { useCalling, type Dial } from '../lib/calling';
 import { SmsRecordTab, useSmsContacts } from '../components/SmsRecordTab';
+import { CHANNEL_NAMES, channelOf, messageWord } from '../lib/message-channels';
 import { SmsThread } from '../components/SmsThread';
 import { DropdownDates } from '../components/DropdownDates';
 
@@ -150,7 +151,7 @@ const ACTIVITY_PROPS: Record<string, string[]> = {
   // to suggest as recipients and attachments when writing an email
   contacts: ['email'],
   files: ['size_bytes'],
-  sms_messages: ['name', 'body', 'direction', 'status', 'from_number', 'to_number', 'sent_at', 'delivered_at', 'owner', 'error', 'created_at'],
+  sms_messages: ['name', 'body', 'direction', 'status', 'from_number', 'to_number', 'sent_at', 'delivered_at', 'read_at', 'channel', 'owner', 'error', 'created_at'],
   notes: ['name', 'body', 'created_at'],
   tasks: ['name', 'task_type', 'status', 'priority', 'due_at', 'body', 'created_at'],
   signing_requests: ['name', 'owner', 'status', 'sent_at', 'submitted_at', 'completed_at', 'expires_at', 'decline_reason', 'ended_at', 'created_at'],
@@ -1913,7 +1914,16 @@ function searchText(object: string, r: CrmRecord): string {
 
 const firstOf = (v: unknown) => (Array.isArray(v) ? v[0] : v);
 // a text's name is only its first words, which show under the title anyway
-const smsTitle = (p: Record<string, unknown>) => (firstOf(p.direction) === 'inbound' ? 'Text received' : 'Text sent');
+const smsTitle = (p: Record<string, unknown>) => {
+  const channel = channelOf(p.channel);
+  return `${channel === 'sms' ? 'Text' : messageWord(channel)} ${firstOf(p.direction) === 'inbound' ? 'received' : 'sent'}`;
+};
+// "Text", "WhatsApp" or "Signal", and "Message" when there are several
+const conversationName = (texts: { record: CrmRecord }[]) => {
+  const all = new Set(texts.map((x) => channelOf(x.record.properties.channel)));
+  const [only] = all;
+  return all.size > 1 || !only ? 'Message' : only === 'sms' ? 'Text' : CHANNEL_NAMES[only];
+};
 const SMS_NO_WORDS = 'No words. Pictures and files show on the SMS tab.';
 const smsText = (p: Record<string, unknown>) => (typeof p.body === 'string' && p.body.trim()) || SMS_NO_WORDS;
 
@@ -2561,8 +2571,8 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
         <span className="activity-icon"><Icon size={15} strokeWidth={1.75} /></span>
         <div className="activity-body">
           <div className="activity-head">
-            <button type="button" className="activity-toggle" onClick={(e) => { e.stopPropagation(); openAt(); }}><strong>{texts.length > 1 ? 'Text conversation' : smsTitle(texts[0]!.record.properties)}</strong></button>
-            <span className="activity-kind push-right">{texts.length > 1 ? `${texts.length} texts` : 'Text message'}</span>
+            <button type="button" className="activity-toggle" onClick={(e) => { e.stopPropagation(); openAt(); }}><strong>{texts.length > 1 ? `${conversationName(texts)} conversation` : smsTitle(texts[0]!.record.properties)}</strong></button>
+            <span className="activity-kind push-right">{texts.length > 1 ? `${texts.length} ${conversationName(texts) === 'Text' ? 'texts' : 'messages'}` : messageWord(channelOf(texts[0]!.record.properties.channel))}</span>
             <time className="ledger-time" dateTime={texts[0]!.at}>{timeOf(texts[0]!.at)}</time>
           </div>
           <SmsConversation texts={texts} contactName={displayName(record.properties, id)} timeOf={timeOf} onOpen={openAt} onOpenStart={() => void openStart()} />
@@ -2737,7 +2747,7 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
                 if (emailScreen && t === tab) closeEmail();
                 else if (t !== tab) navigate({ search: emailScreen ? searchFor(t, null) : searchFor(t, opened?.object ?? null, opened?.id) });
               }}>
-                {panels.find((p) => p.key === t)?.label ?? (t === 'preview' ? (object === 'automations' ? 'Automation' : object === 'signing_flows' ? 'Signing flow' : 'Preview') : t === 'activity' ? 'Activity' : t === 'page_views' ? 'Page views' : t === 'automations' ? 'Automations' : t === 'changes' ? 'Changes' : object === 'forms' && t === 'form_submissions' ? 'Submissions' : ACTIVITY_TAB_LABELS[t] ?? objectByName.get(t)?.label_plural)}
+                {panels.find((p) => p.key === t)?.label ?? (t === 'preview' ? (object === 'automations' ? 'Automation' : object === 'signing_flows' ? 'Signing flow' : 'Preview') : t === 'activity' ? 'Activity' : t === 'page_views' ? 'Page views' : t === 'automations' ? 'Automations' : t === 'changes' ? 'Changes' : object === 'forms' && t === 'form_submissions' ? 'Submissions' : t === 'sms_messages' && me.message_channels?.some((c) => c !== 'sms') ? 'Messages' : ACTIVITY_TAB_LABELS[t] ?? objectByName.get(t)?.label_plural)}
                 {tabCount(t) > 0 && <span className="tab-count">{tabCount(t)}</span>}
               </button>
             </div>

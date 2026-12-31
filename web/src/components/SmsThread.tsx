@@ -23,17 +23,21 @@ import { SmsVideo } from './SmsVideo';
 import { type ScheduledText, SendAt, SmsScheduled } from './SmsScheduled';
 import { laterOk, localStamp } from '../lib/send-later';
 import { Select } from './Select';
+import { WhatsAppTemplate, type FilledTemplate } from './WhatsAppTemplate';
+import { CHANNEL_NAMES, forWhatsApp, messageWord, type Channel } from '../lib/message-channels';
 import { clock, RecordingWave, VoiceNote } from './VoiceNote';
 import { EmptyState } from './settings';
 import './sms-thread.css';
 
 // A contact's text messages (the SMS tab on their page), drawn like a phone's
-// messages app. The API (api/src/sms/) sends and receives through Twilio and
+// messages app, with their WhatsApp and Signal messages when those are set up.
+// The API (api/src/sms/) sends and receives through Twilio and signal-cli, and
 // tells the page about each new or changed text through the contact's live
 // updates, so the newest page is simply read again.
 
 interface SmsMessage {
   id: string;
+  channel: Channel;
   direction: 'inbound' | 'outbound';
   body: string | null;
   status: 'queued' | 'sent' | 'delivered' | 'failed' | 'received';
@@ -42,19 +46,21 @@ interface SmsMessage {
   to_number: string | null;
   sent_at: string;
   delivered_at: string | null;
+  read_at: string | null;
   sender: { id: string; name: string | null } | null;
   media: { index: number; content_type: string; file_id?: string }[];
 }
-interface SmsNumber { value: string; label: string | null; ok: boolean; reason: string | null; shared_with?: { id: string; name: string | null }[]; first_text?: boolean }
+interface SmsNumber { value: string; label: string | null; ok: boolean; reason: string | null; shared_with?: { id: string; name: string | null }[]; first_text?: boolean; window_until?: string | null }
+interface ChannelToUse { channel: Channel; numbers: SmsNumber[]; opted_out: boolean; used: boolean }
 interface SmsPage {
   results: SmsMessage[]; // oldest first; the first page is the newest messages
   next: string | null;
-  numbers: SmsNumber[];
-  opted_out: boolean;
+  // what is set up here, and the channel to start on
+  channels: ChannelToUse[];
+  channel: Channel;
   // a reply seems to ask for no more texts, and whether this person may decide
   stop_asked: boolean;
   can_decide: boolean;
-  ready: boolean;
   can_send: boolean;
   can_send_pictures: boolean;
   from: string | null;
@@ -63,7 +69,11 @@ interface SmsPage {
 }
 // A text on its way to the API, or one the API never took (error).
 // known: the texts on screen when it was sent, so its own record is recognised
-interface Pending { key: number; body: string; pictures: TextPicture[]; to: string; at: string; error: string | null; known: Set<string> }
+interface Pending { key: number; channel: Channel; template?: FilledTemplate; body: string; pictures: TextPicture[]; to: string; at: string; error: string | null; known: Set<string> }
+
+// What of the attachments shows in the bubble. By SMS a PDF is a link under the words
+const inBubble = (p: { channel: Channel; pictures: TextPicture[] }) => p.pictures.filter((x) => p.channel !== 'sms' || x.kind !== 'pdf');
+const typeOf = (x: TextPicture) => (x.kind === 'audio' ? 'audio/mpeg' : x.kind === 'pdf' ? 'application/pdf' : 'image/jpeg');
 
 const PAGE = 50;
 const MAX_CHARS = 1600;
@@ -304,7 +314,7 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
   }, [url, stamp, takeNewest, readAgain]);
   // a number was just added: on to writing the text
   useEffect(() => {
-    if (!focusInput.current || !page?.numbers.length) return;
+    if (!focusInput.current || !page?.channels.some((c) => c.numbers.length)) return;
     focusInput.current = false;
     input.current?.focus({ preventScroll: true });
   }, [page]);
@@ -502,11 +512,24 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
     if (el.scrollTop < 200 && !olderError) void loadOlder();
   }
 
-  const usable = useMemo(() => (page?.numbers ?? []).filter((n) => n.ok), [page]);
+  // The channel stays while something is typed, also when they write on another
+  // one meanwhile: nobody sends it somewhere they did not mean to.
+  const [picked, setPicked] = useState<Channel | null>(null);
+  const [held, setHeld] = useState<Channel | null>(null);
+  const has = (c: Channel | null) => page?.channels.find((x) => x.channel === c);
+  const via = has(picked) ?? has(held) ?? has(page?.channel ?? null) ?? page?.channels[0];
+  const channel: Channel = via?.channel ?? 'sms';
+  const drafting = !!text || pictures.length > 0;
+  useEffect(() => { setHeld(drafting ? channel : null); }, [drafting, channel]);
+  const numbers = via?.numbers;
+  const usable = useMemo(() => (numbers ?? []).filter((n) => n.ok), [numbers]);
+  // whether something can go out on a channel, to a number of theirs
+  const reaches = (c: Channel, number: string) => !!has(c) && !has(c)!.opted_out && has(c)!.numbers.some((n) => n.ok && n.value === number);
   // the number the conversation is on: the one picked, else the last one used, else the first
   const lastUsed = (() => {
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i]!;
+      if (m.channel !== channel) continue;
       const n = m.direction === 'inbound' ? m.from_number : m.to_number;
       if (n && usable.some((u) => u.value === n)) return n;
     }
@@ -852,16 +875,16 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
   }, [text]);
 
   // sending goes to the end
-  async function send(body: string, number: string, pics: TextPicture[] = []) {
-    const item: Pending = { key: ++keys.current, body, pictures: pics, to: number, at: new Date().toISOString(), error: null, known: new Set(current.current.messages.map((m) => m.id)) };
+  async function send(on: Channel, body: string, number: string, pics: TextPicture[] = [], template?: FilledTemplate) {
+    const item: Pending = { key: ++keys.current, channel: on, template, body, pictures: pics, to: number, at: new Date().toISOString(), error: null, known: new Set(current.current.messages.map((m) => m.id)) };
     holding.current = null;
     atBottom.current = true;
     setPending((l) => [...l, item]);
     try {
       const files = await uploadPictures(pics, contactId);
-      const sent = await api<SmsMessage>('POST', url, { body, to: number, ...(files.length ? { files } : {}) });
+      const sent = await api<SmsMessage>('POST', url, { ...(template ? { template: { sid: template.sid, variables: template.variables } } : { body }), to: number, channel: on, ...(files.length ? { files } : {}) });
       sentKeys.current.set(sent.id, `pending-${item.key}`);
-      sentPictures.current.set(sent.id, pics.filter((x) => x.kind !== 'pdf')); // dropped when the tab closes
+      sentPictures.current.set(sent.id, inBubble(item)); // dropped when the tab closes
       setPending((l) => l.filter((x) => x.key !== item.key));
       // live updates may have brought it already, perhaps with a newer status
       setMessages((old) => (old.some((m) => m.id === sent.id) ? old : [...old, sent]));
@@ -879,11 +902,15 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
   const addsStop = !!usable.find((n) => n.value === target)?.first_text && !saysHowToStop(body);
   const maxChars = addsStop ? MAX_CHARS - STOP_LINE.length - 1 : MAX_CHARS;
   const tooLong = body.length > maxChars;
-  const blocked = !page || archived || page.opted_out || !page.ready || !page.can_send || usable.length === 0;
-  const ready = !blocked && (!!body || pictures.length > 0) && !preparing && !tooLong && !!target && !scheduling && (later === null || laterOk(later));
+  const blocked = !page || archived || !via || via.opted_out || !page.can_send || usable.length === 0;
+  // WhatsApp takes free words for 24 hours after their last message, then only templates
+  const until = usable.find((n) => n.value === target)?.window_until;
+  const templateOnly = channel === 'whatsapp' && !blocked && !(until && new Date(until) > new Date());
+  const gifs = channel === 'whatsapp' && pictures.some((x) => x.file?.type === 'image/gif');
+  const ready = !blocked && (!!body || pictures.length > 0) && !preparing && !tooLong && !!target && !gifs && !templateOnly && !scheduling && (later === null || laterOk(later));
   // a voice note on its own takes the place of the message box, as in Messages
   const voice = pictures.length === 1 && pictures[0]!.kind === 'audio' && !text && !preparing ? pictures[0]! : null;
-  const canPicture = !blocked && !!page?.can_send_pictures;
+  const canPicture = !blocked && !templateOnly && !!page?.can_send_pictures;
 
   // on its way to the end, before the text leaves the message box
   const gliding = useRef(false);
@@ -894,7 +921,7 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
     setPictureError(null);
     try {
       const files = await uploadPictures(pics, contactId);
-      await api('POST', `${url}/scheduled`, { body, to: target, send_at: new Date(at).toISOString(), ...(files.length ? { files } : {}) });
+      await api('POST', `${url}/scheduled`, { body, to: target, channel, send_at: new Date(at).toISOString(), ...(files.length ? { files } : {}) });
       const now = drafts.get(contactId) ?? '';
       if (gone.current) { // left the tab meanwhile: only its draft is left to clear
         if (now === text) drafts.delete(contactId);
@@ -936,7 +963,8 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
     setText(now.startsWith(text) ? now.slice(text.length) : '');
     setPictures(picturesRef.current.filter((p) => !pictures.includes(p)));
     setPictureError(null);
-    void send(body, target, pictures);
+    const parts = channel === 'whatsapp' ? forWhatsApp(body, pictures) : [{ body, pictures }];
+    void (async () => { for (const x of parts) await send(channel, x.body, target, x.pictures); })();
     input.current?.focus({ preventScroll: true });
   }
 
@@ -966,22 +994,21 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
   }
 
   // the record the API made for a text still being sent can arrive first: one bubble, not two
-  const inBubble = (list: TextPicture[]) => list.filter((x) => x.kind !== 'pdf');
   const shownPending = pending.filter((p) => {
     if (p.error) return true;
-    const made = messages.find((m) => m.direction === 'outbound' && !p.known.has(m.id) && m.media.length === inBubble(p.pictures).length
+    const made = messages.find((m) => m.direction === 'outbound' && !p.known.has(m.id) && m.channel === p.channel && m.media.length === inBubble(p).length
       // a PDF is a link under the words by then
-      && (p.pictures.some((x) => x.kind === 'pdf') ? (m.body ?? '').startsWith(p.body) && (m.body ?? '').includes('/files/') : (m.body ?? '') === p.body || (m.body ?? '') === withStopLine(p.body)));
+      && (p.channel === 'sms' && p.pictures.some((x) => x.kind === 'pdf') ? (m.body ?? '').startsWith(p.body) && (m.body ?? '').includes('/files/') : (m.body ?? '') === p.body || (m.body ?? '') === withStopLine(p.body)));
     if (made && !sentKeys.current.has(made.id) && ![...sentKeys.current.values()].includes(`pending-${p.key}`)) {
       sentKeys.current.set(made.id, `pending-${p.key}`);
-      sentPictures.current.set(made.id, inBubble(p.pictures));
+      sentPictures.current.set(made.id, inBubble(p));
     }
     return !made;
   });
-  type Row = { key: string; out: boolean; at: string; who: string; message?: SmsMessage; pending?: Pending };
+  type Row = { key: string; channel: Channel; out: boolean; at: string; who: string; message?: SmsMessage; pending?: Pending };
   const rows: Row[] = [
-    ...messages.map((m) => ({ key: sentKeys.current.get(m.id) ?? m.id, out: m.direction === 'outbound', at: m.sent_at, who: m.direction === 'outbound' ? m.sender?.id ?? 'crm' : 'them', message: m })),
-    ...shownPending.map((p) => ({ key: `pending-${p.key}`, out: true, at: p.at, who: me.user?.id ?? 'crm', pending: p }))
+    ...messages.map((m) => ({ key: sentKeys.current.get(m.id) ?? m.id, channel: m.channel, out: m.direction === 'outbound', at: m.sent_at, who: m.direction === 'outbound' ? m.sender?.id ?? 'crm' : 'them', message: m })),
+    ...shownPending.map((p) => ({ key: `pending-${p.key}`, channel: p.channel, out: true, at: p.at, who: me.user?.id ?? 'crm', pending: p }))
   ];
   const lastOut = [...rows].reverse().find((r) => r.out)?.key;
   const senderName = (r: Row) => (!r.out ? contactName : r.pending || r.message?.sender?.id === me.user?.id ? 'You' : r.message?.sender?.name ?? 'Sent automatically');
@@ -994,15 +1021,15 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
   const settingsLink = canSetUp && !sandbox ? <Link to="/settings/text-messages">Settings &gt; Text messages</Link> : null;
   const first = contactName || 'This contact';
   const why = archived ? 'This contact is archived. Restore it to send a text.'
-    : !page.ready ? (sandbox ? 'Texting is off in the sandbox.'
+    : !via ? (sandbox ? 'Texting is off in the sandbox.'
       : settingsLink ? <>Texting is not set up yet. Set it up in {settingsLink}.</> : 'Texting is not set up yet. Ask an admin to set it up.')
-    : page.opted_out ? `${first} opted out of text messages, so texts to them are blocked.`
+    : via.opted_out ? `${first} opted out of ${channel === 'sms' ? 'text' : CHANNEL_NAMES[channel]} messages, so ${channel === 'sms' ? 'texts' : 'messages'} to them are blocked.`
     : !page.can_send ? 'Your role cannot send text messages.'
-    : usable.length === 0 ? (page.numbers.length === 0 ? <SmsAddNumber contactId={contactId} contactName={contactName} onSaved={numberSaved} />
-      : `No number here can get texts. ${page.numbers.map((n) => `${displayPhone(n.value)}: ${n.reason ?? 'not usable'}`).join('. ')}`)
+    : usable.length === 0 ? (via.numbers.length === 0 ? <SmsAddNumber contactId={contactId} contactName={contactName} onSaved={numberSaved} />
+      : `No number here can get ${channel === 'sms' ? 'texts' : `${CHANNEL_NAMES[channel]} messages`}. ${via.numbers.map((n) => `${displayPhone(n.value)}: ${n.reason ?? 'not usable'}`).join('. ')}`)
     : null;
 
-  const laterButton = (
+  const laterButton = channel !== 'signal' && (
     <button type="button" className={`sms-attach${later === null ? '' : ' on'}`} aria-pressed={later !== null} aria-label={later === null ? 'Send later' : 'Send now instead'} title={later === null ? 'Send later' : 'Send now instead'}
       onMouseDown={(e) => e.preventDefault() /* the message box keeps the focus, and a phone its keyboard */}
       onClick={() => {
@@ -1012,7 +1039,21 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
   );
 
   // why is then the form that adds one
-  const noNumber = !archived && page.ready && !page.opted_out && page.can_send && page.numbers.length === 0;
+  const noNumber = !archived && !!via && !via.opted_out && page.can_send && via.numbers.length === 0;
+
+  const channelRow = page.channels.length > 1 && page.can_send && !archived && (
+    <div className="sms-to">
+      <span>Send by</span>
+      <Select value={channel} aria-label="Send by" onChange={(v) => {
+        setPicked(v as Channel);
+        setTo('');
+        if (v === 'signal') setLater(null); // only by hand
+      }} options={page.channels.map((c) => ({
+        value: c.channel, label: CHANNEL_NAMES[c.channel], disabled: c.channel !== channel && (c.opted_out || !c.numbers.some((n) => n.ok)),
+        hint: c.opted_out ? 'Opted out' : !c.numbers.some((n) => n.ok) ? 'No number' : c.used ? 'They wrote here' : undefined
+      }))} />
+    </div>
+  );
 
   return (
     <section className={`sms-thread${dropping ? ' dropping' : ''}`} aria-label={`Text messages with ${first}`}
@@ -1031,8 +1072,10 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
           const prev = rows[i - 1];
           const after = rows[i + 1];
           const heading = newHeading(prev?.at, r.at);
-          const starts = heading || prev?.who !== r.who;
-          const ends = !after || after.who !== r.who || newHeading(r.at, after.at);
+          const starts = heading || prev?.who !== r.who || prev.channel !== r.channel;
+          // named where it changes; texts alone need no name
+          const channelStarts = prev ? prev.channel !== r.channel : r.channel !== 'sms';
+          const ends = !after || after.who !== r.who || after.channel !== r.channel || newHeading(r.at, after.at);
           const m = r.message;
           const status = r.pending ? (r.pending.error ? 'failed' : 'queued') : m!.status;
           const failed = r.out && status === 'failed';
@@ -1043,21 +1086,22 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
           const named = r.out && starts && senderName(r) !== 'You';
           // a sent text's pictures are CRM files, so they can go out again
           const retryPictures: TextPicture[] = r.pending ? r.pending.pictures
-            : (m?.media ?? []).filter((x) => x.file_id).map((x) => ({ key: `${m!.id}-${x.index}`, kind: x.content_type.startsWith('audio/') ? 'audio' as const : 'image' as const, url: mediaUrl(m!.id, x.index), fileId: x.file_id }));
+            : (m?.media ?? []).filter((x) => x.file_id).map((x) => ({ key: `${m!.id}-${x.index}`, kind: x.content_type.startsWith('audio/') ? 'audio' as const : x.content_type === 'application/pdf' ? 'pdf' as const : 'image' as const, url: mediaUrl(m!.id, x.index), fileId: x.file_id }));
           const retryTo = r.pending?.to ?? m?.to_number ?? '';
           return (
             <div key={r.key} className="sms-item">
               {heading && <div className="sms-heading"><strong>{dayName(at)}</strong> {timeFmt.format(at)}</div>}
+              {channelStarts && <div className="sms-channel">{CHANNEL_NAMES[r.channel]}</div>}
               <div id={m ? `sms-${m.id}` : undefined}
-                className={`sms-row ${r.out ? 'out' : 'in'}${starts ? ' starts' : ''}${ends ? ' ends' : ''}${m && m.id === highlight ? ' marked' : ''}`}>
+                className={`sms-row ${r.out ? 'out' : 'in'} via-${r.channel}${starts ? ' starts' : ''}${ends ? ' ends' : ''}${m && m.id === highlight ? ' marked' : ''}`}>
                 {named && <div className="sms-sender">{senderName(r)}</div>}
                 <span className="sr-only">{senderName(r)}, {timeFmt.format(at)}: </span>
-                {(m ? m.media : inBubble(r.pending!.pictures)).length > 0 && (
-                  <Media onLoad={onMedia} sending={!!r.pending && !failed} mine={(r.pending && inBubble(r.pending.pictures)) ?? sentPictures.current.get(m!.id)}
-                    message={m ?? { id: null, media: inBubble(r.pending!.pictures).map((x, index) => ({ index, content_type: x.kind === 'audio' ? 'audio/mpeg' : 'image/jpeg' })) }} />
+                {(m ? m.media : inBubble(r.pending!)).length > 0 && (
+                  <Media onLoad={onMedia} sending={!!r.pending && !failed} mine={(r.pending && inBubble(r.pending)) ?? sentPictures.current.get(m!.id)}
+                    message={m ?? { id: null, media: inBubble(r.pending!).map((x, index) => ({ index, content_type: typeOf(x) })) }} />
                 )}
                 <span className="sms-time" aria-hidden>{timeFmt.format(at)}</span>
-                {r.pending?.pictures.filter((x) => x.kind === 'pdf').map((x) => (
+                {r.pending?.channel === 'sms' && r.pending.pictures.filter((x) => x.kind === 'pdf').map((x) => (
                   <span key={x.key} className={`sms-file${failed ? '' : ' sending'}`}><FileText size={14} aria-hidden /> {x.file?.name ?? 'PDF'}</span>
                 ))}
                 {(words || !(m?.media.length || r.pending?.pictures.length)) && (
@@ -1068,13 +1112,13 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
                 {failed ? (
                   <div className="sms-status failed">
                     <span><strong>Not delivered.</strong>{reason ? ` ${reason}` : ''}</span>
-                    {!blocked && (words || retryPictures.length > 0) && usable.some((n) => n.value === retryTo) && (
+                    {page.can_send && !archived && (words || retryPictures.length > 0) && reaches(r.channel, retryTo) && (
                       <button type="button" className="sms-retry" onClick={() => {
                         if (r.pending) setPending((l) => l.filter((x) => x.key !== r.pending!.key));
-                        void send(words, retryTo, retryPictures);
+                        void send(r.channel, words, retryTo, retryPictures, r.pending?.template);
                       }}>Try again</button>
                     )}
-                    {r.pending && (
+                    {r.pending && !r.pending.template && (
                       <button type="button" className="sms-retry" onClick={() => {
                         const p = r.pending!;
                         setPending((l) => l.filter((x) => x.key !== p.key));
@@ -1085,14 +1129,14 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
                     )}
                   </div>
                 ) : r.key === lastOut && (
-                  <div className="sms-status">{status === 'delivered' ? 'Delivered' : status === 'sent' ? 'Sent' : 'Sending…'}</div>
+                  <div className="sms-status">{m?.read_at ? 'Read' : status === 'delivered' ? 'Delivered' : status === 'sent' ? 'Sent' : 'Sending…'}</div>
                 )}
               </div>
             </div>
           );
         })}
         {!!page.scheduled?.length && (
-          <SmsScheduled texts={page.scheduled} meId={me.user?.id ?? null} canChange={page.can_send && page.ready} maxChars={MAX_CHARS}
+          <SmsScheduled texts={page.scheduled} meId={me.user?.id ?? null} canChange={page.can_send && page.channels.length > 0} maxChars={MAX_CHARS}
             onChanged={() => { setReadAgain((n) => n + 1); onSent?.(); }} />
         )}
         </div>
@@ -1111,9 +1155,19 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
           </>}
         </div>
       )}
-      {why ? (noNumber ? why : <div className="sms-note" role="note">{why}</div>) : (
-        <div className="sms-compose" ref={setCompose}>
+      {why ? (noNumber ? why : <div className="sms-note" role="note">{channelRow}{why}</div>) : templateOnly ? (
+        <div className="sms-compose via-whatsapp">
+          {channelRow}
+          <WhatsAppTemplate first={first} used={!!via?.used} canSetUp={canSetUp} onSend={(t) => {
+            holding.current = null;
+            atBottom.current = true;
+            void send('whatsapp', t.body, target, [], t);
+          }} />
+        </div>
+      ) : (
+        <div className={`sms-compose via-${channel}`} ref={setCompose}>
           {emojis && !touch && !recording && <EmojiPicker onPick={addEmoji} onClose={closeEmojis} />}
+          {channelRow}
           {usable.length > 1 && (
             <div className="sms-to">
               <span id="sms-to-label">To</span>
@@ -1134,7 +1188,7 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
               {pictures.map((x, i) => (
                 <li key={x.key} className={x.kind === 'image' ? undefined : x.kind === 'audio' ? 'voice' : 'pdf'}>
                   {x.kind === 'audio' ? <VoiceNote src={x.url} file={x.file} label="Voice note to send" />
-                    : x.kind === 'pdf' ? <span className="sms-pdf" title={`${x.file?.name ?? 'PDF'}, sent as a link`}><FileText size={16} aria-hidden /> <span>{x.file?.name ?? 'PDF'}</span></span>
+                    : x.kind === 'pdf' ? <span className="sms-pdf" title={`${x.file?.name ?? 'PDF'}${channel === 'sms' ? ', sent as a link' : ''}`}><FileText size={16} aria-hidden /> <span>{x.file?.name ?? 'PDF'}</span></span>
                     : <img src={x.url} alt={`Picture ${i + 1} to send`} />}
                   <button type="button" onClick={() => removePicture(x)} aria-label={x.kind === 'audio' ? 'Remove the voice note' : x.kind === 'pdf' ? `Remove ${x.file?.name ?? 'the PDF'}` : `Remove picture ${i + 1}`} title="Remove"><X size={13} strokeWidth={2.75} aria-hidden /></button>
                 </li>
@@ -1142,7 +1196,8 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
               {preparing > 0 && <li className="wait"><Loading inline label="Preparing the attachment" /></li>}
             </ul>
           )}
-          {pictures.some((x) => x.kind === 'pdf') && <div className="sms-shared">PDFs are sent as a link. Anyone with the link can open it.</div>}
+          {gifs && <div className="error sms-picture-error" role="alert">WhatsApp does not take GIFs. Remove it, or send it another way.</div>}
+          {channel === 'sms' && pictures.some((x) => x.kind === 'pdf') && <div className="sms-shared">PDFs are sent as a link. Anyone with the link can open it.</div>}
           {pictureError && <div className="error sms-picture-error" role="alert">{pictureError}</div>}
           {later !== null && !recording && <SendAt value={later} onChange={setLater} />}
           {recording ? (
@@ -1193,7 +1248,7 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
               </button>
             )}
             <SmsSurveyButton contactId={contactId} contactName={first} about={about} onPick={addLink} onError={setError} />
-            <TextArea ref={input} grow rows={1} placeholder="Text message" aria-label={`Text message to ${first}`} aria-describedby={body.length >= COUNT_FROM ? 'sms-count' : undefined}
+            <TextArea ref={input} grow rows={1} placeholder={messageWord(channel)} aria-label={`${messageWord(channel)} to ${first}`} aria-describedby={body.length >= COUNT_FROM ? 'sms-count' : undefined}
               aria-invalid={tooLong || undefined} value={text} onChange={(e) => setText(e.target.value)} onKeyDown={onKeyDown} onPaste={onPaste} />
             {canPicture && !text && !pictures.length && !preparing && canRecord() ? (
               // as in Messages: the microphone until there is something to send

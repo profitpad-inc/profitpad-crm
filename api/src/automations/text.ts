@@ -21,6 +21,8 @@ export interface TextRequest {
   contactId: string;
   body: string;
   to?: string;
+  channel?: 'whatsapp';
+  template?: { sid: string; variables?: Record<string, unknown> };
 }
 
 // what the code gets back
@@ -28,24 +30,35 @@ export type TextResult = Pick<SmsMessage, 'id' | 'status' | 'from_number' | 'to_
 // what is kept for the retry id
 type Kept = TextResult | { failed: string; message_id: string } | { unconfirmed: string };
 
-const KEYS = ['contact', 'body', 'to'];
+const KEYS = ['contact', 'body', 'to', 'channel', 'template'];
 
 export function readText(a: Record<string, unknown>): TextRequest {
   const extra = Object.keys(a).filter((k) => !KEYS.includes(k));
   if (extra.length) throw badRequest(`sendText has unknown keys: ${extra.join(', ')} (known: ${KEYS.join(', ')})`);
   if (Array.isArray(a.contact)) throw badRequest('sendText texts one contact: contact is one contact id, not a list');
   if (typeof a.contact !== 'string' || !/^[0-9a-f]{10}$/.test(a.contact)) throw badRequest('sendText needs contact: the id of the contact to text');
+  if (a.channel === 'signal') throw badRequest('sendText cannot send on Signal: Signal does not allow automatic messages');
+  if (a.channel !== undefined && a.channel !== null && a.channel !== 'sms' && a.channel !== 'whatsapp') throw badRequest('sendText: channel is sms or whatsapp');
+  const whatsapp = a.channel === 'whatsapp';
+  const template = a.template as { sid?: unknown; variables?: unknown } | null | undefined;
+  if (template !== undefined && template !== null) {
+    if (!whatsapp) throw badRequest("sendText: template goes with channel: 'whatsapp'");
+    if (typeof template !== 'object' || typeof template.sid !== 'string') throw badRequest('sendText: template is {sid, variables}');
+    if (a.body) throw badRequest('sendText: a template has its own words, so leave body out');
+    if (a.to !== undefined && a.to !== null && typeof a.to !== 'string') throw badRequest("sendText: to is one of the contact's phone numbers");
+    return { contactId: a.contact, body: '', ...(a.to ? { to: a.to as string } : {}), channel: 'whatsapp', template: { sid: template.sid, variables: (template.variables ?? {}) as Record<string, unknown> } };
+  }
   if (typeof a.body !== 'string' || !a.body.trim()) throw badRequest('sendText needs body: the text to send');
   if (a.body.length > MAX_BODY) throw badRequest(`sendText: body is ${a.body.length} characters; a text can have at most ${MAX_BODY}`);
   if (a.to !== undefined && a.to !== null && typeof a.to !== 'string') throw badRequest("sendText: to is one of the contact's phone numbers, or left out for the first one that can get texts");
-  return { contactId: a.contact, body: a.body, ...(a.to ? { to: a.to as string } : {}) };
+  return { contactId: a.contact, body: a.body, ...(a.to ? { to: a.to as string } : {}), ...(whatsapp ? { channel: 'whatsapp' as const } : {}) };
 }
 
 // The same for the same text to the same contact in one run, whichever step or
 // attempt sends it, so it needs no count of earlier calls (finished steps are
 // skipped on a retry, which would shift a count).
 export const textRequestId = (runId: string, t: TextRequest) =>
-  `run:${runId}:${createHash('sha256').update(JSON.stringify([t.contactId, t.to ?? null, t.body])).digest('hex').slice(0, 40)}`;
+  `run:${runId}:${createHash('sha256').update(JSON.stringify([t.contactId, t.to ?? null, t.body, ...(t.channel ? [t.channel, t.template ?? null] : [])])).digest('hex').slice(0, 40)}`;
 
 // Hands a text to Twilio at most once per run. An error thrown before that (an
 // opt-out, no number, not set up) sent nothing, so the run may try again. Once
@@ -56,7 +69,7 @@ export async function textOnce(run: { id: string; principal: Principal; ownerId:
   const r = await (once(run.principal, 'automation_text', textRequestId(run.id, t), async (): Promise<Kept> => {
     let m: SmsMessage;
     try {
-      m = await send({ principal: run.principal, contactId: t.contactId, body: t.body, ...(t.to ? { to: t.to } : {}), ownerId: run.ownerId, source: run.source });
+      m = await send({ principal: run.principal, contactId: t.contactId, body: t.body, ...(t.to ? { to: t.to } : {}), ...(t.channel ? { channel: t.channel, template: t.template } : {}), ownerId: run.ownerId, source: run.source });
     } catch (err) {
       if (err instanceof ApiError) throw err;
       return { unconfirmed: (err as Error).message };
