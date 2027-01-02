@@ -72,6 +72,7 @@ Safe playground: `.claude/launch.json` has `api-local-copy` (:3001, on the local
 ## What's next
 
 **Check with real accounts or devices**
+- Connect ChatGPT, Gemini and Grok Bot (`web/src/components/ConnectAi.tsx`): the steps in each guide. The user connected Grok Bot on 2027-01-02. Not checked: that it registers under a name with "Grok" in it, which its "connected" mark needs (Settings > Connected apps shows the name)
 - Weekly maintenance (`api/src/maintenance.ts`, `maintenance` in `install.sh`'s service) and the stable marker (`deploy/install/stable.txt`, `scripts/mark-stable.sh`; nothing is marked yet): the maintenance ran on devcrm by itself on 2026-12-28 (restart, 27 seconds offline); the marker is tested with stand-ins only
 - Updates from inside the CRM (`api/src/update.ts`, `setup_updates` in `install.sh`): devcrm went from v0.3.58 to v0.3.60 through Claude on 2026-12-25.
 - Email replies: that one sent through Outlook lands in the same conversation (Gmail confirmed by the user 2026-12-23)

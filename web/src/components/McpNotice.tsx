@@ -2,7 +2,8 @@ import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Sparkles } from 'lucide-react';
 import { Modal } from './ui';
-import { CopyField } from './settings';
+import { CopyField, StatusPill } from './settings';
+import { useMyConnections } from './ConnectAi';
 import { MCP_URL } from '../lib/mcp-url';
 
 // The one-line "build this with AI" note on things made through the MCP
@@ -45,8 +46,15 @@ export function McpNotice({ kind, className }: { kind: McpKind; className?: stri
 }
 
 function McpExplainer({ kind, onClose }: { kind: McpKind; onClose: () => void }) {
+  const connected = [...new Set((useMyConnections() ?? []).map((c) => c.app_name))];
   return (
     <Modal title="Build it with AI" onClose={onClose} className="mcp-explainer" footer={<button className="btn primary" onClick={onClose}>Got it</button>}>
+      {connected.length > 0 && (
+        <p className="connect-ai-status">
+          <StatusPill tone="on">Connected</StatusPill>
+          <span>You already connected {connected.join(', ')}. Just ask there for what you want.</span>
+        </p>
+      )}
       <section>
         <h3>What is an MCP?</h3>
         <p>
@@ -56,7 +64,7 @@ function McpExplainer({ kind, onClose }: { kind: McpKind; onClose: () => void })
         </p>
       </section>
       <section>
-        <h3>How to connect it</h3>
+        <h3>{connected.length > 0 ? 'How to connect another AI app' : 'How to connect it'}</h3>
         <ol>
           <li>Copy the CRM's MCP server address:</li>
         </ol>
@@ -67,7 +75,7 @@ function McpExplainer({ kind, onClose }: { kind: McpKind; onClose: () => void })
           <li>Ask for what you want in plain English. For example: <em>"{EXAMPLE[kind]}"</em></li>
         </ol>
         <p className="muted small">
-          You can see and disconnect your connected apps in <Link to="/settings/connected-apps" onClick={onClose}>Settings &gt; Connected apps</Link>.
+          Step-by-step guides for each AI app, and the apps you have connected, are in <Link to="/settings/connected-apps" onClick={onClose}>Settings &gt; Connected apps</Link>.
         </p>
       </section>
       <section>

@@ -78,7 +78,12 @@ export function ConnectedApps() {
   }, [me.user, me.is_admin]);
 
   useEffect(() => {
-    load().catch((e) => setError((e as Error).message));
+    const check = () => { load().catch((e) => setError((e as Error).message)); };
+    check();
+    // connecting happens in another tab or app: look again on the way back
+    const onVisible = () => { if (document.visibilityState === 'visible') check(); };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
   }, [load]);
 
   async function run(fn: () => Promise<unknown>, message: string) {
@@ -111,7 +116,7 @@ export function ConnectedApps() {
       description="Apps such as AI assistants can use the CRM as you once you allow them. They see and change only what you can, and only with the access you gave."
     >
       <SettingsSection title="Connect an AI assistant" description="Chat with the CRM from your AI assistant. The guide walks you through it step by step.">
-        <ConnectAiButtons />
+        <ConnectAiButtons connections={mine} />
       </SettingsSection>
       <SettingsSection title="MCP server address" description="To connect another MCP client, add this address in the client. It will ask you to sign in and allow access.">
         <CopyField value={MCP_URL} label="MCP server address" />

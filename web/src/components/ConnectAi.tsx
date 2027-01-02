@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { ExternalLink, Sparkles } from 'lucide-react';
+import { Check, ExternalLink, Sparkles } from 'lucide-react';
 import { Modal } from './ui';
 import { CopyField, StatusPill } from './settings';
 import { api, getOnce, GET_STARTED } from '../lib/api';
@@ -10,14 +10,14 @@ import { useIsMobile } from '../lib/use-mobile';
 import { useSandbox } from '../lib/sandbox';
 import { MCP_URL } from '../lib/mcp-url';
 
-// "Connect Claude", "Connect ChatGPT", "Connect Gemini": a step-by-step guide
-// to adding the CRM's MCP server to an AI assistant. Each assistant is one
+// "Connect Claude", "Connect ChatGPT", "Connect Gemini", "Connect Grok Bot": a
+// step-by-step guide to adding the CRM's MCP server to an AI assistant. Each assistant is one
 // entry in ALL_PROVIDERS, with its own steps; the modal around them, the MCP
 // address, the "already connected" check and the "AI access is off" notice
 // are shared. Steps follow the provider's own help pages, linked in `help`:
 // keep them in step when the provider changes its screens.
-// ChatGPT and Gemini are hidden for now (2026-12-22, they don't work well
-// enough yet): remove `hidden` from an entry to show it everywhere again.
+// Settings > Connected apps offers all of them. The account menu and Home offer
+// only those without `settingsOnly`, so they stay short.
 
 interface Plan {
   id: string;
@@ -26,10 +26,10 @@ interface Plan {
 }
 
 interface AiProvider {
-  id: 'claude' | 'chatgpt' | 'gemini';
+  id: 'claude' | 'chatgpt' | 'gemini' | 'grok-bot';
   name: string;
-  // left out of AI_PROVIDERS, so no button or menu offers it
-  hidden?: boolean;
+  // left out of AI_PROVIDERS: offered only in Settings > Connected apps
+  settingsOnly?: boolean;
   // matches the app name the assistant registers with the CRM's OAuth
   // server (api/src/oauth.ts), to tell whether this user has connected it
   appName: RegExp;
@@ -111,6 +111,29 @@ const geminiSteps = (url: string) => (
   </>
 );
 
+// Grok Bot's own app, not Grok chat on grok.com: each keeps its own connectors.
+// https://docs.grok.com/grok-bot/mcp (read through search results 2027-01-02)
+const grokBotAsk = (url: string) => (
+  <CopyField value={`Add this MCP server: ${url}`} label="Message for Grok Bot" />
+);
+
+const grokBotSteps = (url: string, name: string) => (
+  <>
+    <ol>
+      <li>Copy the address above.</li>
+      <li>In the Grok Bot desktop app, open <strong>Connect apps</strong> and click <strong>Add a custom connector</strong> at the bottom.</li>
+      <li>Name it <strong>{name}</strong>, pick <strong>Remote HTTPS</strong> as the type and paste the address into <strong>Server URL</strong>.</li>
+      <li>Leave the headers and <strong>OAuth Client ID</strong> empty, then click <strong>Add plugin</strong>.</li>
+      <li>Sign in to the CRM when it asks, then click <strong>Allow</strong>.</li>
+    </ol>
+    <p>Or send your Bot this message:</p>
+    {grokBotAsk(url)}
+    <p className="muted small">
+      Grok chat on grok.com is separate: connecting Grok Bot does not connect it. On a work plan, an admin may have to allow the CRM first.
+    </p>
+  </>
+);
+
 const allow = <li>Sign in to the CRM when it asks, then click <strong>Allow</strong>. Leave all the access options on unless you want the AI to have less.</li>;
 
 const ALL_PROVIDERS: AiProvider[] = [
@@ -177,7 +200,7 @@ const ALL_PROVIDERS: AiProvider[] = [
   {
     id: 'chatgpt',
     name: 'ChatGPT',
-    hidden: true,
+    settingsOnly: true,
     appName: /chatgpt|openai/i,
     help: 'https://help.openai.com/en/articles/12584461-connecting-custom-mcp-servers-in-chatgpt',
     phone: chatgptSteps,
@@ -186,15 +209,30 @@ const ALL_PROVIDERS: AiProvider[] = [
   {
     id: 'gemini',
     name: 'Gemini',
-    hidden: true,
+    settingsOnly: true,
     appName: /gemini|google/i,
     help: 'https://support.google.com/gemini/answer/17209137',
     phone: geminiSteps,
     plans: [{ id: 'all', label: 'Gemini', steps: geminiSteps }]
+  },
+  {
+    id: 'grok-bot',
+    name: 'Grok Bot',
+    settingsOnly: true,
+    appName: /grok/i,
+    help: 'https://docs.grok.com/grok-bot/mcp',
+    phone: (url) => (
+      <>
+        <p>Send your Bot this message, then sign in to the CRM when it asks and click <strong>Allow</strong>:</p>
+        {grokBotAsk(url)}
+        <p className="muted small">You can also add it in the Grok Bot desktop app: open this guide on a computer for the steps.</p>
+      </>
+    ),
+    plans: [{ id: 'all', label: 'Grok Bot', steps: grokBotSteps }]
   }
 ];
 
-export const AI_PROVIDERS = ALL_PROVIDERS.filter((p) => !p.hidden);
+export const AI_PROVIDERS = ALL_PROVIDERS.filter((p) => !p.settingsOnly);
 
 export type AiProviderId = AiProvider['id'];
 
@@ -216,25 +254,40 @@ export function useAiToConnect(recheck: unknown): AiProvider[] {
   return apps ? aiToConnect(apps) : [];
 }
 
-interface Connection { app_name: string; created_at: string }
+export interface AiConnection { app_name: string; created_at: string; app_blocked: boolean }
+
+// The apps this user has connected, looked up again on the way back from
+// connecting one in another tab or app. Null until the first answer.
+export function useMyConnections(): AiConnection[] | null {
+  const { me } = useApp();
+  const signedIn = !!me.user;
+  const [connections, setConnections] = useState<AiConnection[] | null>(null);
+  useEffect(() => {
+    if (!signedIn) return;
+    let gone = false;
+    const check = () => {
+      if (document.visibilityState !== 'visible') return;
+      api<{ results: AiConnection[] }>('GET', '/v1/oauth/connections')
+        .then((r) => { if (!gone) setConnections(r.results.filter((c) => !c.app_blocked)); })
+        .catch(() => {});
+    };
+    check();
+    document.addEventListener('visibilitychange', check);
+    return () => { gone = true; document.removeEventListener('visibilitychange', check); };
+  }, [signedIn]);
+  return connections;
+}
 
 export function ConnectAiModal({ providerId, onClose }: { providerId: AiProvider['id']; onClose: () => void }) {
   const { me } = useApp();
-  const provider = AI_PROVIDERS.find((p) => p.id === providerId)!;
+  const provider = ALL_PROVIDERS.find((p) => p.id === providerId)!;
   const mobile = useIsMobile();
   // so the sandbox and a real CRM can sit side by side in the same assistant
   const connectorName = useSandbox() ? 'ProfitPad CRM Sandbox' : 'ProfitPad CRM';
   const [planId, setPlanId] = useState(provider.plans[0].id);
   const plan = provider.plans.find((p) => p.id === planId)!;
-  const [connected, setConnected] = useState<Connection | null>(null);
+  const connected = useMyConnections()?.find((c) => provider.appName.test(c.app_name));
   const mcpOff = me.security?.mcp_enabled === false;
-
-  useEffect(() => {
-    if (!me.user) return;
-    api<{ results: Connection[] }>('GET', '/v1/oauth/connections')
-      .then((r) => setConnected(r.results.find((c) => provider.appName.test(c.app_name)) ?? null))
-      .catch(() => {});
-  }, [me.user, provider]);
 
   return (
     <Modal title={`Connect ${provider.name}`} onClose={onClose} className="mcp-explainer connect-ai"
@@ -288,16 +341,20 @@ export function ConnectAiModal({ providerId, onClose }: { providerId: AiProvider
   );
 }
 
-// One button per assistant, for Settings > Connected apps.
-export function ConnectAiButtons() {
+// One button per assistant, for Settings > Connected apps. A connected one says
+// so, and still opens its guide.
+export function ConnectAiButtons({ connections }: { connections: AiConnection[] | null }) {
   const [open, setOpen] = useState<AiProvider['id'] | null>(null);
   return (
     <div className="connect-ai-buttons">
-      {AI_PROVIDERS.map((p) => (
-        <button key={p.id} type="button" className="btn primary" onClick={() => setOpen(p.id)}>
-          <Sparkles size={14} aria-hidden /> Connect {p.name}
-        </button>
-      ))}
+      {ALL_PROVIDERS.map((p) => {
+        const connected = connections?.some((c) => !c.app_blocked && p.appName.test(c.app_name));
+        return (
+          <button key={p.id} type="button" className={connected ? 'btn' : 'btn primary'} onClick={() => setOpen(p.id)}>
+            {connected ? <><Check size={14} aria-hidden /> {p.name} connected</> : <><Sparkles size={14} aria-hidden /> Connect {p.name}</>}
+          </button>
+        );
+      })}
       {open && <ConnectAiModal providerId={open} onClose={() => setOpen(null)} />}
     </div>
   );
