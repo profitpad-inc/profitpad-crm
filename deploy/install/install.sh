@@ -65,8 +65,10 @@
 #                                      goes to the newest again
 #
 # PCRM_POSTGRES=18 bash install.sh     moves this install's database to this
-#                                      Postgres version after the update (or
-#                                      starts a new install on it). The CRM is
+#                                      Postgres version after the update. New
+#                                      installs start on 18 without it; one
+#                                      that is there already never moves unless
+#                                      asked to. The CRM is
 #                                      offline while the data is copied; the
 #                                      old data stays on the server, and when
 #                                      anything fails the CRM goes on with it
@@ -99,6 +101,8 @@ command -v openssl >/dev/null || die "openssl is not installed"
 # starts the new version on the data of the old one. Compose would put it before
 # .env, so it may not come from the environment.
 want_postgres="${PCRM_POSTGRES:-}"
+# what new installs start on
+new_postgres=18
 unset PCRM_PG_VERSION
 [[ -z "$want_postgres" || "$want_postgres" =~ ^(15|18)$ ]] || die "PCRM_POSTGRES must be 15 or 18"
 
@@ -286,7 +290,7 @@ if [[ ! -f .env && -z "$install_release" && -z "${PCRM_VERSION:-}" && -z "${PCRM
     curl -fsSL --retry 6 --retry-delay 5 "https://github.com/$repo/releases/download/v$stable/install.sh" -o .install.sh.stable \
       || die "could not download version $stable (GitHub may be having trouble; run this again in a few minutes)"
     mv -f .install.sh.stable install.sh
-    exec env PCRM_INSTALL_RELEASE="$stable" bash install.sh
+    exec env PCRM_INSTALL_RELEASE="$stable" PCRM_POSTGRES="${want_postgres:-$new_postgres}" bash install.sh
   fi
 fi
 
@@ -603,8 +607,12 @@ EOF
     } >> .env
   fi
   [[ -f db.env ]] || echo "POSTGRES_PASSWORD=$(rand_hex)" > db.env
-  if [[ -n "$want_postgres" ]]; then
-    printf '\n# The Postgres version. Only install.sh changes it, after moving the data.\nPCRM_PG_VERSION=%s\n' "$want_postgres" >> .env
+  # (a release from before 0.4.9 only runs on 15, whatever .env says)
+  if grep -q 'postgres:${PCRM_PG_VERSION' docker-compose.yml; then
+    printf '\n# The Postgres version. Only install.sh changes it, after moving the data.\nPCRM_PG_VERSION=%s\n' "${want_postgres:-$new_postgres}" >> .env
+  elif [[ "${want_postgres:-15}" != 15 ]]; then
+    rm -f .env
+    die "this release cannot run on Postgres $want_postgres; use a newer one"
   fi
   chmod 600 .env db.env
   umask 022
@@ -632,6 +640,20 @@ if [[ -n "$install_release" ]]; then
 fi
 chmod 600 .env
 drop_installer_pg_settings
+
+# The Postgres version is that of the data, whatever .env says: an .env from
+# another server (docs/self-hosting.md, Restoring) can name another one or none,
+# and Postgres does not start on the data of another version.
+if grep -q 'postgres:${PCRM_PG_VERSION' docker-compose.yml; then
+  data_volume="$(env_value PCRM_DB_VOLUME)"; data_volume="${data_volume:-pcrm${instance:+_$instance}_db_data}"
+  data_dir="$(docker volume inspect --format '{{.Mountpoint}}' "$data_volume" 2>/dev/null || true)"
+  data_postgres="$(head -n 1 "${data_dir:-/nonexistent}/PG_VERSION" 2>/dev/null || true)"
+  said_postgres="$(env_value PCRM_PG_VERSION)"
+  if [[ "$data_postgres" =~ ^[0-9]+$ && "$data_postgres" != "${said_postgres:-15}" ]]; then
+    set_env_line PCRM_PG_VERSION "$data_postgres"
+    echo "the database in $data_volume is from Postgres $data_postgres; set PCRM_PG_VERSION in .env to match"
+  fi
+fi
 
 # The GCS key file, from the question above or typed into .env: Compose reads a
 # path with no ./ or / in front as a volume name and refuses to start

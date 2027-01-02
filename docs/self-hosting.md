@@ -17,7 +17,7 @@ Everything runs in Docker, from `docker-compose.yml`:
 | `web` | Caddy: the UI and every API path, all on one address such as `https://crm.example.com`, on `127.0.0.1:8080` behind your reverse proxy (or on 80 and 443 with its own HTTPS certificate, see [HTTPS and ports](#https-and-ports)) |
 | `api` | the API (Node) |
 | `migrate` | sets up the database and applies new migrations on every start, then exits; the API waits for it |
-| `db` | Postgres 15, or 18 once [moved](#postgres-version), reachable only inside Docker |
+| `db` | Postgres 18, or 15 on an older install that has not [moved](#postgres-version), reachable only inside Docker |
 | `renderer` | headless Chromium; prints quote PDFs and renders custom views, with no internet access |
 | `backup`, `backup-bucket`, `restore` | nightly encrypted backups to your bucket (or Google Drive or OneDrive), and restoring them ([Backups](#backups)); never started by `up`, the backup timer runs them |
 | `export` | one archive of everything (CSV per object, associations, the stored files, a `pg_dump`, a README) for a client who leaves ([offboarding.md](offboarding.md)); never started by `up` |
@@ -280,7 +280,7 @@ A backup counts once it has been restored. Every quarter, restore the latest one
 
 ## Postgres version
 
-Each install has its own Postgres version: `PCRM_PG_VERSION` in `.env`, or 15 when that is not there. **Never change it by hand**: a newer Postgres cannot open the data of an older one. `install.sh` moves the data:
+New installs run on Postgres 18. Installs from before that stay on 15 until someone moves them; an update never does. The version is `PCRM_PG_VERSION` in `.env`, or 15 when that is not there. **Never change it by hand**: a newer Postgres cannot open the data of an older one (`install.sh` sets it back to what the data is from). To move the data:
 
 ```bash
 cd /opt/profitpad-crm
@@ -294,8 +294,6 @@ It updates the CRM as always, then starts the new Postgres beside the old one, s
 - **Once the CRM answers on the new version there is no way back by itself**, because people save into it. Going back by hand loses what was saved since the move: `sudo docker compose stop api web`, in `.env` take out `PCRM_PG_VERSION` and set `PCRM_DB_VOLUME` to the value of `PCRM_DB_VOLUME_BEFORE`, then `sudo docker compose up -d`.
 - **The old data stays** in its volume (`PCRM_DB_VOLUME_BEFORE` in `.env`) and takes up disk space. Once all is well for some days and a backup was made since: `sudo docker volume rm <that volume>`.
 - Other databases someone made in the same Postgres would not move along, so the move stops before it changes anything when there are any. Databases that `restore` kept (`profitpad_crm_db_before_restore_...`) stay behind in the old volume.
-
-`sudo PCRM_POSTGRES=18 bash install.sh` in a new folder starts a new install on 18.
 
 ## Logs and alerts
 

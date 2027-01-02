@@ -11,6 +11,10 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 - Exports hold up to 1,000,000 records instead of 10,000, with no size limit for CSV
 - **Breaking:** exports through the API with format xlsx give an Excel file instead of JSON rows
 
+## v0.4.10 (2027-01-02)
+
+- New installs run on Postgres 18. Installs that are there already stay on their version until someone moves them
+
 ## v0.4.9 (2027-01-02)
 
 - Installs can move to Postgres 18 with one command on the server (`sudo PCRM_POSTGRES=18 bash install.sh`). The CRM is offline while the data is copied and compared, and goes on with the old version when anything fails. Nothing moves by itself

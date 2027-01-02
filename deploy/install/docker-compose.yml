@@ -63,7 +63,9 @@ x-backup-env: &backup_env
 
 services:
   db:
-    # Each install's own Postgres version, in .env. Never change it by hand: a
+    # Each install's own Postgres version, in .env (new installs: 18). 15 is for
+    # the ones from before that, whose .env does not say: with another number here
+    # their database would not start. Never change it by hand: a
     # newer one cannot open the data of an older one. install.sh moves the data
     # and then sets it (PCRM_POSTGRES=18 bash install.sh; docs/self-hosting.md)
     image: postgres:${PCRM_PG_VERSION:-15}

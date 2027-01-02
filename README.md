@@ -152,7 +152,7 @@ That fetches the release's compose file, pulls the new images, applies database 
 |---|---|
 | `pc-web` | Caddy: HTTPS, the web app, and every API path on the same address |
 | `pc-api` | the API |
-| `pc-db` | Postgres 15, or 18 once moved |
+| `pc-db` | Postgres 18 (15 on installs from before v0.4.10 that did not move) |
 | `pc-renderer` | headless Chromium for quote PDFs and custom view previews, with no internet access |
 | `pc-migrate` | sets up the database and applies new migrations on every start, then exits |
 
