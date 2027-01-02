@@ -111,13 +111,10 @@ test('a send that broke off is not repeated', async () => {
   assert.equal(sent.length, 1);
 });
 
-test('WhatsApp can be named with a body or a template, Signal never', () => {
-  assert.deepEqual(text({ channel: 'whatsapp' }), { contactId: CONTACT, body: 'Hi', channel: 'whatsapp' });
+test('by SMS only, never WhatsApp or Signal', () => {
   assert.deepEqual(text({ channel: 'sms' }), { contactId: CONTACT, body: 'Hi' });
-  assert.deepEqual(text({ body: undefined, channel: 'whatsapp', template: { sid: 'HX1' } }), { contactId: CONTACT, body: '', channel: 'whatsapp', template: { sid: 'HX1', variables: {} } });
-  assert.throws(() => text({ channel: 'signal' }), /automatic/);
-  assert.throws(() => text({ template: { sid: 'HX1' } }), /whatsapp/);
-  assert.notEqual(textRequestId('1', text()), textRequestId('1', text({ channel: 'whatsapp' })));
+  for (const channel of ['whatsapp', 'signal']) assert.throws(() => text({ channel }), /SMS only/);
+  assert.throws(() => text({ template: { sid: 'HX1' } }), /unknown keys/);
 });
 
 test('its scopes are object scopes, and a read-only automation cannot have them', () => {

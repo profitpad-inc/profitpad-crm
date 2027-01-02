@@ -82,3 +82,13 @@ test('text reminder: who, when, where, how to change it and how to stop, in plai
   assert.match(inPerson, /^Reminder: Intro call/);
   assert.match(inPerson, /Where: 12 Main St Suite 4/);
 });
+
+test('the WhatsApp template of the reminders, and its two words', async () => {
+  const { reminderParts } = await import('./booking-email-text.js');
+  const sid = `HX${'a'.repeat(32)}`;
+  assert.equal(readEmailSettings({ whatsapp_template: sid }, true).whatsapp_template, sid);
+  assert.throws(() => readEmailSettings({ whatsapp_template: 'x' }, true), /whatsapp_template/);
+  const start = new Date('2026-12-01T15:00:00Z');
+  assert.deepEqual(reminderParts({ pageName: 'Intro', hostName: 'Ann', attendeeName: null, start, end: start, timezone: 'America/Toronto', meetingUrl: null, locationType: null, locationDetails: null, manageUrl: null }),
+    { meeting: 'Intro with Ann', when: 'Tue, Dec 1, 10:00 AM (Toronto time)' });
+});

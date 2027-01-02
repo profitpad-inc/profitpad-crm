@@ -368,3 +368,6 @@
   .sms-typing .sms-shared { display: none; }
   .sms-typing .record-page:has(.sms-tab) .record-middle { padding-block: 0 6px; }
 }
+
+.sms-template-agreed { display: flex; align-items: flex-start; gap: 8px; font-size: 13px; }
+.sms-template-agreed input { flex: none; width: auto; margin-top: 2px; }

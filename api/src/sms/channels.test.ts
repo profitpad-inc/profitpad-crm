@@ -14,9 +14,9 @@ const at = NOW.getTime() - 60_000;
 test('SMS reaches the US and Canada, the others any country, Signal also an account', () => {
   const phone = [{ value: '+14169671111' }, { value: '+442079460958' }];
   assert.deepEqual(contactNumbers(phone).map((n) => n.ok), [true, false]);
-  assert.deepEqual(contactNumbers(phone, 'whatsapp', ANA).map((n) => [n.value, n.ok]), [['+14169671111', true], ['+442079460958', true]]);
-  assert.deepEqual(contactNumbers(phone, 'signal', ` ${ANA.toUpperCase()} `).map((n) => n.value), ['+14169671111', '+442079460958', ANA]);
-  assert.equal(contactNumbers([], 'signal', 'not an id').length, 0);
+  assert.deepEqual(contactNumbers(phone, 'whatsapp', { signal_id: ANA }).map((n) => [n.value, n.ok]), [['+14169671111', true], ['+442079460958', true]]);
+  assert.deepEqual(contactNumbers(phone, 'signal', { signal_id: ` ${ANA.toUpperCase()} ` }).map((n) => n.value), ['+14169671111', '+442079460958', ANA]);
+  assert.equal(contactNumbers([], 'signal', { signal_id: 'not an id' }).length, 0);
 });
 
 test('the message box starts on the preferred channel, else the one they wrote on last', () => {

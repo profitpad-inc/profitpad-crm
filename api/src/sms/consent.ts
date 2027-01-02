@@ -17,6 +17,7 @@ export const TERMS_CONSENT = 'terms_consent';
 // what require_consent may name. The terms are always required, so naming them
 // (as forms saved before 2026-12-23 may) changes nothing
 export type ConsentKind = 'sms';
+export const WHATSAPP_REMINDERS = 'whatsapp_reminders';
 export const CONSENT_KINDS: ConsentKind[] = ['sms'];
 
 export interface SmsConsentSettings { business_name: string | null; terms_url: string | null; privacy_url: string | null }
@@ -92,6 +93,33 @@ export function withConsent(fields: FormField[], s: SmsConsentSettings, require:
 }
 
 export const asksForPhone = (fields: FormField[]) => phoneFields(fields).length > 0;
+
+// WhatsApp needs no box of its own: the phone question says what giving the
+// number means, and whoever gives it agreed (Meta wants the business named).
+// Without a business name nothing is said, and nobody counts as having agreed.
+export const whatsappNotice = (s: SmsConsentSettings): string | null =>
+  (s.business_name ? `By giving your number, you agree that ${s.business_name} may message you on WhatsApp about your request. Reply STOP there to opt out.` : null);
+
+export function withWhatsAppNotice(fields: FormField[], s: SmsConsentSettings): FormField[] {
+  const last = phoneFields(fields).pop();
+  const notice = whatsappNotice(s);
+  return last && notice ? fields.map((f) => (f === last ? { ...f, notice } : f)) : fields;
+}
+
+// The words they agreed to, or null
+export const agreedToWhatsApp = (fields: FormField[], values: Record<string, unknown>): string | null =>
+  fields.find((f) => f.notice && !f.hidden && !f.from_url && values[f.name])?.notice ?? null;
+
+// On a booking page that has reminders on WhatsApp: the visitor picks it
+export const whatsappRemindersField = (s: SmsConsentSettings): FormField => ({
+  name: WHATSAPP_REMINDERS, type: 'checkbox', required: false, consent: 'whatsapp',
+  label: `Send my reminders on WhatsApp instead of by text message. I agree to get WhatsApp messages from ${s.business_name ?? 'this business'} about this meeting.`
+});
+
+// source: the form and its words, or who said so. Someone who replied STOP stays opted out.
+export async function recordWhatsAppConsent(c: pg.PoolClient, contactId: string, source: string): Promise<void> {
+  await c.query("update crm.pc_0010 set whatsapp_opt_in = '{true}', whatsapp_opt_in_at = now(), whatsapp_opt_in_source = $2 where pc_0010_id = $1", [contactId, source.replace(/\s+/g, ' ').slice(0, 500)]);
+}
 
 // Agreeing means nothing without a number to text.
 export const agreedToTexts = (fields: FormField[], values: Record<string, unknown>) =>

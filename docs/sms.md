@@ -58,7 +58,7 @@ Contacts can also be messaged on WhatsApp and Signal, in the same conversation a
 - **Send by:** with more than one channel set up, a picker over the message box. It starts on the contact's Preferred message channel, else the one they wrote on last, else the one last used to write to them, else SMS. It stays put while something is typed, also when they write on another one. A channel they opted out of, or have no number for, cannot be picked.
 - **New people:** as with SMS, a message from someone who is not a contact is kept without one, in the Text messages table.
 - **Opting out** is per channel: STOP on WhatsApp sets "Opted out of WhatsApp messages" and leaves SMS alone. Asking to stop in other words asks a person, and Opt out then counts for all three.
-- **Automations** that start from an incoming text message now start for WhatsApp and Signal messages too. Filter on Channel to keep one to SMS. `sendText` sends by SMS unless it says `channel: 'whatsapp'`.
+- **Automations** that start from an incoming text message now start for WhatsApp and Signal messages too. Filter on Channel to keep one to SMS. They cannot send there: `sendText` is SMS only, and the contact page's own route refuses automations and API keys.
 - **Attachments that come in** are saved as files, and WhatsApp's Ogg and Signal's AAC voice notes are turned into MP3.
 - **Strict mode** and the sandbox: both are off there.
 
@@ -74,10 +74,26 @@ Through the Twilio account texting uses, with a number of its own.
 
 Setting it up:
 
-1. Buy a new number in Twilio, and register it as a WhatsApp sender in the Twilio Console. That needs admin access to a Meta business portfolio. Do not use a number that is on the WhatsApp app.
+1. Create a Meta business portfolio with the exact legal name and get it verified first: new ones are the most likely to be restricted. Then buy a new number in Twilio, and register it as a WhatsApp sender in the Twilio Console. Do not use a number that is on the WhatsApp app. Each client needs a portfolio and a Twilio account or subaccount of their own.
 2. Settings > Text messages > WhatsApp: save the number, click Set up on Twilio, and turn it on. The button puts the CRM's address on the sender and keeps its fallback address.
 3. Create a template in Twilio and wait for approval.
 4. Send the number a WhatsApp message from your own phone, then answer it from the contact.
+
+#### Keeping the number in good standing
+
+Meta restricts numbers and whole business accounts whose messages people block or report. What the CRM does about it (migration 0267), and why:
+
+- **Who may be written to first:** a template goes only to someone who agreed. Nothing is asked about a contact who ever wrote on WhatsApp. Agreeing is recorded on the contact (Agreed to WhatsApp messages, when and how):
+  - **Forms and booking pages:** while WhatsApp is on and the business name is set (Settings > Text messages), the phone question says that giving the number means they may be messaged on WhatsApp. Whoever sends the form with a number agreed. Without a business name nothing is said or recorded, since Meta wants the business named.
+  - **Met in person:** the first template asks the sender to tick that the contact agreed. Once.
+- **By people only:** automations and API keys cannot send on WhatsApp. The one exception is meeting reminders, for visitors who ticked WhatsApp while booking. The booking page needs text reminders and an approved Utility template with `{{1}}` for the meeting and `{{2}}` for its time ("Reminders on WhatsApp" in its settings). When WhatsApp cannot take a reminder, it goes by text if they agreed to texts.
+- **Marketing templates** are marked, with a warning when one does not say how to opt out, and are refused for US numbers, where Meta does not deliver them.
+- **Pause:** `whatsapp-health.ts` asks Twilio about the number every hour. Offline, a low quality rating, or a message refused with error 63051 or 63112 (locked, disabled) pauses templates and WhatsApp reminders, and emails the Super Admins (when notification emails are set up). Answers within the 24 hours still go. Offline and low quality end by themselves, a lock when an admin presses Check again.
+- **Unused number:** after 21 days without a message the Super Admins get an email, since Twilio says Meta can lock a number after 30.
+- **Usernames:** someone can hide their number. Twilio then gives an ID like `CA.Abc123`. It is saved on the contact (WhatsApp ID) the first time it comes along with their number, so they are still recognised later, and they can be answered with it. A message from an unknown ID waits without a contact until someone writes the ID on one.
+- Not for defense clients: Twilio's list of businesses it allows on WhatsApp leaves out defense and weapons. Nor for health information: Strict mode has it off.
+
+Not checked against the real Twilio or Meta: the quality ratings besides HIGH, and sending to a WhatsApp ID.
 
 ### Signal
 

@@ -9,14 +9,16 @@ import { requireNotSandboxAutomation, SANDBOX_MODE, sandboxText, sandboxTextRule
 import { requireVendor } from '../strict-mode.js';
 import { fillSurveyLinks } from '../survey-links.js';
 import {
-  channelOf, channelReady, CHANNEL_NAMES, CHANNELS, contactNumbers, loadChannels, notReady, numberFor, OPT_OUT, readChannel, startingChannel,
+  channelOf, channelReady, CHANNEL_NAMES, CHANNELS, contactNumbers, isWhatsAppId, loadChannels, notReady, numberFor, OPT_OUT, readChannel, startingChannel,
   type AllChannels, type Channel, type ChannelUse, type ContactNumber
 } from './channels.js';
+import { recordWhatsAppConsent } from './consent.js';
+import { noteWhatsAppError } from './whatsapp-health.js';
 import { asksToStop, saysHowToStop, STOP_LINE, withStopLine } from './opt-out.js';
 import { accountOf, loadSmsSettings, missingSettings, northAmerican, smsBaseUrl, smsReady, STATUS_PATH } from './settings.js';
 import { sendSignal, SignalError, type SignalMessage, type SignalReceipt } from './signal.js';
 import { reasonFor, sendMessage, TwilioError } from './twilio.js';
-import { readAddress, templateToSend, toWhatsApp, windowFor } from './whatsapp.js';
+import { inUnitedStates, isMarketing, readAddress, templateToSend, toWhatsApp, windowFor, wroteFirst } from './whatsapp.js';
 
 export { contactNumbers, type ContactNumber };
 
@@ -153,10 +155,10 @@ export async function contactRow(p: Principal, id: string) {
   requireObjectPermission(p, contacts, 'read');
   await assertAccessible(pool, contacts, p, [id]);
   const { rows } = await pool.query(`select phone, coalesce(sms_opt_out[1] = 'true', false) as sms_out, coalesce(whatsapp_opt_out[1] = 'true', false) as whatsapp_out,
-    coalesce(signal_opt_out[1] = 'true', false) as signal_out, signal_id, message_channel[1] as preferred, coalesce(sms_stop_asked[1] = 'true', false) as stop_asked, record_status from crm.pc_0010 where pc_0010_id = $1`, [id]);
-  const r = rows[0] as { phone: unknown; sms_out: boolean; whatsapp_out: boolean; signal_out: boolean; signal_id: string | null; preferred: string | null; stop_asked: boolean; record_status: string };
+    coalesce(signal_opt_out[1] = 'true', false) as signal_out, signal_id, whatsapp_id, coalesce(whatsapp_opt_in[1] = 'true', false) as whatsapp_in, message_channel[1] as preferred, coalesce(sms_stop_asked[1] = 'true', false) as stop_asked, record_status from crm.pc_0010 where pc_0010_id = $1`, [id]);
+  const r = rows[0] as { phone: unknown; sms_out: boolean; whatsapp_out: boolean; signal_out: boolean; signal_id: string | null; whatsapp_id: string | null; whatsapp_in: boolean; preferred: string | null; stop_asked: boolean; record_status: string };
   return {
-    phone: r.phone, signal_id: r.signal_id, preferred: r.preferred ? channelOf(r.preferred) : null, stop_asked: r.stop_asked, record_status: r.record_status,
+    phone: r.phone, signal_id: r.signal_id, whatsapp_id: r.whatsapp_id, whatsapp_in: r.whatsapp_in, preferred: r.preferred ? channelOf(r.preferred) : null, stop_asked: r.stop_asked, record_status: r.record_status,
     opted_out: { sms: r.sms_out, whatsapp: r.whatsapp_out, signal: r.signal_out } as Record<Channel, boolean>
   };
 }
@@ -240,15 +242,27 @@ export async function contactThread(p: Principal, contactId: string, opts: { lim
   };
 }
 
-export interface ChannelToUse { channel: Channel; numbers: ContactNumber[]; opted_out: boolean; used: boolean }
+// ask: nobody said yet that they agreed to WhatsApp messages, and they never
+// wrote there. paused: why WhatsApp takes no templates now (whatsapp-health.ts)
+export interface ChannelToUse { channel: Channel; numbers: ContactNumber[]; opted_out: boolean; used: boolean; ask?: boolean; paused?: string | null }
+const addressesOf = (contact: { phone: unknown; whatsapp_id: string | null }) => contactNumbers(contact.phone, 'whatsapp', contact).filter((n) => n.ok).map((n) => n.value);
 async function channelsFor(p: Principal, contactId: string, contact: Awaited<ReturnType<typeof contactRow>>, all: AllChannels, used: ChannelUse[], sms: ContactNumber[], phoneShown: boolean): Promise<ChannelToUse[]> {
-  const signalIdShown = visibleProperties(await getObject('contacts'), p).some((x) => x.api_name === 'signal_id');
+  const idsShown = new Set(visibleProperties(await getObject('contacts'), p).map((x) => x.api_name));
   return Promise.all(CHANNELS.filter((x) => channelReady(x, all)).map(async (channel) => {
-    const numbers = channel === 'sms' ? sms : contactNumbers(contact.phone, channel, contact.signal_id);
+    let numbers = channel === 'sms' ? sms : contactNumbers(contact.phone, channel, contact);
     if (channel !== 'sms' && phoneShown) await addSharedWith(p, contactId, numbers);
-    if (channel === 'whatsapp') await Promise.all(numbers.filter((n) => n.ok).map(async (n) => { n.window_until = (await windowFor(n.value, all.whatsapp.number))?.toISOString() ?? null; }));
-    const shown = phoneShown && (channel !== 'signal' || signalIdShown);
-    return { channel, numbers: shown ? numbers : hiddenNumbers(numbers), opted_out: contact.opted_out[channel], used: used.some((u) => u.channel === channel && u.last_in) };
+    let whatsapp = {};
+    if (channel === 'whatsapp') {
+      await Promise.all(numbers.filter((n) => n.ok).map(async (n) => { n.window_until = (await windowFor(n.value, all.whatsapp.number))?.toISOString() ?? null; }));
+      // the ID only when it is the way to reach them: no number, or they wrote with it last
+      const newest = (n: ContactNumber) => n.window_until ?? '';
+      const byId = numbers.find((n) => isWhatsAppId(n.value));
+      const byPhone = numbers.filter((n) => n.ok && n !== byId);
+      if (byId && byPhone.length) numbers = byPhone.some((n) => newest(n) >= newest(byId)) ? numbers.filter((n) => n !== byId) : [byId, ...numbers.filter((n) => n !== byId)];
+      whatsapp = { ask: !contact.whatsapp_in && !(await wroteFirst(addressesOf(contact))), paused: all.whatsapp.paused ? all.whatsapp.paused_reason ?? 'WhatsApp is paused.' : null };
+    }
+    const shown = phoneShown && (channel === 'sms' || idsShown.has(`${channel}_id`));
+    return { ...whatsapp, channel, numbers: shown ? numbers : hiddenNumbers(numbers), opted_out: contact.opted_out[channel], used: used.some((u) => u.channel === channel && u.last_in) };
   }));
 }
 
@@ -370,7 +384,7 @@ async function isFirstText(to: string, from: string | null): Promise<boolean> {
 // is sent, and when it is scheduled (scheduled.ts). automatic: nobody pressed
 // Send just now, so it waits while the contact may want texts to stop. Always so
 // for an automation, also when its code calls the contact page's own route.
-export async function checkText(input: { principal: Principal; contactId: string; body: string; files?: unknown; to?: string; channel?: unknown; template?: unknown; at?: Date; automatic?: boolean }) {
+export async function checkText(input: { principal: Principal; contactId: string; body: string; files?: unknown; to?: string; channel?: unknown; template?: unknown; at?: Date; automatic?: boolean; agreed?: boolean; booking?: boolean }) {
   const p = input.principal;
   const channel = readChannel(input.channel);
   const name = CHANNEL_NAMES[channel];
@@ -378,6 +392,12 @@ export async function checkText(input: { principal: Principal; contactId: string
   // also when its code calls the contact page's own route
   requireNotSandboxAutomation(p, 'automation_texts');
   requireObjectPermission(p, await getObject('sms_messages'), 'create');
+  // Meta restricts businesses over automatic messages (docs/sms.md): a person
+  // signed in writes them. The one exception: reminders of a meeting whose
+  // visitor picked WhatsApp (calendar/booking-texts.ts)
+  if (channel === 'whatsapp' && !input.booking && (p.automation || !p.userId || p.keyId !== null)) {
+    throw new ApiError(403, 'WhatsApp messages can only be sent by someone signed in, not by automations or API keys.', 'whatsapp_by_hand');
+  }
   let body = typeof input.body === 'string' ? input.body.trim() : '';
   const files = input.files ?? [];
   if (!Array.isArray(files) || files.some((f) => typeof f !== 'string')) throw badRequest('files must be a list of file ids');
@@ -406,7 +426,7 @@ export async function checkText(input: { principal: Principal; contactId: string
     throw badRequest((err as Error).message);
   }
   if (body.length > MAX_BODY) throw badRequest(`A text can have at most ${MAX_BODY} characters (this one has ${body.length} with its survey link).`);
-  const numbers = contactNumbers(contact.phone, channel, contact.signal_id);
+  const numbers = contactNumbers(contact.phone, channel, contact);
   let to: string;
   if (input.to && input.to !== HIDDEN_NUMBER) {
     // a Signal ID is not a number
@@ -433,6 +453,14 @@ export async function checkText(input: { principal: Principal; contactId: string
     if (templated) {
       template = await templateToSend(account!, input.template);
       body = template.body;
+      if (all.whatsapp.paused) throw new ApiError(409, `WhatsApp templates are paused. ${all.whatsapp.paused_reason ?? ''}`.trim(), 'whatsapp_paused');
+      if (isMarketing(template.category)) {
+        if (input.booking) throw badRequest('A meeting reminder needs a template Meta approved as Utility.');
+        if (inUnitedStates(to)) throw badRequest('This is a marketing template, and Meta does not deliver those to people in the United States. Pick a utility template, or write to them another way.');
+      }
+      if (!contact.whatsapp_in && !input.agreed && !(await wroteFirst(addressesOf(contact)))) {
+        throw new ApiError(409, 'Nobody said yet that this contact agreed to WhatsApp messages. Confirm that they did, or wait until they write first.', 'whatsapp_permission');
+      }
     } else {
       const until = await windowFor(to, from);
       if (!until || until <= (input.at ?? new Date())) {
@@ -467,14 +495,14 @@ export async function checkText(input: { principal: Principal; contactId: string
   }
   const mediaUrls = channel === 'signal' ? [] : attachments.map((x) => textMediaLink(x.id, x.phi)).filter((x): x is string => !!x);
   if (channel !== 'signal' && mediaUrls.length !== attachments.length) throw new ApiError(503, 'Attachments cannot be sent: Twilio can only read them from a CRM with a public https address.', 'sms_not_configured');
-  return { channel, from, body, to, pdfs, attachments, mediaUrls, addStop, template, settings: s, account };
+  return { channel, from, body, to, pdfs, attachments, mediaUrls, addStop, template, settings: s, account, newlyAgreed: !!template && !!input.agreed && !contact.whatsapp_in };
 }
 
 // Texts one contact. The record is saved before Twilio is called, so nothing
 // goes out without a trace; when Twilio refuses, the record says why.
-export async function sendText(input: { principal: Principal; contactId: string; body: string; files?: unknown; to?: string; channel?: unknown; template?: unknown; ownerId?: string | null; source: string; automatic?: boolean }): Promise<SmsMessage> {
+export async function sendText(input: { principal: Principal; contactId: string; body: string; files?: unknown; to?: string; channel?: unknown; template?: unknown; ownerId?: string | null; source: string; automatic?: boolean; agreed?: boolean; booking?: boolean }): Promise<SmsMessage> {
   const p = input.principal;
-  const { channel, from, body: typed, to, pdfs, attachments, mediaUrls, addStop, template, settings: s, account } = await checkText(input);
+  const { channel, from, body: typed, to, pdfs, attachments, mediaUrls, addStop, template, settings: s, account, newlyAgreed } = await checkText(input);
 
   // the sandbox puts what it is in front, and refuses what it should not send
   sandboxTextRules({ userId: p.userId, source: input.source, body: typed, files: pdfs.length });
@@ -496,6 +524,7 @@ export async function sendText(input: { principal: Principal; contactId: string;
     await c.query('select meta.associate($1, $2, $3, $4)', [TEXTS, rows[0].id, CONTACTS, input.contactId]);
     // on the contact's files too, so erasing the contact finds them
     for (const x of [...attachments, ...pdfs]) await c.query('select meta.associate($1, $2, $3, $4)', [FILES, x.id, CONTACTS, input.contactId]);
+    if (newlyAgreed) await recordWhatsAppConsent(c, input.contactId, `${p.name} said the contact agreed`);
     await notifyContacts(c, [input.contactId], to, p.actor);
     return rows[0].id as string;
   });
@@ -525,6 +554,7 @@ export async function sendText(input: { principal: Principal; contactId: string;
     }
   } catch (err) {
     status = 'failed';
+    if (channel === 'whatsapp' && err instanceof TwilioError) await noteWhatsAppError(err.code).catch(() => undefined);
     error = err instanceof SignalError && err.unsure ? UNSURE_SIGNAL
       : err instanceof TwilioError && err.status === 0
       ? UNSURE_IF_SENT
@@ -636,6 +666,7 @@ export async function handleStatus(params: Record<string, string>, messageId: st
   const status = statusFor(said);
   const sid = params.MessageSid ?? params.SmsSid;
   if (!status || !sid) return false;
+  if (status === 'failed') await noteWhatsAppError(params.ErrorCode).catch(() => undefined);
   return withTx({ actor: 'system:sms', source: 'sms' }, async (c) => {
     const { rows } = await c.query(
       `select pc_0069_id as id, status[1] as status, twilio_sid, to_number from crm.pc_0069
@@ -684,6 +715,10 @@ async function contactsWithNumber(c: Db, number: string): Promise<{ id: string; 
   return rows;
 }
 
+async function contactsOnWhatsApp(c: Db, id: string): Promise<{ id: string; owner: string | null }[]> {
+  return (await c.query("select pc_0010_id as id, owner[1] as owner from crm.pc_0010 where record_status = 'active' and btrim(whatsapp_id) = $1 order by created_at, pc_0010_id", [id])).rows;
+}
+
 // Signal often names someone only by their account: whoever has it in Signal
 // ID, else whoever had a Signal message with that account before.
 async function contactsOnSignal(c: Db, uuid: string): Promise<{ id: string; owner: string | null }[]> {
@@ -715,7 +750,7 @@ async function readConsent(c: Db, channel: Channel, word: 'stop' | 'start' | nul
   if (!ids.length) return;
   const out = OPT_OUT[channel];
   if (word) {
-    await c.query(`update crm.pc_0010 set ${out} = $2, ${out}_at = $3${word === 'stop' && channel === 'sms' ? ", sms_opt_in = case when sms_opt_in is null then null else '{false}'::text[] end" : ''},
+    await c.query(`update crm.pc_0010 set ${out} = $2, ${out}_at = $3${word === 'stop' && channel === 'whatsapp' ? ", whatsapp_opt_in = case when whatsapp_opt_in is null then null else '{false}'::text[] end" : ''}${word === 'stop' && channel === 'sms' ? ", sms_opt_in = case when sms_opt_in is null then null else '{false}'::text[] end" : ''},
         sms_stop_asked = case when sms_stop_asked is null then null else '{false}'::text[] end where pc_0010_id = any ($1)`,
       [ids, [word === 'stop' ? 'true' : 'false'], word === 'stop' ? new Date() : null]);
   } else if (asksToStop(body)) {
@@ -738,7 +773,13 @@ export async function handleInbound(params: Record<string, string>): Promise<boo
   return withTx({ actor: 'system:sms', source: 'sms' }, async (c) => {
     await c.query("select pg_advisory_xact_lock(hashtext('pcrm.sms_inbound'), hashtext($1))", [sid]);
     if ((await c.query('select 1 from crm.pc_0069 where twilio_sid = $1', [sid])).rows[0]) return false;
-    const contacts = await contactsWithNumber(c, number);
+    // ExternalUserId: their WhatsApp ID, also while the number still shows
+    const hidden = channel === 'whatsapp' ? readAddress(params.ExternalUserId ?? '').number : '';
+    const whatsappId = isWhatsAppId(number) ? number : isWhatsAppId(hidden) ? hidden : null;
+    let contacts = isWhatsAppId(number) ? [] : await contactsWithNumber(c, number);
+    if (!contacts.length && whatsappId) contacts = await contactsOnWhatsApp(c, whatsappId);
+    // kept, so they are known when they hide the number later
+    else if (whatsappId && contacts.length === 1) await c.query('update crm.pc_0010 set whatsapp_id = $2 where pc_0010_id = $1 and whatsapp_id is distinct from $2', [contacts[0]!.id, whatsappId]);
     const contact = await lastMessaged(c, contacts, number);
     const { rows } = await c.query(
       `insert into crm.pc_0069 (name, body, direction, status, from_number, to_number, sent_at, twilio_sid, media, owner, channel)

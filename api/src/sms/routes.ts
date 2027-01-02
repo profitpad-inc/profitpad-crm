@@ -114,8 +114,8 @@ export async function smsRoutes(app: FastifyInstance) {
   app.get<{ Params: { object: string; id: string }; Querystring: { q?: string; contact?: string } }>('/v1/objects/:object/:id/sms-contacts', async (req) =>
     contactsToText(req.principal!, req.params.object, req.params.id, { q: req.query.q, contact: req.query.contact }));
 
-  app.post<{ Params: { id: string }; Body: { body?: string; to?: string; files?: string[]; channel?: string; template?: unknown } }>('/v1/contacts/:id/sms', { bodyLimit: 32 * 1024 }, async (req) =>
-    sendText({ principal: req.principal!, contactId: req.params.id, body: req.body?.body ?? '', to: req.body?.to, files: req.body?.files, channel: req.body?.channel, template: req.body?.template, source: 'sms' }));
+  app.post<{ Params: { id: string }; Body: { body?: string; to?: string; files?: string[]; channel?: string; template?: unknown; agreed?: unknown } }>('/v1/contacts/:id/sms', { bodyLimit: 32 * 1024 }, async (req) =>
+    sendText({ principal: req.principal!, contactId: req.params.id, body: req.body?.body ?? '', to: req.body?.to, files: req.body?.files, channel: req.body?.channel, template: req.body?.template, agreed: req.body?.agreed === true, source: 'sms' }));
 
   app.post<{ Params: { id: string }; Body: { body?: string; to?: string; files?: string[]; channel?: string; send_at?: string } }>('/v1/contacts/:id/sms/scheduled', { bodyLimit: 32 * 1024 }, async (req) =>
     scheduleText({ principal: req.principal!, contactId: req.params.id, body: req.body?.body ?? '', to: req.body?.to, files: req.body?.files, channel: req.body?.channel, sendAt: req.body?.send_at }));

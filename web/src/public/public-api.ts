@@ -69,6 +69,8 @@ export interface FormField {
   options?: { value: string; label: string }[];
   placeholder?: string;
   help?: string;
+  // said under the question: what giving the answer means (api/src/sms/consent.ts)
+  notice?: string;
   format?: 'email' | 'phone' | 'url' | 'regex';
   pattern?: string;
   pattern_message?: string;

@@ -11,6 +11,9 @@ export interface EmailSettings {
   reminders: number[];
   // the same for text messages
   text_reminders: number[];
+  // the approved WhatsApp template for the same reminders, for visitors who pick
+  // WhatsApp: {{1}} is the meeting, {{2}} when it is. Null: not offered
+  whatsapp_template?: string;
   // a few lines from the host, added to every email
   note: string | null;
 }
@@ -46,7 +49,9 @@ export function readEmailSettings(raw: unknown, strict = false): EmailSettings {
     if (note !== null && typeof note !== 'string') throw new SettingsError('note must be text.');
     const trimmed = note?.trim() || null;
     if (trimmed && trimmed.length > MAX_NOTE) throw new SettingsError(`The note can be at most ${MAX_NOTE} characters.`);
-    return { confirm, reminders, text_reminders, note: trimmed };
+    const template = o.whatsapp_template ?? null;
+    if (template !== null && (typeof template !== 'string' || !/^HX[0-9a-f]{32}$/.test(template))) throw new SettingsError('whatsapp_template must be the ID of a template, like HX...');
+    return { confirm, reminders, text_reminders, note: trimmed, ...(template ? { whatsapp_template: template } : {}) };
   } catch (err) {
     if (strict) throw err instanceof SettingsError ? err : new SettingsError('Email settings must be JSON.');
     return { ...DEFAULT_EMAIL_SETTINGS };
@@ -129,19 +134,27 @@ export function buildBookingEmail(
   return { subject, html: parts.join('\n') };
 }
 
+const short = (s: string, max: number) => {
+  const t = s.replace(/\s+/g, ' ').trim();
+  return t.length > max ? `${t.slice(0, max - 3).trimEnd()}...` : t;
+};
+// "Intro call with Ann" and "Tue, Dec 1, 10:00 AM (Toronto time)"
+export function reminderParts(info: MeetingInfo): { meeting: string; when: string } {
+  const when = new Intl.DateTimeFormat('en-US', { timeZone: info.timezone, weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(info.start);
+  return {
+    meeting: `${short(info.pageName, 100)}${info.hostName ? ` with ${short(info.hostName, 100)}` : ''}`,
+    when: `${when} (${info.timezone.split('/').pop()!.replace(/_/g, ' ')} time)`.replace(/[\u202f\u00a0]/g, ' ')
+  };
+}
+
 // A reminder as a text message. It gives the time rather than how long is
 // left, so one that goes out a little late is still right. Plain spaces: one
 // special character halves how much fits in a text.
 export function buildReminderText(info: MeetingInfo, business: string | null): string {
-  const when = new Intl.DateTimeFormat('en-US', { timeZone: info.timezone, weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }).format(info.start);
-  const zone = info.timezone.split('/').pop()!.replace(/_/g, ' ');
-  const short = (s: string, max: number) => {
-    const t = s.replace(/\s+/g, ' ').trim();
-    return t.length > max ? `${t.slice(0, max - 3).trimEnd()}...` : t;
-  };
+  const { meeting, when } = reminderParts(info);
   const where = info.meetingUrl ? `Join: ${info.meetingUrl}` : info.locationDetails ? `Where: ${short(info.locationDetails, 160)}` : null;
   return [
-    `${business ? `${business}: ` : ''}Reminder: ${short(info.pageName, 100)}${info.hostName ? ` with ${short(info.hostName, 100)}` : ''}, ${when} (${zone} time).`,
+    `${business ? `${business}: ` : ''}Reminder: ${meeting}, ${when}.`,
     ...(where ? [where] : []),
     ...(info.manageUrl ? [`Reschedule or cancel: ${info.manageUrl}`] : []),
     'Reply STOP to opt out.'

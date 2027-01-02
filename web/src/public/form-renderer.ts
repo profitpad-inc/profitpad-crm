@@ -188,6 +188,8 @@ function labelOf(f: FormField): (Node | string)[] {
   return [...out, rest];
 }
 
+const noticeOf = (f: FormField) => el('div', { class: 'pcrm-help' }, f.notice!);
+
 // Generated markup for the fields the form asks. The builder's "Customize
 // HTML" starts from the same structure (see formHtml).
 function generatedField(f: FormField, id: string): HTMLElement {
@@ -201,7 +203,7 @@ function generatedField(f: FormField, id: string): HTMLElement {
   if (f.type === 'multiselect' || f.type === 'rating') {
     return el('fieldset', { class: 'pcrm-field', 'data-field': f.name }, el('legend', { class: 'pcrm-label' }, f.label, req), help, input, error);
   }
-  return el('div', { class: 'pcrm-field', 'data-field': f.name }, el('label', { class: 'pcrm-label', for: id }, f.label, req), help, input, error);
+  return el('div', { class: 'pcrm-field', 'data-field': f.name }, el('label', { class: 'pcrm-label', for: id }, f.label, req), help, input, error, f.notice ? noticeOf(f) : null);
 }
 
 // The same structure as an HTML string, for the builder's "Customize HTML".
@@ -363,12 +365,15 @@ export function renderForm(container: HTMLElement, opts: {
     }
     form = found;
     // custom HTML without the consent boxes gets them before its button
-    for (const consent of asked.filter((f) => f.consent)) {
-      if (controlsNamed(form, consent.name).length) continue;
-      const box = generatedField(consent, `${prefix}-${consent.name}`);
+    const beforeButton = (box: HTMLElement) => {
       const submit = form.querySelector('button[type=submit], button:not([type]), input[type=submit]');
       if (submit) submit.before(box);
       else form.append(box);
+    };
+    for (const f of asked.filter((x) => x.notice && controlsNamed(form, x.name).length)) beforeButton(noticeOf(f));
+    for (const consent of asked.filter((f) => f.consent)) {
+      if (controlsNamed(form, consent.name).length) continue;
+      beforeButton(generatedField(consent, `${prefix}-${consent.name}`));
     }
   } else {
     form = el('form', {}, ...withAddressBlocks(asked, (f) => generatedField(f, `${prefix}-${f.name}`), opts.form.address_blocks),

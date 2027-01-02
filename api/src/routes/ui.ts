@@ -1,4 +1,5 @@
-import { loadSmsConsentSettings, readSmsConsentSettings, smsConsentField, termsConsentField, type SmsConsentSettings } from '../sms/consent.js';
+import { channelReady, loadChannels } from '../sms/channels.js';
+import { whatsappNotice, loadSmsConsentSettings, readSmsConsentSettings, smsConsentField, termsConsentField, type SmsConsentSettings } from '../sms/consent.js';
 import { requireNotSandbox } from '../sandbox-mode.js';
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { pool } from '../db.js';
@@ -746,7 +747,7 @@ export async function uiRoutes(app: FastifyInstance) {
   app.get('/v1/ui/sms-consent', async (req) => {
     requireScope(req.principal!, 'read');
     const s = await loadSmsConsentSettings();
-    return { sms: smsConsentField(s), sms_required: smsConsentField(s, true), terms: termsConsentField(s) };
+    return { sms: smsConsentField(s), sms_required: smsConsentField(s, true), terms: termsConsentField(s), whatsapp: channelReady('whatsapp', await loadChannels()) ? whatsappNotice(s) : null };
   });
 
   // theme and other portal settings

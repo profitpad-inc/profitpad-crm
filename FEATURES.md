@@ -126,7 +126,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Automations can send transactional texts
 - Survey links in texts: a button in the message box adds the contact's own link to a published NPS or CSAT survey, and `{{ survey.<form>.url }}` is filled in when a text is sent
 - Setup checklist in Settings > Text messages that checks each step, with Twilio too
-- WhatsApp messages in the same conversation, through the same Twilio account with a number of its own: any country, pictures, voice notes, PDFs, approved templates when WhatsApp asks for one, delivered and read, also from automations
+- WhatsApp messages in the same conversation, through the same Twilio account with a number of its own: any country, pictures, voice notes, PDFs, approved templates when WhatsApp asks for one, delivered and read, with consent kept on the contact, a pause when Meta limits the number, and meeting reminders for visitors who pick it
 - Signal messages in the same conversation, sent by hand, through signal-cli (unofficial), linked to a phone or with a number registered from the CRM
 - Contacts who use more than one: the message box starts on the one they wrote on last, or the one set as preferred, and a picker changes it; STOP counts for each on its own
 

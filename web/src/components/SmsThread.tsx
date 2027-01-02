@@ -51,7 +51,7 @@ interface SmsMessage {
   media: { index: number; content_type: string; file_id?: string }[];
 }
 interface SmsNumber { value: string; label: string | null; ok: boolean; reason: string | null; shared_with?: { id: string; name: string | null }[]; first_text?: boolean; window_until?: string | null }
-interface ChannelToUse { channel: Channel; numbers: SmsNumber[]; opted_out: boolean; used: boolean }
+interface ChannelToUse { channel: Channel; numbers: SmsNumber[]; opted_out: boolean; used: boolean; ask?: boolean; paused?: string | null }
 interface SmsPage {
   results: SmsMessage[]; // oldest first; the first page is the newest messages
   next: string | null;
@@ -882,7 +882,7 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
     setPending((l) => [...l, item]);
     try {
       const files = await uploadPictures(pics, contactId);
-      const sent = await api<SmsMessage>('POST', url, { ...(template ? { template: { sid: template.sid, variables: template.variables } } : { body }), to: number, channel: on, ...(files.length ? { files } : {}) });
+      const sent = await api<SmsMessage>('POST', url, { ...(template ? { template: { sid: template.sid, variables: template.variables }, ...(template.agreed ? { agreed: true } : {}) } : { body }), to: number, channel: on, ...(files.length ? { files } : {}) });
       sentKeys.current.set(sent.id, `pending-${item.key}`);
       sentPictures.current.set(sent.id, inBubble(item)); // dropped when the tab closes
       setPending((l) => l.filter((x) => x.key !== item.key));
@@ -1160,7 +1160,7 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
       {why ? (noNumber ? why : <div className="sms-note" role="note">{channelRow}{why}</div>) : templateOnly ? (
         <div className="sms-compose via-whatsapp">
           {channelRow}
-          <WhatsAppTemplate first={first} used={!!via?.used} canSetUp={canSetUp} onSend={(t) => {
+          <WhatsAppTemplate first={first} used={!!via?.used} ask={!!via?.ask} paused={via?.paused ?? null} to={target} canSetUp={canSetUp} onSend={(t) => {
             holding.current = null;
             atBottom.current = true;
             void send('whatsapp', t.body, target, [], t);

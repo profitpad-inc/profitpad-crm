@@ -27,3 +27,14 @@ test('the number counts only when the visitor agreed on that form', () => {
   assert.equal(numberToText([{ form: f, values: { contact_phone: '+16135550199', sms_consent: true } }]), '+16135550199');
   assert.equal(numberToText([{ form: f, values: { sms_consent: true } }]), null);
 });
+
+test('a visitor may pick WhatsApp for the reminders, with their number', async () => {
+  const { whatsappChoice } = await import('./booking-texts.js');
+  const { whatsappRemindersField } = await import('../sms/consent.js');
+  const f = form([email, phone]);
+  const offered = { ...f, definition: { ...f.definition, fields: [...f.definition.fields, whatsappRemindersField(settings)] } };
+  const values = { contact_phone: '+442079460958', whatsapp_reminders: true };
+  assert.deepEqual(whatsappChoice([{ form: offered, values }]), { number: '+442079460958', words: whatsappRemindersField(settings).label });
+  assert.equal(whatsappChoice([{ form: offered, values: { ...values, whatsapp_reminders: false } }]), null);
+  assert.equal(whatsappChoice([{ form: f, values }]), null, 'not offered there');
+});

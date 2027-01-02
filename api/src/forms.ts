@@ -14,7 +14,8 @@ import { isGmailTypo } from './email-typo.js';
 import { MULTI_LABELS, MultiValueError, isMultiType, normalizeLabel } from './multi-values.js';
 import { pool } from './db.js';
 import { bookingKey, loadMap, routeRecord, withoutAutoRouting, type RouteResult } from './territories/service.js';
-import { agreedToTexts, asksForPhone, CONSENT_KINDS, loadSmsConsentSettings, recordSmsConsent, SMS_CONSENT, TERMS_CONSENT, withConsent, type ConsentKind } from './sms/consent.js';
+import { channelReady, loadChannels } from './sms/channels.js';
+import { agreedToTexts, agreedToWhatsApp, asksForPhone, CONSENT_KINDS, loadSmsConsentSettings, recordSmsConsent, recordWhatsAppConsent, SMS_CONSENT, TERMS_CONSENT, withConsent, withWhatsAppNotice, type ConsentKind } from './sms/consent.js';
 import { activeAddressGroups, addressGroups, type AddressGroup } from './address.js';
 
 // Forms (crm.pc_0052): the `definition` property holds the form as JSON.
@@ -80,7 +81,9 @@ export interface FormField {
   high_label?: string;
   // a consent box, added to every form that asks for a phone number
   // (sms/consent.ts); links are named in its words
-  consent?: 'sms' | 'terms';
+  consent?: 'sms' | 'terms' | 'whatsapp';
+  // said under the question: what giving the number means (sms/consent.ts)
+  notice?: string;
   links?: { label: string; url: string }[];
 }
 
@@ -401,9 +404,14 @@ export async function readDefinition(raw: unknown, strict: boolean): Promise<For
     require = CONSENT_KINDS.filter((k) => given.includes(k));
     if (strict && require.length && !asksForPhone(fields)) throw fail('require_consent needs a phone number question: only forms with one get the consent boxes');
   }
+  let shown = fields;
+  if (!strict && asksForPhone(fields)) {
+    const s = await loadSmsConsentSettings();
+    shown = withConsent(channelReady('whatsapp', await loadChannels()) ? withWhatsAppNotice(fields, s) : fields, s, require);
+  }
   return {
     // shown and sent forms get the consent boxes; they are never saved
-    fields: !strict && asksForPhone(fields) ? withConsent(fields, await loadSmsConsentSettings(), require) : fields,
+    fields: shown,
     submit_label: str(def.submit_label, 100) ?? 'Submit',
     success_message: str(def.success_message, 1000) ?? 'Thanks, your answers were sent.',
     ...(survey ? { survey } : {}),
@@ -797,6 +805,8 @@ export async function applySubmission(
   });
 
   if (contact && agreedToTexts(def.fields, values)) await recordSmsConsent(client, contact);
+  const whatsapp = contact && agreedToWhatsApp(def.fields, values);
+  if (contact && whatsapp) await recordWhatsAppConsent(client, contact, `Form "${meta.form.name ?? 'Untitled'}": ${whatsapp}`);
 
   let routed: RouteResult | null = null;
   let booking: string | null = null;

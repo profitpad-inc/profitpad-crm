@@ -2,7 +2,8 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { logEvent } from '../audit.js';
 import { requireObjectPermission, requirePermission, requireRecentSignIn, requireScope } from '../auth.js';
 import { pool } from '../db.js';
-import { badRequest } from '../errors.js';
+import { ApiError, badRequest } from '../errors.js';
+import { requireNotSandbox } from '../sandbox-mode.js';
 import { getObject } from '../registry.js';
 import { channelReady, CHANNEL_NAMES, loadChannels, missingFor, saveChannel, signalUrl } from './channels.js';
 import { saveMediaSoon } from './save-media.js';
@@ -10,12 +11,14 @@ import { handleSignalMessage, handleSignalReceipt } from './send.js';
 import { accountOf, loadSmsSettings } from './settings.js';
 import { linkSignal, linkState, restartSignal, signalConnected, unlinkSignal, type SignalMessage, type SignalReceipt } from './signal.js';
 import { codeFor, registerSignal, verifySignal } from './signal-register.js';
+import { checkWhatsApp } from './whatsapp-health.js';
 import { connectSender, senderState, templates } from './whatsapp.js';
 
 // WhatsApp and Signal in Settings > Text messages (docs/sms.md):
 //   GET /v1/sms/channels                     both, and what each still needs
 //   PUT /v1/sms/channels/:channel            on or off, WhatsApp's number
 //   POST /v1/sms/channels/whatsapp/webhook   points the sender's messages at the CRM
+//   POST /v1/sms/channels/whatsapp/check     asks Twilio about the number, and ends a pause that is solved
 //   POST/DELETE /v1/sms/channels/signal/link a code to scan; forget the account
 //   POST /v1/sms/channels/signal/register, /verify   a number of its own, without a phone
 //   GET /v1/sms/channels/signal/code         the code, when it was texted to this CRM
@@ -39,7 +42,7 @@ async function channelsOut(req: FastifyRequest) {
   };
   return {
     // sender: null when it is not set up, or Twilio could not be asked
-    whatsapp: { ...out('whatsapp'), sender },
+    whatsapp: { ...out('whatsapp'), sender, quality: s.whatsapp.quality, checked_at: s.whatsapp.checked_at?.toISOString() ?? null, paused: s.whatsapp.paused, paused_reason: s.whatsapp.paused_reason },
     signal: { ...out('signal'), account_id: s.signal.account_id, registered_here: s.signal.registered_here, installed: !!signalUrl(), connected: signalConnected(), link: linkState() }
   };
 }
@@ -70,6 +73,18 @@ export async function channelRoutes(app: FastifyInstance) {
     mayChange(req);
     await connectSender(req);
     await log(req, 'whatsapp', ['webhook']);
+    return channelsOut(req);
+  });
+
+  app.post('/v1/sms/channels/whatsapp/check', async (req) => {
+    mayChange(req);
+    requireNotSandbox('sms');
+    try {
+      await checkWhatsApp(true);
+    } catch (err) {
+      throw new ApiError(502, `Twilio could not be asked: ${(err as Error).message}`, 'twilio_unreachable');
+    }
+    await log(req, 'whatsapp', ['check']);
     return channelsOut(req);
   });
 

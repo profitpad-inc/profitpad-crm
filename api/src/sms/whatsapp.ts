@@ -3,7 +3,8 @@ import { pool } from '../db.js';
 import { ApiError, badRequest } from '../errors.js';
 import { requireNotSandbox } from '../sandbox-mode.js';
 import { requireVendor, STRICT_MODE } from '../strict-mode.js';
-import { loadChannel } from './channels.js';
+import { checkPhone } from '../phone.js';
+import { isWhatsAppId, loadChannel } from './channels.js';
 import { accountOf, INBOUND_PATH, loadSmsSettings, smsBaseUrl, STATUS_PATH } from './settings.js';
 import { twilioJson, TwilioError, type TwilioAccount } from './twilio.js';
 
@@ -93,21 +94,35 @@ export async function templates(account: TwilioAccount): Promise<Template[]> {
   }
 }
 
-export async function templateToSend(account: TwilioAccount, raw: unknown): Promise<{ sid: string; variables: Record<string, string>; body: string }> {
+export async function templateToSend(account: TwilioAccount, raw: unknown): Promise<{ sid: string; variables: Record<string, string>; body: string; category: string | null }> {
   const t = (raw && typeof raw === 'object' ? raw : {}) as { sid?: unknown; variables?: unknown };
   if (typeof t.sid !== 'string') throw badRequest('template must be {"sid": "HX...", "variables": {...}}');
   const found = (await templates(account)).find((x) => x.sid === t.sid);
   if (!found) throw badRequest('This WhatsApp template was not found, is not approved yet, or cannot be sent from the CRM.');
   const variables = templateValues(found, t.variables);
-  return { sid: found.sid, variables, body: fillTemplate(found, variables) };
+  return { sid: found.sid, variables, body: fillTemplate(found, variables), category: found.category };
+}
+
+export const isMarketing = (category: string | null): boolean => category?.toUpperCase() === 'MARKETING';
+// Meta delivers no marketing templates to people in the United States
+export const inUnitedStates = (to: string): boolean => (isWhatsAppId(to) ? to.startsWith('US.') : checkPhone(to).region === 'US');
+
+// ---- who may be written to first ---------------------------------------------------------------
+
+// Meta wants a yes before the first message. Someone who wrote first needs no
+// other. Their number or ID, as in from_number.
+export async function wroteFirst(addresses: string[]): Promise<boolean> {
+  const { rows } = await pool.query(
+    "select 1 from crm.pc_0069 where from_number = any ($1) and direction[1] = 'inbound' and channel[1] = 'whatsapp' limit 1", [addresses]);
+  return !!rows[0];
 }
 
 // ---- the sender's webhook -------------------------------------------------------------------
 
 export type SenderState = 'ok' | 'missing' | 'not_found' | 'offline';
-interface Sender { sid?: string; status?: string; sender_id?: string; webhook?: Record<string, unknown> | null }
+interface Sender { sid?: string; status?: string; sender_id?: string; webhook?: Record<string, unknown> | null; properties?: { quality_rating?: unknown } | null }
 
-async function findSender(account: TwilioAccount, number: string): Promise<Sender | null> {
+export async function findSender(account: TwilioAccount, number: string): Promise<Sender | null> {
   let url: string | null = `${messagingBase()}/v2/Channels/Senders?Channel=whatsapp&PageSize=100`;
   for (let pages = 0; url && pages < 10; pages++) {
     const r: Record<string, unknown> = await twilioJson(account, 'GET', url);

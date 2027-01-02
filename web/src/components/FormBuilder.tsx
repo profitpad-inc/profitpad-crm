@@ -35,6 +35,8 @@ type Visibility = 'asked' | 'url' | 'fixed';
 interface Field {
   name: string;
   label: string;
+  // added to the preview only, as the live form has it
+  notice?: string;
   type: FieldType;
   required: boolean;
   placeholder?: string;
@@ -72,7 +74,7 @@ interface Definition {
   require_consent?: ConsentKind[];
 }
 type ConsentKind = 'sms';
-interface ConsentBoxes { sms: Field; sms_required: Field; terms: Field | null }
+interface ConsentBoxes { sms: Field; sms_required: Field; terms: Field | null; whatsapp?: string | null }
 const asksPhone = (f: Field) => f.format === 'phone' && !f.hidden && !f.from_url;
 interface MapOption { id: string; name: string; tracks: { key: string; label: string }[] }
 
@@ -1234,7 +1236,9 @@ function withConsent(def: Definition, boxes: ConsentBoxes | null): Definition {
   const terms = boxes.terms ? [boxes.terms] : [];
   const at = def.fields.indexOf(phones[phones.length - 1]) + 1;
   const box = phones.length === 1 && phones[0].conditions ? { ...consent, conditions: phones[0].conditions } : consent;
-  return { ...def, fields: [...def.fields.slice(0, at), box, ...def.fields.slice(at), ...terms] };
+  const before = def.fields.slice(0, at);
+  if (boxes.whatsapp) before.push({ ...before.pop()!, notice: boxes.whatsapp });
+  return { ...def, fields: [...before, box, ...def.fields.slice(at), ...terms] };
 }
 
 // The real renderer, fed the unsaved definition (and the saved custom HTML,

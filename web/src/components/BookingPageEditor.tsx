@@ -351,7 +351,7 @@ function Lengths({ value, onChange, disabled }: { value: LengthsDraft; onChange:
 
 // ---- reminders to the visitor (api/src/calendar/booking-email-text.ts) --------------------
 
-interface EmailSettings { confirm: boolean; reminders: number[]; texts: number[]; note: string }
+interface EmailSettings { confirm: boolean; reminders: number[]; texts: number[]; note: string; whatsapp: string }
 
 const REMINDER_CHOICES = [15, 30, 60, 120, 240, 1440, 2880, 10080];
 
@@ -362,15 +362,16 @@ function reminderLabel(minutes: number): string {
 }
 
 function readEmails(raw: unknown): EmailSettings {
-  const fallback = { confirm: true, reminders: [60], texts: [], note: '' };
+  const fallback = { confirm: true, reminders: [60], texts: [], note: '', whatsapp: '' };
   if (typeof raw !== 'string' || !raw) return fallback;
   try {
-    const v = JSON.parse(raw) as Partial<{ confirm: boolean; reminders: number[]; text_reminders: number[]; note: string | null }>;
+    const v = JSON.parse(raw) as Partial<{ confirm: boolean; reminders: number[]; text_reminders: number[]; note: string | null; whatsapp_template: string }>;
     return {
       confirm: v.confirm !== false,
       reminders: Array.isArray(v.reminders) ? [...v.reminders].sort((a, b) => b - a) : fallback.reminders,
       texts: Array.isArray(v.text_reminders) ? [...v.text_reminders].sort((a, b) => b - a) : [],
-      note: typeof v.note === 'string' ? v.note : ''
+      note: typeof v.note === 'string' ? v.note : '',
+      whatsapp: typeof v.whatsapp_template === 'string' ? v.whatsapp_template : ''
     };
   } catch {
     return fallback;
@@ -403,7 +404,16 @@ function ReminderTimes({ value, onChange, disabled, what, canAdd = true }: {
   );
 }
 
+interface ReminderTemplate { sid: string; name: string; category: string | null; body: string; variables: { key: string }[] }
+
 function RemindersCard({ v, setV, check, saving }: { v: EmailSettings; setV: (v: EmailSettings) => void; check: Check | null; saving: boolean }) {
+  // null: WhatsApp is not set up here. A reminder fills in {{1}} and {{2}}, and Meta must have it as Utility
+  const [templates, setTemplates] = useState<ReminderTemplate[] | null>(null);
+  useEffect(() => {
+    api<{ results: ReminderTemplate[] }>('GET', '/v1/sms/whatsapp-templates')
+      .then((r) => setTemplates(r.results.filter((t) => t.category?.toUpperCase() === 'UTILITY' && t.variables.map((x) => x.key).sort().join() === '1,2')))
+      .catch(() => setTemplates(null));
+  }, []);
   return (
     <section className="ed-section">
       <div className="ed-section-head">
@@ -447,6 +457,20 @@ function RemindersCard({ v, setV, check, saving }: { v: EmailSettings; setV: (v:
             </p>
           </div>
         </div>
+        {(templates || v.whatsapp) && (
+          <div className="ed-row">
+            <span className="ed-row-label">Reminders on WhatsApp</span>
+            <div className="ed-row-control">
+              <Select value={v.whatsapp} disabled={saving} aria-label="WhatsApp template for reminders" onChange={(whatsapp) => setV({ ...v, whatsapp })}
+                options={[{ value: '', label: 'Not offered' }, ...(templates ?? []).map((t) => ({ value: t.sid, label: t.name })),
+                  ...(v.whatsapp && !templates?.some((t) => t.sid === v.whatsapp) ? [{ value: v.whatsapp, label: 'A template that is not available now' }] : [])]} />
+              {templates?.some((t) => t.sid === v.whatsapp) && <p className="ed-hint">{templates.find((t) => t.sid === v.whatsapp)!.body}</p>}
+              <p className="ed-hint">
+                With a template, visitors can tick a box to get the text reminders above on WhatsApp instead. It needs an approved Utility template with {'{{1}}'} for the meeting and {'{{2}}'} for its time.
+              </p>
+            </div>
+          </div>
+        )}
         <div className="ed-row">
           <label className="ed-row-label" htmlFor="bk-email-note">Email note</label>
           <div className="ed-row-control">
@@ -669,7 +693,7 @@ export function BookingPageEditor({ record, onSaved }: { record: CrmRecord; onSa
       out.duration_options = lengths.lengths.length > 1 ? JSON.stringify(lengths.lengths) : null;
     }
     if (formsDirty) Object.assign(out, { form_before_id: formIds.before || null, form_after_id: formIds.after || null });
-    if (emailsDirty) out.email_settings = JSON.stringify({ confirm: emails.confirm, reminders: emails.reminders, text_reminders: emails.texts, note: emails.note.trim() || null });
+    if (emailsDirty) out.email_settings = JSON.stringify({ confirm: emails.confirm, reminders: emails.reminders, text_reminders: emails.texts, note: emails.note.trim() || null, ...(emails.whatsapp ? { whatsapp_template: emails.whatsapp } : {}) });
     if (rotationDirty) out.rotation_id = rotationId || null;
     if (coHostsDirty) {
       const picked = coHosts.map((c) => c.id);

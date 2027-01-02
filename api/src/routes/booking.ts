@@ -12,12 +12,13 @@ import { MAX_GUESTS, readGuests } from '../calendar/guests.js';
 import { inBookingLine } from '../calendar/booking-line.js';
 import { readEmailSettings, SettingsError, type BookingEmailKind, type EmailSettings } from '../calendar/booking-email-text.js';
 import { cancelReminders, queueBookingEmails } from '../calendar/booking-emails.js';
-import { numberToText, queueBookingTexts, textReminderProblem, textSetupProblem } from '../calendar/booking-texts.js';
+import { numberToText, offersWhatsApp, queueBookingTexts, textReminderProblem, textSetupProblem, whatsappChoice, withWhatsAppReminders } from '../calendar/booking-texts.js';
 import { wakeMailWorker } from '../mailbox/send.js';
 import { listSenders } from '../mailbox/senders.js';
 import { isAway, pickMember } from '../rotations/pick.js';
 import { advance, loadRotation, logAssignment, pickReason, type Rotation } from '../rotations/service.js';
 import { readVisitorId } from '../page-views.js';
+import { recordWhatsAppConsent } from '../sms/consent.js';
 import { applySubmission, cleanAnswers, publicDefinition, readDefinition, summarize, type FormDefinition } from '../forms.js';
 import { allowedOrigins, MIN_FILL_MS, rateLimit, theme } from './public.js';
 import {
@@ -188,6 +189,21 @@ async function loadForm(db: Db, id: string | null, anyStatus = false): Promise<B
   );
   if (!rows[0]) return null;
   return { id: rows[0].id, name: rows[0].name, html: rows[0].html || null, definition: await readDefinition(rows[0].definition ?? '', false) };
+}
+
+// The page's two forms, as visitors get them
+async function visitorForms(page: BookingPage): Promise<[BookingForm | null, BookingForm | null]> {
+  const forms: [BookingForm | null, BookingForm | null] = [await loadForm(pool, page.formBeforeId), await loadForm(pool, page.formAfterId)];
+  // asked once: on the first of them with their number
+  if (await offersWhatsApp(page.emails)) {
+    for (const [i, f] of forms.entries()) {
+      const definition = f && await withWhatsAppReminders(f.definition);
+      if (!f || definition === f.definition) continue;
+      forms[i] = { ...f, definition: definition! };
+      break;
+    }
+  }
+  return forms;
 }
 
 // What keeps the page from sending text reminders, when it has any. Forms that
@@ -495,7 +511,7 @@ async function chooseRotationHost(
 // Queued in the caller's transaction; wakeMailWorker() after it commits.
 async function tellVisitor(
   client: pg.PoolClient, page: BookingPage,
-  m: { callId: string; host: string; email: string | null; name: string | null; timezone: string | null; manageKey: string | null; textNumber?: string | null },
+  m: { callId: string; host: string; email: string | null; name: string | null; timezone: string | null; manageKey: string | null; textNumber?: string | null; onWhatsApp?: boolean },
   when: { start: Date; end: Date }, meetingUrl: string | null, kinds: BookingEmailKind[], reason: string | null = null
 ): Promise<void> {
   if (!m.email || !m.host) return;
@@ -522,7 +538,7 @@ async function tellVisitor(
     reason
   };
   await queueBookingEmails(client, BOOKING_PRINCIPAL, { callId: m.callId, contactId, host: m.host, to: m.email }, info, page.emails, kinds);
-  if (kinds.includes('reminder')) await queueBookingTexts(client, { callId: m.callId, contactId, host: m.host, number: m.textNumber }, info, page.emails);
+  if (kinds.includes('reminder')) await queueBookingTexts(client, { callId: m.callId, contactId, host: m.host, number: m.textNumber, whatsapp: m.onWhatsApp }, info, page.emails);
 }
 
 // After a round robin booking: the contact gets the host as owner (unless it
@@ -767,7 +783,7 @@ export async function bookingRoutes(app: FastifyInstance) {
   app.get<{ Params: { key: string } }>('/v1/public/booking/:key', async (req, reply) => {
     rateLimit(req, 'booking-read', 120);
     const page = await publishedPage(req.params.key);
-    const [before, after] = [await loadForm(pool, page.formBeforeId), await loadForm(pool, page.formAfterId)];
+    const [before, after] = await visitorForms(page);
     const shown = (f: BookingForm | null) => (f ? { name: f.name, html: f.html, definition: publicDefinition(f.definition) } : null);
     reply.header('cache-control', 'no-store');
     return {
@@ -834,7 +850,7 @@ export async function bookingRoutes(app: FastifyInstance) {
     const start = typeof b.start === 'string' ? new Date(b.start) : null;
     if (!start || Number.isNaN(start.getTime())) throw badRequest('start must be an ISO time');
     const end = new Date(start.getTime() + page.rules!.durationMinutes * 60000);
-    const [before, after] = [await loadForm(pool, page.formBeforeId), await loadForm(pool, page.formAfterId)];
+    const [before, after] = await visitorForms(page);
     if (!before && !after) throw new ApiError(503, 'this booking page is not taking bookings right now', 'unavailable');
 
     // answers are checked before anything else so a mistake costs nothing
@@ -975,7 +991,9 @@ export async function bookingRoutes(app: FastifyInstance) {
           [callId, ev.platform ? [ev.platform] : null]
         );
         if (choice) await saveRotationPick(client, choice, { pageId: page.id, contact, contactOwner, callId, callName: title });
-        await tellVisitor(client, page, { callId, host, email: attendee.email, name: attendee.name, timezone: visitorZone, manageKey, textNumber: numberToText(answers) },
+        const whatsapp = whatsappChoice(answers);
+        if (whatsapp && contact) await recordWhatsAppConsent(client, contact, `Booking page "${page.name ?? 'Meeting'}": ${whatsapp.words}`);
+        await tellVisitor(client, page, { callId, host, email: attendee.email, name: attendee.name, timezone: visitorZone, manageKey, textNumber: whatsapp?.number ?? numberToText(answers), onWhatsApp: !!whatsapp },
           { start, end }, ev.meetingUrl, ['confirmation', 'reminder']);
         return { meetingUrl: ev.meetingUrl };
       }));

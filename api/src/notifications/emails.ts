@@ -1,7 +1,7 @@
 import { newClient, pool } from '../db.js';
 import { STRICT_MODE } from '../strict-mode.js';
 import { ApiError, badRequest, notFound } from '../errors.js';
-import { userPrincipal, type Principal } from '../auth.js';
+import { userIsAdmin, userPrincipal, type Principal } from '../auth.js';
 import { getObject } from '../registry.js';
 import { getRecord, visibleProperties } from '../records.js';
 import { mentionText } from '../snippets.js';
@@ -35,7 +35,7 @@ const RETRY_AFTER_MS = [60_000, 5 * 60_000];
 const KEEP_DAYS = 90;
 const EXCERPT = 300;
 
-export type Kind = 'mention' | 'task_assigned' | 'invite' | 'api' | 'test' | 'sign_in_as' | 'signing' | 'call';
+export type Kind = 'mention' | 'task_assigned' | 'invite' | 'api' | 'test' | 'sign_in_as' | 'signing' | 'call' | 'whatsapp';
 export type Status = 'queued' | 'sending' | 'sent' | 'failed' | 'skipped';
 
 // How notifications go out: a Mailboxes service account, or Postmark.
@@ -507,6 +507,28 @@ export async function queueCallNotice(userIds: string[], o: { callId: string; su
     wake();
   } catch (err) {
     console.error(`notice of call ${o.callId} was not queued: ${(err as Error).message}`);
+  }
+}
+
+// Something about the WhatsApp number (sms/whatsapp-health.ts), to the Super
+// Admins. Never throws: the CRM has acted on it already.
+export async function queueWhatsAppNotice(subject: string, text: string): Promise<void> {
+  try {
+    if (!(await loadSender())?.enabled) return;
+    const { rows } = await pool.query<{ id: string; email: string }>(
+      `select u.pc_0000_id as id, u.email -> 0 ->> 'value' as email from crm.pc_0000 u
+       where u.record_status = 'active' and not coalesce(u.status, '{}') @> '{deactivated}' and (u.email -> 0 ->> 'value') ~ '^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$'`);
+    const link = '/settings/text-messages';
+    const html = layout({ heading: subject, bodyHtml: textToHtml(text), link, linkLabel: 'Open the settings' });
+    for (const u of rows) {
+      if (!(await userIsAdmin(u.id))) continue;
+      await pool.query(
+        `insert into auth.notification_emails (kind, user_id, to_address, subject, html, link, created_by) values ('whatsapp', $1, $2, $3, $4, $5, 'system:whatsapp')`,
+        [u.id, u.email, subject, html, link]);
+    }
+    wake();
+  } catch (err) {
+    console.error(`WhatsApp notice was not queued: ${(err as Error).message}`);
   }
 }
 

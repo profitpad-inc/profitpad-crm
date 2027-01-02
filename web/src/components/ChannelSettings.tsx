@@ -13,7 +13,7 @@ import { SettingRow, SettingsSection, StatusPill } from './settings';
 interface One { enabled: boolean; number: string | null; ready: boolean; missing: string[]; last_received_at: string | null; last_delivered_at: string | null }
 interface State {
   // sender: what Twilio says about the number; null when it could not be asked
-  whatsapp: One & { sender: 'ok' | 'missing' | 'not_found' | 'offline' | null };
+  whatsapp: One & { sender: 'ok' | 'missing' | 'not_found' | 'offline' | null; quality: string | null; checked_at: string | null; paused: string | null; paused_reason: string | null };
   signal: One & { account_id: string | null; registered_here: boolean; installed: boolean; connected: boolean; link: { state: 'none' | 'waiting' | 'failed'; error: string | null } };
 }
 
@@ -138,7 +138,7 @@ export function ChannelSettings({ locked, hasAccount, textNumber }: { locked: bo
 
   return (
     <>
-      <SettingsSection id="whatsapp" title="WhatsApp" actions={<StatusPill tone={w.ready ? 'on' : w.number ? 'pending' : 'off'}>{w.ready ? 'Ready' : w.number ? 'Almost ready' : 'Not set up'}</StatusPill>}
+      <SettingsSection id="whatsapp" title="WhatsApp" actions={<StatusPill tone={w.ready && !w.paused ? 'on' : w.number ? 'pending' : 'off'}>{w.ready && w.paused ? 'Paused' : w.ready ? 'Ready' : w.number ? 'Almost ready' : 'Not set up'}</StatusPill>}
         description="WhatsApp messages with contacts, through the same Twilio account with a number of their own. Until someone writes, and again 24 hours after their last message, WhatsApp only takes templates approved by Meta.">
         <SettingRow label="WhatsApp number" htmlFor="whatsapp-number" hint={hasAccount ? 'Registered as a WhatsApp sender in the Twilio Console.' : 'Save the Twilio account above first.'}>
           <input id="whatsapp-number" type="tel" value={number} disabled={off} maxLength={40} placeholder="+1 555-555-5555" onChange={(e) => setNumber(e.target.value)} />
@@ -153,6 +153,15 @@ export function ChannelSettings({ locked, hasAccount, textNumber }: { locked: bo
           </SettingRow>
         )}
         {toggle('whatsapp', 'WhatsApp', w)}
+        {w.ready && (
+          <SettingRow label="Standing with Meta" hint="Checked every hour. When the number is offline, rated low or locked, templates and booking reminders on WhatsApp pause and the Super Admins get an email. Messages on WhatsApp are written by people: automations cannot send there.">
+            {w.paused ? <div className="callout warn" role="status">Paused. {w.paused_reason}</div>
+              : <span>{w.quality ? `Quality rating: ${w.quality.toLowerCase()}.` : w.checked_at ? 'Meta has not rated the number yet.' : 'Not checked yet.'}{w.checked_at ? ` Checked ${when(w.checked_at)}.` : ''}</span>}
+            <div className="key-row">
+              <button type="button" className="btn" disabled={off} onClick={() => void run('whatsapp', () => api<State>('POST', '/v1/sms/channels/whatsapp/check'), 'Checked with Twilio.')}>Check again</button>
+            </div>
+          </SettingRow>
+        )}
         {problem('whatsapp')}
       </SettingsSection>
 

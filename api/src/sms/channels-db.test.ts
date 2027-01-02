@@ -29,6 +29,9 @@ const HX = `HX${'a'.repeat(32)}`;
 const twilio: { url: string; form: URLSearchParams; json: any }[] = [];
 const signal: { method: string; params: any }[] = [];
 let signalFails: string | null = null;
+// what Twilio says about the WhatsApp sender, and the templates' category
+let sender: Record<string, unknown> = { status: 'ONLINE', properties: { quality_rating: 'HIGH' } };
+let category = 'UTILITY';
 // the numbers registered in signal-cli, and what the next registration calls answer
 let accounts: string[] = [];
 const says: string[] = [];
@@ -65,9 +68,9 @@ const server = createServer(async (req, res) => {
     return json({ id, result: { timestamp: ++stamp, results: [{ type: 'SUCCESS', recipientAddress: { uuid: UUID, number: PHONE } }] } });
   }
   twilio.push({ url, form: new URLSearchParams(body), json: body.startsWith('{') ? JSON.parse(body) : null });
-  if (url.startsWith('/v1/ContentAndApprovals')) return json({ contents: [{ sid: HX, friendly_name: 'Visit', language: 'en', variables: { 1: 'Ana' }, types: { 'twilio/text': { body: 'Hi {{1}}, are you free?' } }, approval_requests: { status: 'approved', category: 'UTILITY' } }] });
+  if (url.startsWith('/v1/ContentAndApprovals')) return json({ contents: [{ sid: HX, friendly_name: 'Visit', language: 'en', variables: { 1: 'Ana' }, types: { 'twilio/text': { body: 'Hi {{1}}, are you free?' } }, approval_requests: { status: 'approved', category } }] });
   if (url.startsWith('/v2/Channels/Senders/')) return json({ sid: 'XE1' }, 202);
-  if (url.startsWith('/v2/Channels/Senders')) return json({ senders: [{ sid: 'XE1', status: 'ONLINE', sender_id: `whatsapp:${OURS_WA}`, webhook: { callback_url: 'https://old.test', fallback_url: 'https://keep.test' } }], meta: {} });
+  if (url.startsWith('/v2/Channels/Senders')) return json({ senders: [{ sid: 'XE1', ...sender, sender_id: `whatsapp:${OURS_WA}`, webhook: { callback_url: 'https://old.test', fallback_url: 'https://keep.test' } }], meta: {} });
   json({ sid: `SM${randomBytes(16).toString('hex')}`, status: 'queued' }, 201);
 });
 
@@ -79,6 +82,8 @@ const { smsRoutes } = await import('./routes.js');
 const { channelRoutes, handleSignal } = await import('./channel-routes.js');
 const { handleInbound, handleStatus, contactThread, sendText } = await import('./send.js');
 const { startSignal } = await import('./signal.js');
+const { checkWhatsApp } = await import('./whatsapp-health.js');
+const { forgetTemplates } = await import('./whatsapp.js');
 const { startSaveMedia } = await import('./save-media.js');
 const { sendDueTexts } = await import('./scheduled.js');
 
@@ -134,7 +139,14 @@ test('WhatsApp needs a template until they write, then takes words for 24 hours'
   assert.deepEqual([early.status, early.body.code], [409, 'whatsapp_window']);
 
   assert.deepEqual((await call('GET', '/v1/sms/whatsapp-templates')).body.results.map((t: any) => t.name), ['Visit']);
-  const t = await send({ channel: 'whatsapp', template: { sid: HX, variables: { 1: 'Ana' } } });
+  // nobody said she agreed, and she never wrote
+  const template = { sid: HX, variables: { 1: 'Ana' } };
+  const asks = async () => (await contactThread(me, ana, {})).channels.find((c) => c.channel === 'whatsapp')!.ask;
+  assert.equal(await asks(), true);
+  assert.equal((await send({ channel: 'whatsapp', template })).body.code, 'whatsapp_permission');
+  const t = await send({ channel: 'whatsapp', template, agreed: true });
+  assert.equal(await asks(), false, 'asked once');
+  assert.deepEqual([(await contact(ana)).whatsapp_opt_in, (await contact(ana)).whatsapp_opt_in_source], [['true'], 'Sender said the contact agreed']);
   assert.equal(t.status, 200, JSON.stringify(t.body));
   assert.deepEqual([t.body.channel, t.body.body, t.body.from_number, t.body.to_number], ['whatsapp', 'Hi Ana, are you free?', OURS_WA, PHONE]);
   const sent = twilio.at(-1)!.form;
@@ -155,6 +167,66 @@ test('WhatsApp needs a template until they write, then takes words for 24 hours'
   const after = (await contactThread(me, ana, {})).results.at(-1)!;
   assert.equal(after.status, 'delivered');
   assert.ok(after.read_at);
+});
+
+test('WhatsApp: not by automations or keys, no marketing to the US, and a pause when the number is in trouble', { skip }, async () => {
+  const template = { sid: HX, variables: { 1: 'Ana' } };
+  for (const principal of [{ ...me, automation: 'x' } as unknown as Principal, { ...me, keyId: 'k' } as unknown as Principal]) {
+    await assert.rejects(sendText({ principal, contactId: ana, body: '', channel: 'whatsapp', template, source: 'x' }), { code: 'whatsapp_by_hand' });
+  }
+  const reminder = { principal: { ...me, userId: null }, contactId: ana, body: '', channel: 'whatsapp', template, source: 'booking_page', automatic: true, booking: true };
+  assert.equal((await sendText(reminder)).channel, 'whatsapp', 'a meeting reminder may');
+
+  const american = await withTx({ actor: 'system:test', source: 'sms' }, async (c) => (await c.query(
+    `insert into crm.pc_0010 (first_name, phone, whatsapp_opt_in) values ('Joe', '[{"value": "+12125550123"}]', '{true}') returning pc_0010_id as id`)).rows[0].id);
+  category = 'MARKETING';
+  forgetTemplates();
+  assert.match((await send({ channel: 'whatsapp', template }, american)).body.message, /United States/);
+  assert.equal((await send({ channel: 'whatsapp', template })).status, 200, 'Canada is fine');
+  await assert.rejects(sendText(reminder), /Utility/);
+  category = 'UTILITY';
+  forgetTemplates();
+  assert.equal((await send({ channel: 'whatsapp', template }, american)).status, 200);
+
+  const state = async () => (await call('GET', '/v1/sms/channels')).body.whatsapp.paused;
+  sender = { status: 'ONLINE', properties: { quality_rating: 'LOW' } };
+  await checkWhatsApp();
+  assert.equal(await state(), 'quality');
+  assert.equal((await send({ channel: 'whatsapp', template })).body.code, 'whatsapp_paused');
+  sender = { status: 'ONLINE', properties: { quality_rating: 'HIGH' } };
+  await checkWhatsApp();
+  assert.equal(await state(), null, 'ends by itself');
+  sender = { status: 'OFFLINE' };
+  await checkWhatsApp();
+  assert.equal(await state(), 'offline');
+  // a lock reported by a message stays until an admin looks at it
+  const m = (await pool.query("select pc_0069_id as id from crm.pc_0069 where channel[1] = 'whatsapp' and direction[1] = 'outbound' order by created_at desc limit 1")).rows[0].id;
+  sender = { status: 'ONLINE' };
+  await handleStatus({ MessageStatus: 'undelivered', MessageSid: 'SMx', ErrorCode: '63112' }, m);
+  await checkWhatsApp();
+  assert.equal(await state(), 'locked');
+  assert.equal((await call('POST', '/v1/sms/channels/whatsapp/check')).body.whatsapp.paused, null);
+});
+
+test('WhatsApp usernames: kept with the number, and enough without it', { skip }, async () => {
+  const ID = `CA.${'Ab1'.repeat(30)}`;
+  await handleInbound({ MessageSid: 'SMu1', From: `whatsapp:${PHONE}`, ExternalUserId: `whatsapp:${ID}`, To: `whatsapp:${OURS_WA}`, Body: 'Hi' });
+  assert.equal((await contact(ana)).whatsapp_id, ID);
+  const numbers = async (id: string) => (await contactThread(me, id, {})).channels.find((c) => c.channel === 'whatsapp')!.numbers.map((n) => n.value);
+  assert.deepEqual(await numbers(ana), [PHONE], 'the ID is not a second number to pick');
+  await new Promise((r) => setTimeout(r, 5));
+  await handleInbound({ MessageSid: 'SMu2', From: `whatsapp:${ID}`, ExternalUserId: `whatsapp:${ID}`, To: `whatsapp:${OURS_WA}`, Body: 'Now hidden' });
+  assert.deepEqual(await numbers(ana), [ID, PHONE]);
+  assert.equal((await contactThread(me, ana, {})).results.at(-1)!.body, 'Now hidden');
+  assert.equal((await send({ body: 'Hello', channel: 'whatsapp', to: ID })).status, 200);
+  assert.equal(twilio.at(-1)!.form.get('To'), `whatsapp:${ID}`);
+
+  // nobody has this one until someone writes it on a contact
+  const other = `CA.${'Zz9'.repeat(10)}`;
+  await handleInbound({ MessageSid: 'SMu3', From: `whatsapp:${other}`, To: `whatsapp:${OURS_WA}`, Body: 'Who am I' });
+  const zoe = await withTx({ actor: 'system:test', source: 'sms' }, async (c) => (await c.query("insert into crm.pc_0010 (first_name, whatsapp_id) values ('Zoe', $1) returning pc_0010_id as id", [other])).rows[0].id);
+  const page = await contactThread(me, zoe, {});
+  assert.deepEqual([page.results.map((m) => m.body), page.channel, page.channels.find((c) => c.channel === 'whatsapp')!.ask], [['Who am I'], 'whatsapp', false]);
 });
 
 test('attachments on WhatsApp: one at a time, a PDF as itself, no GIF', { skip }, async () => {
@@ -189,6 +261,39 @@ test('SMS goes on as before, and STOP counts for its own channel', { skip }, asy
   assert.notEqual(page.channel, 'whatsapp');
   await handleInbound({ MessageSid: 'SMwa3', From: `whatsapp:${PHONE}`, To: `whatsapp:${OURS_WA}`, Body: 'START' });
   assert.deepEqual((await contact(ana)).whatsapp_opt_out, ['false']);
+});
+
+test('meeting reminders: on WhatsApp for who picked it, by text when WhatsApp cannot', { skip }, async () => {
+  const { queueBookingTexts, sendDueBookingTexts } = await import('../calendar/booking-texts.js');
+  await pool.query("update auth.booking_texts set status = 'cancelled' where status = 'queued'");
+  const start = new Date(Date.now() + 2 * 3_600_000);
+  const settings = { confirm: true, reminders: [], text_reminders: [60], note: null, whatsapp_template: HX };
+  const info = { pageName: 'Intro', hostName: 'Ann', attendeeName: 'Ana', start, end: start, timezone: 'America/Toronto', meetingUrl: null, locationType: null, locationDetails: null, manageUrl: null };
+  const book = async (whatsapp: boolean) => {
+    await withTx({ actor: 'system:test', source: 'sms' }, async (c) => {
+      const call = (await c.query("insert into crm.pc_0030 (name, started_at, status) values ('Intro', $1, '{scheduled}') returning pc_0030_id as id", [start])).rows[0].id;
+      await c.query("select meta.associate('pc_0030', $1, 'pc_0010', $2)", [call, ana]);
+      await queueBookingTexts(c, { callId: call, contactId: ana, host: me.userId!, number: PHONE, whatsapp }, info, settings);
+      // moved to another time: still the way they picked
+      await queueBookingTexts(c, { callId: call, contactId: ana, host: me.userId! }, info, settings);
+      assert.deepEqual((await c.query('select channel from auth.booking_texts where call_id = $1', [call])).rows.map((r) => r.channel), Array(2).fill(whatsapp ? 'whatsapp' : 'sms'));
+    });
+  };
+  const due = async () => {
+    await pool.query("update auth.booking_texts set send_at = now() where status = 'queued'");
+    const before = twilio.length;
+    await sendDueBookingTexts();
+    return twilio.slice(before).filter((x) => x.url.includes('/Messages')).map((x) => [x.form.get('To'), x.form.get('ContentSid') ?? x.form.get('Body')!.slice(0, 24)]);
+  };
+  await pool.query("update crm.pc_0010 set sms_opt_in = '{true}', sms_opt_out = null, sms_stop_asked = null, whatsapp_opt_in = '{true}', whatsapp_opt_out = null where pc_0010_id = $1", [ana]);
+  await book(true);
+  const sent = await due();
+  assert.ok(sent.length >= 1 && sent.every(([to, sid]) => to === `whatsapp:${PHONE}` && sid === HX), JSON.stringify(sent));
+  await pool.query("update auth.message_channels set paused = 'offline', paused_reason = 'x' where channel = 'whatsapp'");
+  await book(true);
+  const byText = await due();
+  assert.ok(byText.length >= 1 && byText.every(([to, words]) => to === PHONE && words!.startsWith('Reminder: Intro with Ann')), JSON.stringify(byText));
+  await pool.query("update auth.message_channels set paused = null, paused_reason = null where channel = 'whatsapp'");
 });
 
 test('Signal: only by hand, with receipts, and reasons in words', { skip }, async () => {

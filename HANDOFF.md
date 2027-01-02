@@ -40,7 +40,7 @@ Newest release: v0.4.8 (faster opening and building of custom views, phone email
 
 | CRM | Address | Runs |
 |---|---|---|
-| Live | crm.profitpad.com | 26f8617, from main (v0.4.8 plus WhatsApp and Signal) since 2026-12-31. Used only for testing for now. Its built-in updater is on; it follows main, so an update from inside the CRM installs the newest main, not the newest release |
+| Live | crm.profitpad.com | a7b3548, from main (v0.4.8 plus WhatsApp and Signal) since 2027-01-02. Used only for testing for now. Its built-in updater is on; it follows main, so an update from inside the CRM installs the newest main, not the newest release |
 | Dev | devcrm.profitpad.com (own server, see `LOCAL.md`) | v0.4.8 since 2026-12-31. Updated through its own MCP connector |
 | Sandbox | sandbox.profitpad.com | v0.4.0. Wiped every Sunday 00:00 UTC |
 | Defense | crm.defense.profitpad.com | v0.4.8 since 2026-12-31. For demos only, no real or controlled (CUI) data. Updated through its own MCP connector (ProfitPad Defense CRM) |
@@ -110,7 +110,8 @@ Safe playground: `.claude/launch.json` has `api-local-copy` (:3001, on the local
 - Defense package: "Still to do" in DEFENSE_HANDOFF.md
 - What the sandbox's knowledge base starts with
 
-- **WhatsApp and Signal** (migration 0264, on main and on live since 2026-12-31, both channels off, not released): built and tested against stand-ins only, never a real WhatsApp sender or Signal account, and not looked at in a browser. Needs from the user: a new Twilio number registered as a WhatsApp sender, an approved template, and for Signal (a client asked for it) a spare number and the server steps. Plan and open points: `docs/plans/whatsapp-signal.md`; setup: `docs/sms.md` On main since 2026-12-31, after 26f8617: the tab is called Texts, "Sent from the phone", a contact's Signal ID brings in that person's messages (a trigger, migration 0265; the user did not want contacts made by themselves), and sharing the Signal code to another screen. Sending and receiving on Signal were tried on live by the user (2026-12-31), first with a personal account, unlinked since; a number of its own comes next. Also on main: registering a number without a phone (`signal-register.ts`, migration 0266); its calls were checked against a real signal-cli 0.14.11, but no number was ever registered with it.
+- **Signal** (migrations 0264 to 0266): on live and working with a number of its own, the user says (2027-01-02). On the branch only: Signal's captcha page opens in Chrome on an iPhone, never tried on one.
+- **WhatsApp**: on live but off, never used with a real number. ProfitPad has no Meta business account yet; it has to be created and verified first, which can take weeks. The user wants the risk of Meta restricting the account kept low: messages only to people who sent a form, booked, were met in person or wrote first, never cold outreach, and nothing from automations except meeting reminders for visitors who picked WhatsApp. Built on branch `claude/exciting-cerf-5gzm6w` (migration 0267, "Keeping the number in good standing" in `docs/sms.md`), tested against stand-ins only, not looked at in a browser, not on main. Forms need the business name in Settings > Text messages before they record consent.
 
 **Later**
 - Security: row-level security and tenant isolation (`docs/tenant-isolation.md`), security log retention, stopping public forms from overwriting existing contact data

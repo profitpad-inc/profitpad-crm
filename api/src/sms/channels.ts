@@ -28,12 +28,12 @@ export const OPT_OUT: Record<Channel, string> = { sms: 'sms_opt_out', whatsapp: 
 
 // ---- settings ----------------------------------------------------------------------
 
-export interface ChannelSettings { enabled: boolean; number: string | null; account_id: string | null; last_event_id: string | null; registered_here: boolean }
+export interface ChannelSettings { enabled: boolean; number: string | null; account_id: string | null; last_event_id: string | null; registered_here: boolean; quality: string | null; checked_at: Date | null; paused: string | null; paused_reason: string | null }
 export interface AllChannels { sms: SmsSettings; whatsapp: ChannelSettings; signal: ChannelSettings }
 
-const NONE: ChannelSettings = { enabled: false, number: null, account_id: null, last_event_id: null, registered_here: false };
+const NONE: ChannelSettings = { enabled: false, number: null, account_id: null, last_event_id: null, registered_here: false, quality: null, checked_at: null, paused: null, paused_reason: null };
 export async function loadChannel(channel: 'whatsapp' | 'signal'): Promise<ChannelSettings> {
-  const { rows } = await pool.query<ChannelSettings>('select enabled, number, account_id, last_event_id, registered_here from auth.message_channels where channel = $1', [channel]);
+  const { rows } = await pool.query<ChannelSettings>('select enabled, number, account_id, last_event_id, registered_here, quality, checked_at, paused, paused_reason from auth.message_channels where channel = $1', [channel]);
   return rows[0] ?? NONE;
 }
 export async function loadChannels(): Promise<AllChannels> {
@@ -87,6 +87,10 @@ export async function saveChannel(p: Principal, channel: 'whatsapp' | 'signal', 
     if (b.enabled === true) throw badRequest(`${CHANNEL_NAMES[channel]} still needs ${gaps.join(', ')}.`);
     next.enabled = false;
   }
+  // what was wrong with another number says nothing about this one
+  if (next.number !== all[channel].number) {
+    await pool.query('update auth.message_channels set sender_status = null, quality = null, checked_at = null, paused = null, paused_reason = null, paused_at = null where channel = $1', [channel]);
+  }
   await pool.query('update auth.message_channels set enabled = $2, number = $3, updated_by = $4, updated_at = now() where channel = $1', [channel, next.enabled, next.number, p.actor]);
 }
 
@@ -99,15 +103,20 @@ export interface ContactNumber { value: string; label: string | null; ok: boolea
 
 export const isSignalId = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(v);
 
+// How Twilio names someone who hides their number behind a WhatsApp username:
+// their country and an ID that is theirs with this business only
+export const isWhatsAppId = (v: unknown): v is string => typeof v === 'string' && /^[A-Z]{2}\.[A-Za-z0-9]{1,128}$/.test(v);
+
 // Which numbers a channel reaches: SMS only the US and Canada, the others any
 export function numberFor(channel: Channel, input: string): { ok: true; e164: string } | { ok: false; reason: string } {
   if (channel === 'sms') return northAmerican(input);
+  if (channel === 'whatsapp' && isWhatsAppId(input.trim())) return { ok: true, e164: input.trim() };
   const c = checkPhone(input);
   return c.valid && c.e164 ? { ok: true, e164: c.e164 } : { ok: false, reason: 'This is not a valid phone number.' };
 }
 
-// signalId: for someone who hides their number on Signal
-export function contactNumbers(phone: unknown, channel: Channel = 'sms', signalId?: string | null): ContactNumber[] {
+// ids: for someone who hides their number on Signal or WhatsApp
+export function contactNumbers(phone: unknown, channel: Channel = 'sms', ids: { signal_id?: string | null; whatsapp_id?: string | null } = {}): ContactNumber[] {
   const out: ContactNumber[] = [];
   for (const e of entriesOf(phone)) {
     const n = numberFor(channel, e.value);
@@ -115,8 +124,10 @@ export function contactNumbers(phone: unknown, channel: Channel = 'sms', signalI
     if (out.some((x) => x.value === value)) continue;
     out.push({ value, label: e.label ?? null, ok: n.ok, reason: n.ok ? null : n.reason });
   }
-  const id = signalId?.trim().toLowerCase();
+  const id = ids.signal_id?.trim().toLowerCase();
   if (channel === 'signal' && isSignalId(id)) out.push({ value: id, label: 'Signal ID', ok: true, reason: null });
+  const wa = ids.whatsapp_id?.trim();
+  if (channel === 'whatsapp' && isWhatsAppId(wa)) out.push({ value: wa, label: 'WhatsApp ID', ok: true, reason: null });
   return out;
 }
 

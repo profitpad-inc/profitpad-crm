@@ -30,6 +30,8 @@ const REASONS: Record<number, string> = {
   63003: 'WhatsApp could not find this number. They may not use WhatsApp.',
   63007: 'The WhatsApp number in Settings > Text messages is not a WhatsApp sender on your Twilio account.',
   63016: 'WhatsApp only takes a template here: more than 24 hours have passed since their last message.',
+  63051: 'Meta locked the WhatsApp number or its account. WhatsApp templates are paused until an admin looks at it in Settings > Text messages.',
+  63112: 'Meta disabled the WhatsApp business account. WhatsApp templates are paused until an admin looks at it in Settings > Text messages.',
   63049: 'Meta chose not to deliver this template. It does not deliver marketing templates to US numbers.'
 };
 

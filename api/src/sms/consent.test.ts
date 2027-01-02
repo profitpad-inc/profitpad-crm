@@ -78,3 +78,17 @@ test('a required text box no longer says it is optional; without links there is 
   const none = withConsent([email, phone], { business_name: null, terms_url: null, privacy_url: null });
   assert.deepEqual(none.map((f) => f.name), ['contact_email', 'contact_phone', 'sms_consent']);
 });
+
+test('WhatsApp: the phone question says what giving the number means, when the business is named', async () => {
+  const { withWhatsAppNotice, agreedToWhatsApp } = await import('./consent.js');
+  const field = (name: string, more = {}) => ({ name, label: name, type: 'text' as const, required: false, ...more });
+  const fields = [field('email', { format: 'email' }), field('phone', { format: 'phone' })];
+  const named = { business_name: 'Acme', terms_url: null, privacy_url: null };
+  const shown = withWhatsAppNotice(fields, named);
+  assert.match(shown[1]!.notice!, /Acme may message you on WhatsApp/);
+  assert.equal(shown[0]!.notice, undefined);
+  assert.equal(agreedToWhatsApp(shown, { phone: '+14165550100' }), shown[1]!.notice);
+  assert.equal(agreedToWhatsApp(shown, { email: 'a@b.c' }), null, 'no number given');
+  assert.equal(agreedToWhatsApp(fields, { phone: '+14165550100' }), null, 'nothing was said');
+  assert.deepEqual(withWhatsAppNotice(fields, { ...named, business_name: null }), fields);
+});

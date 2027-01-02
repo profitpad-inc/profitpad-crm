@@ -87,5 +87,4 @@ Only channels that are set up, that the contact has a number for and has not opt
 ## Not built
 
 - WhatsApp group chats, reactions, stickers as pictures, edited messages, message templates with pictures, creating templates from the CRM.
-- A consent box on forms for WhatsApp. The one there is only covers texts.
-- Reminders for meetings and signing by WhatsApp: each would need an approved template.
+- Signing reminders by WhatsApp: they would need an approved template.
