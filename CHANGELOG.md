@@ -6,6 +6,8 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+## v0.4.9 (2027-01-02)
+
 - Installs can move to Postgres 18 with one command on the server (`sudo PCRM_POSTGRES=18 bash install.sh`). The CRM is offline while the data is copied and compared, and goes on with the old version when anything fails. Nothing moves by itself
 - Records no longer have Calls and Forms tabs: choose the type on the Activity tab instead. With Calls chosen, a second filter picks calls only or meetings only, and logging a call opens on the Activity tab
 - Testing a contact import no longer keeps the contacts it has checked locked until the test ends, so others can go on editing them
