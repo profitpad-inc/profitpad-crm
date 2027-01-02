@@ -22,7 +22,7 @@ begin
     and a.atttypid = 'timestamptz'::regtype and a.attnum > 0 and not a.attisdropped and a.attname !~ '^row_'
     and not coalesce('n_distinct=-0.05' = any (a.attoptions), false);
   if v_missing is not null then raise exception 'no n_distinct on %', v_missing; end if;
-  if (select attoptions from pg_attribute where attrelid = format('crm.%I', v_obj)::regclass and attname = 'day') is not null then
+  if (select array_to_string(attoptions, ',') from pg_attribute where attrelid = format('crm.%I', v_obj)::regclass and attname = 'day') ~ 'n_distinct' then
     raise exception 'a date has few enough days to count them';
   end if;
 
