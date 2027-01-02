@@ -4,7 +4,7 @@ ProfitPad CRM was built with a lot of help. Thank you to everyone below.
 
 ## Chris Becher
 
-Leads ProfitPad's technical builds and client work.
+For leading the development and testing of ProfitPad's technical builds.
 
 ## Matthew Parsons
 
@@ -27,11 +27,11 @@ Screenshots of the Base44 app go here. Save them in docs/credits/ and uncomment,
 
 ## Vitaly Kan
 
-For reviewing the CRM and suggesting changes.
+For founding ProfitPad and providing insight on the AI tooling that the CRM needs.
 
 ## Matthew Becher
 
-For the conversations about how people aren't going to want to pay for SaaS anymore.
+For being a beta tester and providing insight on many of the core features that the CRM would need.
 
 ## Emojibase
 

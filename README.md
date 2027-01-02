@@ -247,9 +247,10 @@ To try local changes in the full setup, build the images yourself (`docker build
 
 ## Thanks
 
+- **Chris Becher**, for leading the development and testing of ProfitPad's technical builds
 - **Matthew Parsons**, for the Base44 app the Defense CRM package is modeled on
-- **Vitaly Kan**, for reviewing the CRM and suggesting changes
-- **Matthew Becher**, for the conversations about how people aren't going to want to pay for SaaS anymore
+- **Vitaly Kan**, for founding ProfitPad and providing insight on the AI tooling that the CRM needs
+- **Matthew Becher**, for being a beta tester and providing insight on many of the core features that the CRM would need
 - **Claude**, for building everything 💯
 
 More in [CREDITS.md](CREDITS.md).

@@ -26,12 +26,13 @@ const REASONS: { title: string; text: string }[] = [
   }
 ];
 
-// What each person did follows CREDITS.md; keep the two in step.
-const PEOPLE: { name: string; text: string }[] = [
-  { name: 'Chris Becher', text: 'Leads ProfitPad’s technical builds and client work.' },
-  { name: 'Matthew Becher', text: 'Shared the conversations about how people aren’t going to want to pay for software anymore.' },
-  { name: 'Matthew Parsons', text: 'Made the app that our Defense CRM package is modeled on.' },
-  { name: 'Vitaly Kan', text: 'Reviewed the CRM and suggested changes.' }
+// The same list as Thanks in README.md, and in step with CREDITS.md.
+const THANKS: { name: string; text: string }[] = [
+  { name: 'Chris Becher', text: 'for leading the development and testing of ProfitPad’s technical builds' },
+  { name: 'Matthew Parsons', text: 'for the Base44 app the Defense CRM package is modeled on' },
+  { name: 'Vitaly Kan', text: 'for founding ProfitPad and providing insight on the AI tooling that the CRM needs' },
+  { name: 'Matthew Becher', text: 'for being a beta tester and providing insight on many of the core features that the CRM would need' },
+  { name: 'Claude', text: 'for building everything 💯' }
 ];
 
 export function ProfitPadSettings() {
@@ -76,12 +77,11 @@ export function ProfitPadSettings() {
           </li>
         </ul>
       </SettingsSection>
-      <SettingsSection title="The people behind it">
-        <ul className="profitpad-about-list">
-          {PEOPLE.map((p) => (
+      <SettingsSection title="Thanks">
+        <ul className="profitpad-about-thanks">
+          {THANKS.map((p) => (
             <li key={p.name}>
-              <strong>{p.name}</strong>
-              <span>{p.text}</span>
+              <strong>{p.name}</strong>, {p.text}
             </li>
           ))}
         </ul>

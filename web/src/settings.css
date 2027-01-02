@@ -699,6 +699,8 @@ button.terr-row-pick:focus-visible { outline: 2px solid var(--primary); outline-
 .profitpad-about-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; max-width: 68ch; }
 .profitpad-about-list li { display: flex; flex-direction: column; gap: 2px; font-size: 14px; line-height: 1.5; }
 .profitpad-about-list span { color: var(--muted-text); }
+.profitpad-about-thanks { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; max-width: 68ch; font-size: 14px; line-height: 1.5; color: var(--muted-text); }
+.profitpad-about-thanks strong { color: var(--text); }
 
 /* Settings > ProfitPad: an update under way */
 .update-progress { display: flex; align-items: center; gap: 14px; margin-top: 12px; font-size: 14px; line-height: 1.45; }

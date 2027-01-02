@@ -22,7 +22,7 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 - Adding a Signal ID to a contact brings in the Signal messages with that ID that had no contact
 - Contacts have a Preferred message channel and an opt-out for each channel. The message box starts on the channel they wrote on last
 - Automations that start from an incoming text message also start for WhatsApp and Signal messages, once those are on. Filter on Channel to keep one to SMS
-- Settings > ProfitPad is rewritten: why we built the CRM, why it is free, the ways to run it, and the people behind it
+- Settings > ProfitPad is rewritten: why we built the CRM, why it is free, the ways to run it, and thanks to the people who helped
 
 ## v0.4.8 (2026-12-31)
 
