@@ -6,6 +6,8 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+## v0.4.10 (2027-01-02)
+
 - New installs run on Postgres 18. Installs that are there already stay on their version until someone moves them
 
 ## v0.4.9 (2027-01-02)
