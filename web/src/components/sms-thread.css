@@ -69,7 +69,12 @@
 @keyframes sms-tail { 0%, 35% { opacity: 0; } 55%, 100% { opacity: 1; } }
 .sms-item > .sms-heading { transition: opacity 0.2s; }
 .sms-item:has(> .sms-row[data-flying]) > .sms-heading { opacity: 0; }
-.sms-row.marked .sms-bubble { box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 55%, transparent); }
+/* a text opened from a link: a soft band behind the whole row, since a ring around the bubble breaks at its tail.
+   The shadows widen it past the tail without moving the bubble */
+.sms-row.marked {
+  --sms-behind: color-mix(in srgb, var(--warn) 14%, var(--page-background));
+  padding-block: 5px; border-radius: 10px; background: var(--sms-behind); box-shadow: -8px 0 var(--sms-behind), 8px 0 var(--sms-behind);
+}
 
 /* the tail, on the last bubble of a run: a curved corner, then the page's
    colour cut back over it */
@@ -78,9 +83,9 @@
 /* it shows only beside the tail, so it never covers the scrollbar */
 .sms-row.ends .sms-bubble::after { height: 21px; }
 .sms-row.ends.out .sms-bubble::before { right: -6px; width: 18px; background: var(--sms-out); border-bottom-left-radius: 15px 13px; }
-.sms-row.ends.out .sms-bubble::after { right: -26px; width: 26px; clip-path: inset(0 19px 0 0); background: var(--page-background); border-bottom-left-radius: 10px; }
+.sms-row.ends.out .sms-bubble::after { right: -26px; width: 26px; clip-path: inset(0 19px 0 0); background: var(--sms-behind, var(--page-background)); border-bottom-left-radius: 10px; }
 .sms-row.ends.in .sms-bubble::before { left: -6px; width: 18px; background: var(--sms-in); border-bottom-right-radius: 15px 13px; }
-.sms-row.ends.in .sms-bubble::after { left: -26px; width: 26px; clip-path: inset(0 0 0 19px); background: var(--page-background); border-bottom-right-radius: 10px; }
+.sms-row.ends.in .sms-bubble::after { left: -26px; width: 26px; clip-path: inset(0 0 0 19px); background: var(--sms-behind, var(--page-background)); border-bottom-right-radius: 10px; }
 
 /* when it was sent, out of sight on the right until the conversation is pulled
    to the left (SmsThread.tsx); sent texts move over for it */
@@ -113,7 +118,6 @@
 .sms-row .sms-bubble.emoji { padding: 2px 4px; background: none; color: var(--text); font-size: 36px; line-height: 1.2; letter-spacing: 3px; }
 .sms-row .sms-bubble.emoji.one { font-size: 52px; letter-spacing: 0; }
 .sms-row.ends .sms-bubble.emoji::before, .sms-row.ends .sms-bubble.emoji::after { display: none; }
-.sms-row.marked .sms-bubble.emoji { border-radius: 14px; }
 .voice-note { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .voice-note.sms-bubble { width: min(75%, 290px); padding: 9px 14px 9px 10px; margin-bottom: 2px; }
 /* the tail belongs to the last bubble only */

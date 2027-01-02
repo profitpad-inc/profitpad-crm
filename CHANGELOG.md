@@ -12,6 +12,7 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 - Signal: message contacts on Signal by hand, through an unofficial app on your own server. Off until you set it up
 - The SMS tab is now called Texts
 - Texts tab: how a message is sent and the number it goes to are on one slim line over the message box, which leaves more room for the conversation
+- Texts tab: a message opened from a link has a soft highlight behind it, instead of an outline that broke at the bubble's tail
 - Signal: register a number from Settings > Text messages without a phone (the code is found by itself when it is texted to your CRM's number), and disconnecting an account now deletes its keys from the server
 - Adding a Signal ID to a contact brings in the Signal messages with that ID that had no contact
 - Contacts have a Preferred message channel and an opt-out for each channel. The message box starts on the channel they wrote on last
