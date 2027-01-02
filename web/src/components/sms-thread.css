@@ -69,7 +69,12 @@
 @keyframes sms-tail { 0%, 35% { opacity: 0; } 55%, 100% { opacity: 1; } }
 .sms-item > .sms-heading { transition: opacity 0.2s; }
 .sms-item:has(> .sms-row[data-flying]) > .sms-heading { opacity: 0; }
-.sms-row.marked .sms-bubble { box-shadow: 0 0 0 3px color-mix(in srgb, var(--warn) 55%, transparent); }
+/* a text opened from a link: a soft band behind the whole row, since a ring around the bubble breaks at its tail.
+   The shadows widen it past the tail without moving the bubble */
+.sms-row.marked {
+  --sms-behind: color-mix(in srgb, var(--warn) 14%, var(--page-background));
+  padding-block: 5px; border-radius: 10px; background: var(--sms-behind); box-shadow: -8px 0 var(--sms-behind), 8px 0 var(--sms-behind);
+}
 
 /* the tail, on the last bubble of a run: a curved corner, then the page's
    colour cut back over it */
@@ -78,9 +83,9 @@
 /* it shows only beside the tail, so it never covers the scrollbar */
 .sms-row.ends .sms-bubble::after { height: 21px; }
 .sms-row.ends.out .sms-bubble::before { right: -6px; width: 18px; background: var(--sms-out); border-bottom-left-radius: 15px 13px; }
-.sms-row.ends.out .sms-bubble::after { right: -26px; width: 26px; clip-path: inset(0 19px 0 0); background: var(--page-background); border-bottom-left-radius: 10px; }
+.sms-row.ends.out .sms-bubble::after { right: -26px; width: 26px; clip-path: inset(0 19px 0 0); background: var(--sms-behind, var(--page-background)); border-bottom-left-radius: 10px; }
 .sms-row.ends.in .sms-bubble::before { left: -6px; width: 18px; background: var(--sms-in); border-bottom-right-radius: 15px 13px; }
-.sms-row.ends.in .sms-bubble::after { left: -26px; width: 26px; clip-path: inset(0 0 0 19px); background: var(--page-background); border-bottom-right-radius: 10px; }
+.sms-row.ends.in .sms-bubble::after { left: -26px; width: 26px; clip-path: inset(0 0 0 19px); background: var(--sms-behind, var(--page-background)); border-bottom-right-radius: 10px; }
 
 /* when it was sent, out of sight on the right until the conversation is pulled
    to the left (SmsThread.tsx); sent texts move over for it */
@@ -113,7 +118,6 @@
 .sms-row .sms-bubble.emoji { padding: 2px 4px; background: none; color: var(--text); font-size: 36px; line-height: 1.2; letter-spacing: 3px; }
 .sms-row .sms-bubble.emoji.one { font-size: 52px; letter-spacing: 0; }
 .sms-row.ends .sms-bubble.emoji::before, .sms-row.ends .sms-bubble.emoji::after { display: none; }
-.sms-row.marked .sms-bubble.emoji { border-radius: 14px; }
 .voice-note { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .voice-note.sms-bubble { width: min(75%, 290px); padding: 9px 14px 9px 10px; margin-bottom: 2px; }
 /* the tail belongs to the last bubble only */
@@ -224,10 +228,16 @@
 .sms-compose { position: relative; padding: 10px 12px 12px; border-top: 1px solid var(--hairline); }
 /* over the conversation, inside the thread (at least 340px tall) */
 .sms-compose > .emoji-picker { position: absolute; z-index: 5; left: 12px; bottom: calc(100% - 4px); height: clamp(220px, calc(100dvh - 380px), 340px); max-width: calc(100% - 24px); }
-.sms-to + .sms-to { margin-top: -2px; }
-.sms-to { display: flex; align-items: center; gap: 8px; margin: 0 4px 8px; font-size: 13px; color: var(--muted-text); }
+.sms-to { display: flex; align-items: center; gap: 6px; margin: 0 2px 8px; font-size: 13px; color: var(--muted-text); }
 .sms-shared { margin: 0 4px 8px; font-size: 12px; color: var(--muted-text); }
-.sms-to .select-face { width: auto; min-width: 190px; }
+/* small pills, so how and where it goes takes one line; a long number is cut before the line wraps */
+.sms-to .select-face {
+  flex: 0 1 auto; width: auto; min-width: 0; min-height: 28px; padding: 3px 26px 3px 11px; border-color: var(--border); border-radius: 999px;
+  background-color: var(--surface); background-position: right 10px center; font-size: 13px; font-weight: 500;
+}
+.sms-to .select-face.sms-pick-channel { flex: none; }
+.sms-to .select-face:focus { border-color: var(--primary); }
+@media (hover: hover) { .sms-to .select-face:hover { border-color: var(--control-edge); } }
 .sms-input {
   display: flex; align-items: flex-end; gap: 4px; padding: 3px 3px 3px 4px;
   border: 1px solid var(--control-edge); border-radius: 18px; background: var(--page-background);
@@ -324,6 +334,7 @@
   .sms-input textarea { font-size: 16px; min-height: 30px; padding-block: 5px; }
   .sms-add-row input.sms-add-label { font-size: 16px; }
   .sms-send, .sms-attach { width: 30px; height: 30px; }
+  .sms-to .select-face { min-height: 34px; font-size: 14px; }
 }
 
 /* The Texts tab on a phone fills the screen, without the bottom bar: the header

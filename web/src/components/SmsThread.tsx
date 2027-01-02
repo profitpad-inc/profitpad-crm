@@ -1043,19 +1043,17 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
   // why is then the form that adds one
   const noNumber = !archived && !!via && !via.opted_out && page.can_send && via.numbers.length === 0;
 
-  const channelRow = page.channels.length > 1 && page.can_send && !archived && (
-    <div className="sms-to">
-      <span>Send by</span>
-      <Select value={channel} aria-label="Send by" onChange={(v) => {
-        setPicked(v as Channel);
-        setTo('');
-        if (v === 'signal') setLater(null); // only by hand
-      }} options={page.channels.map((c) => ({
-        value: c.channel, label: CHANNEL_NAMES[c.channel], disabled: c.channel !== channel && (c.opted_out || !c.numbers.some((n) => n.ok)),
-        hint: c.opted_out ? 'Opted out' : !c.numbers.some((n) => n.ok) ? 'No number' : c.used ? 'They wrote here' : undefined
-      }))} />
-    </div>
+  const channelPicker = page.channels.length > 1 && page.can_send && !archived && (
+    <Select className="sms-pick-channel" value={channel} aria-label="Send by" title="Send by" onChange={(v) => {
+      setPicked(v as Channel);
+      setTo('');
+      if (v === 'signal') setLater(null); // only by hand
+    }} options={page.channels.map((c) => ({
+      value: c.channel, label: CHANNEL_NAMES[c.channel], disabled: c.channel !== channel && (c.opted_out || !c.numbers.some((n) => n.ok)),
+      hint: c.opted_out ? 'Opted out' : !c.numbers.some((n) => n.ok) ? 'No number' : c.used ? 'They wrote here' : undefined
+    }))} />
   );
+  const channelRow = channelPicker && <div className="sms-to">{channelPicker}</div>;
 
   return (
     <section className={`sms-thread${dropping ? ' dropping' : ''}`} aria-label={`Text messages with ${first}`}
@@ -1169,18 +1167,21 @@ export function SmsThread({ contactId, contactName, about, archived, highlight, 
       ) : (
         <div className={`sms-compose via-${channel}`} ref={setCompose}>
           {emojis && !touch && !recording && <EmojiPicker onPick={addEmoji} onClose={closeEmojis} />}
-          {channelRow}
-          {usable.length > 1 && (
+          {/* one line that reads "Signal to +1 613-555-0100" */}
+          {(channelPicker || usable.length > 1) && (
             <div className="sms-to">
-              <span id="sms-to-label">To</span>
-              <Select value={target} onChange={setTo} aria-label="Number to text"
-                options={usable.map((n) => ({ value: n.value, label: displayPhone(n.value), hint: n.label ? labelText(n.label) : undefined }))} />
+              {channelPicker}
+              {usable.length > 1 && <>
+                <span>{channelPicker ? 'to' : 'To'}</span>
+                <Select value={target} onChange={setTo} aria-label="Number to text" title="Number to text"
+                  options={usable.map((n) => ({ value: n.value, label: displayPhone(n.value), hint: n.label ? labelText(n.label) : undefined }))} />
+              </>}
             </div>
           )}
           {shared.length > 0 && (
             <div className="sms-shared">
               {/* the API lists three at most */}
-              {shared.length > 2 ? 'Other contacts have' : <>{shared.map((c, i) => <span key={c.id}>{i > 0 && ' and '}<Link to={`/objects/contacts/${c.id}`}>{c.name ?? 'another contact'}</Link></span>)} {shared.length > 1 ? 'have' : 'has'}</>} this number too, so texts with it show there as well.
+              Also shows on {shared.length > 2 ? 'other contacts with this number' : shared.map((c, i) => <span key={c.id}>{i > 0 && ' and '}<Link to={`/objects/contacts/${c.id}`}>{c.name ?? 'another contact'}</Link></span>)}
             </div>
           )}
           {addsStop && <div className="sms-shared">Your first text to this number will end with “{STOP_LINE}”</div>}
