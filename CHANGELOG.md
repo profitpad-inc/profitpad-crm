@@ -6,7 +6,7 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
-- Settings > Connected apps has a button with a step-by-step guide for each of Claude, ChatGPT, Gemini and Grok Bot, and each says when you have already connected it
+- Settings > Connected apps has a button with a step-by-step guide for each of Claude, ChatGPT, Gemini and Grok, and each says when you have already connected it
 - The "Build it with AI" popup says when you have already connected an AI app, and which
 - Testing a contact import no longer keeps the contacts it has checked locked until the test ends, so others can go on editing them
 - When the CRM signs you out after a while, coming back signs you in with the same Google or Microsoft account by itself, without the login page or picking an account. After you choose Sign out yourself, it still asks

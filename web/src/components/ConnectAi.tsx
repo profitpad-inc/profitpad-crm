@@ -10,7 +10,7 @@ import { useIsMobile } from '../lib/use-mobile';
 import { useSandbox } from '../lib/sandbox';
 import { MCP_URL } from '../lib/mcp-url';
 
-// "Connect Claude", "Connect ChatGPT", "Connect Gemini", "Connect Grok Bot": a
+// "Connect Claude", "Connect ChatGPT", "Connect Gemini", "Connect Grok": a
 // step-by-step guide to adding the CRM's MCP server to an AI assistant. Each assistant is one
 // entry in ALL_PROVIDERS, with its own steps; the modal around them, the MCP
 // address, the "already connected" check and the "AI access is off" notice
@@ -26,7 +26,7 @@ interface Plan {
 }
 
 interface AiProvider {
-  id: 'claude' | 'chatgpt' | 'gemini' | 'grok-bot';
+  id: 'claude' | 'chatgpt' | 'gemini' | 'grok';
   name: string;
   // left out of AI_PROVIDERS: offered only in Settings > Connected apps
   settingsOnly?: boolean;
@@ -111,25 +111,21 @@ const geminiSteps = (url: string) => (
   </>
 );
 
-// Grok Bot's own app, not Grok chat on grok.com: each keeps its own connectors.
-// https://docs.grok.com/grok-bot/mcp (read through search results 2027-01-02)
-const grokBotAsk = (url: string) => (
-  <CopyField value={`Add this MCP server: ${url}`} label="Message for Grok Bot" />
-);
-
-const grokBotSteps = (url: string, name: string) => (
+// Grok chat on grok.com. Grok Bot is a separate app that keeps its own connectors.
+// https://docs.grok.com/grok/connectors and Microsoft's guide for Grok on the
+// web (read through search results 2027-01-02)
+const grokSteps = (url: string, name: string) => (
   <>
+    <CopyAndOpen url={url} href="https://grok.com/connectors" name="Grok" />
     <ol>
-      <li>Copy the address above.</li>
-      <li>In the Grok Bot desktop app, open <strong>Connect apps</strong> and click <strong>Add a custom connector</strong> at the bottom.</li>
-      <li>Name it <strong>{name}</strong>, pick <strong>Remote HTTPS</strong> as the type and paste the address into <strong>Server URL</strong>.</li>
-      <li>Leave the headers and <strong>OAuth Client ID</strong> empty, then click <strong>Add plugin</strong>.</li>
-      <li>Sign in to the CRM when it asks, then click <strong>Allow</strong>.</li>
+      <li>Click the button above. It copies your CRM's address and opens Grok's connectors. If they don't open, go to <strong>Settings</strong> &gt; <strong>Connect Apps</strong>.</li>
+      <li>Click <strong>Add a custom connector</strong> at the bottom, or <strong>New Connector</strong> &gt; <strong>Custom</strong>.</li>
+      <li>Name it <strong>{name}</strong> and paste the address as the server URL. If it asks for an OAuth Client ID, leave it empty.</li>
+      <li>Save it. Sign in to the CRM when it asks, then click <strong>Allow</strong>.</li>
+      <li>In a new chat, ask for what you want.</li>
     </ol>
-    <p>Or send your Bot this message:</p>
-    {grokBotAsk(url)}
     <p className="muted small">
-      Grok chat on grok.com is separate: connecting Grok Bot does not connect it. On a work plan, an admin may have to allow the CRM first.
+      If you don't see these options on your phone, add it at grok.com on a computer. On a Business or Enterprise plan, a team admin has to add it first.
     </p>
   </>
 );
@@ -216,19 +212,13 @@ const ALL_PROVIDERS: AiProvider[] = [
     plans: [{ id: 'all', label: 'Gemini', steps: geminiSteps }]
   },
   {
-    id: 'grok-bot',
-    name: 'Grok Bot',
+    id: 'grok',
+    name: 'Grok',
     settingsOnly: true,
     appName: /grok/i,
-    help: 'https://docs.grok.com/grok-bot/mcp',
-    phone: (url) => (
-      <>
-        <p>Send your Bot this message, then sign in to the CRM when it asks and click <strong>Allow</strong>:</p>
-        {grokBotAsk(url)}
-        <p className="muted small">You can also add it in the Grok Bot desktop app: open this guide on a computer for the steps.</p>
-      </>
-    ),
-    plans: [{ id: 'all', label: 'Grok Bot', steps: grokBotSteps }]
+    help: 'https://docs.grok.com/grok/connectors',
+    phone: grokSteps,
+    plans: [{ id: 'all', label: 'Grok', steps: grokSteps }]
   }
 ];
 

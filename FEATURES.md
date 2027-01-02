@@ -190,7 +190,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 ## AI
 
 - MCP server: connect Claude or another AI client to the CRM, acting as the signed-in user
-- Connect ChatGPT, Gemini and Grok Bot: step-by-step guides in Settings > Connected apps, where each assistant's button says when you have connected it. The "Build it with AI" popup also names the apps you have connected
+- Connect ChatGPT, Gemini and Grok: step-by-step guides in Settings > Connected apps, where each assistant's button says when you have connected it. The "Build it with AI" popup also names the apps you have connected
 - Connect Claude: a step-by-step guide (account menu > Connect Claude until it is connected, or Settings > Connected apps) for Free/Pro/Max, Team/Enterprise and Claude Code, with the MCP address to copy, whether you are already connected, and a notice when AI access is off
 - Guided setup with AI: SETUP_WITH_AI.md walks a new installer from buying the server to email and address autocomplete; once connected, the MCP's setup checklist (get_setup_status) checks each step and links its Settings page, and send_setup_test_email checks Postmark
 - Weekly maintenance: on a quiet night after Sunday the CRM installs its server's own updates and ProfitPad's newest stable release, and emails Super Admins what changed
