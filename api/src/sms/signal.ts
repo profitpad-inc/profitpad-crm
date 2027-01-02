@@ -57,7 +57,7 @@ export async function rpc(method: string, params: Record<string, unknown>, timeo
 
 // Signal's servers answer 499 to a signal-cli they no longer take
 // (DeprecatedVersionException). signal-version.ts tells the Super Admins.
-const TOO_OLD = 'Signal no longer takes messages from this version of signal-cli. An admin has to update the CRM (Settings > ProfitPad).';
+const TOO_OLD = 'Signal no longer takes messages from this version of signal-cli. The CRM looks for a newer one now: try again in a few minutes.';
 export const tooOld = (said: unknown): boolean => /DeprecatedVersion|status ?code:? ?499\b/i.test(typeof said === 'string' ? said : JSON.stringify(said ?? ''));
 let refused: () => void = () => undefined;
 export const onSignalTooOld = (fn: () => void) => { refused = fn; };

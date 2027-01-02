@@ -220,9 +220,10 @@ services:
 
   # An unofficial Signal client. It has no sign-in of its own, so only the API
   # shares a network with it: never publish its port. Signal's servers stop
-  # taking old versions after a few months, so raise PCRM_SIGNAL_VERSION often.
+  # taking old versions after a few months: the CRM keeps PCRM_SIGNAL_CURRENT at
+  # the version in signal.txt. PCRM_SIGNAL_VERSION in .env holds it at one.
   signal:
-    image: ghcr.io/asamk/signal-cli:${PCRM_SIGNAL_VERSION:-0.14.11}
+    image: ghcr.io/asamk/signal-cli:${PCRM_SIGNAL_VERSION:-${PCRM_SIGNAL_CURRENT:-0.14.11}}
     container_name: pc${PCRM_INSTANCE:+-${PCRM_INSTANCE}}-signal
     profiles: [signal]
     restart: unless-stopped

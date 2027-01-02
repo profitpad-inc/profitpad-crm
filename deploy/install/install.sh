@@ -415,6 +415,12 @@ if [[ -n "$instance" ]] && ! grep -q PCRM_INSTANCE docker-compose.yml.new; then
   die "this release's docker-compose.yml cannot run a second install (PCRM_INSTANCE); use a newer release"
 fi
 mv docker-compose.yml.new docker-compose.yml
+# This release may bring a newer signal-cli than the one the CRM moved to
+signal_now="$(env_value PCRM_SIGNAL_CURRENT)"
+signal_here="$(grep -oE 'PCRM_SIGNAL_CURRENT:-[0-9.]+' docker-compose.yml | cut -d- -f2 || true)"
+if [[ -n "$signal_now" && -n "$signal_here" && "$(printf '%s\n%s\n' "$signal_now" "$signal_here" | sort -V | tail -n 1)" == "$signal_here" ]]; then
+  sed -i.bak '/^PCRM_SIGNAL_CURRENT=/d' .env && rm -f .env.bak
+fi
 
 if [[ ! -f .env ]]; then
   if [[ -n "$proxy_port" ]]; then
@@ -869,12 +875,14 @@ setup_backups
 # runs in Docker and cannot touch this server; it can only leave a note on its
 # pcrm_update volume. A systemd path unit sees the note and runs the script
 # below, as root, which:
-#   - never reads what is in a note, only which of the two is there, so nothing
+#   - never reads what is in a note, only which of them is there, so nothing
 #     the CRM writes decides what runs;
 #   - for "request": installs ProfitPad's newest release from GitHub;
 #   - for "maintenance": installs the server's own updates when this server runs
 #     nothing else, then the release marked stable when it is newer than the one
 #     here, then restarts the server if its updates need that;
+#   - for "signal": moves signal-cli to the version in deploy/install/signal.txt,
+#     when it runs here and is older; the CRM itself is not touched;
 #   - backs the database up before a release, into update-backups/ (the last 3
 #     are kept);
 #   - writes how it went to the pcrm_update_status volume, which the CRM can
@@ -918,6 +926,8 @@ kind=update from="" to="" step="" final="" server=""
 q() { if [[ -n "$1" ]]; then printf '"%s"' "$(printf '%s' "$1" | tr '\n\r\t' '   ' | tr -d '"\\\000-\037' | cut -c1-500)"; else printf null; fi; }
 status() { # state, error
   local fin=""
+  # not an update of the CRM: what runs says how it went (signal-version.ts)
+  [[ "$kind" != signal ]] || return 0
   [[ "$1" == running ]] || fin="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   printf '{"kind": %s, "state": %s, "step": %s, "started_at": %s, "finished_at": %s, "from": %s, "to": %s, "server": %s, "error": %s}\n' \
     "$(q "$kind")" "$(q "$1")" "$(q "$step")" "$(q "$started")" "$(q "$fin")" "$(q "$from")" "$(q "$to")" "$(q "$server")" "$(q "${2:-}")" > "$status_dir/.status.tmp"
@@ -1051,14 +1061,36 @@ maintenance() {
   finish ok
 }
 
+# signal-cli on its own: Signal's servers stop taking old versions, and that
+# must not wait for a release of the CRM. Never to an older one, whose files a
+# newer one may have changed.
+signal() {
+  local name="${api%-api}-signal" image have want
+  image="$(docker inspect --format '{{.Config.Image}}' "$name" 2>/dev/null || true)"
+  [[ -n "$image" && -z "$(setting PCRM_SIGNAL_VERSION)" ]] || { finish ok; return 0; }
+  have="${image##*:}"
+  want="$(curl -fsSL --retry 4 --retry-delay 5 -m 60 "https://raw.githubusercontent.com/$repo/main/deploy/install/signal.txt" 2>/dev/null | head -n 1 | tr -d '[:space:]' || true)"
+  is_release "$want" && is_release "$have" || fail "Could not ask GitHub which signal-cli to use."
+  is_newer "$want" "$have" || { finish ok; return 0; }
+  grep -q PCRM_SIGNAL_CURRENT docker-compose.yml || fail "This release's docker-compose.yml cannot change signal-cli on its own."
+  # there before anything stops
+  docker pull "${image%:*}:$want" </dev/null || fail "Could not download signal-cli $want."
+  { grep -vE '^PCRM_SIGNAL_CURRENT=' .env || true; echo "PCRM_SIGNAL_CURRENT=$want"; } > .env.signal && chmod 600 .env.signal && mv -f .env.signal .env || fail "Could not write .env."
+  docker compose up -d --no-deps signal </dev/null || fail "signal-cli $want did not start."
+  finish ok
+}
+
 main() {
   # first, so a failed run is not started again by the same note; rm does not
   # follow a link left in its place
   if [[ -e "$notes/request" || -L "$notes/request" ]]; then
     rm -rf -- "${notes:?}/request"
-  else
+  elif [[ -e "$notes/maintenance" || -L "$notes/maintenance" ]]; then
     kind=maintenance
     rm -rf -- "${notes:?}/maintenance"
+  else
+    kind=signal
+    rm -rf -- "${notes:?}/signal"
   fi
   cd "$dir" || fail "the install folder $dir is gone"
   from="$(version_now)"
@@ -1095,6 +1127,7 @@ Description=Watch for an update asked for from ProfitPad CRM ($PWD)
 [Path]
 PathExists=$request_dir/request
 PathExists=$request_dir/maintenance
+PathExists=$request_dir/signal
 
 [Install]
 WantedBy=multi-user.target
@@ -1105,7 +1138,7 @@ EOF
     chmod 644 "$status_dir/status.json"
   fi
   # what this version of the service can do besides updates
-  echo '{"maintenance": 1}' > "$status_dir/features.json"
+  echo '{"maintenance": 1, "signal": 1}' > "$status_dir/features.json"
   chmod 644 "$status_dir/features.json"
   systemctl daemon-reload
   # restart: a changed list of notes to watch for is only read then

@@ -1,14 +1,15 @@
 #!/usr/bin/env bash
 # For .github/workflows/signal-cli.yml: whether a newer signal-cli than the one
-# in deploy/install/docker-compose.yml is out, and whether it still answers
+# in deploy/install/signal.txt is out, and whether it still answers
 # the way the CRM needs (api/src/sms/signal.ts).
 #   signal-cli.sh newest       prints "<pinned> <newest>"
 #   signal-cli.sh try <url> <version>   asks a running one
-#   signal-cli.sh pin <version>         writes it in the compose file
+#   signal-cli.sh pin <version>         writes it in signal.txt, which every CRM follows, and the compose file
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 compose=deploy/install/docker-compose.yml
-pinned="$(grep -oE 'PCRM_SIGNAL_VERSION:-[0-9.]+' "$compose" | cut -d- -f2)"
+wanted=deploy/install/signal.txt
+pinned="$(head -n 1 "$wanted" | tr -d '[:space:]')"
 
 case "${1:-}" in
   newest)
@@ -38,7 +39,8 @@ case "${1:-}" in
     ;;
   pin)
     [[ "$2" =~ ^[0-9]+(\.[0-9]+)+$ ]] || { echo "not a version: $2"; exit 1; }
-    sed -i "s/PCRM_SIGNAL_VERSION:-$pinned/PCRM_SIGNAL_VERSION:-$2/" "$compose"
+    sed -i -E "s/(PCRM_SIGNAL_CURRENT:-)[0-9.]+/\1$2/" "$compose"
+    echo "$2" > "$wanted"
     ;;
   *) echo "newest, try or pin"; exit 1 ;;
 esac

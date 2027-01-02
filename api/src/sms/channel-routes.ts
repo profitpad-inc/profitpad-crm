@@ -10,6 +10,7 @@ import { saveMediaSoon } from './save-media.js';
 import { handleSignalMessage, handleSignalReceipt } from './send.js';
 import { accountOf, loadSmsSettings } from './settings.js';
 import { linkSignal, linkState, restartSignal, signalConnected, unlinkSignal, type SignalMessage, type SignalReceipt } from './signal.js';
+import { updatesItself } from './signal-version.js';
 import { codeFor, registerSignal, verifySignal } from './signal-register.js';
 import { checkWhatsApp } from './whatsapp-health.js';
 import { connectSender, senderState, templates } from './whatsapp.js';
@@ -44,7 +45,7 @@ async function channelsOut(req: FastifyRequest) {
     // sender: null when it is not set up, or Twilio could not be asked
     whatsapp: { ...out('whatsapp'), sender, quality: s.whatsapp.quality, checked_at: s.whatsapp.checked_at?.toISOString() ?? null, paused: s.whatsapp.paused, paused_reason: s.whatsapp.paused_reason },
     signal: { ...out('signal'), account_id: s.signal.account_id, registered_here: s.signal.registered_here, installed: !!signalUrl(), connected: signalConnected(),
-      client: { version: s.signal.client_version, newest: s.signal.client_newest, behind_since: s.signal.client_behind_since?.toISOString() ?? null, refused: !!s.signal.client_refused }, link: linkState() }
+      client: { version: s.signal.client_version, newest: s.signal.client_newest, updates_itself: await updatesItself(), refused: !!s.signal.client_refused }, link: linkState() }
   };
 }
 

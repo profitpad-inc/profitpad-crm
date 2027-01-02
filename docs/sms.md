@@ -122,13 +122,15 @@ Setting it up (needs access to the server):
 
 **Backups** do not hold signal-cli's volume: old keys put back later would no longer match what contacts have. When it is lost, link the phone again or register the number again. Contacts may then see that the safety number changed.
 
-**Keeping signal-cli new enough.** Signal's servers refuse old versions (error 499). The version is the one `deploy/install/docker-compose.yml` names, and comes with each CRM update:
+**Keeping signal-cli new enough.** Signal's servers refuse old versions (error 499), so this happens without anyone (migration 0268):
 
-- **In this repository:** `.github/workflows/signal-cli.yml` looks every Monday for a release at least three days old, starts it, checks that it answers as the CRM needs and gets a code to link a phone from Signal, and opens a pull request with the new version. When it does not work it opens an issue. Someone merges; nothing is merged by itself. It needs "Allow GitHub Actions to create pull requests" in the repository's Actions settings, else it opens an issue that names the branch.
-- **In each CRM:** `signal-version.ts` asks signal-cli once a day which version runs and compares it with the releases on GitHub. The Super Admins get an email when a newer one has been out for 30 days, and at once when Signal refuses the one that runs (migration 0268). Settings > Text messages > Signal shows the version.
-- **By hand:** set `PCRM_SIGNAL_VERSION` in `.env` and run `docker compose up -d`. It then stays on that version, whatever a CRM update brings, until the line is removed.
+1. **In this repository:** `.github/workflows/signal-cli.yml` looks every day for a release at least three days old, starts it, checks that it answers as the CRM needs and gets a code to link a phone from Signal, and then writes the version to `deploy/install/signal.txt` on `main`. When it does not work nothing changes, and an issue says so. It does not send a real message. Nobody reviews the new version: to hold one back, write the older number in `signal.txt` and turn the workflow off.
+2. **In each CRM with Signal on:** once a day `signal-version.ts` compares the version that runs with `signal.txt`. When that is newer it leaves a note for the service that installs updates (`install.sh`, `setup_updates`), which downloads it and restarts signal-cli alone. The CRM keeps running, and this does not need weekly maintenance or a release. Signal keeps what comes in meanwhile.
+3. **When Signal refuses a message anyway:** the CRM does step 2 at once, and the Super Admins get an email.
 
- signal-cli has no sign-in: never publish its port.
+The service learns this the first time the CRM is updated to a release that has it. With `PCRM_REMOTE_UPDATE=off` only CRM updates bring a newer one. `PCRM_SIGNAL_VERSION` in `.env` holds signal-cli at one version until the line is removed.
+
+signal-cli has no sign-in: never publish its port.
 
 ## In the sandbox
 

@@ -23,6 +23,8 @@ const statusFile = () => process.env.PCRM_UPDATE_STATUS_FILE ?? '/data/update-st
 const requestFile = () => path.join(dir(), 'request');
 // for weekly maintenance (maintenance.ts): its note, and what the service can do
 export const maintenanceNote = () => path.join(dir(), 'maintenance');
+// for signal-cli (sms/signal-version.ts)
+export const signalNote = () => path.join(dir(), 'signal');
 export const featuresFile = () => path.join(path.dirname(statusFile()), 'features.json');
 
 const MINUTE = 60_000;

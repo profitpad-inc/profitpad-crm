@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
@@ -51,7 +51,7 @@ const server = createServer(async (req, res) => {
     events = res;
     return;
   }
-  if (url === '/releases') return json([{ tag_name: 'v0.14.12', published_at: new Date(Date.now() - 40 * 86_400_000).toISOString() }, { tag_name: 'v0.14.11', published_at: '2026-01-01T00:00:00Z' }]);
+  if (url === '/signal.txt') { res.writeHead(200); res.end('0.14.12\n'); return; }
   if (url === '/api/v1/rpc') {
     const { method, params, id } = JSON.parse(body);
     signal.push({ method, params });
@@ -112,7 +112,10 @@ before(async () => {
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   process.env.TWILIO_API_URL = base;
   process.env.PCRM_SIGNAL_URL = base;
-  process.env.SIGNAL_RELEASES_URL = `${base}/releases`;
+  process.env.PCRM_SIGNAL_WANTED_URL = `${base}/signal.txt`;
+  const updates = mkdtempSync(path.join(tmpdir(), 'pcrm-updates-'));
+  process.env.PCRM_UPDATE_DIR = updates;
+  process.env.PCRM_UPDATE_STATUS_FILE = path.join(updates, 'status.json');
   await app.register(smsRoutes);
   await app.register(channelRoutes);
   // the numbers of another run would be on its contacts too
@@ -325,27 +328,32 @@ test('Signal: only by hand, with receipts, and reasons in words', { skip }, asyn
   assert.match(no.body.error, /not on Signal/);
 });
 
-test('signal-cli: getting old, refused by Signal, and fine again after an update', { skip }, async () => {
+test('signal-cli: a newer one is asked for, also at once when Signal refuses this one', { skip }, async () => {
   const { checkSignalVersion, noteTooOld } = await import('./signal-version.js');
   const { onSignalTooOld } = await import('./signal.js');
+  const dir = process.env.PCRM_UPDATE_DIR!;
+  const asked = () => existsSync(path.join(dir, 'signal'));
+  const state = async () => (await call('GET', '/v1/sms/channels')).body.signal.client;
   let noted: Promise<void> | null = null;
   onSignalTooOld(() => { noted = noteTooOld(); });
-  const state = async () => (await call('GET', '/v1/sms/channels')).body.signal.client;
-  const told = async () => (await pool.query("select client_told from auth.message_channels where channel = 'signal'")).rows[0].client_told;
   await checkSignalVersion();
-  assert.deepEqual({ ...(await state()), behind_since: null }, { version: '0.14.11', newest: '0.14.12', behind_since: null, refused: false });
-  assert.equal(await told(), 'old 0.14.11');
+  assert.deepEqual(await state(), { version: '0.14.11', newest: '0.14.12', updates_itself: false, refused: false });
+  assert.equal(asked(), false, 'this server cannot do it yet');
+  writeFileSync(path.join(dir, 'features.json'), '{"maintenance": 1, "signal": 1}');
+  await checkSignalVersion();
+  assert.equal(asked(), true);
+  rmSync(path.join(dir, 'signal'));
   signalFails = 'too old';
   const r = await send({ body: 'Hi', channel: 'signal' });
   signalFails = null;
   assert.match(r.body.error, /no longer takes messages/);
   await noted;
-  assert.deepEqual([(await state()).refused, await told()], [true, 'refused 0.14.11']);
-  await checkSignalVersion();
-  assert.equal((await state()).refused, true, 'the same one is still refused');
+  assert.deepEqual([(await state()).refused, asked()], [true, true]);
+  rmSync(path.join(dir, 'signal'));
   cliVersion = '0.14.12';
   await checkSignalVersion();
-  assert.deepEqual(await state(), { version: '0.14.12', newest: '0.14.12', behind_since: null, refused: false });
+  assert.deepEqual(await state(), { version: '0.14.12', newest: '0.14.12', updates_itself: true, refused: false });
+  assert.equal(asked(), false, 'nothing newer');
   onSignalTooOld(() => undefined);
 });
 
