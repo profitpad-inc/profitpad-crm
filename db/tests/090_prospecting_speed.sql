@@ -30,7 +30,7 @@ begin
   set local role pc_view_reader;
   perform set_config('max_parallel_workers_per_gather', '0', true);
   execute c_sql into v_one;
-  perform set_config('max_parallel_workers_per_gather', '4', true), set_config('force_parallel_mode', 'on', true);
+  perform set_config('max_parallel_workers_per_gather', '4', true), set_config(case when current_setting('server_version_num')::int >= 160000 then 'debug_parallel_query' else 'force_parallel_mode' end, 'on', true);
   execute c_sql into v_many;
   if v_one is distinct from v_many then raise exception 'several cores show other records than one'; end if;
   perform set_config('pcrm.owner_ids', '{}', true);

@@ -60,6 +60,8 @@ declare
   v_u1 text; v_u2 text; v_new text; v_code text; v_id text; v_who text; v_status text;
   v_role bigint; v_rule bigint; v_all text;
   v_p record; v_view text; v_n integer; v_old integer; v_def text;
+  -- Postgres 16 renamed the setting
+  v_force text := case when current_setting('server_version_num')::int >= 160000 then 'debug_parallel_query' else 'force_parallel_mode' end;
 begin
   perform set_config('crm.actor', 'test', true);
   insert into crm.pc_0000 (name) values ('Access One') returning pc_0000_id into v_u1;
@@ -132,7 +134,7 @@ begin
     ) p (profile, access, owners, rules, all_objects, hidden)
   loop
     -- as the API runs them: in parallel workers too (migration 0261), except with sharing rules
-    perform set_config('force_parallel_mode', case when v_p.rules = '{}' then 'on' else 'off' end, true),
+    perform set_config(v_force, case when v_p.rules = '{}' then 'on' else 'off' end, true),
       set_config('max_parallel_workers_per_gather', case when v_p.rules = '{}' then '2' else '0' end, true);
     set local role pc_view_reader;
     perform set_config('pcrm.access', v_p.access, true), set_config('pcrm.owner_ids', v_p.owners, true), set_config('pcrm.rule_ids', v_p.rules, true),
@@ -144,7 +146,7 @@ begin
       if v_n <> 0 then raise exception '%: % rows of %.associations differ from before', v_p.profile, v_n, v_view; end if;
     end loop;
     reset role;
-    perform set_config('force_parallel_mode', 'off', true);
+    perform set_config(v_force, 'off', true);
     insert into assoc_before.seen values (v_p.profile, v_old);
   end loop;
 
@@ -173,7 +175,8 @@ begin
   -- owner, grants and columns as they were
   foreach v_view in array array['view_data', 'view_own'] loop
     if (select relowner::regrole::text || ' ' || array_to_string(array(select x::text from unnest(relacl) x order by 1), ' ') from pg_class where oid = format('%I.associations', v_view)::regclass)
-       <> 'pc_migrator pc_migrator=arwdDxt/pc_migrator pc_view_reader=r/pc_migrator' then
+       <> format('pc_migrator pc_migrator=arwdDxt%s/pc_migrator pc_view_reader=r/pc_migrator',
+         case when current_setting('server_version_num')::int >= 170000 then 'm' else '' end) then -- m: maintain, new in Postgres 17
       raise exception 'owner or grants of %.associations differ', v_view;
     end if;
   end loop;
