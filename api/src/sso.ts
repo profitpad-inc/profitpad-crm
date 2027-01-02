@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { pool } from './db.js';
 import { hashKey, readCookie, readSessionToken, requireCrmOrigin, SESSION_COOKIE, SESSION_POLICY, sessionCookie, setCookie, USER_CAN_SIGN_IN } from './auth.js';
 import { logEvent } from './audit.js';
+import { DEVICE_DAYS, noteDevice } from './security-alerts.js';
 import { syncAccountPhoto } from './user-photos.js';
 import { keepSandboxAdmin, SANDBOX_MODE, sandboxConfig, signUpSandboxUser } from './sandbox-mode.js';
 
@@ -85,6 +86,14 @@ function lastAccount(req: FastifyRequest): { provider: Provider; login: string }
 function accountParams(req: FastifyRequest, provider: Provider, resume: unknown): Record<string, string> {
   const last = resume === '1' ? lastAccount(req) : null;
   return last?.provider === provider ? { login_hint: last.login } : { prompt: 'select_account' };
+}
+
+// Tells this browser from others the user signs in from (security-alerts.ts).
+// It opens nothing by itself, and stays when they sign out.
+const DEVICE_COOKIE = 'pcrm_device';
+async function rememberDevice(req: FastifyRequest, userId: string): Promise<string[]> {
+  const token = await noteDevice(userId, readCookie(req, flowName(req, DEVICE_COOKIE)), { ip: req.ip, userAgent: req.headers['user-agent'] });
+  return token ? [flowCookie(req, DEVICE_COOKIE, token, DEVICE_DAYS * 24 * 3600)] : [];
 }
 
 interface Flow {
@@ -288,7 +297,7 @@ export async function ssoRoutes(app: FastifyInstance) {
       return toUi(req, reply, '/', found.error);
     }
     await syncAccountPhoto(req.log, found.userId, 'google', { picture: claims.picture });
-    reply.header('set-cookie', [clearFlow, await startSession(req, 'google', found.userId, claims.sub as string, email), ...rememberAccount(req, 'google', email)]);
+    reply.header('set-cookie', [clearFlow, await startSession(req, 'google', found.userId, claims.sub as string, email), ...rememberAccount(req, 'google', email), ...(await rememberDevice(req, found.userId))]);
     return toUi(req, reply, flow.returnTo);
   });
 
@@ -411,7 +420,7 @@ export async function ssoRoutes(app: FastifyInstance) {
       return toUi(req, reply, '/', found.error);
     }
     await syncAccountPhoto(req.log, found.userId, 'microsoft', { accessToken: msAccessToken });
-    reply.header('set-cookie', [clearFlow, await startSession(req, 'microsoft', found.userId, sub, email), ...rememberAccount(req, 'microsoft', claim('preferred_username') ?? email)]);
+    reply.header('set-cookie', [clearFlow, await startSession(req, 'microsoft', found.userId, sub, email), ...rememberAccount(req, 'microsoft', claim('preferred_username') ?? email), ...(await rememberDevice(req, found.userId))]);
     return toUi(req, reply, flow.returnTo);
   });
 

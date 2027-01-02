@@ -452,10 +452,11 @@ export async function searchRecords(obj: ObjectDef, principal: Principal, req: S
 // Every match of a search, page by page, for exports: the order is settled once
 // (which records, sorted as searchRecords sorts them), then each page is read
 // by record id instead of sorting everything again to skip the pages before
-// it. The list is the one at the start: a record that changes meanwhile comes
+// it. The ids are kept as one text, 11 bytes each, since there may be a million.
+// matched is told how many there are. The list is the one at the start: a record that changes meanwhile comes
 // once, in its place, with its values of that moment; one that is archived, or
 // that the caller may no longer see, is left out.
-export async function* searchPages(obj: ObjectDef, principal: Principal, req: SearchRequest, max: number) {
+export async function* searchPages(obj: ObjectDef, principal: Principal, req: SearchRequest, max: number, matched?: (n: number) => void) {
   requireObjectPermission(principal, obj, 'read');
   const props = visibleProperties(obj, principal, req.properties);
   const params: unknown[] = [];
@@ -464,22 +465,26 @@ export async function* searchPages(obj: ObjectDef, principal: Principal, req: Se
   const access = readFilter(principal, obj, params);
   const table = `crm.${quoteIdent(obj.object_type_id)}`;
   const idCol = `t.${quoteIdent(obj.id_column)}`;
-  const idOf = (r: Record<string, unknown>) => r[obj.id_column] as string;
   const where = `${q.where} and ${access}`;
-  let ids: string[] | null = null;
+  const joined = async (sql: string, values: unknown[]) => (await pool.query(`select string_agg(id, ',') as ids from (${sql}) x`, values)).rows[0]?.ids as string | null ?? '';
+  let ids: string | null = null;
   if (req.query || req.filter_groups?.length) {
     // few matches: found through the indexes, then sorted (see searchRecords)
     const { rows: probe } = await pool.query(probeSql(idCol, table, where, !!req.query), params);
-    if (probe.length === 0) return;
+    if (probe.length === 0) return void matched?.(0);
     if (probe.length <= FEW_MATCHES) {
-      ids = (await pool.query(`select ${idCol} from ${table} t where ${idCol} = any ($1::text[]) order by ${q.orderBy} limit ${max}`, [probe.map((r) => r.id)])).rows.map(idOf);
+      ids = await joined(`select ${idCol} as id from ${table} t where ${idCol} = any ($1::text[]) order by ${q.orderBy} limit ${max}`, [probe.map((r) => r.id)]);
     }
   }
-  ids ??= (await pool.query(pageSql(idCol, table, obj.id_column, where, q), params)).rows.map(idOf);
+  ids ??= await joined(pageSql(`${idCol} as id`, table, obj.id_column, where, q), params);
+  // every id is as long as the first
+  const step = ids.indexOf(',') + 1 || ids.length + 1;
+  const total = ids ? Math.round((ids.length + 1) / step) : 0;
+  matched?.(total);
   const pageParams: unknown[] = [null, req.status ?? 'active'];
   const still = readFilter(principal, obj, pageParams);
-  for (let at = 0; at < ids.length; at += EXPORT_PAGE) {
-    pageParams[0] = ids.slice(at, at + EXPORT_PAGE);
+  for (let at = 0; at < total; at += EXPORT_PAGE) {
+    pageParams[0] = ids.slice(at * step, (at + EXPORT_PAGE) * step - 1).split(',');
     const { rows } = await pool.query(
       `select ${selectList(obj, props)} from ${table} t where ${idCol} = any ($1::text[]) and t.record_status = $2 and ${still}
        order by array_position($1::text[], ${idCol})`, pageParams);

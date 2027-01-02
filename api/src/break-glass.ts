@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
-import { pool } from './db.js';
+import { pool, type Db } from './db.js';
 import { hashKey, sessionCookie, USER_CAN_SIGN_IN } from './auth.js';
 import { logEvent } from './audit.js';
 import { layout } from './notifications/emails.js';
@@ -17,8 +17,8 @@ export const LINK_MINUTES = 15;
 export const SESSION_MINUTES = 60;
 
 // Active users with an admin role, directly or through a team.
-export async function superAdmins(): Promise<{ id: string; name: string | null; email: string | null }[]> {
-  const { rows } = await pool.query(
+export async function superAdmins(db: Db = pool): Promise<{ id: string; name: string | null; email: string | null }[]> {
+  const { rows } = await db.query(
     `select distinct u.pc_0000_id as id, u.name, u.email -> 0 ->> 'value' as email
      from crm.pc_0000 u
      join auth.role_assignments a on a.user_id = u.pc_0000_id
@@ -31,11 +31,11 @@ export async function superAdmins(): Promise<{ id: string; name: string | null; 
 }
 
 // Queues an email to every Super Admin (notification emails, if set up).
-export async function tellSuperAdmins(subject: string, bodyHtml: string, actor: string): Promise<number> {
-  const admins = (await superAdmins()).filter((a) => a.email);
+export async function tellSuperAdmins(subject: string, bodyHtml: string, actor: string, db: Db = pool): Promise<number> {
+  const admins = (await superAdmins(db)).filter((a) => a.email);
   if (!admins.length) return 0;
   const html = layout({ heading: subject, bodyHtml, link: '/settings/security-log', linkLabel: 'Open the security log' });
-  await pool.query(
+  await db.query(
     `insert into auth.notification_emails (kind, user_id, to_address, subject, html, link, created_by)
      select 'api', u.id, u.email, $1, $2, '/settings/security-log', $3 from unnest($4::text[], $5::text[]) as u(id, email)`,
     [subject, html, actor, admins.map((a) => a.id), admins.map((a) => a.email)]

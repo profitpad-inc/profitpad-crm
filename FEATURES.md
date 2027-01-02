@@ -20,7 +20,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Merge duplicate records, side by side
 - Archived records, clone, bulk edit and bulk delete (in the background for large sets)
 - Import from CSV or Excel, with import history
-- Export to CSV or Excel (up to 10,000 records and 100 MB), with export history; text a spreadsheet would run as a formula is made safe in CSV
+- Export to CSV or Excel (up to 1,000,000 records), with export history; text a spreadsheet would run as a formula is made safe in CSV
 - Static and dynamic lists (filters on fields you can read, refreshed on a schedule)
 - Owner rotations (round robin assignment with a log and report)
 - Territories: route records by zip code to a person or an owner rotation, per kind of lead (tracks), with a fallback, values stamped on the record, a test box, unmatched zips and a log of every routing. Routing a record through the API or a connected app requires permission to read and edit that record
@@ -207,6 +207,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - API keys and OAuth for connected apps; disconnecting your own app with an API key needs write or admin access
 - Admin approval before any integration sends data out
 - Security log
+- Security alert emails to every Super Admin: a new Super Admin, repeated refused sign-ins, and more than 300,000 records exported by one person within a day. Everyone gets one when their account signs in from a new device (needs notification emails; off in the sandbox)
 - Strict mode for sensitive data: vendor agreements, allowed hosts, access log, PHI fields hidden until revealed, break-glass emergency access
 - Share AI app usage with ProfitPad (Settings > Security, off unless an admin turns it on, never in Strict mode): a copy of what connected AI apps ask and what the CRM answers goes to ProfitPad to improve the MCP; nothing is stored in the CRM
 - Idle sign-out, "Sign in as" with a banner and notification

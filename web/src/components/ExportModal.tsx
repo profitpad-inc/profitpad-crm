@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { Link } from 'react-router-dom';
 import { History } from 'lucide-react';
-import { api, ApiError, totalText, type ObjectDef } from '../lib/api';
+import { ApiError, download, totalText, type ObjectDef } from '../lib/api';
 import { Modal } from './ui';
 import { Select } from './Select';
 import { exportSearch, type ExportView } from '../lib/export-search';
@@ -14,13 +14,9 @@ import '../import.css';
 // labels for dropdowns) read well and import straight back; internal names
 // suit the API.
 
-const MAX_EXPORT = 10000;
-
-interface XlsxRows { columns: { key: string; label: string; type: string }[]; rows: unknown[][] }
+const MAX_EXPORT = 1_000_000;
 
 const pad = (n: number) => String(n).padStart(2, '0');
-const DAY = 86400000;
-const EPOCH = Date.UTC(1899, 11, 30);
 
 function save(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob);
@@ -28,44 +24,8 @@ function save(blob: Blob, name: string) {
   a.href = url;
   a.download = name;
   a.click();
-  URL.revokeObjectURL(url);
-}
-
-// typed cells: numbers as numbers, dates and datetimes (in local time) as Excel dates
-async function workbook(data: XlsxRows, sheetName: string): Promise<Blob> {
-  const XLSX = await import('xlsx');
-  const aoa: unknown[][] = [data.columns.map((c) => c.label)];
-  for (const r of data.rows) {
-    aoa.push(r.map((v, i) => {
-      if (v === null || v === undefined) return null;
-      const t = data.columns[i].type;
-      if (t === 'number') { const n = Number(v); return Number.isFinite(n) ? n : v; }
-      if (t === 'date' && typeof v === 'string') {
-        const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(v);
-        return m ? (Date.UTC(+m[1], +m[2] - 1, +m[3]) - EPOCH) / DAY : v;
-      }
-      if (t === 'datetime' && typeof v === 'string') {
-        const d = new Date(v);
-        if (Number.isNaN(d.getTime())) return v;
-        return (Date.UTC(d.getFullYear(), d.getMonth(), d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()) - EPOCH) / DAY;
-      }
-      return String(v);
-    }));
-  }
-  const ws = XLSX.utils.aoa_to_sheet(aoa);
-  data.columns.forEach((c, i) => {
-    const z = c.type === 'date' ? 'yyyy-mm-dd' : c.type === 'datetime' ? 'yyyy-mm-dd hh:mm' : null;
-    if (!z) return;
-    for (let r = 1; r < aoa.length; r++) {
-      const cell = ws[XLSX.utils.encode_cell({ r, c: i })];
-      if (cell && cell.t === 'n') cell.z = z;
-    }
-  });
-  ws['!cols'] = data.columns.map((c) => ({ wch: Math.min(40, Math.max(10, c.label.length + 2)) }));
-  const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, sheetName.replace(/[\\/?*[\]:]/g, ' ').slice(0, 31) || 'Records');
-  const out = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
-  return new Blob([out], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  // a large file is still being saved when click() returns
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
 
 export function ExportModal({ object, view, onClose }: { object: ObjectDef; view: ExportView; onClose: () => void }) {
@@ -75,6 +35,7 @@ export function ExportModal({ object, view, onClose }: { object: ObjectDef; view
   const [headings, setHeadings] = useState<'labels' | 'names'>('labels');
   const [format, setFormat] = useState<'csv' | 'xlsx'>('csv');
   const [busy, setBusy] = useState(false);
+  const [bytes, setBytes] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<number | null>(null);
 
@@ -83,9 +44,11 @@ export function ExportModal({ object, view, onClose }: { object: ObjectDef; view
 
   async function run() {
     setBusy(true);
+    setBytes(0);
     setError(null);
     const body: Record<string, unknown> = {
       headings, format,
+      time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       sorts: view.sorts,
       ...(columns === 'view' && view.properties.length > 0 ? { properties: view.properties } : {}),
       ...exportSearch(view, records)
@@ -93,16 +56,10 @@ export function ExportModal({ object, view, onClose }: { object: ObjectDef; view
     const d = new Date();
     const name = `${object.api_name}-${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
     try {
-      if (format === 'xlsx') {
-        const data = await api<XlsxRows>('POST', `/v1/objects/${object.api_name}/exports`, body);
-        save(await workbook(data, object.label_plural), `${name}.xlsx`);
-        setDone(data.rows.length);
-      } else {
-        const csv = await api<string>('POST', `/v1/objects/${object.api_name}/exports`, body);
-        // the byte order mark makes Excel read the file as UTF-8
-        save(new Blob(['﻿', csv], { type: 'text/csv;charset=utf-8' }), `${name}.csv`);
-        setDone(Math.max(0, csv.split(/\r?\n/).filter(Boolean).length - 1));
-      }
+      const { blob, records: n } = await download(`/v1/objects/${object.api_name}/exports`, body, setBytes);
+      // the byte order mark makes Excel read the file as UTF-8
+      save(format === 'csv' ? new Blob(['\ufeff', blob], { type: 'text/csv;charset=utf-8' }) : blob, `${name}.${format}`);
+      setDone(n ?? 0);
     } catch (e) {
       setError(e instanceof ApiError ? e.message : (e as Error).message);
     } finally {
@@ -121,7 +78,7 @@ export function ExportModal({ object, view, onClose }: { object: ObjectDef; view
       footer={done === null ? (
         <>
           <button className="btn" onClick={onClose} disabled={busy}>Cancel</button>
-          <button className="btn primary" onClick={() => void run()} disabled={busy}>{busy ? 'Exporting…' : 'Export'}</button>
+          <button className="btn primary" onClick={() => void run()} disabled={busy}>{busy ? (bytes > 1024 ** 2 ? `Exporting… ${Math.round(bytes / 1024 ** 2).toLocaleString()} MB` : 'Exporting…') : 'Export'}</button>
         </>
       ) : (
         <>
@@ -168,6 +125,8 @@ export function ExportModal({ object, view, onClose }: { object: ObjectDef; view
             />
           </label>
           {count !== null && (count > MAX_EXPORT || (records === 'view' && view.totalCapped)) && <p className="muted small">Only the first {MAX_EXPORT.toLocaleString()} records are exported.</p>}
+          {format === 'xlsx' && <p className="muted small">Excel holds up to 32,767 characters in a cell, so longer text is cut. CSV keeps all of it.</p>}
+          {(count ?? 0) > 50_000 && <p className="muted small">This is a large export. Keep this page open until it is done.</p>}
           <p className="muted small">Every record gets its Record ID first. Exports are listed in Settings &gt; Imports and exports.</p>
         </div>
       )}

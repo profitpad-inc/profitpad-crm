@@ -8,9 +8,11 @@ import { unescapeFormula } from '../csv-text.js';
 import { ApiError } from '../errors.js';
 import { unescapeFormula as unescapeInBrowser } from '../../../web/src/lib/csv-text.js';
 import { adminRoutes } from './admin.js';
+import { readSheet } from '../xlsx-read.testing.js';
 
-test('exports bound the selected columns and cumulative encoded response', async (t) => {
-  const app = Fastify();
+test('exports bound the selected columns; a small one comes whole, a large one as it is made, and both are logged', async (t) => {
+  // (the browser stand-in below keeps a connection open)
+  const app = Fastify({ forceCloseConnections: true });
   t.after(() => app.close());
   const principal: Principal = {
     keyId: 1, name: 'export test', userId: null, actor: 'api:test', scopes: new Set(['admin']), permissions: null
@@ -26,8 +28,10 @@ test('exports bound the selected columns and cumulative encoded response', async
   let history = 0;
   let large = false;
   const value = 'Zoë, "CRM"\nNotes';
-  const bigValue = '😀'.repeat(100_000);
-  t.mock.method(pool, 'query', async (sql: string) => {
+  const bigValue = '😀'.repeat(25_000);
+  const logged: { rows: number; stopped?: boolean }[] = [];
+  t.mock.method(pool, 'query', async (sql: string, params: unknown[]) => {
+    if (sql.includes('insert into auth.security_events')) logged.push(JSON.parse(params[7] as string));
     if (sql.includes('from meta.schema_changes')) return { rows: [{ v: 'export-test' }] };
     if (sql.includes('from meta.pc_0001 o')) return { rows: [{
       object_type_id: 'pc_0010', api_name: 'contacts', kind: 'native', record_status: 'active', associates_with: []
@@ -39,11 +43,12 @@ test('exports bound the selected columns and cumulative encoded response', async
     if (/from meta\.(?:pc_0003|option_list_members)|from crm\.pc_0000/.test(sql)) return { rows: [] };
     if (sql.includes('meta.record_count')) return { rows: [{ n: large ? 600 : 1 }] };
     // the order first, then the records page by page
-    if (sql.startsWith(`select t."${id}" from crm."pc_0010"`)) return { rows: Array.from({ length: large ? 600 : 1 }, (_, i) => ({ [id]: String(i + 1) })) };
+    if (sql.startsWith('select string_agg(id')) return { rows: [{ ids: Array.from({ length: large ? 600 : 1 }, (_, i) => String(i + 1).padStart(10, '0')).join(',') }] };
+    if (sql.startsWith(`select t."${id}" from crm."pc_0010"`)) assert.fail('ids are read as one text');
     if (sql.includes('from crm."pc_0010"')) {
       pages++;
       return { rows: large
-        ? Array.from({ length: 200 }, (_, i) => ({ [id]: String(i + 200 * pages), name: bigValue }))
+        ? Array.from({ length: 200 }, (_, i) => ({ [id]: String(i + 200 * pages).padStart(10, '0'), name: bigValue }))
         : [{ [id]: '0000000001', name: value, score: '5' }] };
     }
     if (/insert into (auth\.security_events|meta\.export_jobs)/.test(sql)) {
@@ -61,15 +66,9 @@ test('exports bound the selected columns and cumulative encoded response', async
   assert.equal(csv.body, 'id,score,name\n0000000001,5,"Zoë, ""CRM""\nNotes"\n');
   const workbook = await run({ properties, format: 'xlsx' });
   assert.equal(workbook.statusCode, 200);
-  assert.match(String(workbook.headers['content-type']), /^application\/json/);
-  assert.deepEqual(workbook.json(), {
-    columns: [
-      { key: 'id', label: 'id', type: 'text' },
-      { key: 'score', label: 'score', type: 'number' },
-      { key: 'name', label: 'name', type: 'text' }
-    ],
-    rows: [['0000000001', 5, value]]
-  });
+  assert.match(String(workbook.headers['content-type']), /spreadsheetml/);
+  assert.deepEqual(readSheet(workbook.rawPayload).rows, [['id', 'score', 'name'], ['0000000001', 5, value]]);
+  assert.equal(workbook.headers['x-record-count'], '1');
   assert.equal(history, 4);
 
   pages = 0;
@@ -84,15 +83,32 @@ test('exports bound the selected columns and cumulative encoded response', async
   assert.equal(history, 6);
 
   large = true;
-  // Each page is under 100 MB. Together they're over because the text is multibyte.
-  for (const format of ['csv', 'xlsx']) {
-    pages = 0;
-    const res = await run({ properties: ['name'], format });
-    assert.equal(res.statusCode, 413);
-    assert.match(res.json().message, /100 MB/);
-    assert.equal(pages, 2);
-  }
-  assert.equal(history, 6);
+  // 600 records of 100 KB: over what is made in memory
+  logged.length = 0;
+  pages = 0;
+  const res = await run({ properties: ['name'] });
+  assert.equal(res.statusCode, 200);
+  assert.equal(res.headers['content-length'], undefined);
+  assert.equal(res.headers['x-record-count'], '600');
+  assert.equal(pages, 3);
+  assert.equal(res.rawPayload.length, 'id,name\n'.length + 600 * (Buffer.byteLength(bigValue) + 12));
+  assert.deepEqual(logged.map((l) => [l.rows, l.stopped]), [[600, undefined]]);
+
+  // someone who stops it halfway has what came so far, and that is logged
+  logged.length = 0;
+  pages = 0;
+  const url = await app.listen({ port: 0, host: '127.0.0.1' });
+  const stop = new AbortController();
+  const half = await fetch(`${url}/v1/objects/contacts/exports`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"properties":["name"]}', signal: stop.signal });
+  await half.body!.getReader().read();
+  stop.abort();
+  for (let i = 0; i < 200 && !logged.length; i++) await new Promise((ok) => setTimeout(ok, 10));
+  assert.equal(logged.length, 1);
+  assert.equal(logged[0].stopped, true);
+  assert.ok(logged[0].rows >= 200);
+
+  const zone = await run({ time_zone: 'Mars/Base' });
+  assert.equal(zone.statusCode, 400);
 });
 
 test('CSV exports escape text a spreadsheet would run, not numbers or phones, and an import takes it off', async (t) => {
@@ -113,6 +129,7 @@ test('CSV exports escape text a spreadsheet would run, not numbers or phones, an
       { object_type_id: objectId, api_name: 'amount', label: 'Amount', type: 'number', record_status: 'active' },
       { object_type_id: objectId, api_name: 'phone', label: 'Phone', type: 'phone', record_status: 'active' }
     ] };
+    if (sql.startsWith('select string_agg(id')) return { rows: [{ ids: rows.map((r) => r.pc_0010_id).join(',') }] };
     if (sql.includes('from crm."pc_0010" t')) return { rows };
     if (sql.includes('meta.record_count')) return { rows: [{ n: rows.length }] };
     if (/from (meta\.pc_0003|crm\.pc_0000|meta\.option_list_members)|insert into (auth\.security_events|meta\.export_jobs)/.test(sql)) return { rows: [] };
@@ -145,7 +162,8 @@ test('CSV exports escape text a spreadsheet would run, not numbers or phones, an
   }
 
   const xlsx = await exportRecords('xlsx');
-  assert.equal(xlsx.statusCode, 200, xlsx.body);
-  assert.equal(xlsx.json().columns[1].label, label);
-  assert.deepEqual(xlsx.json().rows, values.map((v, i) => [rowId(i), v, -12.5, '+16045551234; +442071838750']));
+  assert.equal(xlsx.statusCode, 200);
+  const [heads, ...cells] = readSheet(xlsx.rawPayload).rows;
+  assert.equal(heads[1], label);
+  assert.deepEqual(cells, values.map((v, i) => [rowId(i), v, -12.5, '+16045551234; +442071838750']));
 });

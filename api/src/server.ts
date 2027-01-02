@@ -85,6 +85,7 @@ import { logSafeRequest } from './log-redact.js';
 import { accessLogRoutes, startAccessLogPurge } from './access-log.js';
 import { startReportingScopeRefresh } from './reporting-scope.js';
 import { startImportSweep } from './import-sweep.js';
+import { startSecurityAlerts } from './security-alerts.js';
 import { breakGlassRoutes } from './break-glass.js';
 import { allowRequest, limitBucket } from './rate-limit.js';
 import { automationRoutes } from './automations/routes.js';
@@ -401,6 +402,7 @@ const stopLists = startListWorker(log);
 const stopAccessLogPurge = startAccessLogPurge(log);
 const stopReportingScope = startReportingScopeRefresh(log);
 const stopImportSweep = startImportSweep(log);
+const stopSecurityAlerts = startSecurityAlerts(log);
 await ensureAutomationUser().catch((err) => log.error(err, 'could not create the automation user'));
 await ensureExamples(log).catch((err) => log.error(err, 'could not add the example automations'));
 await applySandboxSettings(log).catch((err) => log.error(err, 'could not set up the sandbox'));
@@ -439,6 +441,7 @@ const shutdown = async () => {
   stopAccessLogPurge();
   stopReportingScope();
   stopImportSweep();
+  stopSecurityAlerts();
   // the batch in progress (up to 8 seconds) first, while people are still answered
   await automationsStopped;
   await app.close();

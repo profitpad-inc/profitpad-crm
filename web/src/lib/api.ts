@@ -221,6 +221,34 @@ async function send<T>(method: string, path: string, body: unknown, retried: boo
   return data as T;
 }
 
+// A file the API makes, such as an export. It goes into a Blob as it arrives,
+// which browsers keep outside the page's own memory. onBytes: how much so far.
+export async function download(path: string, body: unknown, onBytes: (n: number) => void): Promise<{ blob: Blob; records: number | null }> {
+  let res: Response;
+  try {
+    res = await fetch(API_BASE + path, { method: 'POST', credentials: 'include', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  } catch {
+    throw new UnreachableError();
+  }
+  if (!res.ok) {
+    const data = await res.json().catch(() => null);
+    throw new ApiError(res.status, failureMessage(res.status, data?.message), data?.error, data?.details);
+  }
+  const records = res.headers.get('x-record-count');
+  let bytes = 0;
+  const counted = res.body?.pipeThrough(new TransformStream<Uint8Array<ArrayBuffer>, Uint8Array<ArrayBuffer>>({
+    transform(chunk, out) {
+      onBytes(bytes += chunk.length);
+      out.enqueue(chunk);
+    }
+  }));
+  try {
+    return { blob: await new Response(counted).blob(), records: records === null ? null : Number(records) };
+  } catch {
+    throw new Error('The download stopped before the file was complete. Try again, or filter to fewer records.');
+  }
+}
+
 // ---- types ----------------------------------------------------------------
 
 // Role permissions besides object access (api/src/auth.ts ROLE_PERMISSIONS)

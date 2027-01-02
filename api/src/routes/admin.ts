@@ -1,6 +1,7 @@
 import type { FastifyInstance } from 'fastify';
 import { parse as parseCsv } from 'csv-parse/sync';
 import { stringify as toCsv } from 'csv-stringify/sync';
+import { Readable } from 'node:stream';
 import type pg from 'pg';
 import { pool, quoteIdent, withTx, type Db } from '../db.js';
 import { withTxAndLookups } from '../lookups.js';
@@ -16,13 +17,18 @@ import { getObject, getProperty, getRegistry, type ObjectDef, type PropertyDef }
 import { importValueProblem, matchDropdownInput } from '../values.js';
 import { escapeFormula, unescapeFormula } from '../csv-text.js';
 import { multiText } from '../multi-values.js';
+import { xlsxStream } from '../xlsx-stream.js';
 import { compileFilterGroups, type FilterGroup, type SearchRequest } from '../search.js';
 import { withoutGeocoding } from '../territories/service.js';
 import { isAdmin } from './ui.js';
 
 // what one export may hold; the cap on properties is for a list of names, not for "every property"
 const MAX_EXPORT_PROPERTIES = 200;
-const MAX_EXPORT_MIB = 100;
+const MAX_EXPORT_RECORDS = 1_000_000;
+// an export up to this size is made in memory, a larger one is sent while it is made
+const EXPORT_IN_MEMORY = 32 * 1024 ** 2;
+// ... and one that takes longer than this too, before a proxy gives up waiting for an answer
+const EXPORT_HOLD_MS = 15_000;
 
 const SCOPES: Scope[] = ['read', 'write', 'schema', 'admin'];
 
@@ -1042,22 +1048,28 @@ export async function adminRoutes(app: FastifyInstance) {
     return { problems };
   });
 
-  // Same body as search; returns CSV of up to 10000 records: Record ID, then
+  // Same body as search; returns a file of up to a million records: Record ID, then
   // the distinct requested properties in order (all the caller can see when none).
   // headings: "labels" uses property labels and dropdown choice labels (an
   // import matches both); "names" (the default) internal names and values.
-  // format: "xlsx" returns the rows as JSON ({ columns, rows }) for the UI to
-  // write the workbook with typed cells; the export is logged as xlsx.
-  app.post<{ Params: { object: string }; Body: SearchRequest & { headings?: 'names' | 'labels'; format?: 'csv' | 'xlsx' } }>(
+  // format: "xlsx" returns an Excel workbook with typed cells, its times in
+  // time_zone (an IANA name, UTC when none).
+  app.post<{ Params: { object: string }; Body: SearchRequest & { headings?: 'names' | 'labels'; format?: 'csv' | 'xlsx'; time_zone?: string } }>(
     '/v1/objects/:object/exports',
     async (req, reply) => {
       const p = req.principal!;
       requireScope(p, 'read');
       requirePermission(p, 'export', { write: false });
       const obj = await objectForWrite(req.params.object);
-      const { headings = 'names', format = 'csv', ...search } = req.body ?? {};
+      const { headings = 'names', format = 'csv', time_zone: timeZone = 'UTC', ...search } = req.body ?? {};
       if (headings !== 'names' && headings !== 'labels') throw badRequest('headings must be names or labels');
       if (format !== 'csv' && format !== 'xlsx') throw badRequest('format must be csv or xlsx');
+      try {
+        if (typeof timeZone !== 'string') throw new Error();
+        new Intl.DateTimeFormat('en-US', { timeZone });
+      } catch {
+        throw badRequest('time_zone must be an IANA time zone such as America/Toronto');
+      }
       const labels = headings === 'labels';
       requireObjectPermission(p, obj, 'read');
       const visible = new Set(visibleProperties(obj, p));
@@ -1103,50 +1115,65 @@ export async function adminRoutes(app: FastifyInstance) {
           type: x.type === 'calculation' ? x.calc_output_type ?? 'text' : ['number', 'date', 'datetime'].includes(x.type) ? x.type : 'text'
         }))
       ];
-      // Keep only bounded, encoded chunks. Count the actual UTF-8 bytes after
-      // escaping, including the headings and the JSON framing.
-      const chunks: string[] = [];
       const xlsx = format === 'xlsx';
-      let remaining = MAX_EXPORT_MIB * 1024 ** 2 - (xlsx ? 2 : 0); // closing ]}
-      const tooLarge = () => new ApiError(413, `This export is over ${MAX_EXPORT_MIB} MB. Filter to fewer records or choose fewer columns.`, 'too_large');
-      const append = (chunk: string) => {
-        remaining -= Buffer.byteLength(chunk);
-        if (remaining < 0) throw tooLarge();
-        chunks.push(chunk);
-      };
-      if (xlsx) append(`{"columns":${JSON.stringify(columns)},"rows":[`);
-      else append(toCsv([columns.map((c) => escapeFormula(c.label))]));
+      const audit = { ...search, properties: requested?.length ? names : requested, headings, format };
       let rowCount = 0;
-      for await (const page of searchPages(obj, p, body, 10000)) {
-        for (const r of page) {
-          const row: unknown[] = [r.id];
-          let textLength = r.id.length;
-          for (const prop of props) {
-            const value = cell(prop, r.properties[prop.api_name]);
-            // A lower bound that avoids encoding a row whose text alone exceeds the budget.
-            if (typeof value === 'string') textLength += value.length;
-            if (textLength > remaining) throw tooLarge();
-            row.push(value);
-          }
-          if (xlsx) append((rowCount ? ',' : '') + JSON.stringify(row));
-          // phone numbers start with +, and are only digits: they stay as they are
-          else append(toCsv([row.map((v, i) => (typeof v === 'string' && props[i - 1]?.type !== 'phone' ? escapeFormula(v) : v))]));
-          rowCount++;
+      let matched = 0;
+      const log = async (stopped = false) => {
+        await logEvent(req, 'export', { target: { type: 'object', id: obj.api_name }, details: { rows: rowCount, filters: audit, ...(stopped ? { stopped: true } : {}) } });
+        await pool.query(
+          'insert into meta.export_jobs (object_type_id, format, row_count, filters, created_by, user_id) values ($1, $2, $3, $4, $5, $6)',
+          [obj.object_type_id, format, rowCount, JSON.stringify(audit), p.actor, p.userId]
+        );
+      };
+      async function* rows(): AsyncGenerator<unknown[][]> {
+        for await (const page of searchPages(obj, p, body, MAX_EXPORT_RECORDS, (n) => { matched = n; })) {
+          rowCount += page.length;
+          yield page.map((r) => [r.id, ...props.map((prop) => cell(prop, r.properties[prop.api_name]))]);
         }
       }
-      if (xlsx) chunks.push(']}');
-      const audit = { ...search, properties: requested?.length ? names : requested, headings, format };
-      await logEvent(req, 'export', { target: { type: 'object', id: obj.api_name }, details: { rows: rowCount, filters: audit } });
-      await pool.query(
-        'insert into meta.export_jobs (object_type_id, format, row_count, filters, created_by, user_id) values ($1, $2, $3, $4, $5, $6)',
-        [obj.object_type_id, format, rowCount, JSON.stringify(audit), p.actor, p.userId]
-      );
-      if (xlsx) reply.type('application/json');
-      else {
-        reply.type('text/csv; charset=utf-8');
-        reply.header('content-disposition', `attachment; filename="${obj.api_name}.csv"`);
+      async function* csv(): AsyncGenerator<Buffer> {
+        yield Buffer.from(toCsv([columns.map((c) => escapeFormula(c.label))]));
+        // phone numbers start with +, and are only digits: they stay as they are
+        for await (const page of rows()) yield Buffer.from(toCsv(page.map((row) => row.map((v, i) => (typeof v === 'string' && props[i - 1]?.type !== 'phone' ? escapeFormula(v) : v)))));
       }
-      return chunks.join('');
+      const file = xlsx ? xlsxStream(columns, rows(), { sheetName: obj.label_plural ?? obj.api_name, timeZone }) : csv();
+
+      // Made in memory while it fits, and sent when it is whole: anything that
+      // goes wrong is still an ordinary error. A larger one is sent as it is
+      // made, so the server never holds more than this of it.
+      let held: Buffer[] = [];
+      let size = 0;
+      let whole = false;
+      const started = Date.now();
+      while (size <= EXPORT_IN_MEMORY && Date.now() - started < EXPORT_HOLD_MS) {
+        const next = await file.next();
+        if (next.done) { whole = true; break; }
+        held.push(next.value);
+        size += next.value.length;
+      }
+      if (whole) await log();
+      reply.type(xlsx ? 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' : 'text/csv; charset=utf-8');
+      reply.header('content-disposition', `attachment; filename="${obj.api_name}.${format}"`);
+      reply.header('x-record-count', whole ? rowCount : matched);
+      reply.header('access-control-expose-headers', 'x-record-count');
+      if (whole) return reply.send(Buffer.concat(held, size));
+      return reply.send(Readable.from((async function* () {
+        let complete = false;
+        try {
+          for (const b of held) yield b;
+          held = [];
+          yield* file;
+          complete = true;
+        } finally {
+          // also when the person stops it halfway: what they already have counts
+          if (complete) await log();
+          else {
+            await file.return(undefined).catch(() => undefined);
+            await log(true).catch((err) => req.log.error(err, 'a stopped export could not be logged'));
+          }
+        }
+      })(), { objectMode: false }));
     }
   );
 }
