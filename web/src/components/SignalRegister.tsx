@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import { api } from '../lib/api';
-import { browserLink } from '../lib/browser-link';
+import { browserLink, chromeLink, iosWithoutChrome } from '../lib/browser-link';
 import { displayPhone } from '../lib/phone-display';
 import { Loading } from './Loading';
 import { SettingRow } from './settings';
@@ -52,6 +52,9 @@ export function SignalRegister({ disabled, suggested, onDone, onCancel }: {
   const [askedAt, setAskedAt] = useState<string | null>(before?.askedAt ?? null);
   // whether the number's texts come to this CRM
   const [comesHere, setComesHere] = useState(false);
+  const [copied, setCopied] = useState(false);
+  // Safari on an iPhone does not offer to copy that page's link, Chrome does
+  const [needsChrome] = useState(iosWithoutChrome);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const off = disabled || busy;
@@ -108,6 +111,16 @@ export function SignalRegister({ disabled, suggested, onDone, onCancel }: {
     }
   }
 
+  async function copyAddress() {
+    try {
+      await navigator.clipboard.writeText(CAPTCHA_PAGE);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setError(`The address could not be copied. It is ${CAPTCHA_PAGE}`);
+    }
+  }
+
   // looks for the text with the code, and goes on with it. Each code once: a
   // refused one stays in the box
   const used = useRef('');
@@ -156,10 +169,11 @@ export function SignalRegister({ disabled, suggested, onDone, onCancel }: {
       </>}
       {step === 'captcha' && (
         <SettingRow label="Signal wants to know you are a person" htmlFor="signal-captcha"
-          hint="Solve it on Signal’s page. Then press and hold “Open Signal” there (on a computer, right-click it), copy the link, and come back here right away.">
+          hint={`Solve it on Signal’s page. Then press and hold “Open Signal” there (on a computer, right-click it), copy the link, and come back here right away.${needsChrome ? ' On an iPhone this needs Chrome: Safari does not let you copy that link. Without Chrome, open this page on a computer.' : ''}`}>
           <div className="key-row">
-            <a className="btn" {...browserLink(CAPTCHA_PAGE)}>1. Open Signal’s page</a>
+            {needsChrome ? <a className="btn" {...chromeLink(CAPTCHA_PAGE)}>1. Open in Chrome</a> : <a className="btn" {...browserLink(CAPTCHA_PAGE)}>1. Open Signal’s page</a>}
             {canPaste && <button type="button" className="btn primary" disabled={off} onClick={() => void pasteCaptcha()}>{busy ? 'One moment…' : '2. Paste the link'}</button>}
+            {needsChrome && <button type="button" className="btn ghost" disabled={off} onClick={() => void copyAddress()}>{copied ? 'Copied' : 'Copy the page’s address'}</button>}
           </div>
           <input id="signal-captcha" value={captcha} disabled={off} spellCheck={false} autoComplete="off" placeholder={canPaste ? 'Or paste it here: signalcaptcha://…' : 'signalcaptcha://…'} onChange={(e) => setCaptcha(e.target.value)}
             onPaste={(e) => {
