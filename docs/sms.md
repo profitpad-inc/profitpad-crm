@@ -122,7 +122,13 @@ Setting it up (needs access to the server):
 
 **Backups** do not hold signal-cli's volume: old keys put back later would no longer match what contacts have. When it is lost, link the phone again or register the number again. Contacts may then see that the safety number changed.
 
-Updating: set `PCRM_SIGNAL_VERSION` in `.env` to the newest [release](https://github.com/AsamK/signal-cli/releases) and run `docker compose up -d`, about once a month. The version the compose file names was the newest on 2026-12-31. signal-cli has no sign-in: never publish its port.
+**Keeping signal-cli new enough.** Signal's servers refuse old versions (error 499). The version is the one `deploy/install/docker-compose.yml` names, and comes with each CRM update:
+
+- **In this repository:** `.github/workflows/signal-cli.yml` looks every Monday for a release at least three days old, starts it, checks that it answers as the CRM needs and gets a code to link a phone from Signal, and opens a pull request with the new version. When it does not work it opens an issue. Someone merges; nothing is merged by itself. It needs "Allow GitHub Actions to create pull requests" in the repository's Actions settings, else it opens an issue that names the branch.
+- **In each CRM:** `signal-version.ts` asks signal-cli once a day which version runs and compares it with the releases on GitHub. The Super Admins get an email when a newer one has been out for 30 days, and at once when Signal refuses the one that runs (migration 0268). Settings > Text messages > Signal shows the version.
+- **By hand:** set `PCRM_SIGNAL_VERSION` in `.env` and run `docker compose up -d`. It then stays on that version, whatever a CRM update brings, until the line is removed.
+
+ signal-cli has no sign-in: never publish its port.
 
 ## In the sandbox
 

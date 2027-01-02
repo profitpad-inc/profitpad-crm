@@ -44,10 +44,23 @@ export async function rpc(method: string, params: Record<string, unknown>, timeo
     const refused = ['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN'].includes(String(((err as Error).cause as { code?: unknown } | undefined)?.code));
     throw new SignalError(refused ? 'signal-cli is not running on this server.' : 'signal-cli did not answer in time.', !refused);
   }
-  if (data?.error) throw new SignalError(reasonFor(data.error), false, typeof data.error.message === 'string' ? data.error.message : null);
+  if (data?.error) {
+    if (tooOld(data.error.message) || tooOld(data.error.data)) {
+      refused();
+      throw new SignalError(TOO_OLD, false, typeof data.error.message === 'string' ? data.error.message : null);
+    }
+    throw new SignalError(reasonFor(data.error), false, typeof data.error.message === 'string' ? data.error.message : null);
+  }
   if (!data || !('result' in data)) throw new SignalError('signal-cli gave an answer the CRM does not understand.', true);
   return data.result;
 }
+
+// Signal's servers answer 499 to a signal-cli they no longer take
+// (DeprecatedVersionException). signal-version.ts tells the Super Admins.
+const TOO_OLD = 'Signal no longer takes messages from this version of signal-cli. An admin has to update the CRM (Settings > ProfitPad).';
+export const tooOld = (said: unknown): boolean => /DeprecatedVersion|status ?code:? ?499\b/i.test(typeof said === 'string' ? said : JSON.stringify(said ?? ''));
+let refused: () => void = () => undefined;
+export const onSignalTooOld = (fn: () => void) => { refused = fn; };
 
 const REASONS: Record<string, string> = {
   UNREGISTERED_FAILURE: 'This person is not on Signal, or cannot be found by their phone number.',

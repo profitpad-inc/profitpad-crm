@@ -35,7 +35,7 @@ const RETRY_AFTER_MS = [60_000, 5 * 60_000];
 const KEEP_DAYS = 90;
 const EXCERPT = 300;
 
-export type Kind = 'mention' | 'task_assigned' | 'invite' | 'api' | 'test' | 'sign_in_as' | 'signing' | 'call' | 'whatsapp';
+export type Kind = 'mention' | 'task_assigned' | 'invite' | 'api' | 'test' | 'sign_in_as' | 'signing' | 'call' | 'whatsapp' | 'signal';
 export type Status = 'queued' | 'sending' | 'sent' | 'failed' | 'skipped';
 
 // How notifications go out: a Mailboxes service account, or Postmark.
@@ -510,9 +510,9 @@ export async function queueCallNotice(userIds: string[], o: { callId: string; su
   }
 }
 
-// Something about the WhatsApp number (sms/whatsapp-health.ts), to the Super
-// Admins. Never throws: the CRM has acted on it already.
-export async function queueWhatsAppNotice(subject: string, text: string): Promise<void> {
+// Something about WhatsApp or Signal (sms/whatsapp-health.ts, signal-version.ts),
+// to the Super Admins. Never throws: the CRM has acted on it already.
+export async function queueChannelNotice(kind: 'whatsapp' | 'signal', subject: string, text: string): Promise<void> {
   try {
     if (!(await loadSender())?.enabled) return;
     const { rows } = await pool.query<{ id: string; email: string }>(
@@ -523,12 +523,12 @@ export async function queueWhatsAppNotice(subject: string, text: string): Promis
     for (const u of rows) {
       if (!(await userIsAdmin(u.id))) continue;
       await pool.query(
-        `insert into auth.notification_emails (kind, user_id, to_address, subject, html, link, created_by) values ('whatsapp', $1, $2, $3, $4, $5, 'system:whatsapp')`,
-        [u.id, u.email, subject, html, link]);
+        `insert into auth.notification_emails (kind, user_id, to_address, subject, html, link, created_by) values ($6, $1, $2, $3, $4, $5, $7)`,
+        [u.id, u.email, subject, html, link, kind, `system:${kind}`]);
     }
     wake();
   } catch (err) {
-    console.error(`WhatsApp notice was not queued: ${(err as Error).message}`);
+    console.error(`${kind} notice was not queued: ${(err as Error).message}`);
   }
 }
 

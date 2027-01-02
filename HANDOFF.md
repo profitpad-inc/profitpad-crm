@@ -110,7 +110,7 @@ Safe playground: `.claude/launch.json` has `api-local-copy` (:3001, on the local
 - Defense package: "Still to do" in DEFENSE_HANDOFF.md
 - What the sandbox's knowledge base starts with
 
-- **Signal** (migrations 0264 to 0266): on live and working with a number of its own, the user says (2027-01-02). Signal's captcha page opens in Chrome on an iPhone, never tried on one.
+- **Signal** (migrations 0264 to 0266): on live and working with a number of its own, the user says (2027-01-02). Signal's captcha page opens in Chrome on an iPhone, never tried on one. Keeping signal-cli new enough (2027-01-02, migration 0268, "Keeping signal-cli new enough" in `docs/sms.md`): a daily check in the CRM and a weekly GitHub workflow that proposes the version. The workflow has never run yet, and the 499 answer of Signal was only tried against a stand-in.
 - **WhatsApp**: on live but off, never used with a real number. ProfitPad has no Meta business account yet; it has to be created and verified first, which can take weeks. The user wants the risk of Meta restricting the account kept low: messages only to people who sent a form, booked, were met in person or wrote first, never cold outreach, and nothing from automations except meeting reminders for visitors who picked WhatsApp. Built on branch `claude/exciting-cerf-5gzm6w` (migration 0267, "Keeping the number in good standing" in `docs/sms.md`), tested against stand-ins only, not looked at in a browser. On main since 2027-01-02. Forms need the business name in Settings > Text messages before they record consent.
 
 **Later**

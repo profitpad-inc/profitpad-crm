@@ -29,6 +29,7 @@ const HX = `HX${'a'.repeat(32)}`;
 const twilio: { url: string; form: URLSearchParams; json: any }[] = [];
 const signal: { method: string; params: any }[] = [];
 let signalFails: string | null = null;
+let cliVersion = '0.14.11';
 // what Twilio says about the WhatsApp sender, and the templates' category
 let sender: Record<string, unknown> = { status: 'ONLINE', properties: { quality_rating: 'HIGH' } };
 let category = 'UTILITY';
@@ -50,14 +51,17 @@ const server = createServer(async (req, res) => {
     events = res;
     return;
   }
+  if (url === '/releases') return json([{ tag_name: 'v0.14.12', published_at: new Date(Date.now() - 40 * 86_400_000).toISOString() }, { tag_name: 'v0.14.11', published_at: '2026-01-01T00:00:00Z' }]);
   if (url === '/api/v1/rpc') {
     const { method, params, id } = JSON.parse(body);
     signal.push({ method, params });
-    if (signalFails) return json({ jsonrpc: '2.0', id, error: { code: -1, message: 'Failed to send message', data: { response: { results: [{ type: signalFails }] } } } });
+    if (signalFails === 'too old' && method === 'send') return json({ id, error: { code: -1, message: 'StatusCode: 499 (DeprecatedVersionException)' } });
+    if (signalFails && signalFails !== 'too old') return json({ jsonrpc: '2.0', id, error: { code: -1, message: 'Failed to send message', data: { response: { results: [{ type: signalFails }] } } } });
     if (['register', 'verify', 'updateProfile'].includes(method) && says.length) {
       const message = says.shift()!;
       if (message) return json({ id, error: { code: -1, message, data: null } });
     }
+    if (method === 'version') return json({ id, result: { version: cliVersion } });
     if (method === 'listAccounts') return json({ id, result: accounts.map((number) => ({ number, aci: '77777777-7777-4777-8777-777777777777' })) });
     if (method === 'deleteLocalAccountData') accounts = accounts.filter((a) => a !== params.account);
     if (method === 'verify') accounts.push(params.account);
@@ -108,6 +112,7 @@ before(async () => {
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
   process.env.TWILIO_API_URL = base;
   process.env.PCRM_SIGNAL_URL = base;
+  process.env.SIGNAL_RELEASES_URL = `${base}/releases`;
   await app.register(smsRoutes);
   await app.register(channelRoutes);
   // the numbers of another run would be on its contacts too
@@ -318,6 +323,30 @@ test('Signal: only by hand, with receipts, and reasons in words', { skip }, asyn
   signalFails = null;
   assert.equal(no.body.status, 'failed');
   assert.match(no.body.error, /not on Signal/);
+});
+
+test('signal-cli: getting old, refused by Signal, and fine again after an update', { skip }, async () => {
+  const { checkSignalVersion, noteTooOld } = await import('./signal-version.js');
+  const { onSignalTooOld } = await import('./signal.js');
+  let noted: Promise<void> | null = null;
+  onSignalTooOld(() => { noted = noteTooOld(); });
+  const state = async () => (await call('GET', '/v1/sms/channels')).body.signal.client;
+  const told = async () => (await pool.query("select client_told from auth.message_channels where channel = 'signal'")).rows[0].client_told;
+  await checkSignalVersion();
+  assert.deepEqual({ ...(await state()), behind_since: null }, { version: '0.14.11', newest: '0.14.12', behind_since: null, refused: false });
+  assert.equal(await told(), 'old 0.14.11');
+  signalFails = 'too old';
+  const r = await send({ body: 'Hi', channel: 'signal' });
+  signalFails = null;
+  assert.match(r.body.error, /no longer takes messages/);
+  await noted;
+  assert.deepEqual([(await state()).refused, await told()], [true, 'refused 0.14.11']);
+  await checkSignalVersion();
+  assert.equal((await state()).refused, true, 'the same one is still refused');
+  cliVersion = '0.14.12';
+  await checkSignalVersion();
+  assert.deepEqual(await state(), { version: '0.14.12', newest: '0.14.12', behind_since: null, refused: false });
+  onSignalTooOld(() => undefined);
 });
 
 test('what signal-cli hears arrives, whoever it is from, and goes on after a break', { skip }, async () => {

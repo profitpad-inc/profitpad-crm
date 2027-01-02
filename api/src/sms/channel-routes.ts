@@ -43,7 +43,8 @@ async function channelsOut(req: FastifyRequest) {
   return {
     // sender: null when it is not set up, or Twilio could not be asked
     whatsapp: { ...out('whatsapp'), sender, quality: s.whatsapp.quality, checked_at: s.whatsapp.checked_at?.toISOString() ?? null, paused: s.whatsapp.paused, paused_reason: s.whatsapp.paused_reason },
-    signal: { ...out('signal'), account_id: s.signal.account_id, registered_here: s.signal.registered_here, installed: !!signalUrl(), connected: signalConnected(), link: linkState() }
+    signal: { ...out('signal'), account_id: s.signal.account_id, registered_here: s.signal.registered_here, installed: !!signalUrl(), connected: signalConnected(),
+      client: { version: s.signal.client_version, newest: s.signal.client_newest, behind_since: s.signal.client_behind_since?.toISOString() ?? null, refused: !!s.signal.client_refused }, link: linkState() }
   };
 }
 

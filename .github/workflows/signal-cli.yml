@@ -1,0 +1,70 @@
+# Signal stops taking old versions of signal-cli (docs/sms.md, "Signal"). Each
+# Monday this looks for a newer one, starts it, checks that it still answers as
+# the CRM needs, and opens a pull request that raises the version in
+# deploy/install/docker-compose.yml. Nothing is merged by itself.
+name: signal-cli
+
+on:
+  schedule:
+    - cron: "23 13 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: signal-cli
+
+jobs:
+  newer:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: look
+        run: |
+          read -r pinned newest < <(scripts/ci/signal-cli.sh newest)
+          echo "the CRM has $pinned, the newest is $newest"
+          echo "pinned=$pinned" >> "$GITHUB_OUTPUT"
+          echo "newest=$newest" >> "$GITHUB_OUTPUT"
+          # one that is open, or was closed on purpose, is not proposed again
+          seen="$(gh api "repos/$GITHUB_REPOSITORY/pulls?state=all&head=${GITHUB_REPOSITORY_OWNER}:signal-cli-$newest" --jq length)"
+          issue="$(gh api "repos/$GITHUB_REPOSITORY/issues?state=all&labels=signal-cli&per_page=100" --jq "[.[] | select(.title | endswith(\" $newest\"))] | length")"
+          [[ "$pinned" != "$newest" && "$seen" == 0 && "$issue" == 0 ]] && echo "go=yes" >> "$GITHUB_OUTPUT" || echo "nothing to do"
+      - name: Start the new one and ask it
+        id: try
+        if: steps.look.outputs.go == 'yes'
+        env:
+          NEWEST: ${{ steps.look.outputs.newest }}
+        run: |
+          docker run -d --name signal -p 127.0.0.1:8080:8080 "ghcr.io/asamk/signal-cli:$NEWEST" daemon --http 0.0.0.0:8080 --no-receive-stdout --ignore-stories --ignore-stickers --ignore-avatars
+          if said="$(scripts/ci/signal-cli.sh try http://127.0.0.1:8080 "$NEWEST" 2>&1)"; then echo "ok=yes" >> "$GITHUB_OUTPUT"; else docker logs signal | tail -n 30; fi
+          echo "$said"
+          echo "said=$(tail -n 1 <<< "$said")" >> "$GITHUB_OUTPUT"
+      - name: Propose it
+        if: steps.look.outputs.go == 'yes'
+        env:
+          PINNED: ${{ steps.look.outputs.pinned }}
+          NEWEST: ${{ steps.look.outputs.newest }}
+          OK: ${{ steps.try.outputs.ok }}
+          SAID: ${{ steps.try.outputs.said }}
+        run: |
+          gh label create signal-cli --description "A newer signal-cli is out" 2>/dev/null || true
+          notes="What changed: https://github.com/AsamK/signal-cli/releases/tag/v$NEWEST"
+          if [[ "$OK" != yes ]]; then
+            gh issue create --label signal-cli --title "signal-cli does not work with the CRM: $NEWEST" --body "The CRM has $PINNED. The check of $NEWEST says: $SAID. Signal stops taking old versions after a while, so the CRM has to be changed for it (api/src/sms/signal.ts). $notes"
+            exit 0
+          fi
+          scripts/ci/signal-cli.sh pin "$NEWEST"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "signal-cli-$NEWEST"
+          git commit -am "signal-cli $NEWEST"
+          git push origin "signal-cli-$NEWEST"
+          body="Raises signal-cli from $PINNED to $NEWEST. It was started here: it answers as the CRM needs, and Signal gave it a code to link a phone. Sending a real message was not tried. Once merged, each CRM gets it with its next update. $notes"
+          # without "Allow GitHub Actions to create pull requests" in the repository's settings, an issue says it
+          gh pr create --title "signal-cli $NEWEST" --body "$body" \
+            || gh issue create --label signal-cli --title "Merge signal-cli $NEWEST" --body "$body The change is on the branch signal-cli-$NEWEST."

@@ -1,5 +1,5 @@
 import { pool } from '../db.js';
-import { queueWhatsAppNotice } from '../notifications/emails.js';
+import { queueChannelNotice } from '../notifications/emails.js';
 import { STRICT_MODE, vendorAllowed } from '../strict-mode.js';
 import { loadChannel, type ChannelSettings } from './channels.js';
 import { accountOf, loadSmsSettings } from './settings.js';
@@ -36,7 +36,7 @@ async function pause(kind: Pause): Promise<void> {
     `update auth.message_channels set paused = $1, paused_reason = $2, paused_at = now() where channel = 'whatsapp' and paused is distinct from $1 and paused is distinct from 'locked'`,
     [kind, WHY[kind]]);
   // once for each pause
-  if (rowCount) await queueWhatsAppNotice('WhatsApp messages are paused', `${WHY[kind]} ${NEXT[kind]}`);
+  if (rowCount) await queueChannelNotice('whatsapp', 'WhatsApp messages are paused', `${WHY[kind]} ${NEXT[kind]}`);
 }
 
 // A message was refused or not delivered, with Twilio's code
@@ -53,7 +53,7 @@ async function tellIdle(s: ChannelSettings): Promise<void> {
      from auth.message_channels c where c.channel = 'whatsapp'`, [s.number, IDLE_DAYS]);
   if (!rows[0]?.tell) return;
   await pool.query("update auth.message_channels set idle_told_at = now() where channel = 'whatsapp'");
-  await queueWhatsAppNotice('The WhatsApp number is not being used',
+  await queueChannelNotice('whatsapp', 'The WhatsApp number is not being used',
     `Nothing was sent or received on WhatsApp for ${IDLE_DAYS} days. Meta can lock a number after 30 days without messages. Send it a WhatsApp message from your own phone and answer that from the CRM.`);
 }
 

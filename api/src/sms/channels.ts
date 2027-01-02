@@ -28,12 +28,12 @@ export const OPT_OUT: Record<Channel, string> = { sms: 'sms_opt_out', whatsapp: 
 
 // ---- settings ----------------------------------------------------------------------
 
-export interface ChannelSettings { enabled: boolean; number: string | null; account_id: string | null; last_event_id: string | null; registered_here: boolean; quality: string | null; checked_at: Date | null; paused: string | null; paused_reason: string | null }
+export interface ChannelSettings { enabled: boolean; number: string | null; account_id: string | null; last_event_id: string | null; registered_here: boolean; quality: string | null; checked_at: Date | null; paused: string | null; paused_reason: string | null; client_version: string | null; client_newest: string | null; client_behind_since: Date | null; client_refused: string | null }
 export interface AllChannels { sms: SmsSettings; whatsapp: ChannelSettings; signal: ChannelSettings }
 
-const NONE: ChannelSettings = { enabled: false, number: null, account_id: null, last_event_id: null, registered_here: false, quality: null, checked_at: null, paused: null, paused_reason: null };
+const NONE: ChannelSettings = { enabled: false, number: null, account_id: null, last_event_id: null, registered_here: false, quality: null, checked_at: null, paused: null, paused_reason: null, client_version: null, client_newest: null, client_behind_since: null, client_refused: null };
 export async function loadChannel(channel: 'whatsapp' | 'signal'): Promise<ChannelSettings> {
-  const { rows } = await pool.query<ChannelSettings>('select enabled, number, account_id, last_event_id, registered_here, quality, checked_at, paused, paused_reason from auth.message_channels where channel = $1', [channel]);
+  const { rows } = await pool.query<ChannelSettings>('select enabled, number, account_id, last_event_id, registered_here, quality, checked_at, paused, paused_reason, client_version, client_newest, client_behind_since, client_refused from auth.message_channels where channel = $1', [channel]);
   return rows[0] ?? NONE;
 }
 export async function loadChannels(): Promise<AllChannels> {

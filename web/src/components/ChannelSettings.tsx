@@ -14,7 +14,7 @@ interface One { enabled: boolean; number: string | null; ready: boolean; missing
 interface State {
   // sender: what Twilio says about the number; null when it could not be asked
   whatsapp: One & { sender: 'ok' | 'missing' | 'not_found' | 'offline' | null; quality: string | null; checked_at: string | null; paused: string | null; paused_reason: string | null };
-  signal: One & { account_id: string | null; registered_here: boolean; installed: boolean; connected: boolean; link: { state: 'none' | 'waiting' | 'failed'; error: string | null } };
+  signal: One & { account_id: string | null; registered_here: boolean; installed: boolean; connected: boolean; client: { version: string | null; newest: string | null; behind_since: string | null; refused: boolean }; link: { state: 'none' | 'waiting' | 'failed'; error: string | null } };
 }
 
 const when = (iso: string) => new Date(iso).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
@@ -194,6 +194,12 @@ export function ChannelSettings({ locked, hasAccount, textNumber }: { locked: bo
           }} />
         )}
         {g.installed && toggle('signal', 'Signal', g)}
+        {g.installed && g.client.version && (
+          <SettingRow label="signal-cli version" hint="Checked every day. Signal stops taking old versions, so the Super Admins get an email when this one gets old. Updating the CRM in Settings > ProfitPad brings a newer one.">
+            {g.client.refused ? <div className="callout warn" role="status">Signal no longer takes version {g.client.version}. Update the CRM in Settings &gt; ProfitPad.</div>
+              : <span>{g.client.version}{g.client.behind_since ? `. ${g.client.newest} is out, and this one has been behind since ${new Date(g.client.behind_since).toLocaleDateString(undefined, { dateStyle: 'medium' })}.` : g.client.newest ? ', the newest.' : ''}</span>}
+          </SettingRow>
+        )}
         {problem('signal')}
       </SettingsSection>
     </>

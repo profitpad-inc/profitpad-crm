@@ -12,6 +12,7 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 - WhatsApp looks after your number's standing with Meta: the first message needs a contact who agreed or wrote first, forms say so under the phone number, templates pause when Meta limits the number, and automations cannot send there
 - Booking pages can offer visitors their reminders on WhatsApp instead of by text, once you have an approved template
 - On an iPhone, Signal's captcha page opens in Chrome while you register a number, because Safari does not let you copy its link
+- The CRM keeps an eye on the app it uses for Signal: Super Admins get an email when it is getting old, or when Signal no longer accepts it, with what to do
 - Signal: message contacts on Signal by hand, through an unofficial app on your own server. Off until you set it up
 - The SMS tab is now called Texts
 - Texts tab: how a message is sent and the number it goes to are on one slim line over the message box, which leaves more room for the conversation
