@@ -224,10 +224,16 @@
 .sms-compose { position: relative; padding: 10px 12px 12px; border-top: 1px solid var(--hairline); }
 /* over the conversation, inside the thread (at least 340px tall) */
 .sms-compose > .emoji-picker { position: absolute; z-index: 5; left: 12px; bottom: calc(100% - 4px); height: clamp(220px, calc(100dvh - 380px), 340px); max-width: calc(100% - 24px); }
-.sms-to + .sms-to { margin-top: -2px; }
-.sms-to { display: flex; align-items: center; gap: 8px; margin: 0 4px 8px; font-size: 13px; color: var(--muted-text); }
+.sms-to { display: flex; align-items: center; gap: 6px; margin: 0 2px 8px; font-size: 13px; color: var(--muted-text); }
 .sms-shared { margin: 0 4px 8px; font-size: 12px; color: var(--muted-text); }
-.sms-to .select-face { width: auto; min-width: 190px; }
+/* small pills, so how and where it goes takes one line; a long number is cut before the line wraps */
+.sms-to .select-face {
+  flex: 0 1 auto; width: auto; min-width: 0; min-height: 28px; padding: 3px 26px 3px 11px; border-color: var(--border); border-radius: 999px;
+  background-color: var(--surface); background-position: right 10px center; font-size: 13px; font-weight: 500;
+}
+.sms-to .select-face.sms-pick-channel { flex: none; }
+.sms-to .select-face:focus { border-color: var(--primary); }
+@media (hover: hover) { .sms-to .select-face:hover { border-color: var(--control-edge); } }
 .sms-input {
   display: flex; align-items: flex-end; gap: 4px; padding: 3px 3px 3px 4px;
   border: 1px solid var(--control-edge); border-radius: 18px; background: var(--page-background);
@@ -324,6 +330,7 @@
   .sms-input textarea { font-size: 16px; min-height: 30px; padding-block: 5px; }
   .sms-add-row input.sms-add-label { font-size: 16px; }
   .sms-send, .sms-attach { width: 30px; height: 30px; }
+  .sms-to .select-face { min-height: 34px; font-size: 14px; }
 }
 
 /* The Texts tab on a phone fills the screen, without the bottom bar: the header
