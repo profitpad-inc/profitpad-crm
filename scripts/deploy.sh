@@ -161,7 +161,7 @@ if [[ -z "$setup" ]]; then
   version=""
   [[ "$target" != sandbox ]] || version="PCRM_VERSION=$([[ -n "$main" ]] && echo main || echo latest)"
   if [[ -n "$postgres" ]]; then
-    git show "$sha:deploy/install/install.sh" | grep -q 'move_postgres' || die "$label cannot move the database yet"
+    git show "$sha:deploy/install/install.sh" | grep 'move_postgres' >/dev/null || die "$label cannot move the database yet"
     git show "$sha:deploy/install/install.sh" | ssh -o ClearAllForwardings=yes "$host" "cd $dir && sudo tee .install.sh.new >/dev/null && sudo bash -n .install.sh.new && sudo mv -f .install.sh.new install.sh"
     version+=" PCRM_POSTGRES=$postgres"
   fi
