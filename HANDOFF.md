@@ -77,6 +77,7 @@ Safe playground: `.claude/launch.json` has `api-local-copy` (:3001, on the local
 - Email replies: that one sent through Outlook lands in the same conversation (Gmail confirmed by the user 2026-12-23)
 - Zoom booking and recordings with a real Zoom app (only ever run against a fake server); calendar meetings and Meet / Teams recordings (`docs/deploy.md`)
 - Before relying on PDF, survey or signing links in texts on live: that the A2P campaign allows links
+- Coming back after a session timeout signs in with the same account by itself (`start?resume=1`, "After a timeout" in `docs/architecture.md`): on branch `claude/bold-knuth-5sz2iv`, not on main, never tried in a browser or with real Google or Microsoft
 - Recent phone, text and email UI changes marked "not tried in a browser" in `docs/history.md`
 
 **Open**

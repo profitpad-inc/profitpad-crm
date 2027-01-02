@@ -4,7 +4,8 @@ import { pool } from './db.js';
 import { hashKey, readCookie, readSessionToken, requireCrmOrigin, SESSION_COOKIE, SESSION_POLICY, sessionCookie, setCookie, USER_CAN_SIGN_IN } from './auth.js';
 import { logEvent } from './audit.js';
 import { syncAccountPhoto } from './user-photos.js';
-import { keepSandboxAdmin, sandboxConfig, signUpSandboxUser } from './sandbox-mode.js';
+import { keepSandboxAdmin, SANDBOX_MODE, sandboxConfig, signUpSandboxUser } from './sandbox-mode.js';
+import { STRICT_MODE } from './strict-mode.js';
 
 // Google & Microsoft sign-in: OpenID Connect authorization code flow with PKCE.
 // The UI sends the browser to /v1/auth/{google|microsoft}/start, the provider
@@ -52,6 +53,40 @@ const MS_CALLBACK_PATH = '/v1/auth/microsoft/callback';
 // The prefix needs Path=/. Plain http (local dev) cannot use it.
 const flowName = (req: FastifyRequest, name: string) => (req.protocol === 'https' ? `__Host-${name}` : name);
 const flowCookie = (req: FastifyRequest, name: string, value: string, maxAge: number) => setCookie(req, flowName(req, name), value, '/', maxAge);
+
+// The account this browser last signed in with, so that after a session times
+// out the login page can go straight back to it (start?resume=1) instead of
+// asking which account. Kept when a session times out, removed by Sign out.
+// Not in Strict mode, where a timeout has to be followed by a sign-in by hand,
+// nor in sandbox mode, where signing in makes a public account.
+const LAST_ACCOUNT_COOKIE = 'pcrm_last_account';
+const LAST_ACCOUNT_SECONDS = 90 * 24 * 3600;
+const CAN_RESUME = !STRICT_MODE && !SANDBOX_MODE;
+type Provider = 'google' | 'microsoft';
+
+function rememberAccount(req: FastifyRequest, provider: Provider, login: string): string[] {
+  if (!CAN_RESUME) return [];
+  return [flowCookie(req, LAST_ACCOUNT_COOKIE, Buffer.from(JSON.stringify({ provider, login })).toString('base64url'), LAST_ACCOUNT_SECONDS)];
+}
+
+function lastAccount(req: FastifyRequest): { provider: Provider; login: string } | null {
+  if (!CAN_RESUME) return null;
+  try {
+    const a = JSON.parse(Buffer.from(readCookie(req, flowName(req, LAST_ACCOUNT_COOKIE)) ?? '', 'base64url').toString('utf8'));
+    const known = (a?.provider === 'google' || a?.provider === 'microsoft') && typeof a.login === 'string' && a.login;
+    return known && signInProviders[a.provider as Provider] ? { provider: a.provider, login: a.login } : null;
+  } catch {
+    return null;
+  }
+}
+
+// Which account the provider should use: the remembered one, without asking
+// (it still asks for a password when that account is signed out there), or
+// the one the person picks.
+function accountParams(req: FastifyRequest, provider: Provider, resume: unknown): Record<string, string> {
+  const last = resume === '1' ? lastAccount(req) : null;
+  return last?.provider === provider ? { login_hint: last.login } : { prompt: 'select_account' };
+}
 
 interface Flow {
   state: string;
@@ -158,16 +193,19 @@ async function startSession(req: FastifyRequest, provider: 'google' | 'microsoft
 export async function ssoRoutes(app: FastifyInstance) {
   // public: which sign-in buttons the UI shows
   // public: the login page also shows the workspace's logo (Settings > Branding)
-  app.get('/v1/auth/config', async () => {
+  // resume: the provider of the account this browser signed in with last
+  app.get('/v1/auth/config', async (req, reply) => {
+    reply.header('cache-control', 'no-store');
     const { rows } = await pool.query("select value->>'image' as image from ui.settings where key = 'logo'");
     return {
       ...signInProviders,
       logo: rows[0]?.image ?? null,
+      resume: lastAccount(req)?.provider ?? null,
       ...sandboxConfig()
     };
   });
 
-  app.get<{ Querystring: { return_to?: string } }>('/v1/auth/google/start', async (req, reply) => {
+  app.get<{ Querystring: { return_to?: string; resume?: string } }>('/v1/auth/google/start', async (req, reply) => {
     if (!clientId || !clientSecret) return toUi(req, reply, '/', 'google_not_configured');
     const flow: Flow = { state: random(), verifier: random(), nonce: random(), returnTo: safeReturnTo(req.query.return_to) };
     const url = new URL(authUrl);
@@ -180,7 +218,7 @@ export async function ssoRoutes(app: FastifyInstance) {
       nonce: flow.nonce,
       code_challenge: createHash('sha256').update(flow.verifier).digest('base64url'),
       code_challenge_method: 'S256',
-      prompt: 'select_account',
+      ...accountParams(req, 'google', req.query.resume),
       ...(allowedDomains.length === 1 ? { hd: allowedDomains[0] } : {})
     }).toString();
     reply.header('set-cookie', flowCookie(req, FLOW_COOKIE, Buffer.from(JSON.stringify(flow)).toString('base64url'), 600));
@@ -251,11 +289,11 @@ export async function ssoRoutes(app: FastifyInstance) {
       return toUi(req, reply, '/', found.error);
     }
     await syncAccountPhoto(req.log, found.userId, 'google', { picture: claims.picture });
-    reply.header('set-cookie', [clearFlow, await startSession(req, 'google', found.userId, claims.sub as string, email)]);
+    reply.header('set-cookie', [clearFlow, await startSession(req, 'google', found.userId, claims.sub as string, email), ...rememberAccount(req, 'google', email)]);
     return toUi(req, reply, flow.returnTo);
   });
 
-  app.get<{ Querystring: { return_to?: string } }>('/v1/auth/microsoft/start', async (req, reply) => {
+  app.get<{ Querystring: { return_to?: string; resume?: string } }>('/v1/auth/microsoft/start', async (req, reply) => {
     if (!msClientId || !msClientSecret) return toUi(req, reply, '/', 'microsoft_not_configured');
     const flow: Flow = { state: random(), verifier: random(), nonce: random(), returnTo: safeReturnTo(req.query.return_to) };
     const url = new URL(msAuthUrl);
@@ -270,7 +308,7 @@ export async function ssoRoutes(app: FastifyInstance) {
       nonce: flow.nonce,
       code_challenge: createHash('sha256').update(flow.verifier).digest('base64url'),
       code_challenge_method: 'S256',
-      prompt: 'select_account'
+      ...accountParams(req, 'microsoft', req.query.resume)
     }).toString();
     reply.header('set-cookie', flowCookie(req, MS_FLOW_COOKIE, Buffer.from(JSON.stringify(flow)).toString('base64url'), 600));
     return reply.redirect(url.toString(), 302);
@@ -374,13 +412,14 @@ export async function ssoRoutes(app: FastifyInstance) {
       return toUi(req, reply, '/', found.error);
     }
     await syncAccountPhoto(req.log, found.userId, 'microsoft', { accessToken: msAccessToken });
-    reply.header('set-cookie', [clearFlow, await startSession(req, 'microsoft', found.userId, sub, email)]);
+    reply.header('set-cookie', [clearFlow, await startSession(req, 'microsoft', found.userId, sub, email), ...rememberAccount(req, 'microsoft', claim('preferred_username') ?? email)]);
     return toUi(req, reply, flow.returnTo);
   });
 
   // Checked before anything else: the reply clears the cookie, so without it
   // any website could sign people out. An expired session still signs out.
-  app.post('/v1/auth/logout', async (req, reply) => {
+  // idle=1: signed out by the idle timer, so the account stays remembered.
+  app.post<{ Querystring: { idle?: string } }>('/v1/auth/logout', async (req, reply) => {
     requireCrmOrigin(req);
     const token = readSessionToken(req);
     if (token) {
@@ -393,6 +432,7 @@ export async function ssoRoutes(app: FastifyInstance) {
     // also clear a cookie from before the __Host- prefix
     const clear = [sessionCookie(req, '', 0)];
     if (readCookie(req, SESSION_COOKIE)) clear.push(setCookie(req, SESSION_COOKIE, '', '/', 0));
+    if (req.query.idle !== '1') clear.push(flowCookie(req, LAST_ACCOUNT_COOKIE, '', 0));
     reply.header('set-cookie', clear);
     return reply.code(204).send();
   });

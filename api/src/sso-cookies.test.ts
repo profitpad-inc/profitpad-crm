@@ -50,6 +50,44 @@ for (const [provider, name] of [['google', 'pcrm_google'], ['microsoft', 'pcrm_m
   });
 }
 
+for (const provider of ['google', 'microsoft'] as const) {
+  test(`${provider}: signs in again with the remembered account only when asked to`, async (t) => {
+    const app = await build();
+    t.after(() => app.close());
+    t.mock.method(pool, 'query', async () => ({ rows: [] }));
+    const other = provider === 'google' ? 'microsoft' : 'google';
+    const remembered = (p: string) => `__Host-pcrm_last_account=${Buffer.from(JSON.stringify({ provider: p, login: 'ana@example.com' })).toString('base64url')}`;
+    const start = async (query: string, cookie?: string) => {
+      const res = await app.inject({ url: `/v1/auth/${provider}/start${query}`, headers: { ...https, ...(cookie ? { cookie } : {}) } });
+      const q = new URL(String(res.headers.location)).searchParams;
+      return [q.get('login_hint'), q.get('prompt')];
+    };
+    assert.deepEqual(await start('?resume=1', remembered(provider)), ['ana@example.com', null]);
+    const pick = [null, 'select_account'];
+    assert.deepEqual(await start('', remembered(provider)), pick);
+    assert.deepEqual(await start('?resume=1'), pick);
+    assert.deepEqual(await start('?resume=1', remembered(other)), pick);
+    assert.deepEqual(await start('?resume=1', '__Host-pcrm_last_account=junk'), pick);
+
+    const config = async (cookie?: string) => (await app.inject({ url: '/v1/auth/config', headers: { ...https, ...(cookie ? { cookie } : {}) } })).json().resume;
+    assert.equal(await config(remembered(provider)), provider);
+    assert.equal(await config(), null);
+  });
+}
+
+test('the idle sign-out keeps the remembered account, Sign out forgets it', async (t) => {
+  const app = await build();
+  t.after(() => app.close());
+  t.mock.method(pool, 'query', async () => ({ rows: [] }));
+  const forgets = async (url: string) => {
+    const res = await app.inject({ method: 'POST', url, headers: { ...https, origin: 'https://crm.example.com' } });
+    assert.equal(res.statusCode, 204);
+    return setCookies(res.headers['set-cookie']).some((c) => c.startsWith('__Host-pcrm_last_account=; Path=/; Max-Age=0'));
+  };
+  assert.equal(await forgets('/v1/auth/logout'), true);
+  assert.equal(await forgets('/v1/auth/logout?idle=1'), false);
+});
+
 test('sign out only from the CRM itself, even with an expired session', async (t) => {
   const app = await build();
   t.after(() => app.close());

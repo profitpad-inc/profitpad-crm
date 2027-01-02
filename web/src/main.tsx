@@ -101,6 +101,8 @@ function App() {
   const [me, setMe] = useState<Me | null>(null);
   const [checking, setChecking] = useState(true);
   const [unreachable, setUnreachable] = useState(false);
+  // how this page was left, if it was: decides whether Login may sign in by itself
+  const [left, setLeft] = useState<'signed-out' | 'idle' | null>(null);
 
   // Signed in through a session cookie. Only the API's own 401 shows the login
   // page: no connection, or the CRM restarting, says nothing about who is signed in.
@@ -131,9 +133,9 @@ function App() {
 
   if (checking) return <div className="splash"><Loading /></div>;
   if (unreachable) return <Unreachable onTry={load} />;
-  if (!me) return <Login onSignedIn={(m) => m && setMe(m)} />;
+  if (!me) return <Login left={left} onSignedIn={(m) => m && setMe(m)} />;
   return (
-    <AppProvider me={me} onSignOut={() => { rememberSignedIn(false); forgetEarly(); clearTablePlaces(); setMe(null); }}>
+    <AppProvider me={me} onSignOut={(idle) => { setLeft(idle ? 'idle' : 'signed-out'); rememberSignedIn(false); forgetEarly(); clearTablePlaces(); setMe(null); }}>
       {reauth && <Login reauth onSignedIn={() => finishReauth(true)} onCancel={() => finishReauth(false)} />}
       <Routes>
         <Route element={<Layout />}>

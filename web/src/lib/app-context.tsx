@@ -57,6 +57,8 @@ interface AppState {
   logo: string | null;
   setLogo: (logo: string | null) => void;
   signOut: () => void;
+  // the idle timer's sign-out: coming back signs in with the same account
+  signOutIdle: () => void;
   // a short note at the bottom of the screen; an action adds a button (Undo)
   // and keeps the note up a little longer so there is time to press it
   toast: (message?: string, opts?: ToastOptions) => void;
@@ -86,7 +88,7 @@ export function useApp(): AppState {
   return v;
 }
 
-export function AppProvider({ me, onSignOut, children }: { me: Me; onSignOut: () => void; children: ReactNode }) {
+export function AppProvider({ me, onSignOut, children }: { me: Me; onSignOut: (idle: boolean) => void; children: ReactNode }) {
   const [objects, setObjects] = useState<ObjectSummary[]>([]);
   const [nav, setNav] = useState<NavItem[]>([]);
   const [navSource, setNavSource] = useState<'default' | 'group' | 'user'>('default');
@@ -188,13 +190,13 @@ export function AppProvider({ me, onSignOut, children }: { me: Me; onSignOut: ()
   // but when the server did not confirm, say so and offer to try again: the
   // session would still work after a reload.
   const signingOut = useRef(false);
-  const signOut = useCallback(async () => {
+  const leave = useCallback(async (idle: boolean) => {
     if (signingOut.current) return;
     signingOut.current = true;
-    const end = () => api('POST', '/v1/auth/logout').then(() => true, () => false);
+    const end = () => api('POST', `/v1/auth/logout${idle ? '?idle=1' : ''}`).then(() => true, () => false);
     let ended = await end();
     clearHistory();
-    onSignOut();
+    onSignOut(idle);
     while (!ended) {
       const again = await confirmDialog(
         'The CRM did not confirm that you are signed out. You may still be signed in on this device, and reloading the page could open your account again.',
@@ -204,6 +206,8 @@ export function AppProvider({ me, onSignOut, children }: { me: Me; onSignOut: ()
       ended = await end();
     }
   }, [onSignOut]);
+  const signOut = useCallback(() => { void leave(false); }, [leave]);
+  const signOutIdle = useCallback(() => { void leave(true); }, [leave]);
 
   // The same value until something in it changes: a toast, which is drawn here,
   // does not redraw every page and part that reads the app state.
@@ -214,10 +218,10 @@ export function AppProvider({ me, onSignOut, children }: { me: Me; onSignOut: ()
     bottomNav: navPreview?.bottom ?? bottomNav,
     moreHidden: navPreview?.moreHidden ?? moreHidden, landing,
     navPreview, setNavPreview, customViews, theme: themes[mode], themes, mode, colorMode, setColorMode, setPreviewMode,
-    reloadNav, reloadObjects, reloadCustomViews, setThemes, dropdownColors, setDropdownColors, logo, setLogo, signOut, toast
+    reloadNav, reloadObjects, reloadCustomViews, setThemes, dropdownColors, setDropdownColors, logo, setLogo, signOut, signOutIdle, toast
   }), [
     me, objects, objectByName, nav, navSource, navCanEdit, bottomNav, moreHidden, landing, navPreview, customViews, themes, mode, colorMode, setColorMode,
-    reloadNav, reloadObjects, reloadCustomViews, dropdownColors, logo, signOut, toast
+    reloadNav, reloadObjects, reloadCustomViews, dropdownColors, logo, signOut, signOutIdle, toast
   ]);
 
   if (!ready) return <div className="splash"><Loading /></div>;

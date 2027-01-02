@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import { API_BASE, apiOnce, type Me } from '../lib/api';
 import { BrandMark, setFavicon } from '../components/Logo';
 import { openSignInPopup, watchSignIn } from '../lib/reauth';
+import { IDLE_ANSWER } from '../components/IdleSignOut';
 import { Loading } from '../components/Loading';
 import { Unreachable } from '../components/Unreachable';
 
@@ -54,13 +55,30 @@ function MicrosoftMark() {
   );
 }
 
+// After a session timed out, the login page signs in with the same account by
+// itself (start?resume=1). Not twice within a minute in one tab, so a browser
+// that does not keep the session cookie is not sent round in circles.
+const RESUMED_KEY = 'pcrm.resumed_at';
+function mayResume(): boolean {
+  try {
+    if (Date.now() - (Number(sessionStorage.getItem(RESUMED_KEY)) || 0) < 60_000) return false;
+    sessionStorage.setItem(RESUMED_KEY, String(Date.now()));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// left: how the person left this page, if they were in the CRM just now. After
+// Sign out nothing happens by itself; after the idle sign-out it waits for a
+// click, tap or key, since nobody may be there.
 // reauth: shown over the app when an admin change needs a fresh sign-in.
 // The sign-in runs in a popup (lib/reauth.ts) so the page underneath keeps
 // what was typed; when it reports back, onSignedIn and the change is sent
 // again. If the browser blocks the popup, the whole page signs in instead.
-export function Login({ onSignedIn, reauth, onCancel }: { onSignedIn: (me?: Me) => void; reauth?: boolean; onCancel?: () => void }) {
+export function Login({ onSignedIn, left = null, reauth, onCancel }: { onSignedIn: (me?: Me) => void; left?: 'signed-out' | 'idle' | null; reauth?: boolean; onCancel?: () => void }) {
   const [error, setError] = useState<string | null>(takeAuthError);
-  const [config, setConfig] = useState<{ google: boolean; microsoft: boolean; logo?: string | null; sandbox?: boolean }>({ google: false, microsoft: false });
+  const [config, setConfig] = useState<{ google: boolean; microsoft: boolean; logo?: string | null; sandbox?: boolean; resume?: 'google' | 'microsoft' | null }>({ google: false, microsoft: false });
   const [checking, setChecking] = useState(true);
   // reauth: the popup is open and we are waiting for it
   const [waiting, setWaiting] = useState(false);
@@ -82,8 +100,8 @@ export function Login({ onSignedIn, reauth, onCancel }: { onSignedIn: (me?: Me) 
   const [unreachable, setUnreachable] = useState(false);
   const loadConfig = useCallback(async () => {
     try {
-      const c = await apiOnce<{ google?: boolean; microsoft?: boolean; logo?: string | null; sandbox?: unknown }>('GET', '/v1/auth/config');
-      setConfig({ google: Boolean(c.google), microsoft: Boolean(c.microsoft), logo: c.logo ?? null, sandbox: Boolean(c.sandbox) });
+      const c = await apiOnce<{ google?: boolean; microsoft?: boolean; logo?: string | null; sandbox?: unknown; resume?: 'google' | 'microsoft' | null }>('GET', '/v1/auth/config');
+      setConfig({ google: Boolean(c.google), microsoft: Boolean(c.microsoft), logo: c.logo ?? null, sandbox: Boolean(c.sandbox), resume: c.resume ?? null });
       setFavicon(c.logo);
       setUnreachable(false);
       return true;
@@ -111,7 +129,50 @@ export function Login({ onSignedIn, reauth, onCancel }: { onSignedIn: (me?: Me) 
     }
   };
 
-  if (checking) return <div className="splash"><Loading /></div>;
+  // chose Sign out in the idle question, after the sign-out had happened
+  const [declined, setDeclined] = useState(false);
+  const resumeHref = !reauth && !error && !declined && left !== 'signed-out' && config.resume ? `${href(config.resume, returnTo)}&resume=1` : null;
+  const [resuming, setResuming] = useState(false);
+  // before the paint, so the login page does not flash
+  useLayoutEffect(() => {
+    if (!resumeHref) return;
+    const go = () => {
+      if (!mayResume()) return;
+      setResuming(true);
+      window.location.replace(resumeHref);
+    };
+    if (left !== 'idle') {
+      go();
+      return;
+    }
+    // the sign-in buttons keep working, to pick another account
+    const back = (e: Event) => {
+      const at = e.target;
+      // a dialog sits outside the page's root and answers for itself
+      const onPage = at === document.body || at === document.documentElement || (at instanceof Element && document.getElementById('root')?.contains(at));
+      if (onPage && !(at as Element).closest('a, button')) go();
+    };
+    const answered = (e: Event) => {
+      if ((e as CustomEvent<boolean>).detail) go();
+      else setDeclined(true);
+    };
+    window.addEventListener(IDLE_ANSWER, answered);
+    window.addEventListener('click', back);
+    window.addEventListener('keydown', back);
+    return () => {
+      window.removeEventListener(IDLE_ANSWER, answered);
+      window.removeEventListener('click', back);
+      window.removeEventListener('keydown', back);
+    };
+  }, [resumeHref, left]);
+  // the page can come back as it was left, with the browser's Back button
+  useEffect(() => {
+    const shown = (e: PageTransitionEvent) => { if (e.persisted) setResuming(false); };
+    window.addEventListener('pageshow', shown);
+    return () => window.removeEventListener('pageshow', shown);
+  }, []);
+
+  if (checking || resuming) return <div className="splash"><Loading /></div>;
   if (unreachable && !reauth) return <Unreachable onTry={loadConfig} />;
 
   const hasAny = config.google || config.microsoft;
@@ -154,6 +215,7 @@ export function Login({ onSignedIn, reauth, onCancel }: { onSignedIn: (me?: Me) 
           // the public sandbox makes an admin account at the first sign-in (api/src/sandbox-mode.ts)
           ? 'No account yet? One is created for you automatically when you sign in.'
           : 'Sign in with the account whose email your admin added to the CRM.'}</p>}
+        {left === 'idle' && resumeHref && <p className="login-note">You were signed out because the CRM was not used for a while. Click anywhere to sign back in with the same account.</p>}
         {error && <div className="error">{error}</div>}
         {onCancel && <button className="btn" onClick={onCancel}>Cancel</button>}
       </div>
