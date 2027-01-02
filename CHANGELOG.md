@@ -6,6 +6,7 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+- Testing a contact import no longer keeps the contacts it has checked locked until the test ends, so others can go on editing them
 - When the CRM signs you out after a while, coming back signs you in with the same Google or Microsoft account by itself, without the login page or picking an account. After you choose Sign out yourself, it still asks
 - WhatsApp: message contacts on WhatsApp from the same tab as texts, with pictures, voice notes and PDFs, through your Twilio account and a new number (Settings > Text messages). Off until you set it up
 - Signal: message contacts on Signal by hand, through an unofficial app on your own server. Off until you set it up

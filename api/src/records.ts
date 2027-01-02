@@ -746,7 +746,8 @@ const NEVER_GROUPED = new Set(['pc_0000', 'pc_0034']);
 // triggers that do not look at the table's other records
 const ROW_ONLY_TRIGGERS = [
   'tg_object_before_write', 'tg_object_after_write', 'tg_dropdown_dates', 'tg_unique_values', 'tg_record_count_insert', 'tg_record_count_update',
-  'tg_record_count_delete', 'tg_erased_email_check', 'tg_contact_calendar_lookback', 'tg_scheduled_texts_contact', 'tg_booking_texts_forget'
+  'tg_record_count_delete', 'tg_erased_email_check', 'tg_contact_calendar_lookback', 'tg_scheduled_texts_contact', 'tg_booking_texts_forget',
+  'tg_contact_signal_id'
 ];
 
 interface PlannedRow { index: number; id: string | null; existing: Record<string, unknown> | null; plan: WritePlan }
