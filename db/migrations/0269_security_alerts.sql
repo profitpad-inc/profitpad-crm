@@ -8,9 +8,10 @@ create table auth.known_super_admins (
 );
 
 -- When each alert last went out, so the same events are never told twice.
--- key: whom it is about (an export alert's user or API key), or '' for one alert in all.
+-- key: whom it is about (an export alert's user or API key), 'history' for change
+-- history that is turned off, or '' for one alert in all.
 create table auth.security_alerts (
-  kind text not null check (kind in ('failed_sign_ins', 'exports')),
+  kind text not null check (kind in ('failed_sign_ins', 'exports', 'audit_log')),
   key text not null default '',
   sent_at timestamptz not null default now(),
   primary key (kind, key)

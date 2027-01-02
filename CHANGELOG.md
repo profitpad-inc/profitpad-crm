@@ -7,6 +7,7 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 ## Unreleased
 
 - Super Admins get an email when someone becomes a Super Admin, when sign-ins keep being refused for one email or IP address (10 in 15 minutes), and when one person exports more than 300,000 records within a day. Needs Settings > Notification emails
+- Super Admins also get an email when audit logging stops: entries of the security log or the record view log that could not be saved, or change history turned off in the database
 - You get an email when your account signs in from a new device. Each device you already use counts as new once, except the first one you sign in from after this update
 - Exports hold up to 1,000,000 records instead of 10,000, with no size limit for CSV
 - **Breaking:** exports through the API with format xlsx give an Excel file instead of JSON rows

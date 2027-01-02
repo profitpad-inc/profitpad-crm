@@ -207,7 +207,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - API keys and OAuth for connected apps; disconnecting your own app with an API key needs write or admin access
 - Admin approval before any integration sends data out
 - Security log
-- Security alert emails to every Super Admin: a new Super Admin, repeated refused sign-ins, and more than 300,000 records exported by one person within a day. Everyone gets one when their account signs in from a new device (needs notification emails; off in the sandbox)
+- Security alert emails to every Super Admin: a new Super Admin, repeated refused sign-ins, audit logging that stops, and more than 300,000 records exported by one person within a day. Everyone gets one when their account signs in from a new device (needs notification emails; off in the sandbox)
 - Strict mode for sensitive data: vendor agreements, allowed hosts, access log, PHI fields hidden until revealed, break-glass emergency access
 - Share AI app usage with ProfitPad (Settings > Security, off unless an admin turns it on, never in Strict mode): a copy of what connected AI apps ask and what the CRM answers goes to ProfitPad to improve the MCP; nothing is stored in the CRM
 - Idle sign-out, "Sign in as" with a banner and notification

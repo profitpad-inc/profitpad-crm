@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { pool, channelOf } from './db.js';
+import { auditWrite } from './audit-health.js';
 import { forbidden } from './errors.js';
 import { hasPermission, isSuperAdmin, requireScope, type Principal } from './auth.js';
 import { getObject, type ObjectDef } from './registry.js';
@@ -17,12 +18,12 @@ export async function logRecordRead(p: Principal, obj: Pick<ObjectDef, 'object_t
   if (!STRICT_MODE && !force) return;
   const hour = new Date(Math.floor(Date.now() / HOUR) * HOUR);
   try {
-    await pool.query(
+    await auditWrite('record view log', () => pool.query(
       `insert into auth.record_access_log (hour, actor, user_id, signed_in_as_by, channel, object_type_id, record_id, ip)
        values ($1, $2, $3, $4, $5, $6, $7, $8)
        on conflict (object_type_id, record_id, actor, hour) do nothing`,
       [hour, p.actor, p.userId, p.session?.impersonatedBy ?? null, channelOf(p) ?? 'api', obj.object_type_id, recordId, req?.ip ?? null]
-    );
+    ));
   } catch (err) {
     // the read itself already passed every check; a failed log line must be
     // noticed but not break the page

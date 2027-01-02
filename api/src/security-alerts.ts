@@ -1,5 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { pool, withTx, type Db } from './db.js';
+import { auditGaps, auditGapsTold } from './audit-health.js';
 import { hashKey } from './auth.js';
 import { layout, loadSender } from './notifications/emails.js';
 import { superAdmins, tellSuperAdmins } from './break-glass.js';
@@ -10,6 +11,9 @@ import { SANDBOX_MODE } from './sandbox-mode.js';
 //     role that was turned into an admin one, add-admin on the server)
 //   - sign-ins keep being refused for one email address or from one IP address
 //   - one person or API key exports a lot of records within a day
+//   - audit logging stops: entries of the security log or the record view log
+//     could not be saved (audit-health.ts), or a table's change history is
+//     turned off in the database
 // and to the person themself when they sign in from a new device (noteDevice).
 // A check every minute reads what the CRM already records, so no code path
 // can forget to report. Never in the sandbox, where everyone is an admin.
@@ -18,6 +22,9 @@ export const FAILED_SIGN_INS = 10;
 export const FAILED_WITHIN_MINUTES = 15;
 // at most one email an hour about refused sign-ins, whoever keeps trying
 export const FAILED_QUIET_MINUTES = 60;
+// the same for audit entries that keep failing; for change history that stays off, once a day
+const AUDIT_QUIET_MINUTES = 60;
+const HISTORY_QUIET_MINUTES = 24 * 60;
 // in one export or several
 export const EXPORTED_RECORDS = 300_000;
 const ACTOR = 'system:security';
@@ -35,7 +42,7 @@ async function actorName(db: Db, actor: string): Promise<string> {
   return u ? [u.name, u.email && `(${u.email})`].filter(Boolean).join(' ') || actor : actor;
 }
 
-async function sent(db: Db, kind: 'failed_sign_ins' | 'exports', key = ''): Promise<void> {
+async function sent(db: Db, kind: 'failed_sign_ins' | 'exports' | 'audit_log', key = ''): Promise<void> {
   await db.query('insert into auth.security_alerts (kind, key) values ($1, $2) on conflict (kind, key) do update set sent_at = now()', [kind, key]);
 }
 
@@ -108,17 +115,53 @@ async function largeExports(db: Db): Promise<void> {
   }
 }
 
+const toldWithin = async (db: Db, key: string, minutes: number): Promise<boolean> => !!(await db.query(
+  `select 1 from auth.security_alerts where kind = 'audit_log' and key = $1 and sent_at > now() - make_interval(mins => $2)`, [key, minutes])).rowCount;
+
+// Returns what to do once the email is saved: forget the gaps it told of.
+async function auditEntriesMissed(db: Db): Promise<(() => void) | void> {
+  const gaps = auditGaps();
+  if (!gaps.length || (await toldWithin(db, '', AUDIT_QUIET_MINUTES))) return;
+  await tellSuperAdmins(
+    'Audit logging failed',
+    para('Some entries could not be saved, so the record of who did what may have a gap:') +
+      `<ul style="margin:0 0 12px;padding-left:20px">${gaps.map((g) => `<li>${esc(
+        `${count(g.missed)} missing from the ${g.log}, between ${g.since.toUTCString()} and ${g.last.toUTCString()}: ${g.why}`)}</li>`).join('')}</ul>` +
+      para('You get another email if it goes on. The log of the CRM\u2019s server has the details.'),
+    ACTOR, db);
+  await sent(db, 'audit_log');
+  return () => auditGapsTold(gaps);
+}
+
+// Changes to records are written down by triggers. The CRM itself cannot turn
+// one off, but someone working in the database can, and nothing else would show it.
+async function changeHistoryOff(db: Db): Promise<void> {
+  const { rows } = await db.query<{ name: string }>(
+    `select coalesce(o.label_plural, 'Associations between records') as name
+     from pg_trigger t join pg_proc f on f.oid = t.tgfoid join pg_class c on c.oid = t.tgrelid join pg_namespace n on n.oid = c.relnamespace
+     left join meta.objects o on o.object_type_id = c.relname
+     where n.nspname = 'crm' and t.tgenabled = 'D' and f.proname in ('tg_object_after_write', 'tg_association_after_write') order by 1`);
+  if (!rows.length || (await toldWithin(db, 'history', HISTORY_QUIET_MINUTES))) return;
+  await tellSuperAdmins(
+    'Change history is turned off',
+    para(`Changes to these are not being written down: ${rows.map((r) => r.name).join(', ')}.`) +
+      para('Someone turned it off in the database itself, which cannot be done from the CRM. Whoever looks after the server can turn it on again.'),
+    ACTOR, db);
+  await sent(db, 'audit_log', 'history');
+}
+
 // Each alert and the note that it went out are saved together, and only one
 // API process checks at a time, so none is lost or sent twice.
 export async function checkSecurityAlerts(sandbox = SANDBOX_MODE): Promise<void> {
   if (sandbox) return;
   const problems: unknown[] = [];
-  for (const check of [newSuperAdmins, failedSignIns, largeExports]) {
+  for (const check of [newSuperAdmins, failedSignIns, largeExports, auditEntriesMissed, changeHistoryOff]) {
     try {
-      await withTx({ actor: ACTOR, source: 'system' }, async (c) => {
+      const saved = await withTx<(() => void) | void>({ actor: ACTOR, source: 'system' }, async (c) => {
         const { rows } = await c.query("select pg_try_advisory_xact_lock(hashtext('pcrm.security_alerts')) as mine");
-        if (rows[0].mine) await check(c);
+        if (rows[0].mine) return check(c);
       });
+      saved?.();
     } catch (err) {
       problems.push(err); // one check that fails does not stop the others
     }

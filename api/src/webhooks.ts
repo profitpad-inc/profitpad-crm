@@ -2,6 +2,7 @@ import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { request as httpRequest, type IncomingMessage } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import type { FastifyRequest } from 'fastify';
+import { auditWrite } from './audit-health.js';
 import { newClient, pool, quoteIdent, withTx, type Db } from './db.js';
 import { requireAllowedHost } from './strict-mode.js';
 import { ApiError, badRequest, forbidden, notFound } from './errors.js';
@@ -79,12 +80,12 @@ function requireAdmin(p: Principal): void {
 
 // Security log entry (the REST routes pass the request for IP and user agent).
 async function audit(p: Principal, event: string, targetType: string, targetId: number, details: Record<string, unknown>, req?: FastifyRequest) {
-  await pool.query(
+  await auditWrite('security log', () => pool.query(
     `insert into auth.security_events (event, actor, user_id, ip, user_agent, target_type, target_id, details)
      values ($1, $2, $3, $4, $5, $6, $7, $8)`,
     [event, p.actor, null, req?.ip || null, req?.headers['user-agent'] ?? (p.oauth ? p.oauth.clientName : null), targetType, String(targetId),
       JSON.stringify({ ...details, ...(p.oauth ? { via: p.oauth.clientName } : {}) })]
-  );
+  ));
 }
 
 // ---- endpoints ----------------------------------------------------------------

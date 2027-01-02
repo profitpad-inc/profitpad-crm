@@ -5,6 +5,7 @@ import { after, before, beforeEach, test } from 'node:test';
 const skip = process.env.PCRM_TEST_DB !== '1';
 const { pool } = await import('./db.js');
 const { checkSecurityAlerts, deviceName, EXPORTED_RECORDS, FAILED_SIGN_INS, noteDevice } = await import('./security-alerts.js');
+const { logEvent } = await import('./audit.js');
 const run = `${process.pid}${Date.now().toString(36)}`;
 let admin: string;
 let boss: string;
@@ -19,6 +20,12 @@ const fail = (n: number, email: string | null, ip: string) => pool.query(
   `insert into auth.security_events (event, actor, ip, details) select 'sign_in.failed', 'public', $2::inet, jsonb_strip_nulls(jsonb_build_object('email', $1::text)) from generate_series(1, $3)`, [email, ip, n]);
 const exported = (rows: number, who: string) => pool.query(
   `insert into meta.export_jobs (object_type_id, row_count, created_by, user_id) values ('pc_0010', $1, 'user:' || $2::text, $2)`, [rows, who]);
+
+// the API's own role may not change tables
+const owner = async (sql: string) => {
+  const c = await pool.connect();
+  try { await c.query('set role none'); await c.query(sql); } finally { await c.query('set role pc_api'); c.release(); }
+};
 
 before(async () => {
   if (skip) return;
@@ -108,6 +115,50 @@ test('a new device is told to its user, not their first one or one they use agai
   await noteDevice(boss, first, from, false);
   assert.equal((await mails()).length, 2);
   assert.equal(await noteDevice(plain, null, from, true), null); // the sandbox
+});
+
+test('audit entries that could not be saved are told, once the database can take the email', { skip }, async () => {
+  const req = { ip: '203.0.113.5', headers: {} } as never;
+  await logEvent(req, 'settings.updated');
+  await checkSecurityAlerts(false);
+  assert.deepEqual(await mails(), []);
+  const broken = (code: string) => ({ query: async () => { throw Object.assign(new Error('could not extend file'), { code }); } }) as never;
+  for (let i = 0; i < 2; i++) await assert.rejects(logEvent(req, 'settings.updated', {}, broken('53100')), /could not extend/);
+  // the email cannot be saved either: nothing is forgotten
+  await owner("alter table auth.notification_emails add constraint test_full check (subject <> 'Audit logging failed') not valid");
+  try {
+    await assert.rejects(checkSecurityAlerts(false), /test_full/);
+  } finally {
+    await owner('alter table auth.notification_emails drop constraint test_full');
+  }
+  await checkSecurityAlerts(false);
+  const sent = await mails();
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].html, /2 missing from the security log.*out of disk space/);
+  // more within the hour waits for the next email
+  await assert.rejects(logEvent(req, 'settings.updated', {}, broken('42501')));
+  await checkSecurityAlerts(false);
+  assert.equal((await mails()).length, 1);
+  await pool.query("update auth.security_alerts set sent_at = now() - interval '61 minutes' where kind = 'audit_log'");
+  await checkSecurityAlerts(false);
+  await checkSecurityAlerts(false);
+  const later = await mails();
+  assert.equal(later.length, 2);
+  assert.match(later[1].html, /1 missing from the security log.*not allowed/);
+  assert.doesNotMatch(later[1].html, /disk space/);
+});
+
+test('change history turned off in the database is told once a day', { skip }, async () => {
+  for (const t of ['pc_0010', 'pc_0005']) await owner(`alter table crm.${t} disable trigger after_write`);
+  try {
+    await checkSecurityAlerts(false);
+    await checkSecurityAlerts(false);
+  } finally {
+    for (const t of ['pc_0010', 'pc_0005']) await owner(`alter table crm.${t} enable trigger after_write`);
+  }
+  const sent = await mails();
+  assert.equal(sent.length, 1);
+  assert.match(sent[0].html, /not being written down: Associations[^<]*, Contacts\./);
 });
 
 test('device names', () => {

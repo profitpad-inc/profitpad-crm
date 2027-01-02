@@ -1,5 +1,6 @@
 import type { FastifyRequest } from 'fastify';
 import { pool, type Db } from './db.js';
+import { auditWrite } from './audit-health.js';
 
 // Security events (auth.security_events, migration 0019): sign-ins, sessions
 // ended, API keys, role and sharing changes, settings, exports. The API role
@@ -92,7 +93,7 @@ export interface EventInfo {
 }
 
 export async function logEvent(req: FastifyRequest, event: SecurityEvent, info: EventInfo = {}, db: Db = pool): Promise<void> {
-  await db.query(
+  await auditWrite('security log', () => db.query(
     `insert into auth.security_events (event, actor, user_id, ip, user_agent, target_type, target_id, details)
      values ($1, $2, $3, $4, $5, $6, $7, $8)`,
     [
@@ -108,5 +109,5 @@ export async function logEvent(req: FastifyRequest, event: SecurityEvent, info: 
         ? { ...info.details, signed_in_as_by: `user:${req.principal.session.impersonatedBy}` }
         : info.details ?? {})
     ]
-  );
+  ));
 }
