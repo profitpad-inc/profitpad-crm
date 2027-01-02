@@ -22,6 +22,11 @@
 #                                        replaces the database (and the
 #                                        stored files) with a backup; see
 #                                        docs/self-hosting.md, "Backups"
+#   move <host>                          copies everything from the database
+#                                        server at <host> into the empty, newer
+#                                        one at PGHOST, and compares the two;
+#                                        install.sh runs it to move an install
+#                                        to a newer Postgres
 #   export [--encrypt|--no-encrypt]      one archive of everything (CSV per
 #                                        object, associations, a pg_dump,
 #                                        the stored files and a README) for
@@ -58,10 +63,18 @@ as_super() { psql -X -q -v ON_ERROR_STOP=1 "$@"; }
 
 wait_for_db() {
   for _ in $(seq 1 60); do
-    pg_isready -q && return 0
+    pg_isready -q && { use_tools_of "$PGHOST"; return 0; }
     sleep 1
   done
   die "the database at $PGHOST:$PGPORT did not answer within a minute"
+}
+server_major() { psql -X -At -h "$1" -d postgres -c "select current_setting('server_version_num')::int / 10000"; }
+# psql, pg_dump and pg_restore of the server's own version come first (Dockerfile)
+use_tools_of() {
+  local major
+  major="$(server_major "$1")" || die "cannot sign in to the database at $1"
+  [[ -x "/usr/lib/postgresql/$major/bin/pg_dump" ]] || die "this image has no tools for Postgres $major"
+  export PATH="/usr/lib/postgresql/$major/bin:$PATH"
 }
 
 cmd="${1:-migrate}"
@@ -133,6 +146,66 @@ SQL
   psql)
     wait_for_db
     exec psql "$@"
+    ;;
+  move)
+    # Run while nothing else uses the old database (install.sh stops the API).
+    # Only reads from the old server; the new one must be empty. Anything that
+    # fails or differs ends it with an error, and the old one is as it was.
+    from="${1:-}"
+    [[ -n "$from" ]] || die "usage: move <host of the old database server>"
+    wait_for_db
+    old_major="$(server_major "$from")" || die "cannot sign in to the database at $from"
+    new_major="$(server_major "$PGHOST")"
+    [[ "$new_major" -gt "$old_major" ]] || die "$PGHOST runs Postgres $new_major, which is not newer than $old_major"
+    used="$(psql -X -At -c "select count(*) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname !~ '^pg_' and n.nspname <> 'information_schema'")"
+    [[ "$used" == 0 ]] || die "the database at $PGHOST is not empty"
+    work="$(mktemp -d /tmp/pcrm-move.XXXXXX)"
+    trap 'rm -rf -- "${work:?}"' EXIT
+    trap 'exit 1' INT TERM HUP
+    jobs="$(nproc)"; [[ "$jobs" -le 4 ]] || jobs=4
+    export PGOPTIONS="-c client_min_messages=warning"
+    echo "move: roles"
+    # the superuser is there already, with the password from db.env
+    pg_dumpall -h "$from" --roles-only | grep -vE '^(CREATE|ALTER) ROLE postgres[ ;]' > "$work/roles.sql"
+    as_super -d postgres -f "$work/roles.sql"
+    echo "move: reading the database from Postgres $old_major"
+    pg_dump -h "$from" -d "$PGDATABASE" -Fd -j "$jobs" -f "$work/dump"
+    echo "move: loading it into Postgres $new_major"
+    # --create: with its owner, settings (time zone), rights and sorting rules
+    as_super -d postgres -c "drop database \"$PGDATABASE\""
+    pg_restore -d postgres --create --exit-on-error -j "$jobs" "$work/dump"
+    echo "move: statistics"
+    vacuumdb -q -d "$PGDATABASE" --analyze-only -j "$jobs"
+    echo "move: comparing the two"
+    contents() { # host: every table with its rows, every sequence, and how many there are of the rest
+      psql -X -At -v ON_ERROR_STOP=1 -h "$1" -d "$PGDATABASE" <<'SQL'
+set search_path = pg_catalog;
+set default_transaction_read_only = on;
+select format('select %L, count(*) from %I.%I;', 'rows ' || n.nspname || '.' || c.relname, n.nspname, c.relname)
+from pg_class c join pg_namespace n on n.oid = c.relnamespace
+where c.relkind in ('r', 'm') and n.nspname !~ '^pg_' and n.nspname <> 'information_schema'
+order by n.nspname collate "C", c.relname collate "C" \gexec
+select 'sequence ' || schemaname || '.' || sequencename, last_value from pg_sequences order by schemaname collate "C", sequencename collate "C";
+with own as (select oid, nspname from pg_namespace where nspname !~ '^pg_' and nspname <> 'information_schema')
+select 'relations ' || relkind::text, count(*) from pg_class where relnamespace in (select oid from own) group by relkind
+union all select 'functions', count(*) from pg_proc where pronamespace in (select oid from own)
+union all select 'triggers', count(*) from pg_trigger where not tgisinternal
+union all select 'policies', count(*) from pg_policy
+-- Postgres 18 also lists every "not null" as a constraint
+union all select 'constraints ' || contype::text, count(*) from pg_constraint where connamespace in (select oid from own) and contype <> 'n' group by contype
+union all select 'indexes that work', count(*) from pg_index i join pg_class c on c.oid = i.indexrelid where c.relnamespace in (select oid from own) and i.indisvalid
+union all select 'setting ' || x, 1 from pg_db_role_setting s, unnest(setconfig) x where setdatabase = (select oid from pg_database where datname = current_database())
+order by 1;
+SQL
+    }
+    contents "$from" > "$work/old.txt" & reading=$!
+    contents "$PGHOST" > "$work/new.txt"
+    wait "$reading" || die "reading the old database again failed"
+    [[ -s "$work/old.txt" ]] || die "the old database looks empty"
+    if ! diff "$work/old.txt" "$work/new.txt" >&2; then
+      die "the copy differs from the original (see above)"
+    fi
+    echo "move: the copy is complete ($(grep -c '^rows ' "$work/new.txt") tables, $(awk -F'|' '/^rows / { n += $2 } END { printf "%d", n }' "$work/new.txt") rows)"
     ;;
   restore)
     # A backup from the backup services (deploy/install/docker-compose.yml):

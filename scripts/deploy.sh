@@ -24,6 +24,11 @@
 #   ./scripts/deploy.sh sandbox --keys
 #                                also copies the keys from the live CRM again
 #                                (setup.sh keys); goes with --main
+#   ./scripts/deploy.sh <any of them> --postgres 18
+#                                the same, and then moves its database to this
+#                                Postgres version (install.sh, PCRM_POSTGRES):
+#                                offline while the data is copied. Also puts
+#                                install.sh of that commit on the server first
 #
 # 1. picks the commit: origin/main (checking your main has nothing unpushed),
 #    or the newest release's tag for defense, health and the sandbox
@@ -53,11 +58,18 @@ case "$target" in
   defense) dir=/opt/profitpad-defense-crm; prefix=pc-defense ;;
   health) dir=/opt/profitpad-health-crm; prefix=pc-health ;;
   sandbox) dir=/opt/profitpad-sandbox-crm; prefix=pc-sandbox ;;
-  *) die "usage: deploy.sh [live|defense|health|sandbox [--setup | --main --keys]]" ;;
+  *) die "usage: deploy.sh [live|defense|health|sandbox [--setup | --main --keys]] [--postgres 18]" ;;
 esac
-setup=""; main=""; keys=""
+setup=""; main=""; keys=""; postgres=""
 [[ "$target" != live ]] || main=1
-for flag in "${@:2}"; do
+[[ $# -eq 0 ]] || shift
+while [[ $# -gt 0 ]]; do
+  flag=$1; shift
+  if [[ "$flag" == --postgres ]]; then
+    [[ "${1:-}" == 18 ]] || die "--postgres takes 18"
+    postgres=$1; shift
+    continue
+  fi
   [[ "$target" == sandbox ]] || die "$flag is only for the sandbox"
   case "$flag" in
     --setup) setup=1 ;;
@@ -66,7 +78,7 @@ for flag in "${@:2}"; do
     *) die "unknown option: $flag" ;;
   esac
 done
-[[ -z "$setup" || -z "$main$keys" ]] || die "--setup goes alone"
+[[ -z "$setup" || -z "$main$keys$postgres" ]] || die "--setup goes alone"
 
 cd "$(dirname "$0")/.."
 if [[ -n "$main" ]]; then
@@ -148,7 +160,13 @@ if [[ -z "$setup" ]]; then
   # the sandbox follows releases (latest) or, with --main, main
   version=""
   [[ "$target" != sandbox ]] || version="PCRM_VERSION=$([[ -n "$main" ]] && echo main || echo latest)"
-  ssh -o ClearAllForwardings=yes "$host" "cd $dir && sudo $version bash install.sh" </dev/null
+  if [[ -n "$postgres" ]]; then
+    git show "$sha:deploy/install/install.sh" | grep -q 'move_postgres' || die "$label cannot move the database yet"
+    git show "$sha:deploy/install/install.sh" | ssh -o ClearAllForwardings=yes "$host" "cd $dir && sudo tee .install.sh.new >/dev/null && sudo bash -n .install.sh.new && sudo mv -f .install.sh.new install.sh"
+    version+=" PCRM_POSTGRES=$postgres"
+  fi
+  # -o ServerAliveInterval: copying a large database says nothing for a while
+  ssh -o ClearAllForwardings=yes -o ServerAliveInterval=30 "$host" "cd $dir && sudo $version bash install.sh" </dev/null
 fi
 
 say "checking the containers"

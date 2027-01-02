@@ -120,7 +120,7 @@ The running CRMs don't call any of these.
   - The one risk is a server whose images were deleted by hand (for example `docker system prune -a`): it couldn't start the CRM again until the registry is back. `PCRM_REGISTRY` can point installs at a second registry.
 
 ### Docker Hub
-- **Why:** the `postgres:15` and `rclone/rclone` images.
+- **Why:** the `postgres:15`, `postgres:18` and `rclone/rclone` images.
 - **If down:** same as `ghcr.io`: only fresh installs and image updates are affected.
 
 ## Not dependencies

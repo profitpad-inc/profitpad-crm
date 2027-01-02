@@ -63,7 +63,10 @@ x-backup-env: &backup_env
 
 services:
   db:
-    image: postgres:15
+    # Each install's own Postgres version, in .env. Never change it by hand: a
+    # newer one cannot open the data of an older one. install.sh moves the data
+    # and then sets it (PCRM_POSTGRES=18 bash install.sh; docs/self-hosting.md)
+    image: postgres:${PCRM_PG_VERSION:-15}
     container_name: pc${PCRM_INSTANCE:+-${PCRM_INSTANCE}}-db
     restart: unless-stopped
     env_file: db.env
@@ -132,6 +135,8 @@ services:
           -c max_wal_size=$$wal -c jit=off $$stats
     environment:
       POSTGRES_USER: postgres
+      # the volume's place below: the images from 18 on look elsewhere by default
+      PGDATA: /var/lib/postgresql/data
       POSTGRES_DB: profitpad_crm_db
       PCRM_DB_CONTAINER: pc${PCRM_INSTANCE:+-${PCRM_INSTANCE}}-db
       PCRM_PG_MEMORY_MB: ${PCRM_PG_MEMORY_MB:-}
@@ -286,7 +291,7 @@ services:
   # files (a tar of the files volume), each encrypted with gpg (AES-256, the
   # PCRM_BACKUP_PASSPHRASE in .env), staged on the pc_backup volume.
   backup:
-    image: postgres:15
+    image: postgres:${PCRM_PG_VERSION:-15}
     profiles: [backup]
     restart: "no"
     env_file: db.env

@@ -64,6 +64,14 @@
 #                                      pinning it: the next run without it
 #                                      goes to the newest again
 #
+# PCRM_POSTGRES=18 bash install.sh     moves this install's database to this
+#                                      Postgres version after the update (or
+#                                      starts a new install on it). The CRM is
+#                                      offline while the data is copied; the
+#                                      old data stays on the server, and when
+#                                      anything fails the CRM goes on with it
+#                                      (docs/self-hosting.md, Postgres version)
+#
 # sudo bash install.sh --destroy       deletes this install from the server for
 #                                      good (containers, volumes, .env, the
 #                                      backup timer) after you type its
@@ -85,6 +93,14 @@ rand_b64() { openssl rand -base64 32; }
 command -v docker >/dev/null || die "Docker is not installed (https://docs.docker.com/engine/install/)"
 docker compose version >/dev/null 2>&1 || die "the Docker compose plugin is not installed"
 command -v openssl >/dev/null || die "openssl is not installed"
+
+# The Postgres version asked for. The one in use is PCRM_PG_VERSION in .env: a name
+# of its own, so that an installer from before this, given PCRM_POSTGRES, never
+# starts the new version on the data of the old one. Compose would put it before
+# .env, so it may not come from the environment.
+want_postgres="${PCRM_POSTGRES:-}"
+unset PCRM_PG_VERSION
+[[ -z "$want_postgres" || "$want_postgres" =~ ^(15|18)$ ]] || die "PCRM_POSTGRES must be 15 or 18"
 
 # value of KEY in .env, if any
 env_value() { [[ -f .env ]] && grep -E "^$1=" .env | tail -n 1 | cut -d= -f2- || true; }
@@ -138,7 +154,12 @@ destroy_install() {
       done
       docker ps -a --filter "label=com.docker.compose.project.working_dir=$PWD" --format '{{.Names}}' || true
     } | sort -u)
-  for v in "$db_volume" "pcrm${inst:+_$inst}_files" "pcrm${inst:+_$inst}_models" "pcrm${inst:+_$inst}_caddy_data" "pcrm${inst:+_$inst}_caddy_config" \
+  # the database's volume, and those of the Postgres versions before
+  local db_volumes=("$db_volume")
+  for v in "pcrm${inst:+_$inst}_db_data" "pcrm${inst:+_$inst}_db_data_pg18" "$(env_value PCRM_DB_VOLUME_BEFORE)"; do
+    [[ -z "$v" || " ${db_volumes[*]} " == *" $v "* ]] || db_volumes+=("$v")
+  done
+  for v in "${db_volumes[@]}" "pcrm${inst:+_$inst}_files" "pcrm${inst:+_$inst}_models" "pcrm${inst:+_$inst}_caddy_data" "pcrm${inst:+_$inst}_caddy_config" \
            "pcrm${inst:+_$inst}_backup" "pcrm${inst:+_$inst}_backup_status" "pcrm${inst:+_$inst}_backup_remote" \
            "pcrm${inst:+_$inst}_update" "pcrm${inst:+_$inst}_update_status" "pcrm${inst:+_$inst}_signal"; do
     docker volume inspect "$v" >/dev/null 2>&1 && volumes+=("$v")
@@ -339,7 +360,7 @@ fi
 prefix="pc${instance:+-$instance}"
 box_running() { [[ "$(docker container inspect --format '{{.State.Running}}' "$1" 2>/dev/null || true)" == true ]]; }
 # the CRM as it is now, if it is running
-was_running="" switched="" api_stopped="" db_changed=""
+was_running="" switched="" api_stopped="" db_changed="" moving=""
 if [[ -f .env && -f docker-compose.yml ]] && box_running "$prefix-api" && box_running "$prefix-db"; then was_running=1; fi
 # Its docker-compose.yml and release. One that is still there is from a run
 # that was cut off, and older than what is in the folder now.
@@ -369,6 +390,7 @@ files_back() {
 undo() {
   local code=$? box
   trap - EXIT
+  [[ -z "$moving" ]] || move_back
   if [[ "$code" != 0 && -n "$was_running" && -z "$switched" ]]; then
     # a migration that is still running would finish without anyone noticing;
     # stopped, it leaves nothing behind
@@ -581,6 +603,9 @@ EOF
     } >> .env
   fi
   [[ -f db.env ]] || echo "POSTGRES_PASSWORD=$(rand_hex)" > db.env
+  if [[ -n "$want_postgres" ]]; then
+    printf '\n# The Postgres version. Only install.sh changes it, after moving the data.\nPCRM_PG_VERSION=%s\n' "$want_postgres" >> .env
+  fi
   chmod 600 .env db.env
   umask 022
   echo "wrote .env and db.env"
@@ -779,6 +804,108 @@ else
   docker compose up -d --remove-orphans </dev/null || die "starting failed (see above). Fix the cause and run this script again; nothing is lost."
 fi
 rm -rf .before-update
+
+# ---- to a newer Postgres (PCRM_POSTGRES=18 bash install.sh) -------------------
+# After the update, so that only one thing changes at a time. The data is copied
+# into a new volume while the CRM is stopped, compared, and only then used. The
+# old volume is never written to and never deleted here.
+db_volume_base="pcrm${instance:+_$instance}_db_data"
+move_box="$prefix-db-move"
+# Back on the old Postgres with everything as it was (undo)
+move_back() {
+  moving=""
+  echo "going back to the database from before" >&2
+  docker rm -f -v "$move_box" >/dev/null 2>&1 || true
+  docker stop -t 20 "$prefix-api" >/dev/null 2>&1 || true
+  set_env_line PCRM_PG_VERSION "$old_postgres"
+  set_env_line PCRM_DB_VOLUME "$old_volume_set"
+  set_env_line PCRM_DB_VOLUME_BEFORE "$old_volume_before"
+  docker compose up -d --no-deps db </dev/null >&2 && wait_for_db || echo "the database did not start; see: sudo docker compose logs db" >&2
+  docker compose up -d --no-deps api </dev/null >&2 || true
+  docker update --restart unless-stopped "$prefix-api" >/dev/null 2>&1 || true
+  # the copy is of no use, and the old data is in use again
+  if docker volume rm "$new_volume" >/dev/null 2>&1; then rm -f .postgres-move; fi
+  if wait_for_api; then
+    echo "the CRM is running on Postgres $old_postgres_now, with everything as it was" >&2
+  else
+    echo "the CRM does not answer on the database from before; see: sudo docker compose logs api db" >&2
+  fi
+}
+move_postgres() {
+  local others size free root started=$SECONDS
+  old_postgres="$(env_value PCRM_PG_VERSION)"
+  old_volume_set="$(env_value PCRM_DB_VOLUME)"
+  old_volume_before="$(env_value PCRM_DB_VOLUME_BEFORE)"
+  old_volume="${old_volume_set:-$db_volume_base}"
+  new_volume="${db_volume_base}_pg$want_postgres"
+  box_running "$prefix-db" && wait_for_db && wait_for_api || die "the CRM must be running before its database can move to Postgres $want_postgres"
+  old_postgres_now="$(docker exec "$prefix-db" psql -X -At -U postgres -c "select current_setting('server_version_num')::int / 10000")"
+  [[ "$old_postgres_now" =~ ^[0-9]+$ ]] || die "the database did not say which version it is; nothing was changed"
+  if [[ "$old_postgres_now" == "$want_postgres" ]]; then echo "the database is on Postgres $want_postgres already"; return 0; fi
+  ((old_postgres_now < want_postgres)) || die "the database is on Postgres $old_postgres_now; it cannot go back to $want_postgres"
+  grep -q 'postgres:${PCRM_PG_VERSION' docker-compose.yml || die "this release cannot run on Postgres $want_postgres; use a newer one"
+  docker compose run --rm -T --no-deps --entrypoint grep migrate -q '^  move)' /pcrm-db/entrypoint.sh </dev/null >/dev/null 2>&1 || die "this release cannot move the database; use a newer one"
+  # the real one, whatever .env says
+  [[ "$(docker container inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' "$prefix-db")" == "$old_volume" ]] \
+    || die "the database does not use the volume $old_volume; nothing was changed"
+
+  echo
+  echo "moving the database from Postgres $old_postgres_now to $want_postgres"
+  # a copy that was cut off (a power cut): made by this script, never in use
+  if docker volume inspect "$new_volume" >/dev/null 2>&1; then
+    [[ "$(cat .postgres-move 2>/dev/null || true)" == "$new_volume" ]] || die "the volume $new_volume exists already and this script did not leave it unfinished. Look at what is in it before removing it"
+    docker rm -f -v "$move_box" >/dev/null 2>&1 || true
+    docker volume rm "$new_volume" >/dev/null || die "the unfinished copy $new_volume could not be removed"
+  fi
+  others="$(docker exec "$prefix-db" psql -X -At -U postgres -c "select string_agg(datname, ', ' order by datname) from pg_database where not datistemplate and datname not in ('postgres', 'profitpad_crm_db') and datname !~ '^profitpad_crm_db_before_restore_'")"
+  [[ -z "$others" ]] || die "this server also holds other databases, which would not move along: $others. Nothing was changed"
+  # the copy, the dump it is made from and some room to work in
+  size="$(docker exec "$prefix-db" psql -X -At -U postgres -c "select pg_database_size('profitpad_crm_db')")"
+  root="$(docker info --format '{{.DockerRootDir}}' 2>/dev/null || true)"
+  free="$(df -Pk "${root:-/var/lib/docker}" | awk 'NR == 2 { print $4 }')"
+  [[ "$size" =~ ^[0-9]+$ && "$free" =~ ^[0-9]+$ ]] || die "could not tell how much disk space is free; nothing was changed"
+  echo "the database is $((size / 1048576)) MB; $((free / 1024)) MB of disk is free"
+  ((free > size * 2 / 1024 + 2 * 1024 * 1024)) || die "not enough free disk space to copy the database ($((size * 2 / 1073741824 + 3)) GB needed); nothing was changed"
+  docker pull -q "postgres:$want_postgres" >/dev/null || die "could not pull Postgres $want_postgres; nothing was changed"
+
+  # the new, empty server, beside the one in use
+  moving=1
+  echo "$new_volume" > .postgres-move
+  # (with little memory of its own: the one in use keeps its share)
+  PCRM_PG_VERSION="$want_postgres" PCRM_DB_VOLUME="$new_volume" PCRM_PG_SHARED_BUFFERS=256MB docker compose run -d --no-deps --name "$move_box" db </dev/null >/dev/null || die "Postgres $want_postgres did not start"
+  # over the network: while it is being set up it answers on its socket only
+  local i up=""
+  for i in $(seq 1 120); do
+    docker exec "$move_box" pg_isready -q -h 127.0.0.1 -U postgres -d profitpad_crm_db >/dev/null 2>&1 && { up=1; break; }
+    sleep 0.5
+  done
+  [[ -n "$up" ]] || { docker logs --tail 20 "$move_box" >&2 || true; die "Postgres $want_postgres did not start (see above)"; }
+
+  wait_for_backup
+  echo "stopping the CRM while the data is copied"
+  started=$SECONDS
+  # always: Docker starts it again should the server restart right now
+  docker update --restart always "$prefix-api" >/dev/null 2>&1 || true
+  docker stop -t 20 "$prefix-api" >/dev/null || die "the CRM could not be stopped"
+  docker compose run --rm -T --no-deps -e PGHOST="$move_box" migrate move "$prefix-db" </dev/null || die "the database was not moved (see above)"
+  docker stop -t 120 "$move_box" >/dev/null && docker rm -v "$move_box" >/dev/null || die "the new database could not be stopped"
+
+  set_env_line PCRM_PG_VERSION "$want_postgres"
+  set_env_line PCRM_DB_VOLUME "$new_volume"
+  set_env_line PCRM_DB_VOLUME_BEFORE "$old_volume"
+  docker compose up -d --no-deps db </dev/null && wait_for_db || die "the database did not start on Postgres $want_postgres"
+  docker compose run --rm -T --no-deps migrate </dev/null || die "the database does not work on Postgres $want_postgres (see above)"
+  docker compose up -d --no-deps -t 20 api </dev/null && wait_for_api || die "the CRM did not start on Postgres $want_postgres"
+  # people can save from here on: never back to the old data by itself
+  moving=""
+  rm -f .postgres-move
+  docker update --restart unless-stopped "$prefix-api" >/dev/null 2>&1 || true
+  docker compose up -d </dev/null || die "the database moved, but not everything could be started (see above). Run this script again."
+  echo "the database is on Postgres $want_postgres; the CRM was offline for $((SECONDS - started)) seconds"
+  echo "The data from before is still in the volume $old_volume. Once all is well for some"
+  echo "days, and a backup was made since, remove it: sudo docker volume rm $old_volume"
+}
+[[ -z "$want_postgres" ]] || move_postgres
 
 # The nightly backup timer (docker-compose.yml, the backup and backup-bucket
 # services): installed while PCRM_BACKUP_TARGET is set, removed when it is not.

@@ -17,7 +17,7 @@ Everything runs in Docker, from `docker-compose.yml`:
 | `web` | Caddy: the UI and every API path, all on one address such as `https://crm.example.com`, on `127.0.0.1:8080` behind your reverse proxy (or on 80 and 443 with its own HTTPS certificate, see [HTTPS and ports](#https-and-ports)) |
 | `api` | the API (Node) |
 | `migrate` | sets up the database and applies new migrations on every start, then exits; the API waits for it |
-| `db` | Postgres 15, reachable only inside Docker |
+| `db` | Postgres 15, or 18 once [moved](#postgres-version), reachable only inside Docker |
 | `renderer` | headless Chromium; prints quote PDFs and renders custom views, with no internet access |
 | `backup`, `backup-bucket`, `restore` | nightly encrypted backups to your bucket (or Google Drive or OneDrive), and restoring them ([Backups](#backups)); never started by `up`, the backup timer runs them |
 | `export` | one archive of everything (CSV per object, associations, the stored files, a `pg_dump`, a README) for a client who leaves ([offboarding.md](offboarding.md)); never started by `up` |
@@ -160,7 +160,7 @@ The database and the stored files are backed up together, every night, encrypted
 
 `install.sh` installs a systemd timer, `profitpad-crm-backup.timer` (`profitpad-crm-<name>-backup.timer` for a [named install](#several-installs-on-one-server)), while `PCRM_BACKUP_TARGET` is set in `.env`. Every night at 00:15 in the CRM's time zone, or at `PCRM_BACKUP_TIME` (UTC) when that is set (within 10 minutes after it), and on the next boot if the server was off then, it runs two services from `docker-compose.yml`:
 
-1. `backup`: `pg_dump -Fc` of the database (Postgres 15's own `pg_dump`) and a tar of the `pcrm_files` volume, each encrypted with gpg (AES-256, the passphrase in `.env`), staged on the `pcrm_backup` volume. Nothing unencrypted is written there.
+1. `backup`: `pg_dump -Fc` of the database (the `pg_dump` of the install's own Postgres version) and a tar of the `pcrm_files` volume, each encrypted with gpg (AES-256, the passphrase in `.env`), staged on the `pcrm_backup` volume. Nothing unencrypted is written there.
 2. `backup-bucket`: uploads both with rclone, deletes backups in the bucket older than `PCRM_BACKUP_RETENTION_DAYS`, and empties the staging folder.
 
 Each night makes two files, named by the time it started (UTC): `profitpad_crm_db_20261130T023000Z.dump.gpg` and `profitpad_crm_files_20261130T023000Z.tar.gpg`. Only files named like that are ever deleted from the bucket, so the bucket folder can hold other things.
@@ -266,7 +266,7 @@ and empty the staging folder: `sudo docker run --rm -v pcrm_backup:/b alpine sh 
 
 `restore` also takes a file of your own: `sudo docker compose run --rm -v "$PWD/old:/old:ro" restore /old/profitpad_crm_db_20261130T023004Z.dump.gpg /old/profitpad_crm_files_20261130T023004Z.tar.gpg` (unencrypted `.dump` and `.tar` files work too).
 
-Decrypting a backup by hand, anywhere with gpg: `gpg --decrypt profitpad_crm_db_20261130T023004Z.dump.gpg > db.dump` (it asks for the passphrase). Restore a dump with the Postgres 15 `pg_restore`: a newer `pg_dump` writes a format Postgres 15 cannot read, and the backup service always uses 15.
+Decrypting a backup by hand, anywhere with gpg: `gpg --decrypt profitpad_crm_db_20261130T023004Z.dump.gpg > db.dump` (it asks for the passphrase). Restore a dump with the `pg_restore` of the Postgres version the install ran when it was made, or a newer one into a newer Postgres: an older one cannot read it. The `restore` command picks the right one by itself. A backup made on 18 cannot go back into 15.
 
 ### Quarterly restore test
 
@@ -277,6 +277,25 @@ A backup counts once it has been restored. Every quarter, restore the latest one
 3. `fetch latest`, stop `api` and `web`, `restore latest`, `up -d`, as above.
 4. Sign in (add the throwaway address to the sign-in app's redirect URIs first, or check through `sudo docker compose run --rm migrate psql`): record counts look right, a few recent records and their files open, and the newest change is from the night before.
 5. Delete the VM and its disks.
+
+## Postgres version
+
+Each install has its own Postgres version: `PCRM_PG_VERSION` in `.env`, or 15 when that is not there. **Never change it by hand**: a newer Postgres cannot open the data of an older one. `install.sh` moves the data:
+
+```bash
+cd /opt/profitpad-crm
+curl -fsSLO --retry 6 https://github.com/profitpad-inc/profitpad-crm/releases/latest/download/install.sh
+sudo PCRM_POSTGRES=18 bash install.sh
+```
+
+It updates the CRM as always, then starts the new Postgres beside the old one, stops the API, copies everything into a new volume (`pcrm_db_data_pg18`), compares the two (the rows of every table, every sequence, and how many functions, triggers, policies, constraints and indexes there are) and starts the CRM on the copy. The CRM is offline from the copy on: 20 seconds for a database of 300 MB in a test, longer for larger ones. It needs free disk space of twice the database and 2 GB, and checks that first.
+
+- **When anything fails, or it is stopped halfway**, the CRM goes on with the old Postgres and its data, which the move only reads. After a power cut, run it again.
+- **Once the CRM answers on the new version there is no way back by itself**, because people save into it. Going back by hand loses what was saved since the move: `sudo docker compose stop api web`, in `.env` take out `PCRM_PG_VERSION` and set `PCRM_DB_VOLUME` to the value of `PCRM_DB_VOLUME_BEFORE`, then `sudo docker compose up -d`.
+- **The old data stays** in its volume (`PCRM_DB_VOLUME_BEFORE` in `.env`) and takes up disk space. Once all is well for some days and a backup was made since: `sudo docker volume rm <that volume>`.
+- Other databases someone made in the same Postgres would not move along, so the move stops before it changes anything when there are any. Databases that `restore` kept (`profitpad_crm_db_before_restore_...`) stay behind in the old volume.
+
+`sudo PCRM_POSTGRES=18 bash install.sh` in a new folder starts a new install on 18.
 
 ## Logs and alerts
 
