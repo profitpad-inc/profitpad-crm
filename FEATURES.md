@@ -201,7 +201,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 
 ## Security and compliance
 
-- Google and Microsoft sign-in
+- Google and Microsoft sign-in; after a session times out, the CRM signs in again with the same account by itself (not after Sign out or in the sandbox)
 - Roles, teams, permissions and sharing rules; changing how someone signs in or who is in a team needs the right permission and a recent sign-in, and Super Admins are changed only by Super Admins
 - API keys and OAuth for connected apps; disconnecting your own app with an API key needs write or admin access
 - Admin approval before any integration sends data out

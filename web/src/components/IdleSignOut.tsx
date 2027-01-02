@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { useApp } from '../lib/app-context';
+import { api } from '../lib/api';
 import { confirmDialog } from './confirm';
 
 // Signs the browser out after the idle time set in Settings > Security
@@ -10,6 +11,9 @@ import { confirmDialog } from './confirm';
 
 const KEY = 'pcrm.last_activity';
 const WARN_MS = 2 * 60_000;
+// The question can still be open after the sign-out, over the login page: its
+// answer goes there (Login.tsx), true to sign back in.
+export const IDLE_ANSWER = 'pcrm-idle-answer';
 const EVENTS = ['pointerdown', 'keydown', 'wheel', 'touchstart'] as const;
 
 const readLast = (): number => {
@@ -21,7 +25,7 @@ const readLast = (): number => {
 };
 
 export function IdleSignOut() {
-  const { me, signOut } = useApp();
+  const { me, signOut, signOutIdle } = useApp();
   const minutes = me.security?.idle_minutes ?? null;
   const local = useRef(Date.now());
   const warning = useRef(false);
@@ -41,13 +45,15 @@ export function IdleSignOut() {
       }
     };
     touch();
+    let ended = false;
     for (const e of EVENTS) window.addEventListener(e, touch, { passive: true });
     const timer = window.setInterval(async () => {
       const last = Math.max(local.current, readLast());
       const idle = Date.now() - last;
       if (idle >= limit) {
         window.clearInterval(timer);
-        signOut();
+        ended = true;
+        signOutIdle();
         return;
       }
       if (idle >= limit - WARN_MS && !warning.current) {
@@ -57,6 +63,12 @@ export function IdleSignOut() {
           { title: 'Still there?', confirmLabel: 'Stay signed in', cancelLabel: 'Sign out' }
         );
         warning.current = false;
+        if (ended) {
+          // also forgets the account, as Sign out does
+          if (!stay) void api('POST', '/v1/auth/logout').catch(() => undefined);
+          window.dispatchEvent(new CustomEvent(IDLE_ANSWER, { detail: stay }));
+          return;
+        }
         if (!stay) return signOut();
         if (Date.now() - Math.max(local.current, readLast()) < limit) touch();
       }
@@ -65,7 +77,7 @@ export function IdleSignOut() {
       window.clearInterval(timer);
       for (const e of EVENTS) window.removeEventListener(e, touch);
     };
-  }, [minutes, signOut]);
+  }, [minutes, signOut, signOutIdle]);
 
   return null;
 }
