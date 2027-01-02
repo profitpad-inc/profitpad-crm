@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the SQL test suite against a throwaway local Postgres (Homebrew
-# postgresql@14+), never against a real tenant: tests consume record ids.
+# postgresql@18, as the CRM runs; 15 and newer work), never against a real tenant: tests consume record ids.
 #   ./db/test-local.sh            # creates/reuses a cluster in /tmp/pcrm-test-db on port 5499
 # The cluster's superuser is postgres, as on a server. Clusters made by older
 # versions of this script (superuser n8n, /tmp/pcrm-test-pg) are not reused.
@@ -10,6 +10,12 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 data="${PCRM_TEST_PGDATA:-/tmp/pcrm-test-db}"
 port="${PCRM_TEST_PORT:-5499}"
 
+have="$(initdb --version | grep -oE '[0-9]+' | head -n 1)"
+if [[ -f "$data/PG_VERSION" && "$(cat "$data/PG_VERSION")" != "$have" ]]; then
+  echo "the test database in $data is from Postgres $(cat "$data/PG_VERSION"), and the one on your PATH is $have." >&2
+  echo "Stop it with the old one's pg_ctl, then move the folder away or delete it; it is made again." >&2
+  exit 1
+fi
 if [[ ! -d "$data" ]]; then
   initdb -D "$data" -U postgres --auth=trust -E UTF8 --locale=en_US.UTF-8 >/dev/null
 fi

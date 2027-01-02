@@ -16,7 +16,7 @@ db         the API's database tests (PCRM_TEST_DB=1 PCRM_TEST_OAUTH=1). Two test
 
 The databases are in new clusters in a temporary folder, removed at the end:
 never a real one, and never the local playground in /tmp/pcrm-test-db. Needs
-npm ci done in api/ and web/, and Postgres (15, as the CRM runs) on the PATH.
+npm ci done in api/ and web/, and Postgres (18, as the CRM runs) on the PATH.
 Ends with 1 if anything failed, and keeps the logs then.
 """
 import argparse
@@ -163,12 +163,12 @@ def main():
   if need:
     sys.exit(f"run npm ci first in: {', '.join(need)}")
   if {'sql', 'db'} & set(only) and not (shutil.which('initdb') and shutil.which('pg_ctl')):
-    sys.exit('initdb and pg_ctl are not on the PATH (Homebrew: $(brew --prefix postgresql@15)/bin)')
+    sys.exit('initdb and pg_ctl are not on the PATH (Homebrew: $(brew --prefix postgresql@18)/bin)')
 
   if 'sql' in only:
     version = re.search(r'(\d+)', quiet(['initdb', '--version']))
-    if version and version.group(1) != '15':
-      print(f'note: this is Postgres {version.group(1)}; the SQL tests are written for 15, which the CRM runs')
+    if version and version.group(1) != '18':
+      print(f'note: this is Postgres {version.group(1)}; the CRM runs 18 (Homebrew: brew install postgresql@18), so a test can go differently there')
   # stopped halfway (Ctrl+C, a timeout): still stop the clusters
   signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
 

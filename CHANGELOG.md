@@ -6,6 +6,8 @@ Releases up to v0.3.49 were filled in on 2026-12-23 from the git history and the
 
 ## Unreleased
 
+- New installs run on Postgres 18. Installs that are there already stay on their version until someone moves them
+
 ## v0.4.9 (2027-01-02)
 
 - Installs can move to Postgres 18 with one command on the server (`sudo PCRM_POSTGRES=18 bash install.sh`). The CRM is offline while the data is copied and compared, and goes on with the old version when anything fails. Nothing moves by itself
