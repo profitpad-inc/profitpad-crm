@@ -5,7 +5,6 @@ import { hashKey, readCookie, readSessionToken, requireCrmOrigin, SESSION_COOKIE
 import { logEvent } from './audit.js';
 import { syncAccountPhoto } from './user-photos.js';
 import { keepSandboxAdmin, SANDBOX_MODE, sandboxConfig, signUpSandboxUser } from './sandbox-mode.js';
-import { STRICT_MODE } from './strict-mode.js';
 
 // Google & Microsoft sign-in: OpenID Connect authorization code flow with PKCE.
 // The UI sends the browser to /v1/auth/{google|microsoft}/start, the provider
@@ -57,11 +56,11 @@ const flowCookie = (req: FastifyRequest, name: string, value: string, maxAge: nu
 // The account this browser last signed in with, so that after a session times
 // out the login page can go straight back to it (start?resume=1) instead of
 // asking which account. Kept when a session times out, removed by Sign out.
-// Not in Strict mode, where a timeout has to be followed by a sign-in by hand,
-// nor in sandbox mode, where signing in makes a public account.
+// Strict mode has it too (the user's choice). Not in sandbox mode, where
+// signing in makes a public account.
 const LAST_ACCOUNT_COOKIE = 'pcrm_last_account';
 const LAST_ACCOUNT_SECONDS = 90 * 24 * 3600;
-const CAN_RESUME = !STRICT_MODE && !SANDBOX_MODE;
+const CAN_RESUME = !SANDBOX_MODE;
 type Provider = 'google' | 'microsoft';
 
 function rememberAccount(req: FastifyRequest, provider: Provider, login: string): string[] {
