@@ -307,7 +307,13 @@ test('a number is registered without a phone: captcha, code, PIN, name', { skip 
   assert.deepEqual(accounts, [], 'what was left of it is gone first');
   says.push('Invalid captcha given.');
   assert.match((await call('POST', `${url}/register`, { number, captcha: 'signalcaptcha://old' })).body.message, /solve a new one/);
-  assert.deepEqual((await call('POST', `${url}/register`, { number, captcha: ' signalcaptcha://ok ' })).body, { step: 'code', message: null });
+  const code = async (since: string) => (await call('GET', `${url}/code?number=${encodeURIComponent(number)}&since=${encodeURIComponent(since)}`)).body;
+  await handleInbound({ MessageSid: `SMold${Date.now()}`, From: '+18333390090', To: number, Body: 'SIGNAL code: 111111.' });
+  const asked = (await call('POST', `${url}/register`, { number, captcha: ' signalcaptcha://ok ' })).body;
+  assert.equal(asked.step, 'code');
+  assert.deepEqual(await code(asked.asked_at), { comes_here: true, code: null }, 'not the one from before');
+  await handleInbound({ MessageSid: `SMnow${Date.now()}`, From: '+18333390090', To: number, Body: 'SIGNAL code: 123456. Do not share this code with anyone.' });
+  assert.deepEqual(await code(asked.asked_at), { comes_here: true, code: '123456' });
   assert.deepEqual(signal.filter((x) => x.method === 'register').at(-1)!.params, { account: number, voice: false, captcha: 'signalcaptcha://ok' });
   says.push('Rate limit reached\nNext attempt may be tried at 2027-01-01');
   const wait = await call('POST', `${url}/register`, { number, voice: true });

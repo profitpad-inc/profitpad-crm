@@ -9,7 +9,7 @@ import { saveMediaSoon } from './save-media.js';
 import { handleSignalMessage, handleSignalReceipt } from './send.js';
 import { accountOf, loadSmsSettings } from './settings.js';
 import { linkSignal, linkState, restartSignal, signalConnected, unlinkSignal, type SignalMessage, type SignalReceipt } from './signal.js';
-import { registerSignal, verifySignal } from './signal-register.js';
+import { codeFor, registerSignal, verifySignal } from './signal-register.js';
 import { connectSender, senderState, templates } from './whatsapp.js';
 
 // WhatsApp and Signal in Settings > Text messages (docs/sms.md):
@@ -18,6 +18,7 @@ import { connectSender, senderState, templates } from './whatsapp.js';
 //   POST /v1/sms/channels/whatsapp/webhook   points the sender's messages at the CRM
 //   POST/DELETE /v1/sms/channels/signal/link a code to scan; forget the account
 //   POST /v1/sms/channels/signal/register, /verify   a number of its own, without a phone
+//   GET /v1/sms/channels/signal/code         the code, when it was texted to this CRM
 //   GET /v1/sms/whatsapp-templates           for whoever may send
 
 async function channelsOut(req: FastifyRequest) {
@@ -91,6 +92,12 @@ export async function channelRoutes(app: FastifyInstance) {
     const r = await registerSignal(req.principal!, req.body ?? {});
     await log(req, 'signal', ['register']);
     return r;
+  });
+
+  app.get<{ Querystring: { number?: string; since?: string } }>('/v1/sms/channels/signal/code', async (req, reply) => {
+    requirePermission(req.principal!, 'integrations');
+    reply.header('cache-control', 'no-store');
+    return codeFor(req.query);
   });
 
   app.post<{ Body: { number?: unknown; code?: unknown; pin?: unknown; name?: unknown } }>('/v1/sms/channels/signal/verify', async (req) => {

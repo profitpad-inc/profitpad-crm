@@ -5,6 +5,7 @@ import { checkPhone } from '../phone.js';
 import { requireNotSandbox } from '../sandbox-mode.js';
 import { STRICT_MODE } from '../strict-mode.js';
 import { loadChannel } from './channels.js';
+import { loadSmsSettings, smsReady } from './settings.js';
 import { forgetLink, restartSignal, rpc, SignalError } from './signal.js';
 
 // Registering a number on Signal from the CRM, without a phone (docs/sms.md,
@@ -14,7 +15,8 @@ import { forgetLink, restartSignal, rpc, SignalError } from './signal.js';
 //      a captcha first, which a person solves on Signal's own page.
 //   2. verify: the code, a PIN when the number had one, and the name contacts see.
 
-export type RegisterStep = { step: 'captcha' | 'code' | 'pin'; message: string | null } | { step: 'done'; message: string | null };
+// asked_at: when the code was asked for, to find the text with it (codeFor)
+export type RegisterStep = { step: 'captcha' | 'code' | 'pin'; message: string | null; asked_at?: string } | { step: 'done'; message: string | null };
 
 const TIMEOUT_MS = 60_000;
 
@@ -50,13 +52,14 @@ export async function registerSignal(p: Principal, b: { number?: unknown; voice?
   const number = await mayRegister(b.number);
   const captcha = typeof b.captcha === 'string' ? b.captcha.trim() : '';
   if (captcha && (captcha.length > 10_000 || /\s/.test(captcha))) throw badRequest('That is not the link from Signal\'s page. Copy the link of "Open Signal" there.');
+  const askedAt = new Date().toISOString();
   try {
     // left from an earlier connection: its keys may no longer work
     if (await accountOn(number)) await rpc('deleteLocalAccountData', { account: number, ignoreRegistered: true });
     await rpc('register', { account: number, voice: b.voice === true, ...(captcha ? { captcha } : {}) }, TIMEOUT_MS);
     // signal-cli can bring an account of its own back without a code
     const ready = await accountOn(number);
-    if (!ready) return { step: 'code', message: null };
+    if (!ready) return { step: 'code', message: null, asked_at: askedAt };
     await save(p, number, ready.aci);
     return { step: 'done', message: null };
   } catch (err) {
@@ -67,6 +70,30 @@ export async function registerSignal(p: Principal, b: { number?: unknown; voice?
     if (/before requesting voice/i.test(said)) throw badRequest('Signal only calls after it tried a text. Ask for the text, wait a minute, then ask for the call.');
     throw said ? new ApiError(502, `Signal did not take this number: ${said.slice(0, 300)}`, 'signal_failed') : failed(err);
   }
+}
+
+// "SIGNAL code: 123456. Do not share this code", once "123-456"
+export const codeIn = (body: string): string | null => {
+  const m = /\bsignal\b[^\d]{0,60}(\d{3})[- ]?(\d{3})\b/i.exec(body);
+  return m ? m[1]! + m[2]! : null;
+};
+
+// The code Signal texted, when the number's texts come to this CRM, so nobody
+// has to copy it. Only for a number being registered, and only a text that
+// came after the code was asked for.
+const LOOK_BACK_MS = 30 * 60_000;
+export async function codeFor(q: { number?: unknown; since?: unknown }): Promise<{ comes_here: boolean; code: string | null }> {
+  const number = await mayRegister(q.number);
+  const since = new Date(typeof q.since === 'string' ? q.since : '');
+  if (Number.isNaN(since.getTime())) throw badRequest('since must be a date and time');
+  const from = new Date(Math.max(since.getTime(), Date.now() - LOOK_BACK_MS));
+  const sms = await loadSmsSettings();
+  const { rows } = await pool.query<{ body: string | null; recent: boolean }>(
+    `select body, created_at >= $2 as recent from crm.pc_0069
+     where to_number = $1 and direction[1] = 'inbound' and coalesce(channel[1], 'sms') = 'sms' and created_at > now() - interval '30 days'
+     order by created_at desc limit 20`, [number, from]);
+  const code = rows.filter((r) => r.recent).map((r) => codeIn(r.body ?? '')).find((x) => !!x) ?? null;
+  return { comes_here: rows.length > 0 || (smsReady(sms) && sms.from_number === number), code };
 }
 
 export async function verifySignal(p: Principal, b: { number?: unknown; code?: unknown; pin?: unknown; name?: unknown }): Promise<RegisterStep> {

@@ -99,7 +99,7 @@ Setting it up (needs access to the server):
    ```
 2. In Settings > Text messages > Signal, connect a number in one of two ways:
    - **Link a phone** that has the number on Signal. On the phone, open Signal > Settings > Linked devices and scan the code within three minutes. The code must be on another screen than that phone's: Signal only takes one its camera sees.
-   - **Register a number**, without a phone (`api/src/sms/signal-register.ts`). Signal texts or calls the number with a code, and may ask for a captcha first. When the number's texts come to the CRM, the code is in the Text messages table. The CRM is then the number's only device: when signal-cli breaks, the messages cannot be read anywhere else. Registering stops Signal on a phone that had the number.
+   - **Register a number**, without a phone (`api/src/sms/signal-register.ts`). Signal texts or calls the number with a code, and may ask for a captcha first. The page suggests the number texts go out from, and when a number's texts come to the CRM it finds the code there by itself (`GET /v1/sms/channels/signal/code`). The result of the captcha has to be copied by hand: it is Signal's own page. The CRM is then the number's only device: when signal-cli breaks, the messages cannot be read anywhere else. Registering stops Signal on a phone that had the number.
 3. Turn it on, and send that number a message from another phone.
 
 **Disconnecting** (Unlink, or Disconnect for a registered number) makes signal-cli delete the account's keys and what it stored. A registered number needs a new code to come back.

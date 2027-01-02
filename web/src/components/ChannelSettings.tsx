@@ -4,7 +4,7 @@ import { useApp } from '../lib/app-context';
 import { displayPhone } from '../lib/phone-display';
 import { SANDBOX_LOCKED } from '../lib/sandbox';
 import { confirmDialog } from './confirm';
-import { SignalRegister } from './SignalRegister';
+import { registrationOpen, SignalRegister } from './SignalRegister';
 import { SettingRow, SettingsSection, StatusPill } from './settings';
 
 // WhatsApp and Signal in Settings > Text messages (api/src/sms/channel-routes.ts).
@@ -26,14 +26,15 @@ const SENDER = {
   offline: 'Twilio says this sender is not online yet. Check it in the Twilio Console.'
 };
 
-export function ChannelSettings({ locked, hasAccount }: { locked: boolean; hasAccount: boolean }) {
+// textNumber: the Twilio number texts go out from
+export function ChannelSettings({ locked, hasAccount, textNumber }: { locked: boolean; hasAccount: boolean; textNumber: string | null }) {
   const { toast } = useApp();
   const [state, setState] = useState<State | null>(null);
   const [number, setNumber] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<{ at: 'whatsapp' | 'signal'; message: string } | null>(null);
   const [qr, setQr] = useState<string | null>(null);
-  const [registering, setRegistering] = useState(false);
+  const [registering, setRegistering] = useState(registrationOpen);
 
   const take = (s: State) => {
     setState(s);
@@ -176,7 +177,7 @@ export function ChannelSettings({ locked, hasAccount }: { locked: boolean; hasAc
           </SettingRow>
         )}
         {g.installed && !linked && registering && (
-          <SignalRegister disabled={locked} onCancel={() => setRegistering(false)} onDone={(message) => {
+          <SignalRegister disabled={locked} suggested={textNumber} onCancel={() => setRegistering(false)} onDone={(message) => {
             setRegistering(false);
             toast('The number is on Signal. Turn Signal on below.');
             api<State>('GET', '/v1/sms/channels').then(take).catch(() => undefined);

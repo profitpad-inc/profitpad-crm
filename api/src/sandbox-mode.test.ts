@@ -183,6 +183,7 @@ test('sandbox: text messages cannot be set up', async () => {
   await assertLocked('POST', '/v1/sms/channels/signal/link', {}, 'sms');
   await assertLocked('DELETE', '/v1/sms/channels/signal/link', {}, 'sms');
   await assertLocked('POST', '/v1/sms/channels/signal/register', { number: '+16135550100' }, 'sms');
+  await assertLocked('GET', '/v1/sms/channels/signal/code?number=%2B16135550100', undefined, 'sms');
   await assertLocked('POST', '/v1/sms/channels/signal/verify', { number: '+16135550100', code: '123456' }, 'sms');
   // everyone is an admin here, so whose account it is only shows shortened
   const before = stub.query;

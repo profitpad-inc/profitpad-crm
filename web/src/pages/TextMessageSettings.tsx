@@ -215,7 +215,7 @@ export function TextMessageSettings() {
         </SettingRow>
       </SettingsSection>
 
-      <ChannelSettings locked={locked} hasAccount={!!state.account_sid && state.has_token && !state.token_unreadable} />
+      <ChannelSettings locked={locked} hasAccount={!!state.account_sid && state.has_token && !state.token_unreadable} textNumber={state.from_number} />
 
       <FormConsent locked={locked} />
 

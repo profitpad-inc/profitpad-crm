@@ -4,6 +4,7 @@ import { phoneAudioKind } from '../audio-convert.js';
 import { contactNumbers, startingChannel } from './channels.js';
 import { eventReader, readEvent, reasonFor, signalKey } from './signal.js';
 import { convertedType } from './send.js';
+import { codeIn } from './signal-register.js';
 import { fillTemplate, readAddress, readTemplate, templateValues, windowEnd } from './whatsapp.js';
 
 const ANA = '11111111-1111-4111-8111-111111111111';
@@ -75,6 +76,12 @@ test('what is not kept: groups, reactions, typing, deletions, and words meant to
     assert.ok(m?.kind === 'message' && !m.media.length);
     assert.doesNotMatch(m.body, /secret/);
   }
+});
+
+test('the code is read out of Signal\'s text, and of nothing else', () => {
+  assert.equal(codeIn("SIGNAL code: 123456. Do not share this code with anyone. If anyone asks, it's a SCAM."), '123456');
+  assert.equal(codeIn('Your SIGNAL verification code is: 123-456'), '123456');
+  for (const t of ['Your bank code is 123456', 'Signal me at 4165551234', 'SIGNAL code: 1234567', 'SIGNAL code: 12345', '']) assert.equal(codeIn(t), null, t);
 });
 
 test('receipts name the messages they are for', () => {
