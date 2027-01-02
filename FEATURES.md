@@ -35,7 +35,7 @@ A plain list of what the CRM does. Keep it up to date: when a feature is added, 
 - Home: your tasks, your open deals, recently viewed records and a first-day card with the setup steps you have not done yet
 - Add to home screen: on a phone in the browser, Home offers to install the CRM (Android: the browser's own install dialog; iPhone and iPad: Install opens the Share > Add to Home Screen steps), hidden once installed or dismissed
 - Record pages: properties, activity stream (not on calls, emails, texts, notes, tasks, signing requests and form submissions, which are activities themselves), association cards, paged for large records; a clickable stage bar on deals and tickets
-- The Calls tab on records switches between all, calls and meetings
+- On a record's Activity tab, the type filter finds its calls and form submissions; with Calls chosen, a second filter picks calls only or meetings only
 - Live updates on record pages when someone else changes a record
 - Side panel for creating records, with a contact and company picked right there for deals, tickets, quotes and invoices
 - Activities: calls, meetings, emails, notes and tasks, logged on records

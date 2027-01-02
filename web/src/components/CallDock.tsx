@@ -93,10 +93,10 @@ function CallCard({ call }: { call: ActiveCall }) {
   const status = call.state === 'connecting' && call.via === 'phone' ? 'Ringing your phone. Answer it and press 1.'
     : call.state === 'live' ? clock(seconds) : ended && seconds ? `Call ended, ${clock(seconds)}` : STATES[call.state];
   const dirty = notes.trim() !== saved.current;
-  // the call opened on the contact's Calls tab (RecordPage's activitySearch);
+  // the call opened on the contact's Activity tab (RecordPage's activitySearch);
   // its own page when it is nobody's
   const code = objectByName.get('calls')?.object_type_id;
-  const callUrl = call.contact && code ? `/objects/contacts/${call.contact.id}?tab=calls&${code}=${call.id}` : `/objects/calls/${call.id}`;
+  const callUrl = call.contact && code ? `/objects/contacts/${call.contact.id}?tab=activity&${code}=${call.id}` : `/objects/calls/${call.id}`;
 
   // true: nothing is left unsaved
   async function save(): Promise<boolean> {

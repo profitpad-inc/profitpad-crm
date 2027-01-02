@@ -2,7 +2,7 @@ import { BACK_TRAIL, useCrumbLabel, useTrailBack } from '../lib/trail';
 import { friendlyDate } from '../lib/date-format';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { Archive, ArrowDownLeft, ArrowRight, ArrowUpRight, AtSign, BellOff, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Ellipsis, EllipsisVertical, ExternalLink, File as FileIcon, History, Inbox, KeyRound, Link2, Lock, MapPin, MessageSquare, Mails, Paperclip, Pencil, Phone, Plus, Forward, Reply, ReplyAll, Table2, Tag, Unlink, X } from 'lucide-react';
+import { Archive, ArrowDownLeft, ArrowRight, ArrowUpRight, AtSign, BellOff, Check, ChevronDown, ChevronLeft, ChevronRight, Copy, Ellipsis, EllipsisVertical, ExternalLink, File as FileIcon, History, Inbox, KeyRound, Link2, Lock, MapPin, MessageSquare, Mails, Paperclip, Pencil, Plus, Forward, Reply, ReplyAll, Table2, Tag, Unlink, X } from 'lucide-react';
 import { fileInfo, formatBytes, uploadFile } from '../lib/files';
 import { api, ApiError, can, getAssociationLabels, getSchema, startEarly, type AssociationLabel, type CrmRecord, type ObjectDef, type Property, type SearchResult } from '../lib/api';
 import { useApp } from '../lib/app-context';
@@ -99,7 +99,9 @@ export interface Associated {
 }
 
 // short tab names for activity objects whose plural label is too long for a record page tab
-const ACTIVITY_TAB_LABELS: Record<string, string> = { sms_messages: 'Texts', signing_requests: 'Signing', form_submissions: 'Forms' };
+const ACTIVITY_TAB_LABELS: Record<string, string> = { sms_messages: 'Texts', signing_requests: 'Signing' };
+// activities without a tab of their own: the Activity tab's type filter finds them
+const NO_TAB: readonly string[] = ['calls', 'form_submissions'];
 // the activity stream's page (GET /v1/objects/:object/:id/activities, api/src/activities.ts)
 const STREAM_PAGE = ACTIVITY_PAGE;
 // what the server adds to an email in the stream (api/src/email-reads.ts): not opened yet by
@@ -376,8 +378,8 @@ export function useCompose() {
   // whether the open composer has unsaved text
   const composeDirty = useRef(false);
   const onComposeDirty = useCallback((d: boolean) => { composeDirty.current = d; }, []);
-  // opens the box on that activity's tab; a draft of another kind is only thrown away once confirmed
-  async function startCompose(o: ComposeObject, mode?: 'send', begun?: { to: string[]; start: ComposeStart }, tab: string = o) {
+  // opens the box on that activity's tab (a call has none: on the Activity tab); a draft of another kind is only thrown away once confirmed
+  async function startCompose(o: ComposeObject, mode?: 'send', begun?: { to: string[]; start: ComposeStart }, tab: string = NO_TAB.includes(o) ? 'activity' : o) {
     if (compose && (compose.object !== o || compose.mode !== mode || begun || compose.start) && composeDirty.current) {
       const was = (objectByName.get(compose.object)?.label_singular ?? compose.object).toLowerCase();
       if (!(await confirmDialog(`Your ${was} is not saved. Starting a ${(objectByName.get(o)?.label_singular ?? o).toLowerCase()} throws it away.`,
@@ -830,7 +832,7 @@ export function RecordPage() {
     : object === 'signing_flows' ? (record.record_status === 'archived'
       ? <div className="card muted">Archived signing flows cannot be sent. Restore this flow to use it.</div>
       : <SigningFlowCard record={record} />) : undefined;
-  const streamProps = { preview, object, id, record, associated, onChanged: loadAssociations, onLoaded: onStreamLoaded, onSmsContacts, schema, compose, onComposeDirty, canSend, onEmailSigning: emailSigning, composeOn: signingHome, callFrom: { numbers: callable, dial: callNumber, href: mobile ? headerPhone?.href ?? null : null }, onReply: canSend && composable.includes('emails') ? (to: string[], start: ComposeStart) => void startCompose('emails', 'send', { to, start }) : null, onCompose: (o: ComposeObject | null, mode?: 'send') => { if (o) void startCompose(o, mode); else closeCompose(); } };
+  const streamProps = { preview, object, id, record, associated, onChanged: loadAssociations, onLoaded: onStreamLoaded, onSmsContacts, schema, compose, onComposeDirty, canSend, onEmailSigning: emailSigning, composeOn: signingHome, onReply: canSend && composable.includes('emails') ? (to: string[], start: ComposeStart) => void startCompose('emails', 'send', { to, start }) : null, onCompose: (o: ComposeObject | null, mode?: 'send') => { if (o) void startCompose(o, mode); else closeCompose(); } };
   const propertyList = <PropertyList schema={schema} record={record} lock={recordLock(object, record, associated)} onSaved={saved} flash={flash} changedBy={changedBy} />;
   // deals and tickets (and any object whose stage follows a pipeline): the stage bar over the middle column
   const stageProp = schema.properties.find((p) => p.api_name === 'stage' && p.type === 'dropdown');
@@ -1977,7 +1979,7 @@ function activitySearch(params: URLSearchParams, tab: Tab, open: { code: string;
   return q ? `?${q}` : '';
 }
 
-export function ActivityStream({ preview, object, id, record, associated, onChanged, onLoaded, onSmsContacts, schema, compose, onCompose, onComposeDirty, canSend, onEmailSigning = null, composeOn = null, callFrom = null, onReply = null, panels = [], bare = false, only, onCounts }: {
+export function ActivityStream({ preview, object, id, record, associated, onChanged, onLoaded, onSmsContacts, schema, compose, onCompose, onComposeDirty, canSend, onEmailSigning = null, composeOn = null, onReply = null, panels = [], bare = false, only, onCounts }: {
   // the Preview tab's content (landing pages, quotes); files show the file
   preview?: ReactNode;
   object: string; id: string; record: CrmRecord; associated: Associated[]; onChanged: () => Promise<void>; schema: ObjectDef;
@@ -1987,8 +1989,6 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
   onEmailSigning?: EmailStarter;
   // the record emails written here are saved on, when it is not this one (a signing request's contact)
   composeOn?: { object: string; id: string } | null;
-  // the Calls tab's Call button: the record's numbers called from the CRM, else (phones) its tel: link
-  callFrom?: { numbers: string[]; dial: (to: string) => void; href: string | null } | null;
   // starts a reply or forward in the composer; null when the user cannot send
   onReply?: ((to: string[], start: ComposeStart) => void) | null;
   // told which activities are loaded (object:id, newest first), for live updates
@@ -2042,11 +2042,13 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
     : object === 'forms'
     ? [...panels.flatMap((p): Tab[] => (p.key === 'editor' ? [p.key, ...formSubs] : [p.key])), ...(showAutomations ? ['automations' as const] : []), 'changes']
     // automations have no activity (their runs are on the Automation tab), nor do activities themselves
-    : [...(previewFirst && !propsLead ? ['preview' as const] : []), ...panels.flatMap((p) => (propsLead && previewFirst && p.key === 'properties' ? [p.key, 'preview' as const] : [p.key])), ...(object === 'automations' || isActivity ? [] : ['activity' as const, ...ACTIVITY_OBJECTS.filter(hasActivityTab)]), ...(object === 'contacts' ? ['page_views' as const] : []), ...(showAutomations ? ['automations' as const] : []), 'changes'];
+    : [...(previewFirst && !propsLead ? ['preview' as const] : []), ...panels.flatMap((p) => (propsLead && previewFirst && p.key === 'properties' ? [p.key, 'preview' as const] : [p.key])), ...(object === 'automations' || isActivity ? [] : ['activity' as const, ...ACTIVITY_OBJECTS.filter((o) => hasActivityTab(o) && !NO_TAB.includes(o))]), ...(object === 'contacts' ? ['page_views' as const] : []), ...(showAutomations ? ['automations' as const] : []), 'changes'];
   const codeOf = (o: string) => objectByName.get(o)?.object_type_id ?? '';
   const codes = ACTIVITY_OBJECTS.map(codeOf).filter(Boolean);
   const opened = ACTIVITY_OBJECTS.map((o) => ({ object: o, id: codeOf(o) ? params.get(codeOf(o)) : null })).find((x) => x.id) as { object: string; id: string } | undefined;
-  const tabParam = tabFromUrl(params.get('tab'));
+  const tabAsked = tabFromUrl(params.get('tab'));
+  // links from before to the Calls and Forms tabs open the Activity tab
+  const tabParam = tabAsked && NO_TAB.includes(tabAsked) && !tabs.includes(tabAsked) ? 'activity' : tabAsked;
   // a bare stream has no preview tab (its preview is one of the panels): it opens on its first panel
   const lead: Tab | null = only ? tabs[0] ?? null : previewFirst && !bare && !propsLead ? 'preview' : panels[0]?.key ?? (isActivity ? 'changes' : null);
   // a link to an automation run (?run=, from a record's Automations tab) opens on the Automation tab on phones
@@ -2063,7 +2065,7 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
   const [searchBox, setSearchBox] = useState(0);
   const [kind, setKind] = useState('');
   const [days, setDays] = useState('');
-  // the Calls tab's switcher: '' all, 'call' or 'meeting'
+  // with the type filter on calls: '' all, 'call' or 'meeting'
   const [callType, setCallType] = useState('');
   // not offered to a role that cannot see a call's Type
   const [hasCallType, setHasCallType] = useState(false);
@@ -2144,7 +2146,7 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
   const serverTypes = !isStreamTab ? '' : tab !== 'activity' ? tab : kindFilter === 'quotes' || kindFilter === 'page_views' ? 'none' : kindFilter;
   const serverQ = isStreamTab ? search.trim() : '';
   const serverDays = isStreamTab ? days : '';
-  const serverCallType = tab === 'calls' && hasCallType ? callType : '';
+  const serverCallType = kindFilter === 'calls' && hasCallType ? callType : '';
   const feedKey = `${object}/${id}|${serverTypes}|${serverCallType}|${serverQ}|${serverDays}`;
   const [feed, setFeed] = useState<{ key: string; items: StreamItem[]; next: string | null; loading: boolean; error: string | null }>(
     { key: '', items: [], next: null, loading: true, error: null }
@@ -2254,7 +2256,7 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
     ...(quoteEvents.length ? ['quotes'] : []),
     ...(visitEvents.length ? ['page_views'] : [])
   ];
-  const clearFilters = () => { setSearch(''); setSearchBox((n) => n + 1); setKind(''); setDays(''); };
+  const clearFilters = () => { setSearch(''); setSearchBox((n) => n + 1); setKind(''); setCallType(''); setDays(''); };
 
   // An activity opened from a link that is not on the loaded pages: read on
   // its own and pinned above the stream (kept out of the list while pinned).
@@ -2325,11 +2327,11 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
     return [...map.entries()].map(([thread, rows]) => ({ thread, rows, at: rows[0]!.at }));
   })();
 
-  // each call, email, note and task tab has its own button; the box shows on that tab only
+  // each email, note and task tab has its own button; the box shows on that tab only (a call's on the Activity tab)
   const composeTab = (COMPOSE_OBJECTS as readonly string[]).includes(tab) && record.record_status !== 'archived' ? tab as ComposeObject : null;
   // a reply is written on its email's screen, anything else over the list
   const replying = compose?.start?.reply;
-  const composing = composeOn ? !!compose && tab === 'preview' : !!composeTab && compose?.object === composeTab
+  const composing = composeOn ? !!compose && tab === 'preview' : !!compose && (composeTab ? compose.object === composeTab : tab === 'activity' && NO_TAB.includes(compose.object))
     && (replying ? emailScreen && !!openedEmail && threadOf(openedEmail.record) === replying.threadId : !emailScreen);
   // the Signing requests tab sends a document for signature from contacts, companies and deals
   const [sendingSignature, setSendingSignature] = useState(false);
@@ -2344,15 +2346,6 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
       {composeTab === 'emails' && canSend && (
         <button className="btn small" onClick={() => onCompose('emails', 'send')}><Plus size={14} /> Write email</button>
       )}
-      {composeTab === 'calls' && callFrom && (callFrom.numbers.length > 1 ? (
-        <Menu align="right" trigger={(toggle) => <button className="btn small" onClick={toggle}><Phone size={14} /> Call</button>}>
-          {(close) => callFrom.numbers.map((n) => <button key={n} onClick={() => { close(); callFrom.dial(n); }}>Call {displayPhone(n)}</button>)}
-        </Menu>
-      ) : callFrom.numbers[0] ? (
-        <button className="btn small" title={`Call ${displayPhone(callFrom.numbers[0])}`} onClick={() => callFrom.dial(callFrom.numbers[0]!)}><Phone size={14} /> Call</button>
-      ) : callFrom.href ? (
-        <a className="btn small" href={callFrom.href}><Phone size={14} /> Call</a>
-      ) : null)}
       <button className="btn small" onClick={() => onCompose(composeTab)}>
         <Plus size={14} /> {COMPOSE_VERB[composeTab]} {(objectByName.get(composeTab)?.label_singular ?? composeTab).toLowerCase()}
       </button>
@@ -2508,11 +2501,11 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
     }
   }
 
-  // a copied link opens the activity in its own tab, whichever tab it was copied from
+  // a copied link opens the activity in its own tab (the Activity tab when it has none), whichever tab it was copied from
   // a text opens in the Activity tab: the Texts tab starts at the newest texts, which may not reach it
   async function copyLink(o: string, rid: string) {
     try {
-      await navigator.clipboard.writeText(`${window.location.origin}${embedded ? `/objects/${object}/${id}` : window.location.pathname}${searchFor(o === 'sms_messages' ? 'activity' : o as Tab, o, rid)}`);
+      await navigator.clipboard.writeText(`${window.location.origin}${embedded ? `/objects/${object}/${id}` : window.location.pathname}${searchFor(o === 'sms_messages' || !tabs.includes(o as Tab) ? 'activity' : o as Tab, o, rid)}`);
       toast('Link copied');
     } catch {
       toast('Could not copy the link');
@@ -2805,18 +2798,18 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
           {!hasAny && createButton && <div className="field-row history-filters">{createButton}</div>}
           {hasAny && (
             <div className="field-row history-filters">
-              {tab === 'calls' && hasCallType && (
-                <div className="segmented" role="group" aria-label="Calls or meetings">
-                  {[['', 'All'], ['call', 'Calls'], ['meeting', 'Meetings']].map(([v, label]) => (
-                    <button key={v} type="button" aria-pressed={callType === v} onClick={() => setCallType(v!)}>{label}</button>
-                  ))}
-                </div>
-              )}
               <StreamSearch key={searchBox} value={search} onSearch={setSearch} />
               {tab === 'activity' && kinds.length > 1 && (
-                <Select value={kind} onChange={(v) => setKind(v)} aria-label="Type">
+                <Select value={kind} onChange={(v) => { setKind(v); setCallType(''); }} aria-label="Type">
                   <option value="">Every type</option>
                   {kinds.map((k) => <option key={k} value={k}>{k === 'quotes' ? 'Quote responses' : k === 'page_views' ? 'Page views' : objectByName.get(k)?.label_plural ?? k}</option>)}
+                </Select>
+              )}
+              {kindFilter === 'calls' && hasCallType && (
+                <Select value={callType} onChange={(v) => setCallType(v)} aria-label="Calls or meetings">
+                  <option value="">Calls and meetings</option>
+                  <option value="call">Calls only</option>
+                  <option value="meeting">Meetings only</option>
                 </Select>
               )}
               <Select value={days} onChange={(v) => setDays(v)} aria-label="Time">
@@ -2836,11 +2829,6 @@ export function ActivityStream({ preview, object, id, record, associated, onChan
           {!feedLoading && items.length === 0 && filtered && hasAny && (
             <EmptyState icon={<Inbox size={18} />} title="Nothing matches these filters" action={<button className="btn small" onClick={clearFilters}>Clear filters</button>}>
               Try other words, another type or a longer time.
-            </EmptyState>
-          )}
-          {!feedLoading && items.length === 0 && !filtered && serverCallType && hasAny && !openedHidden && !pinnedNow?.item && !feed.error && (
-            <EmptyState icon={<Inbox size={18} />} title={serverCallType === 'meeting' ? 'No meetings yet' : 'No calls yet'}>
-              {`${serverCallType === 'meeting' ? 'Meetings' : 'Calls'} associated with this ${schema.label_singular.toLowerCase()} show here.`}
             </EmptyState>
           )}
           {/* under a pinned activity the big empty state would contradict it */}

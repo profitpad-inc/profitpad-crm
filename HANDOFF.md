@@ -49,9 +49,9 @@ Newest release: v0.4.8 (faster opening and building of custom views, phone email
 New in v0.3.52 (health does not have it yet):
 - Survey links in texts, and signing reminders by email and text (migration 0220). No flow on live has reminders on yet
 - Activities have no Activity tab and are not associated with each other (migration 0221, destructive: ask and back up before deploying it anywhere else)
-- Call transcripts on by default, with the speech model downloading by itself when the CRM is idle (migration 0222; the download not checked on the server), Logged via and Recording URL on phone calls (migration 0223), a Call button on the Calls tab, and transcripts on the sample data's phone calls
+- Call transcripts on by default, with the speech model downloading by itself when the CRM is idle (migration 0222; the download not checked on the server), Logged via and Recording URL on phone calls (migration 0223), and transcripts on the sample data's phone calls
 - The call box opens before a call and its Call button dials, opened/clicked on the Emails tab's rows, and AI summaries of calls (migration 0224, off until turned on in Settings > Calling; they use the card scanner's Claude key when Settings > Connections has no Anthropic or Gemini key)
-- A call out that reached a voicemail gets the outcome Voicemail, from its transcript or AI summary (`api/src/calling/voicemail.ts`; tested on the words of one real call). The call box's name and "Open the call" open the call on the contact's Calls tab
+- A call out that reached a voicemail gets the outcome Voicemail, from its transcript or AI summary (`api/src/calling/voicemail.ts`; tested on the words of one real call). The call box's name and "Open the call" open the call on the contact's Activity tab
 - A call's Outcome and Status can be changed in the opened call (migration 0226 unlocks Outcome)
 - "Reply STOP to opt out." on the first text to a number, and replies that ask to stop in other words pause automated texts to that contact until someone decides (migration 0225)
 
